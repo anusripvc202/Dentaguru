@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/document_capture_processor.dart';
@@ -683,7 +684,11 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
     final allAreImages = _pages.isNotEmpty && _pages.every((p) => p.isImage);
     final sectionCats = _sectionCategories[_section]!;
 
-    return Padding(
+    return PatientLocaleScope(
+      child: Builder(
+        builder: (context) {
+          final l10n = context.pl10n;
+          return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
       child: Container(
         key: const Key('health_locker_upload_sheet'),
@@ -720,7 +725,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _isEdit ? 'Edit Document' : 'Upload to Health Locker',
+                          _isEdit ? l10n.t('save_changes') : l10n.t('upload_document'),
                           style: const TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
@@ -730,7 +735,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         const Text(
-                          'Camera scan or JPG, JPEG, PNG, PDF (Max 20 MB)',
+                          'JPG, JPEG, PNG, PDF (Max 20 MB)',
                           style: TextStyle(fontSize: 11.5, color: AppTheme.textMedium),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -752,19 +757,19 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                 children: [
                   _buildSectionChip(
                     key: const Key('upload_section_health_records'),
-                    label: 'Health Records',
+                    label: l10n.t('health_records'),
                     section: HealthLockerUploadSection.healthRecords,
                   ),
                   const SizedBox(width: 6),
                   _buildSectionChip(
                     key: const Key('upload_section_prescriptions'),
-                    label: 'Prescriptions',
+                    label: l10n.t('prescriptions'),
                     section: HealthLockerUploadSection.prescriptions,
                   ),
                   const SizedBox(width: 6),
                   _buildSectionChip(
                     key: const Key('upload_section_medical_reports'),
-                    label: 'Medical Reports',
+                    label: l10n.t('medical_reports'),
                     section: HealthLockerUploadSection.medicalReports,
                   ),
                 ],
@@ -1258,7 +1263,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                         padding: const EdgeInsets.symmetric(vertical: 13),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
-                      child: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w700)),
+                      child: Text(l10n.t('cancel'), style: const TextStyle(fontWeight: FontWeight.w700)),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -1276,12 +1281,8 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                           : const Icon(Icons.cloud_upload_rounded, size: 18),
                       label: Text(
                         _isSubmitting
-                            ? 'Uploading...'
-                            : (_isEdit
-                                ? 'Save Changes'
-                                : (allAreImages && _pages.length > 1 && _combinePagesAsPdf
-                                    ? 'Upload Combined PDF'
-                                    : 'Upload Document')),
+                            ? l10n.t('uploading')
+                            : (_isEdit ? l10n.t('save_changes') : l10n.t('upload_document')),
                         style: const TextStyle(fontWeight: FontWeight.w800),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -1299,6 +1300,9 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
             ],
           ),
         ),
+      ),
+    );
+        },
       ),
     );
   }

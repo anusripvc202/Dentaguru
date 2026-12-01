@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -8,6 +9,8 @@ import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
+import '../../../patient/presentation/widgets/share_app_section.dart';
+import '../widgets/clinic_refer_patient_sheet.dart';
 import '../widgets/gs_health_clinic_views.dart';
 
 class ClinicProfileScreen extends StatefulWidget {
@@ -411,7 +414,25 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
     final cLoc = (clinic?.location.trim().isNotEmpty == true)
         ? clinic!.location.trim()
         : _problemService.authenticatedClinicLocation.trim();
-    final cCover = clinic?.coverImageUrl ?? _problemService.authenticatedClinicCoverUrl;
+    final sessionMetaCover =
+        (SessionService().currentSession?.metadata['coverImageUrl'] ?? '').toString().trim();
+    final cCover = _problemService.clinicCoverUrlFor(
+      cId,
+      cName,
+      fallbackUrl: (clinic?.coverImageUrl.trim().isNotEmpty == true)
+          ? clinic!.coverImageUrl
+          : sessionMetaCover,
+    );
+    final cCoverBytes = _problemService.clinicCoverBytesFor(cId, cName);
+    final sessionMeta = SessionService().currentSession?.metadata ?? const <String, dynamic>{};
+    final metaDeptIds = (sessionMeta['departmentIds'] is List)
+        ? (sessionMeta['departmentIds'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+        : const <String>[];
+    final metaDepts = (sessionMeta['departments'] is List)
+        ? (sessionMeta['departments'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+        : const <String>[];
+    final initDeptIds = (clinic?.departmentIds.isNotEmpty == true) ? clinic!.departmentIds : metaDeptIds;
+    final initDeptNames = (clinic?.services.isNotEmpty == true) ? clinic!.services : metaDepts;
 
     await showEditClinicDetailsSheet(
       context: context,
@@ -419,12 +440,18 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
       initialName: cName,
       initialLocation: cLoc,
       initialCoverUrl: cCover,
-      onOpenDepartments: () {},
-      onOpenProcedureRates: () {},
+      initialCoverBytes: cCoverBytes,
+      availableDepartments: _problemService.activeSpecialties,
+      initialDepartmentIds: initDeptIds,
+      initialDepartmentNames: initDeptNames,
       onSave: ({
         required String name,
         required String location,
         required String coverUrl,
+        Uint8List? coverBytes,
+        bool removeCoverPhoto = false,
+        List<String> departmentIds = const [],
+        List<String> departmentNames = const [],
       }) async {
         final messenger = ScaffoldMessenger.maybeOf(context);
         await _problemService.updateClinicDetails(
@@ -432,8 +459,25 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
           clinicName: name,
           location: location,
           previousClinicName: cName,
-          coverImageUrl: coverUrl,
+          coverImageUrl: removeCoverPhoto ? '' : coverUrl,
+          coverImageBytes: removeCoverPhoto ? null : coverBytes,
+          removeCoverPhoto: removeCoverPhoto,
+          departmentIds: departmentIds,
+          departments: departmentNames,
         );
+        if (SessionService().currentSession?.role.toLowerCase().contains('clinic') == true) {
+          await SessionService().updateSessionUser(
+            name: name,
+            additionalMetadata: {
+              'clinicName': name,
+              'clinic_name': name,
+              'location': location,
+              'coverImageUrl': removeCoverPhoto ? '' : coverUrl,
+              'departmentIds': departmentIds,
+              'departments': departmentNames,
+            },
+          );
+        }
         if (mounted) {
           setState(() {});
           messenger?.showSnackBar(
@@ -700,6 +744,32 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
       clinicName,
       modelValue: clinic?.isFeatured ?? false,
     );
+    final sessionMetaCover =
+        (SessionService().currentSession?.metadata['coverImageUrl'] ?? '').toString().trim();
+    final clinicCoverUrl = _problemService.clinicCoverUrlFor(
+      clinicId,
+      clinicName,
+      fallbackUrl: (clinic?.coverImageUrl.trim().isNotEmpty == true)
+          ? clinic!.coverImageUrl
+          : sessionMetaCover,
+    );
+    final clinicCoverBytes = _problemService.clinicCoverBytesFor(clinicId, clinicName);
+    final sessionMeta = SessionService().currentSession?.metadata ?? const <String, dynamic>{};
+    final List<String> clinicDepartments = (() {
+      final raw = (clinic?.services.isNotEmpty == true)
+          ? clinic!.services
+          : ((sessionMeta['departments'] is List)
+              ? (sessionMeta['departments'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+              : const <String>[]);
+      final seen = <String>{};
+      final list = <String>[];
+      for (final d in raw) {
+        final clean = d.trim();
+        if (clean.isNotEmpty && seen.add(clean.toLowerCase())) list.add(clean);
+      }
+      list.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      return list;
+    })();
 
     final managerName = _resolveManagerName(clinic);
     final managerPhone = _resolveManagerPhone(clinic);
@@ -911,6 +981,35 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                         letterSpacing: 0.8,
                       ),
                     ),
+                    if (clinicCoverBytes != null || clinicCoverUrl.trim().isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: Container(
+                          key: const Key('clinic_profile_cover_photo'),
+                          height: 156,
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: clinicCoverBytes != null
+                              ? Image.memory(clinicCoverBytes, fit: BoxFit.cover)
+                              : Image.network(
+                                  clinicCoverUrl.trim(),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => const Center(
+                                    child: Icon(
+                                      Icons.local_hospital_outlined,
+                                      size: 32,
+                                      color: Color(0xFF94A3B8),
+                                    ),
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Text(
                       clinicName,
@@ -969,6 +1068,48 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                         ),
                       ),
                     ],
+                    if (clinicDepartments.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Column(
+                        key: const Key('clinic_profile_departments_section'),
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'DEPARTMENTS',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF64748B),
+                              letterSpacing: 0.7,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: clinicDepartments.map((dept) {
+                              return Container(
+                                key: Key('clinic_profile_dept_chip_$dept'),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0x14012A58),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: const Color(0x33012A58)),
+                                ),
+                                child: Text(
+                                  dept,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF012A58),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     // Edit Clinic Details Button
                     SizedBox(
@@ -998,6 +1139,74 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
               ),
               const SizedBox(height: 16),
 
+              // ── 3a. Refer Patient Menu Card (Clinic/Hospital Accounts Only) ──
+              if (SessionService().currentSession == null ||
+                  SessionService().currentSession!.role.trim().toLowerCase().contains('clinic') ||
+                  _problemService.isClinicMode) ...[
+                InkWell(
+                  key: const Key('clinic_profile_refer_patient_button'),
+                  onTap: () {
+                    final activeClinic = _resolveCurrentClinic();
+                    final cId = activeClinic?.id ?? _problemService.authenticatedClinicId;
+                    ClinicReferPatientSheet.show(
+                      context,
+                      clinicId: cId,
+                      clinicName: clinicName,
+                      clinicPhone: _resolveManagerPhone(activeClinic),
+                      clinicAddress: clinicAddress,
+                      onReferralSubmitted: () {
+                        _problemService.syncClinicReferralsFromApi(clinicId: cId, clinicName: clinicName);
+                      },
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.25)),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.person_add_alt_1_rounded, color: AppTheme.gsNavy, size: 21),
+                        SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Refer Patient',
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF0F172A),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Refer a clinic patient to another clinic or specialist doctor',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Color(0xFF64748B),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(Icons.chevron_right_rounded, size: 22, color: Color(0xFF94A3B8)),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+
               // ── 3. Patient Referrals Menu Card ──
               InkWell(
                 key: const Key('clinic_patient_referrals_button'),
@@ -1023,6 +1232,57 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                             fontWeight: FontWeight.w700,
                             color: Color(0xFF0F172A),
                           ),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right_rounded, size: 22, color: Color(0xFF94A3B8)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // ── 3c. Share App Button (Clinic Profile) ──
+              InkWell(
+                key: const Key('clinic_profile_share_app_button'),
+                onTap: () => ShareAppSection.openClinicShareApp(context),
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.share_rounded, color: Color(0xFF012A58), size: 20),
+                      SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Share App',
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF0F172A),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Share GS Health via WhatsApp, Instagram, Facebook & more',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFF64748B),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
                         ),
                       ),
                       Icon(Icons.chevron_right_rounded, size: 22, color: Color(0xFF94A3B8)),

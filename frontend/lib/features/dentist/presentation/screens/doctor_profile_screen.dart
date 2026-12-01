@@ -200,7 +200,6 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
     final qualCtrl = TextEditingController(text: doc.qualification);
     final clinicCtrl = TextEditingController(text: doc.clinicName);
     final clinicAddressCtrl = TextEditingController(text: doc.clinicAddress);
-    final feeCtrl = TextEditingController(text: doc.consultationFee);
     final cityCtrl = TextEditingController(text: doc.city);
     final stateCtrl = TextEditingController(text: doc.state);
     final pincodeCtrl = TextEditingController(text: doc.pincode);
@@ -734,34 +733,15 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                         const SizedBox(height: 12),
                       ],
 
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextFormField(
-                              controller: feeCtrl,
-                              decoration: InputDecoration(
-                                labelText: 'Consultation Fee',
-                                prefixIcon: const Icon(Icons.currency_rupee_rounded),
-                                filled: true,
-                                fillColor: const Color(0xFFF8FAFC),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: TextFormField(
-                              controller: cityCtrl,
-                              decoration: InputDecoration(
-                                labelText: 'City',
-                                prefixIcon: const Icon(Icons.location_city_rounded),
-                                filled: true,
-                                fillColor: const Color(0xFFF8FAFC),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                              ),
-                            ),
-                          ),
-                        ],
+                      TextFormField(
+                        controller: cityCtrl,
+                        decoration: InputDecoration(
+                          labelText: 'City',
+                          prefixIcon: const Icon(Icons.location_city_rounded),
+                          filled: true,
+                          fillColor: const Color(0xFFF8FAFC),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
                       ),
                       const SizedBox(height: 12),
                       Container(
@@ -896,7 +876,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                     latitude: selectedLat,
                                     longitude: selectedLng,
                                     clearLocation: clearLocationFlag,
-                                    consultationFee: feeCtrl.text.trim(),
+                                    consultationFee: doc.consultationFee,
                                     city: cityCtrl.text.trim(),
                                     onlineConsultationEnabled: onlineConsultationEnabled,
                                     inPersonConsultationEnabled: inPersonConsultationEnabled,

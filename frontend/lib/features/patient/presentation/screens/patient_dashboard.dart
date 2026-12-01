@@ -4,6 +4,8 @@ import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/l10n/patient_l10n_keys.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -13,7 +15,6 @@ import '../../../../core/services/firebase_service.dart';
 import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/utils/prescription_pdf_generator.dart';
 import '../../../../core/models/specialty_clinical_config.dart';
-import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 import '../widgets/referred_patients_sheet.dart';
 import '../widgets/book_visit_flow_dialog.dart';
@@ -75,6 +76,17 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     _patientService.syncMyFavouriteClinicsFromApi();
     _patientService.syncReferralsFromApi();
     _patientService.syncNotificationsFromApi(role: 'Patient');
+
+    // Automatically restore the logged-in patient's preferred app language
+    final sess = SessionService().currentSession;
+    final activePid = (sess?.userId ?? _patientService.currentPatient.id).trim();
+    if (activePid.isNotEmpty && PatientLocaleService().activePatientId != activePid) {
+      PatientLocaleService().restoreLanguageForPatient(
+        patientId: activePid,
+        serverPreferredLanguage: sess?.metadata['preferredLanguage']?.toString(),
+        fallbackLanguages: _patientService.currentPatient.languages,
+      );
+    }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -160,14 +172,14 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     }
   }
 
-  String _getGreeting() {
+  String _getGreeting(PatientLocaleService l10n) {
     final hour = DateTime.now().hour;
     if (hour < 12) {
-      return 'Good morning';
+      return l10n.t('greeting_morning');
     } else if (hour < 17) {
-      return 'Good afternoon';
+      return l10n.t('greeting_afternoon');
     } else {
-      return 'Good evening';
+      return l10n.t('greeting_evening');
     }
   }
 
@@ -640,8 +652,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     showDialog(
       context: context,
       builder: (dialogCtx) {
-        return StatefulBuilder(
+        return PatientLocaleScope(
+          child: StatefulBuilder(
           builder: (context, setModalState) {
+            final l10n = context.pl10n;
             final notifs = _patientService.getNotificationsForRole(role);
             final unreadCount = notifs.where((n) => !n.isRead).length;
 
@@ -661,10 +675,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             children: [
                               const Icon(Icons.notifications_active_rounded, color: AppTheme.primaryBlue, size: 22),
                               const SizedBox(width: 8),
-                              const Expanded(
+                              Expanded(
                                 child: Text(
-                                  'Patient Notifications',
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                  l10n.t('notifications'),
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
@@ -677,7 +691,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                     borderRadius: BorderRadius.circular(10),
                                   ),
                                   child: Text(
-                                    '$unreadCount unread',
+                                    '$unreadCount',
                                     style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: AppTheme.gsRed),
                                   ),
                                 ),
@@ -691,9 +705,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               await _patientService.markAllNotificationsRead(role);
                               if (dialogCtx.mounted) setModalState(() {});
                             },
-                            child: const Text(
-                              'Mark all read',
-                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
+                            child: Text(
+                              l10n.t('mark_all_read'),
+                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
                             ),
                           ),
                         IconButton(
@@ -704,9 +718,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     ),
                     const Divider(height: 20),
                     if (notifs.isEmpty)
-                      const Expanded(
+                      Expanded(
                         child: Center(
-                          child: Text('No new notifications.', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                          child: Text(l10n.t('no_notifications'), style: const TextStyle(color: Colors.grey, fontSize: 12)),
                         ),
                       )
                     else
@@ -784,6 +798,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               ),
             );
           },
+        ),
         );
       },
     );
@@ -794,7 +809,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     final patient = _patientService.currentPatient;
     final formattedName = _resolveProfileDisplayName(patient);
 
-    return Scaffold(
+    return PatientLocaleScope(
+      child: Builder(
+        builder: (context) {
+          final l10n = context.pl10n;
+          return Scaffold(
       backgroundColor: AppTheme.softBlueBg,
       appBar: (_currentIndex == 1 ||
               _currentIndex == 2 ||
@@ -831,12 +850,14 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                _getGreeting(),
+                                _getGreeting(l10n),
                                 style: const TextStyle(
                                   fontSize: 13,
                                   color: AppTheme.textMedium,
                                   fontWeight: FontWeight.w500,
                                 ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                               Text(
                                 formattedName,
@@ -864,7 +885,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               key: const Key('patient_notifications_bell_button'),
                               icon: const Icon(Icons.notifications_none_rounded, color: AppTheme.textDark, size: 24),
                               onPressed: () => _showNotificationsModal(context, 'Patient'),
-                              tooltip: 'Notifications',
+                              tooltip: l10n.t('notifications'),
                               visualDensity: VisualDensity.compact,
                             ),
                             if (unreadCount > 0)
@@ -993,8 +1014,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               return;
             }
             final String serviceName = index == 1
-                ? 'Find Doctors'
-                : (index == 2 ? 'My Visits' : 'Health Locker');
+                ? l10n.t('find_doctors')
+                : (index == 2 ? l10n.t('my_visits') : l10n.t('health_locker'));
             _guardServiceAccess(
               context,
               serviceTitle: serviceName,
@@ -1013,29 +1034,32 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               },
             );
           },
-          items: const [
+          items: [
             BottomNavigationBarItem(
-              icon: Icon(Icons.home_outlined),
-              activeIcon: Icon(Icons.home_rounded, color: AppTheme.gsNavy),
-              label: 'Home',
+              icon: const Icon(Icons.home_outlined),
+              activeIcon: const Icon(Icons.home_rounded, color: AppTheme.gsNavy),
+              label: l10n.t('nav_home'),
             ),
             BottomNavigationBarItem(
-              icon: Icon(Icons.search_rounded),
-              activeIcon: Icon(Icons.search_rounded, color: AppTheme.gsNavy),
-              label: 'Find',
+              icon: const Icon(Icons.search_rounded),
+              activeIcon: const Icon(Icons.search_rounded, color: AppTheme.gsNavy),
+              label: l10n.t('nav_find'),
             ),
             BottomNavigationBarItem(
-              icon: Icon(Icons.calendar_month_outlined),
-              activeIcon: Icon(Icons.calendar_month_rounded, color: AppTheme.gsNavy),
-              label: 'Visits',
+              icon: const Icon(Icons.calendar_month_outlined),
+              activeIcon: const Icon(Icons.calendar_month_rounded, color: AppTheme.gsNavy),
+              label: l10n.t('nav_visits'),
             ),
             BottomNavigationBarItem(
-              icon: Icon(Icons.folder_outlined),
-              activeIcon: Icon(Icons.folder_rounded, color: AppTheme.gsNavy),
-              label: 'Locker',
+              icon: const Icon(Icons.folder_outlined),
+              activeIcon: const Icon(Icons.folder_rounded, color: AppTheme.gsNavy),
+              label: l10n.t('nav_locker'),
             ),
           ],
         ),
+      ),
+    );
+        },
       ),
     );
   }
@@ -1174,40 +1198,17 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   String _formatHeroAppointmentStatusLine(PatientConsultationRequest visit) {
-    final rawStatus = visit.status.trim();
-    final upper = rawStatus.toUpperCase();
-    String statusLabel;
-    if (upper == 'CONFIRMED' ||
-        upper == 'ACCEPTED' ||
-        upper == 'BOOKED' ||
-        upper == 'APPROVED' ||
-        upper == 'DOCTOR ASSIGNED') {
-      statusLabel = 'Confirmed';
-    } else if (upper == 'RESCHEDULED') {
-      statusLabel = 'Rescheduled';
-    } else if (upper == 'SCHEDULED') {
-      statusLabel = 'Scheduled';
-    } else if (upper == 'IN_PROGRESS' || upper == 'IN PROGRESS' || upper == 'ONGOING') {
-      statusLabel = 'In Progress';
-    } else if (upper.contains('PENDING') || upper == 'REQUESTED') {
-      statusLabel = 'Pending';
-    } else if (rawStatus.isNotEmpty) {
-      statusLabel = rawStatus[0].toUpperCase() + rawStatus.substring(1).toLowerCase();
-    } else {
-      statusLabel = 'Scheduled';
-    }
+    final l10n = PatientLocaleService();
+    final statusLabel = l10n.formatStatus(visit.status);
 
     final slot = (visit.confirmedTimeSlot ?? '').trim();
     final hasValidSlot = slot.isNotEmpty &&
         slot.toLowerCase() != 'null' &&
         slot.toLowerCase() != 'pending review';
     if (hasValidSlot) {
-      return '$statusLabel for $slot';
+      return '$statusLabel • ${l10n.formatTimeSlot(slot)}';
     }
-    if (statusLabel == 'Confirmed') {
-      return 'Confirmed appointment';
-    }
-    return '$statusLabel confirmation';
+    return statusLabel;
   }
 
   Widget _buildHomeTab() {
@@ -1302,6 +1303,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   Widget _buildConsultationModeSelectionSection() {
+    final l10n = PatientLocaleService();
     final isOnlineSelected = _selectedHomeConsultationMode == 'Online';
     final isOfflineSelected = _selectedHomeConsultationMode == 'Offline';
 
@@ -1335,23 +1337,23 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 child: const Icon(Icons.medical_services_rounded, size: 18, color: AppTheme.gsNavy),
               ),
               const SizedBox(width: 10),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Choose Consultation Mode',
-                      style: TextStyle(
+                      l10n.t('select_consultation_mode'),
+                      style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w800,
                         color: AppTheme.textDark,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
-                    SizedBox(height: 2),
+                    const SizedBox(height: 2),
                     Text(
-                      'Select your preferred consultation mode to find eligible doctors',
-                      style: TextStyle(
+                      l10n.t('how_can_we_help'),
+                      style: const TextStyle(
                         fontSize: 12,
                         color: Color(0xFF64748B),
                         fontWeight: FontWeight.w500,
@@ -1404,20 +1406,20 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           ],
                         ),
                         const SizedBox(height: 10),
-                        const Text(
-                          'Online Consultation',
-                          style: TextStyle(
+                        Text(
+                          l10n.t('online_consultation'),
+                          style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w800,
                             color: AppTheme.textDark,
                           ),
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 4),
-                        const Text(
-                          'Video & tele-consult with online-enabled doctors',
-                          style: TextStyle(
+                        Text(
+                          l10n.t('book_appointment'),
+                          style: const TextStyle(
                             fontSize: 11.5,
                             color: Color(0xFF475569),
                             height: 1.3,
@@ -1469,9 +1471,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           ],
                         ),
                         const SizedBox(height: 10),
-                        const Text(
-                          'Offline Consultation (Visit Clinic)',
-                          style: TextStyle(
+                        Text(
+                          l10n.t('in_person_consultation'),
+                          style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w800,
                             color: AppTheme.textDark,
@@ -1480,9 +1482,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 4),
-                        const Text(
-                          'In-person visit at a clinic with directions & slots',
-                          style: TextStyle(
+                        Text(
+                          l10n.t('in_clinic'),
+                          style: const TextStyle(
                             fontSize: 11.5,
                             color: Color(0xFF475569),
                             height: 1.3,
@@ -1602,8 +1604,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       hasUpcoming
                           ? ((nextVisit?.problemCategory.trim().isNotEmpty ?? false)
                               ? nextVisit!.problemCategory.trim()
-                              : 'Scheduled Visit')
-                          : 'No upcoming visits',
+                              : PatientLocaleService().t('upcoming_consultation'))
+                          : PatientLocaleService().t('no_upcoming_visits'),
                       key: const Key('hero_appointment_title'),
                       style: const TextStyle(
                         color: Colors.white,
@@ -1644,7 +1646,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     Text(
                       hasUpcoming && nextVisit != null
                           ? _formatHeroAppointmentStatusLine(nextVisit)
-                          : 'Book a verified doctor near you in under a minute.',
+                          : PatientLocaleService().t('no_upcoming_visits_sub'),
                       key: const Key('hero_appointment_status_time'),
                       style: TextStyle(
                         color: Colors.white.withValues(alpha: 0.92),
@@ -1661,7 +1663,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         key: const Key('home_open_visits_button'),
                         onTap: () => _guardServiceAccess(
                           context,
-                          serviceTitle: 'My Visits',
+                          serviceTitle: PatientLocaleService().t('my_visits'),
                           onAllowed: () {
                             _patientService.syncAppointmentsFromApi();
                             setState(() {
@@ -1691,8 +1693,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               Flexible(
                                 child: Text(
                                   totalVisitsCount > 1
-                                      ? 'Open Visits ($totalVisitsCount)'
-                                      : 'Open Visits',
+                                      ? '${PatientLocaleService().t('my_visits')} ($totalVisitsCount)'
+                                      : PatientLocaleService().t('my_visits'),
                                   style: const TextStyle(
                                     color: AppTheme.gsNavy,
                                     fontSize: 12,
@@ -1772,13 +1774,13 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               ),
             ),
             const SizedBox(width: 14),
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Something hurting?',
-                    style: TextStyle(
+                    PatientLocaleService().t('ai_symptom_check'),
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 17,
                       fontWeight: FontWeight.bold,
@@ -1786,10 +1788,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  SizedBox(height: 3),
+                  const SizedBox(height: 3),
                   Text(
-                    'Describe it and our AI tells you how urgent it is and who to see.',
-                    style: TextStyle(
+                    PatientLocaleService().t('ai_triage'),
+                    style: const TextStyle(
                       color: Colors.white70,
                       fontSize: 11.5,
                       height: 1.3,
@@ -1869,13 +1871,13 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               ),
             ),
             const SizedBox(width: 12),
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Talk to a doctor now',
-                    style: TextStyle(
+                    PatientLocaleService().t('talk_to_doctor_now'),
+                    style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
                       color: AppTheme.textDark,
@@ -1883,10 +1885,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  SizedBox(height: 3),
+                  const SizedBox(height: 3),
                   Text(
-                    'Get matched with an online doctor who speaks your language.',
-                    style: TextStyle(
+                    PatientLocaleService().t('online_consultation'),
+                    style: const TextStyle(
                       fontSize: 11.5,
                       color: AppTheme.textMedium,
                       height: 1.3,
@@ -1950,10 +1952,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   Widget _buildFavouriteClinicsOptionSection() {
+    final l10n = PatientLocaleService();
     final favClinicsCount = _patientService.myFavouriteClinics.length;
     final subtitleText = favClinicsCount > 0
-        ? '$favClinicsCount ${favClinicsCount == 1 ? 'clinic' : 'clinics'} saved in your favourites'
-        : 'View and manage your favourite clinics';
+        ? '$favClinicsCount • ${l10n.t('favourite_clinics')}'
+        : l10n.t('explore_clinics');
 
     return Material(
       color: Colors.white,
@@ -2002,9 +2005,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'My Favourite Clinics',
-                      style: TextStyle(
+                    Text(
+                      l10n.t('my_favourite_clinics'),
+                      style: const TextStyle(
                         fontSize: 15.5,
                         fontWeight: FontWeight.w800,
                         color: AppTheme.textDark,
@@ -2057,6 +2060,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   Widget _buildFavouriteDentistsSection() {
+    final l10n = PatientLocaleService();
     final myDocs = _patientService.myDoctors;
 
     return Column(
@@ -2064,10 +2068,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       children: [
         Row(
           children: [
-            const Expanded(
+            Expanded(
               child: Text(
-                'My favourite doctors',
-                style: TextStyle(
+                l10n.t('my_favourite_doctors'),
+                style: const TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.bold,
                   color: AppTheme.textDark,
@@ -2081,7 +2085,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               onPressed: () {
                 _guardServiceAccess(
                   context,
-                  serviceTitle: 'Favourite Doctors',
+                  serviceTitle: l10n.t('favourite_doctors'),
                   onAllowed: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(
@@ -2096,9 +2100,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 minimumSize: const Size(50, 30),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-              child: const Text(
-                'See all',
-                style: TextStyle(
+              child: Text(
+                l10n.t('see_all'),
+                style: const TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
                   color: AppTheme.gsNavy,
@@ -2532,13 +2536,13 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               ),
             ),
             const SizedBox(width: 12),
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Refer a friend',
-                    style: TextStyle(
+                    PatientLocaleService().t('refer_a_friend'),
+                    style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.bold,
                       color: AppTheme.textDark,
@@ -2546,10 +2550,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  SizedBox(height: 3),
+                  const SizedBox(height: 3),
                   Text(
-                    'Share a doctor you trust and track the referral.',
-                    style: TextStyle(
+                    PatientLocaleService().t('refer_friend_subtitle'),
+                    style: const TextStyle(
                       fontSize: 11.5,
                       color: AppTheme.textMedium,
                       height: 1.3,
@@ -2565,7 +2569,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               onPressed: () {
                 _guardServiceAccess(
                   context,
-                  serviceTitle: 'My Referrals',
+                  serviceTitle: PatientLocaleService().t('my_referrals'),
                   onAllowed: () => ReferredPatientsSheet.show(context),
                 );
               },
@@ -2574,9 +2578,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 minimumSize: const Size(50, 30),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-              child: const Text(
-                'My referrals',
-                style: TextStyle(
+              child: Text(
+                PatientLocaleService().t('my_referrals'),
+                style: const TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
                   color: AppTheme.gsNavy,
@@ -2619,17 +2623,19 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       );
     }
 
+    final l10n = PatientLocaleService();
     return RecentUpdatesPreviewSection(
       sectionKey: const Key('patient_upcoming_appointments_section'),
       viewAllKey: const Key('patient_view_all_upcoming_appointments_btn'),
       emptyStateKey: const Key('patient_upcoming_appointments_empty'),
-      title: 'Upcoming Appointments',
+      title: l10n.t('upcoming_visits'),
       totalCount: upcomingAll.length,
       icon: Icons.calendar_today_outlined,
       onViewAll: openAllUpcoming,
+      viewAllLabel: l10n.t('view_all'),
       emptyIcon: Icons.event_available_outlined,
-      emptyTitle: 'No upcoming appointments yet.',
-      emptySubtitle: 'Book a consultation to see your upcoming appointments here.',
+      emptyTitle: l10n.t('no_upcoming_visits'),
+      emptySubtitle: l10n.t('no_upcoming_visits_sub'),
       previewChildren: latestTwoUpcoming.asMap().entries.map((entry) {
         final idx = entry.key;
         final req = entry.value;
@@ -2637,20 +2643,20 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             ? req.displayDoctorName.trim()
             : (req.assignedDoctorName?.trim().isNotEmpty == true
                 ? req.assignedDoctorName!.trim()
-                : 'Doctor Pending Assignment');
+                : l10n.t('status_pending'));
         final dtLabel = (req.confirmedDate != null && req.confirmedDate!.trim().isNotEmpty)
-            ? req.confirmedDate!.split('T').first
-            : '${req.submittedAt.toLocal().day}/${req.submittedAt.toLocal().month}/${req.submittedAt.toLocal().year}';
+            ? l10n.formatDateString(req.confirmedDate!.split('T').first)
+            : l10n.formatDate(req.submittedAt.toLocal());
         final slotLabel = (req.confirmedTimeSlot != null && req.confirmedTimeSlot!.trim().isNotEmpty)
-            ? ' • ${req.confirmedTimeSlot}'
+            ? ' • ${l10n.formatTimeSlot(req.confirmedTimeSlot!)}'
             : '';
         return RecentUpdatePreviewCard(
           cardKey: Key('patient_upcoming_appointment_card_$idx'),
           leadingIcon: Icons.medical_services_outlined,
           title: docName,
-          subtitle: req.problemCategory.trim().isNotEmpty ? req.problemCategory.trim() : 'Scheduled Visit',
+          subtitle: req.problemCategory.trim().isNotEmpty ? req.problemCategory.trim() : l10n.t('upcoming_consultation'),
           metaLine: '$dtLabel$slotLabel',
-          statusLabel: req.status.trim().isNotEmpty ? req.status.trim() : 'Scheduled',
+          statusLabel: l10n.formatStatus(req.status),
           onTap: openAllUpcoming,
         );
       }).toList(),
@@ -2660,6 +2666,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   Widget _buildPatientRecentConsultationsPreviewSection(
     List<PatientConsultationRequest> myRequests,
   ) {
+    final l10n = PatientLocaleService();
     final latestTwoConsultations = takeLatestPreviewRecords<PatientConsultationRequest>(
       myRequests,
       limit: kDashboardRecentPreviewLimit,
@@ -2669,7 +2676,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     void openAllConsultations() {
       _guardServiceAccess(
         context,
-        serviceTitle: 'My Visits',
+        serviceTitle: l10n.t('my_visits'),
         onAllowed: () {
           _patientService.syncAppointmentsFromApi();
           setState(() {
@@ -2686,13 +2693,14 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       sectionKey: const Key('patient_recent_consultations_section'),
       viewAllKey: const Key('patient_view_all_consultations_btn'),
       emptyStateKey: const Key('patient_recent_consultations_empty'),
-      title: 'Recent Consultations',
+      title: l10n.t('recent_updates'),
       totalCount: myRequests.length,
       icon: Icons.history_rounded,
       onViewAll: openAllConsultations,
+      viewAllLabel: l10n.t('view_all'),
       emptyIcon: Icons.history_rounded,
-      emptyTitle: 'No recent consultations yet.',
-      emptySubtitle: 'Your recent and past consultations will appear here.',
+      emptyTitle: l10n.t('no_past_visits'),
+      emptySubtitle: l10n.t('no_upcoming_visits_sub'),
       previewChildren: latestTwoConsultations.asMap().entries.map((entry) {
         final idx = entry.key;
         final req = entry.value;
@@ -2700,17 +2708,17 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             ? req.displayDoctorName.trim()
             : (req.assignedDoctorName?.trim().isNotEmpty == true
                 ? req.assignedDoctorName!.trim()
-                : 'Consultation Request');
+                : l10n.t('my_visits'));
         final dtLabel = (req.confirmedDate != null && req.confirmedDate!.trim().isNotEmpty)
-            ? req.confirmedDate!.split('T').first
-            : '${req.submittedAt.toLocal().day}/${req.submittedAt.toLocal().month}/${req.submittedAt.toLocal().year}';
+            ? l10n.formatDateString(req.confirmedDate!.split('T').first)
+            : l10n.formatDate(req.submittedAt.toLocal());
         return RecentUpdatePreviewCard(
           cardKey: Key('patient_recent_consultation_card_$idx'),
           leadingIcon: Icons.assignment_outlined,
-          title: req.problemCategory.trim().isNotEmpty ? req.problemCategory.trim() : 'Consultation',
+          title: req.problemCategory.trim().isNotEmpty ? req.problemCategory.trim() : l10n.t('appointment_details'),
           subtitle: docName,
           metaLine: dtLabel,
-          statusLabel: req.status.trim().isNotEmpty ? req.status.trim() : 'Submitted',
+          statusLabel: l10n.formatStatus(req.status),
           onTap: openAllConsultations,
         );
       }).toList(),
@@ -2762,7 +2770,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Recent Referrals (${combined.length})',
+                  '${PatientLocaleService().t('referrals')} (${combined.length})',
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppTheme.textDark),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -2772,11 +2780,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 onPressed: () {
                   _guardServiceAccess(
                     context,
-                    serviceTitle: 'My Referrals',
+                    serviceTitle: PatientLocaleService().t('my_referrals'),
                     onAllowed: () => ReferredPatientsSheet.show(context),
                   );
                 },
-                child: const Text('View All', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
+                child: Text(PatientLocaleService().t('view_all'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
               ),
             ],
           ),
@@ -2791,9 +2799,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: const Color(0xFFE2E8F0)),
               ),
-              child: const Text(
-                'No referrals yet.',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppTheme.textMuted),
+              child: Text(
+                PatientLocaleService().t('no_referrals_yet'),
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppTheme.textMuted),
               ),
             )
           else
@@ -2940,9 +2948,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'Records & visit history',
-          style: TextStyle(
+        Text(
+          PatientLocaleService().t('health_records'),
+          style: const TextStyle(
             fontSize: 17,
             fontWeight: FontWeight.bold,
             color: AppTheme.textDark,
@@ -3350,10 +3358,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             children: [
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'My visits',
-                      style: TextStyle(
+                      PatientLocaleService().t('my_visits'),
+                      style: const TextStyle(
                         fontSize: 28,
                         fontWeight: FontWeight.w800,
                         color: AppTheme.textDark,
@@ -3380,7 +3388,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         minimumSize: const Size(0, 32),
                       ),
                       child: Text(
-                        _showAllVisits ? 'Show Less' : 'View All',
+                        _showAllVisits ? PatientLocaleService().t('close') : PatientLocaleService().t('view_all'),
                         style: const TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w800,
@@ -3397,7 +3405,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   children: [
                     _buildGsPillTab(
                       key: const Key('visits_tab_all'),
-                      label: 'All Visits',
+                      label: PatientLocaleService().t('my_visits'),
                       badgeText: myRequests.isNotEmpty ? '(${myRequests.length})' : null,
                       isSelected: _visitsSubTabIndex == 0,
                       onTap: () => selectSubTab(0),
@@ -3405,7 +3413,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     const SizedBox(width: 10),
                     _buildGsPillTab(
                       key: const Key('visits_tab_upcoming'),
-                      label: 'Upcoming Visits',
+                      label: PatientLocaleService().t('upcoming_visits'),
                       badgeText: upcomingVisits.isNotEmpty ? '(${upcomingVisits.length})' : null,
                       isSelected: _visitsSubTabIndex == 1,
                       onTap: () => selectSubTab(1),
@@ -3413,7 +3421,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     const SizedBox(width: 10),
                     _buildGsPillTab(
                       key: const Key('visits_tab_previous'),
-                      label: 'Previous Visits',
+                      label: PatientLocaleService().t('past_and_cancelled'),
                       badgeText: previousVisits.isNotEmpty ? '(${previousVisits.length})' : null,
                       isSelected: _visitsSubTabIndex == 2,
                       onTap: () => selectSubTab(2),
@@ -3421,7 +3429,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     const SizedBox(width: 10),
                     _buildGsPillTab(
                       key: const Key('visits_tab_cancelled'),
-                      label: 'Cancelled Visits',
+                      label: PatientLocaleService().t('status_cancelled'),
                       badgeText: cancelledVisits.isNotEmpty ? '(${cancelledVisits.length})' : null,
                       isSelected: _visitsSubTabIndex == 3,
                       onTap: () => selectSubTab(3),
@@ -3679,11 +3687,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
           ),
           const SizedBox(height: 14),
           Text(
-            isAll
-                ? 'No visits yet.'
-                : (isUpcoming
-                    ? 'No upcoming visits yet.'
-                    : (isCancelled ? 'No cancelled visits.' : 'No previous visits yet.')),
+            (isAll || isUpcoming)
+                ? PatientLocaleService().t('no_upcoming_visits')
+                : PatientLocaleService().t('no_past_visits'),
             style: const TextStyle(
               fontSize: 17,
               fontWeight: FontWeight.w700,
@@ -3693,11 +3699,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
           ),
           const SizedBox(height: 6),
           Text(
-            (isAll || isUpcoming)
-                ? 'Book a verified doctor near you in under a minute.'
-                : (isCancelled
-                    ? 'Any cancelled or declined consultations will appear here.'
-                    : 'Your completed medical consultations will appear here.'),
+            PatientLocaleService().t('no_upcoming_visits_sub'),
             style: const TextStyle(
               fontSize: 13.5,
               color: Color(0xFF64748B),
@@ -3711,9 +3713,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               key: const Key('book_visit_empty_button'),
               onPressed: () => _openBookVisitFlow(context),
               icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
-              label: const Text(
-                'Book Visit',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+              label: Text(
+                PatientLocaleService().t('book_appointment'),
+                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.gsNavy,
@@ -3846,11 +3848,6 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 : (matchedDoctor?.clinicName.trim().isNotEmpty == true
                     ? matchedDoctor!.clinicName.trim()
                     : req.preferredLocation.trim())));
-
-    final realFeeDisplay = BookingRulesConfig.formatRealFee(
-      req.assignedDoctorFee ?? matchedDoctor?.consultationFee,
-      emptyFallback: '',
-    );
 
     final combinedTypeCheck =
         '${req.preferredLocation} ${req.problemDescription} ${req.problemCategory}'
@@ -4159,7 +4156,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     ),
                     const SizedBox(height: 8),
 
-                    // Appointment Type Badge (IN-CLINIC / ONLINE) + Real Consultation Fee
+                    // Appointment Type Badge (IN-CLINIC / ONLINE)
                     Wrap(
                       spacing: 8,
                       runSpacing: 6,
@@ -4200,23 +4197,6 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             ],
                           ),
                         ),
-                        if (realFeeDisplay.isNotEmpty)
-                          Container(
-                            key: Key('visit_fee_badge_${req.id}'),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: AppTheme.gsNavy.withValues(alpha: 0.08),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              'Fee: $realFeeDisplay',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.gsNavy,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
 
@@ -4647,18 +4627,18 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Your medical & health records',
-                    style: TextStyle(
+                  Text(
+                    PatientLocaleService().t('health_records'),
+                    style: const TextStyle(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                       color: Color(0xFF64748B),
                     ),
                   ),
                   const SizedBox(height: 2),
-                  const Text(
-                    'Health locker',
-                    style: TextStyle(
+                  Text(
+                    PatientLocaleService().t('health_locker'),
+                    style: const TextStyle(
                       fontSize: 28,
                       fontWeight: FontWeight.w800,
                       color: AppTheme.textDark,
@@ -4674,7 +4654,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       children: [
                         _buildGsPillTab(
                           key: const Key('locker_tab_prescriptions'),
-                          label: 'Prescriptions',
+                          label: PatientLocaleService().t('prescriptions'),
                           badgeText: prescriptionRecords.isNotEmpty
                               ? '(${prescriptionRecords.length})'
                               : null,
@@ -4684,21 +4664,21 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         const SizedBox(width: 10),
                         _buildGsPillTab(
                           key: const Key('locker_tab_my_teeth'),
-                          label: 'Health Records',
+                          label: PatientLocaleService().t('health_records'),
                           isSelected: _lockerSubTabIndex == 1,
                           onTap: () => setState(() => _lockerSubTabIndex = 1),
                         ),
                         const SizedBox(width: 10),
                         _buildGsPillTab(
                           key: const Key('locker_tab_xrays_reports'),
-                          label: 'X-rays & reports',
+                          label: PatientLocaleService().t('medical_reports'),
                           isSelected: _lockerSubTabIndex == 2,
                           onTap: () => setState(() => _lockerSubTabIndex = 2),
                         ),
                         const SizedBox(width: 10),
                         _buildGsPillTab(
                           key: const Key('locker_tab_diagnostics'),
-                          label: 'Diagnostics',
+                          label: PatientLocaleService().t('upload_document'),
                           isSelected: _lockerSubTabIndex == 3,
                           onTap: () => setState(() => _lockerSubTabIndex = 3),
                         ),
@@ -7939,36 +7919,77 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   Future<void> _togglePreferredLanguage(String language) async {
+    final l10n = PatientLocaleService();
+    final opt = resolvePatientLanguageOption(language);
     final current = List<String>.from(_patientService.currentPatient.languages);
     final existingIdx = current.indexWhere(
       (l) => l.trim().toLowerCase() == language.trim().toLowerCase(),
     );
+    final isCurrentlyActiveAppLang =
+        l10n.languageName.trim().toLowerCase() == opt.englishName.trim().toLowerCase();
 
-    if (existingIdx != -1) {
+    if (existingIdx != -1 && isCurrentlyActiveAppLang) {
+      // Already the active app language: keep it active or allow deselect if multiple languages exist
       if (current.length > 1) {
         current.removeAt(existingIdx);
+        final nextLang = current.first;
+        final nextOpt = resolvePatientLanguageOption(nextLang);
+        await _patientService.updatePatientLanguages(current, preferredLanguage: nextOpt.englishName);
+        if (!mounted) return;
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              PatientLocaleService().t(
+                'language_updated_msg',
+                params: {'language': nextOpt.nativeName},
+              ),
+            ),
+            backgroundColor: AppTheme.gsNavy,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        return;
       } else {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('At least one preferred language must remain selected.'),
+          SnackBar(
+            content: Text(l10n.t('min_one_language_msg')),
             backgroundColor: AppTheme.gsNavy,
-            duration: Duration(seconds: 2),
+            duration: const Duration(seconds: 2),
           ),
         );
         return;
       }
-    } else {
-      current.add(language);
     }
 
-    await _patientService.updatePatientLanguages(current);
-    if (mounted) {
-      setState(() {});
+    if (existingIdx == -1) {
+      current.add(opt.englishName);
     }
+
+    // Immediately switch the entire Patient App to the selected language & persist against Patient ID
+    await _patientService.updatePatientLanguages(
+      current,
+      preferredLanguage: opt.englishName,
+    );
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          PatientLocaleService().t(
+            'language_updated_msg',
+            params: {'language': opt.nativeName},
+          ),
+        ),
+        backgroundColor: AppTheme.gsNavy,
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   Widget _buildProfileTab() {
+    final l10n = PatientLocaleService();
     final patient = _patientService.currentPatient;
     final displayName = _resolveProfileDisplayName(patient);
     final displayPhone = _resolveProfilePhone(patient);
@@ -8020,10 +8041,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
               ),
               const SizedBox(width: 14),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'Profile',
-                  style: TextStyle(
+                  l10n.t('profile'),
+                  style: const TextStyle(
                     fontSize: 23,
                     fontWeight: FontWeight.w800,
                     color: AppTheme.textDark,
@@ -8144,9 +8165,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               color: AppTheme.gsRed.withValues(alpha: 0.22),
                             ),
                           ),
-                          child: const Text(
-                            'Patient',
-                            style: TextStyle(
+                          child: Text(
+                            l10n.t('patient_default_name'),
+                            style: const TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
                               color: AppTheme.gsRed,
@@ -8227,21 +8248,24 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               color: AppTheme.gsNavy.withValues(alpha: 0.16),
                             ),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.edit_outlined,
                                 size: 17,
                                 color: AppTheme.gsNavy,
                               ),
-                              SizedBox(width: 8),
-                              Text(
-                                'Edit profile',
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppTheme.gsNavy,
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  l10n.t('edit_profile'),
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.gsNavy,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                             ],
@@ -8253,7 +8277,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
                 const SizedBox(height: 14),
 
-                // 3. Preferred Languages Card
+                // 3. Preferred Languages & Dynamic App Language Card
                 Container(
                   key: const Key('preferred_languages_card'),
                   padding: const EdgeInsets.all(20),
@@ -8272,25 +8296,59 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'PREFERRED LANGUAGES',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.0,
-                          color: Color(0xFF64748B),
-                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              l10n.t('preferred_languages'),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.6,
+                                color: Color(0xFF64748B),
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            key: const Key('active_app_language_badge'),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              '${l10n.t('active_app_language')}: ${l10n.nativeLanguageName}',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.gsNavy,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 14),
                       Wrap(
                         spacing: 8,
                         runSpacing: 10,
                         children: _profileLanguageOptions.map((lang) {
-                          final isSelected = selectedLanguages.any(
-                            (l) =>
-                                l.trim().toLowerCase() ==
-                                lang.trim().toLowerCase(),
-                          );
+                          final opt = resolvePatientLanguageOption(lang);
+                          final isActiveAppLang =
+                              l10n.languageName.trim().toLowerCase() ==
+                                  opt.englishName.trim().toLowerCase();
+                          final isSelected = isActiveAppLang ||
+                              selectedLanguages.any(
+                                (l) =>
+                                    l.trim().toLowerCase() ==
+                                    lang.trim().toLowerCase(),
+                              );
+                          final chipLabel = opt.code == 'en'
+                              ? opt.englishName
+                              : '${opt.nativeName} · ${opt.englishName}';
                           return InkWell(
                             key: Key('profile_lang_chip_$lang'),
                             onTap: () => _togglePreferredLanguage(lang),
@@ -8298,41 +8356,60 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 160),
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
+                                horizontal: 14,
                                 vertical: 9,
                               ),
                               decoration: BoxDecoration(
-                                color: isSelected
+                                color: isActiveAppLang
                                     ? AppTheme.gsNavy
-                                    : Colors.white,
+                                    : (isSelected
+                                        ? AppTheme.gsNavy.withValues(alpha: 0.12)
+                                        : Colors.white),
                                 borderRadius: BorderRadius.circular(24),
                                 border: Border.all(
-                                  color: isSelected
+                                  color: isActiveAppLang
                                       ? AppTheme.gsNavy
-                                      : const Color(0xFFCBD5E1),
-                                  width: 1.2,
+                                      : (isSelected
+                                          ? AppTheme.gsNavy.withValues(alpha: 0.45)
+                                          : const Color(0xFFCBD5E1)),
+                                  width: isActiveAppLang ? 1.6 : 1.2,
                                 ),
                               ),
-                              child: Text(
-                                lang,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: isSelected
-                                      ? FontWeight.w700
-                                      : FontWeight.w600,
-                                  color: isSelected
-                                      ? Colors.white
-                                      : AppTheme.textDark,
-                                ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (isActiveAppLang) ...[
+                                    const Icon(
+                                      Icons.check_circle_rounded,
+                                      size: 15,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 6),
+                                  ],
+                                  Text(
+                                    chipLabel,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: isActiveAppLang || isSelected
+                                          ? FontWeight.w700
+                                          : FontWeight.w600,
+                                      color: isActiveAppLang
+                                          ? Colors.white
+                                          : (isSelected
+                                              ? AppTheme.gsNavy
+                                              : AppTheme.textDark),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           );
                         }).toList(),
                       ),
                       const SizedBox(height: 16),
-                      const Text(
-                        'AI triage replies in your preferred language, and healthcare professionals who speak it are easy to find.',
-                        style: TextStyle(
+                      Text(
+                        l10n.t('language_helper_note'),
+                        style: const TextStyle(
                           fontSize: 13.5,
                           color: Color(0xFF64748B),
                           height: 1.4,
@@ -8372,23 +8449,23 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         borderRadius: const BorderRadius.vertical(
                           top: Radius.circular(24),
                         ),
-                        child: const Padding(
-                          padding: EdgeInsets.symmetric(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
                             horizontal: 20,
                             vertical: 18,
                           ),
                           child: Row(
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.medical_services_outlined,
                                 color: AppTheme.gsNavy,
                                 size: 22,
                               ),
-                              SizedBox(width: 14),
+                              const SizedBox(width: 14),
                               Expanded(
                                 child: Text(
-                                  'Referrals',
-                                  style: TextStyle(
+                                  l10n.t('referrals'),
+                                  style: const TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.w700,
                                     color: AppTheme.textDark,
@@ -8396,7 +8473,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              Icon(
+                              const Icon(
                                 Icons.chevron_right_rounded,
                                 color: Color(0xFF64748B),
                                 size: 24,
@@ -8417,7 +8494,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         onTap: () {
                           _guardServiceAccess(
                             context,
-                            serviceTitle: 'Refer a Friend',
+                            serviceTitle: l10n.t('refer_a_friend'),
                             onAllowed: () {
                               Navigator.of(context).push(
                                 MaterialPageRoute(
@@ -8430,23 +8507,23 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         borderRadius: const BorderRadius.vertical(
                           bottom: Radius.circular(24),
                         ),
-                        child: const Padding(
-                          padding: EdgeInsets.symmetric(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
                             horizontal: 20,
                             vertical: 18,
                           ),
                           child: Row(
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.person_add_alt_1_outlined,
                                 color: AppTheme.gsNavy,
                                 size: 22,
                               ),
-                              SizedBox(width: 14),
+                              const SizedBox(width: 14),
                               Expanded(
                                 child: Text(
-                                  'Refer a friend',
-                                  style: TextStyle(
+                                  l10n.t('refer_a_friend'),
+                                  style: const TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.w700,
                                     color: AppTheme.textDark,
@@ -8454,7 +8531,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              Icon(
+                              const Icon(
                                 Icons.chevron_right_rounded,
                                 color: Color(0xFF64748B),
                                 size: 24,
@@ -8536,19 +8613,19 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         color: AppTheme.gsRed.withValues(alpha: 0.25),
                       ),
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(
+                        const Icon(
                           Icons.logout_rounded,
                           color: Color(0xFFFE3434),
                           size: 20,
                         ),
-                        SizedBox(width: 10),
+                        const SizedBox(width: 10),
                         Flexible(
                           child: Text(
-                            'Log out',
-                            style: TextStyle(
+                            l10n.t('sign_out'),
+                            style: const TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w800,
                               color: Color(0xFFFE3434),
@@ -8668,8 +8745,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
-        return StatefulBuilder(
+        return PatientLocaleScope(
+          child: StatefulBuilder(
           builder: (ctx, setModalState) {
+            final l10n = ctx.pl10n;
             return Padding(
               padding: EdgeInsets.only(
                 bottom: MediaQuery.of(ctx).viewInsets.bottom,
@@ -8704,10 +8783,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             ),
                           ),
                           const SizedBox(width: 12),
-                          const Expanded(
+                          Expanded(
                             child: Text(
-                              'Edit Profile',
-                              style: TextStyle(
+                              l10n.t('edit_profile'),
+                              style: const TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.w800,
                                 color: AppTheme.textDark,
@@ -8745,7 +8824,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         key: const Key('edit_profile_name_field'),
                         controller: nameCtrl,
                         decoration: InputDecoration(
-                          labelText: 'Full Name *',
+                          labelText: '${l10n.t('full_name')} *',
                           filled: true,
                           fillColor: const Color(0xFFF8FAFC),
                           border: OutlineInputBorder(
@@ -8759,7 +8838,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         controller: phoneCtrl,
                         keyboardType: TextInputType.phone,
                         decoration: InputDecoration(
-                          labelText: 'Mobile Number *',
+                          labelText: '${l10n.t('phone_number')} *',
                           filled: true,
                           fillColor: const Color(0xFFF8FAFC),
                           border: OutlineInputBorder(
@@ -8772,7 +8851,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         key: const Key('edit_profile_city_field'),
                         controller: cityCtrl,
                         decoration: InputDecoration(
-                          labelText: 'City / Location',
+                          labelText: l10n.t('city'),
                           filled: true,
                           fillColor: const Color(0xFFF8FAFC),
                           border: OutlineInputBorder(
@@ -8789,7 +8868,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               controller: pincodeCtrl,
                               keyboardType: TextInputType.number,
                               decoration: InputDecoration(
-                                labelText: 'Pincode',
+                                labelText: l10n.t('pincode'),
                                 filled: true,
                                 fillColor: const Color(0xFFF8FAFC),
                                 border: OutlineInputBorder(
@@ -8805,7 +8884,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               controller: ageCtrl,
                               keyboardType: TextInputType.number,
                               decoration: InputDecoration(
-                                labelText: 'Age',
+                                labelText: l10n.t('age'),
                                 filled: true,
                                 fillColor: const Color(0xFFF8FAFC),
                                 border: OutlineInputBorder(
@@ -8822,7 +8901,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         controller: emailCtrl,
                         keyboardType: TextInputType.emailAddress,
                         decoration: InputDecoration(
-                          labelText: 'Email Address',
+                          labelText: l10n.t('email'),
                           filled: true,
                           fillColor: const Color(0xFFF8FAFC),
                           border: OutlineInputBorder(
@@ -8838,7 +8917,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           final newPhone = phoneCtrl.text.trim();
                           if (newName.isEmpty) {
                             setModalState(() {
-                              errorMsg = 'Please enter your full name.';
+                              errorMsg = l10n.t('required_field_error');
                             });
                             return;
                           }
@@ -8866,8 +8945,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           if (mounted) {
                             setState(() {});
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Profile updated successfully.'),
+                              SnackBar(
+                                content: Text(l10n.t('profile_updated_success')),
                                 backgroundColor: AppTheme.gsNavy,
                               ),
                             );
@@ -8881,9 +8960,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             borderRadius: BorderRadius.circular(14),
                           ),
                         ),
-                        child: const Text(
-                          'Save profile',
-                          style: TextStyle(
+                        child: Text(
+                          l10n.t('save_changes'),
+                          style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
                           ),
@@ -8895,6 +8974,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               ),
             );
           },
+        ),
         );
       },
     );
@@ -8974,29 +9054,31 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   Future<void> _confirmAndLogoutPatient(BuildContext context) async {
+    final l10n = PatientLocaleService();
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
+      builder: (dialogCtx) => PatientLocaleScope(
+        child: AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
-          'Log out?',
-          style: TextStyle(
+        title: Text(
+          l10n.t('sign_out_confirm_title'),
+          style: const TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
             color: AppTheme.textDark,
           ),
         ),
-        content: const Text(
-          'Are you sure you want to log out of your GS HEALTH account?',
-          style: TextStyle(fontSize: 14, color: Color(0xFF475569), height: 1.4),
+        content: Text(
+          l10n.t('sign_out_confirm_msg'),
+          style: const TextStyle(fontSize: 14, color: Color(0xFF475569), height: 1.4),
         ),
         actions: [
           TextButton(
             key: const Key('cancel_logout_dialog_button'),
             onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(
+            child: Text(
+              l10n.t('cancel'),
+              style: const TextStyle(
                 fontWeight: FontWeight.w700,
                 color: AppTheme.gsNavy,
               ),
@@ -9013,12 +9095,13 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            child: const Text(
-              'Log out',
-              style: TextStyle(fontWeight: FontWeight.w700),
+            child: Text(
+              l10n.t('sign_out'),
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
         ],
+      ),
       ),
     );
 

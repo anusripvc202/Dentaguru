@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { supabase, supabaseAdmin } = require('../config/supabase');
-const { User, Dentist, Clinic, ClinicDoctor, Referral, Notification, PatientProblemRequest, District, SubAdminDistrict, comparePassword, getDefaultQualificationForSpecialty, resolveMedicalSpecialtyRecord, isDoctorRecordAvailable, extractDoctorLanguages, canonicalPhone10 } = require('../models/Schemas');
+const { User, Dentist, Clinic, ClinicDoctor, Referral, Notification, PatientProblemRequest, District, SubAdminDistrict, comparePassword, getDefaultQualificationForSpecialty, resolveMedicalSpecialtyRecord, resolveClinicDepartmentsSelection, isDoctorRecordAvailable, extractDoctorLanguages, canonicalPhone10 } = require('../models/Schemas');
 const { resolveCallerAccessContext } = require('../middleware/auth');
 const admin = require('firebase-admin');
 const { sendOtpEmail } = require('../services/emailService');
@@ -9,6 +9,15 @@ const { sendRealSmsOtp, normalizePhoneNumber } = require('../services/smsService
 const { isCloudEnv, getJwtSecret, getRefreshSecret, isAuthorizedStagingOtpRequest } = require('../config/secrets');
 const { normalizeRealtimeAppRole, mintSupabaseRealtimeTokenForUser, tryMintSupabaseRealtimeTokenForUser } = require('../services/realtimeTokenService');
 const supabaseStorageService = require('../services/supabaseStorageService');
+const {
+    VERIFICATION_STATUS,
+    CERTIFICATE_TYPES,
+    resolveDoctorCertificateType,
+    detectCertificateFileType,
+    parseCertificateInput,
+    storePrivateCertificate,
+    persistVerificationState,
+} = require('../utils/certificateVerificationHelper');
 
 // Helper: Generate JWT tokens
 const generateTokens = (user) => {
@@ -176,6 +185,14 @@ const buildPatientUserPayload = (user, overrideMeta = null) => {
     const resolvedLanguages = Array.isArray(user.languages) && user.languages.length > 0
         ? user.languages
         : (Array.isArray(tokenMeta.languages) && tokenMeta.languages.length > 0 ? tokenMeta.languages : ['English']);
+    const resolvedPreferredLanguage = String(
+        user.preferred_language ||
+        user.preferredLanguage ||
+        tokenMeta.preferredLanguage ||
+        resolvedLanguages.find((l) => String(l).trim().toLowerCase() !== 'english') ||
+        resolvedLanguages[0] ||
+        'English'
+    ).trim();
 
     const distInfo = District.resolvePatientDistrictStrict({
         ...user,
@@ -205,6 +222,7 @@ const buildPatientUserPayload = (user, overrideMeta = null) => {
         bloodGroup: user.blood_group || tokenMeta.bloodGroup || '',
         emergencyContact: user.emergency_contact || tokenMeta.emergencyContact || '',
         languages: resolvedLanguages,
+        preferredLanguage: resolvedPreferredLanguage,
         profilePhoto: user.biometric_token || tokenMeta.profilePhoto || null,
         isProfileComplete: isPatientProfileComplete(user, tokenMeta),
     };
@@ -344,7 +362,7 @@ const getAuthorizedAdminPhone = async () => {
 
 // 1. REGISTER
 exports.register = async (req, res) => {
-    const { name, email, password, phone, role, fcmToken, specialty, licenseNumber, clinicName, clinicAddress, location, state, city, pincode, latitude, longitude, qualification, experienceYears, profilePhoto, age, gender, bloodGroup, emergencyContact, languages, languagesKnown, referralCode, ref } = req.body;
+    const { name, email, password, phone, role, fcmToken, specialty, licenseNumber, clinicName, clinicAddress, location, state, city, pincode, latitude, longitude, qualification, experienceYears, profilePhoto, age, gender, bloodGroup, emergencyContact, languages, languagesKnown, referralCode, ref, departmentIds, department_ids, departments, services } = req.body;
     try {
         const {
             validateCoordinates,
@@ -505,6 +523,38 @@ exports.register = async (req, res) => {
             }
             effectiveLatitude = coordValidation.hasUpdate ? coordValidation.latitude : null;
             effectiveLongitude = coordValidation.hasUpdate ? coordValidation.longitude : null;
+        }
+
+        // Mandatory Certificate Validation for Individual Doctor and Clinic Registrations
+        let validatedRegistrationCert = null;
+        if (isDoctorReg || isClinicReg) {
+            const parsedCert = parseCertificateInput(req);
+            if (!parsedCert.present) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'CERTIFICATE_REQUIRED',
+                    message: isClinicReg
+                        ? 'DM&HO Registration Certificate is required for clinic registration (PDF, JPG, JPEG, or PNG).'
+                        : 'Medical / Dental Council Registration Certificate is required for doctor registration (PDF, JPG, JPEG, or PNG).'
+                });
+            }
+            const certValidation = detectCertificateFileType(parsedCert.buffer, parsedCert.fileName, parsedCert.mimeType);
+            if (!certValidation.valid) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_CERTIFICATE_FILE',
+                    message: certValidation.message
+                });
+            }
+            validatedRegistrationCert = {
+                buffer: parsedCert.buffer,
+                fileName: parsedCert.fileName,
+                mimeType: certValidation.mimeType,
+                extension: certValidation.extension,
+                certificateType: isClinicReg
+                    ? CERTIFICATE_TYPES.DMHO_REGISTRATION
+                    : (parsedCert.certificateType || resolveDoctorCertificateType(validatedDoctorSpecialty)),
+            };
         }
 
         if (!isDoctorReg && normalizedPincode.length > 0 && !/^\d{6}$/.test(normalizedPincode)) {
@@ -741,7 +791,8 @@ exports.register = async (req, res) => {
                             location: fullLoc,
                             latitude: effectiveLatitude,
                             longitude: effectiveLongitude,
-                            verified: true,
+                            verified: false,
+                            verification_status: VERIFICATION_STATUS.PENDING,
                             rating: 0,
                             reviews_count: 0,
                             services: [resolvedDocSpecialty, 'General Consultation'],
@@ -791,6 +842,7 @@ exports.register = async (req, res) => {
                     experience_years: resolvedDocExp,
                     qualifications: resolvedDocQualification,
                     availability_status: 'Available',
+                    verification_status: VERIFICATION_STATUS.PENDING,
                     consultation_fee: (req.body.consultationFee || req.body.consultation_fee || '').toString(),
                     bio: (req.body.bio || '').toString(),
                     state: effectiveState,
@@ -805,6 +857,49 @@ exports.register = async (req, res) => {
                 if (clinicId && createdDentistRecord?.id) {
                     await ClinicDoctor.associate(clinicId, createdDentistRecord.id).catch(() => null);
                 }
+                if (validatedRegistrationCert && (createdDentistRecord?.id || user?.id)) {
+                    const targetDocId = createdDentistRecord?.id || user.id;
+                    const storedDocCert = await storePrivateCertificate({
+                        entityType: 'doctor',
+                        entityId: targetDocId,
+                        buffer: validatedRegistrationCert.buffer,
+                        fileName: validatedRegistrationCert.fileName,
+                        mimeType: validatedRegistrationCert.mimeType,
+                        extension: validatedRegistrationCert.extension,
+                    });
+                    const submittedAtIso = new Date().toISOString();
+                    await persistVerificationState({
+                        entityType: 'doctor',
+                        entityId: targetDocId,
+                        userId: user.id,
+                        status: VERIFICATION_STATUS.PENDING,
+                        storagePath: storedDocCert.storagePath,
+                        storageBucket: storedDocCert.storageBucket,
+                        fileName: storedDocCert.fileName,
+                        mimeType: storedDocCert.mimeType,
+                        certificateType: validatedRegistrationCert.certificateType,
+                        submittedAt: submittedAtIso,
+                        reviewedAt: null,
+                        reviewedBy: null,
+                        reviewerName: user.name || 'Doctor',
+                        rejectionReason: '',
+                        auditAction: 'SUBMITTED',
+                        previousStatus: null,
+                    });
+                    if (createdDentistRecord) {
+                        createdDentistRecord.verification_status = VERIFICATION_STATUS.PENDING;
+                        createdDentistRecord.certificate_file_name = storedDocCert.fileName;
+                        createdDentistRecord.certificate_type = validatedRegistrationCert.certificateType;
+                        createdDentistRecord.certificate_submitted_at = submittedAtIso;
+                    }
+                    await Notification.create({
+                        recipient_role: 'Dentist',
+                        recipient_id: user.id,
+                        title: 'Certificate Uploaded Successfully',
+                        message: 'Your Medical / Dental Council registration certificate was uploaded successfully and is pending Admin verification.',
+                        type: 'verification_submitted',
+                    }).catch(() => null);
+                }
                 console.log(`✅ Doctor record created in 'dentists' table for user: ${user.name}`);
             } catch (dErr) {
                 console.error('⚠️ Doctor Table Creation Warning:', dErr.message);
@@ -813,10 +908,25 @@ exports.register = async (req, res) => {
 
         // If registering as a Clinic, ensure a canonical row exists in 'clinics' table linked to user.id
         let createdClinicRecord = null;
+        let resolvedClinicDeptBundle = null;
         const regRoleLower = (effectiveAssignedRole || '').toLowerCase();
         if (regRoleLower === 'clinic' || regRoleLower === 'clinic_admin') {
             const cName = effectiveClinicName || (user.name || 'GS HEALTH Clinic').trim();
             const cAddr = effectiveClinicAddress || normalizedLocation || '';
+            const hasExplicitDepts =
+                Array.isArray(departmentIds) ||
+                Array.isArray(department_ids) ||
+                Array.isArray(departments) ||
+                Array.isArray(services);
+            if (hasExplicitDepts) {
+                resolvedClinicDeptBundle = await resolveClinicDepartmentsSelection({
+                    departmentIds: Array.isArray(departmentIds) ? departmentIds : department_ids,
+                    departments,
+                    services
+                });
+            }
+            const clinicServices = resolvedClinicDeptBundle ? resolvedClinicDeptBundle.departments : ['General Consultation'];
+            const clinicDeptIds = resolvedClinicDeptBundle ? resolvedClinicDeptBundle.departmentIds : [];
             try {
                 let existingClinic = await Clinic.findOne({ clinic_name: cName });
                 if (!existingClinic) {
@@ -830,10 +940,12 @@ exports.register = async (req, res) => {
                         pincode: effectivePincode,
                         latitude: effectiveLatitude,
                         longitude: effectiveLongitude,
-                        verified: true,
+                        verified: false,
+                        verification_status: VERIFICATION_STATUS.PENDING,
                         rating: 0,
                         reviews_count: 0,
-                        services: ['General Consultation']
+                        services: clinicServices,
+                        department_ids: clinicDeptIds
                     });
                 } else {
                     const clinicPatch = {
@@ -842,11 +954,82 @@ exports.register = async (req, res) => {
                         ...(normalizedCity ? { city: normalizedCity } : {}),
                         ...(effectiveState ? { state: effectiveState } : {}),
                         ...(effectivePincode ? { pincode: effectivePincode } : {}),
-                        ...(effectiveLatitude !== null && effectiveLongitude !== null ? { latitude: effectiveLatitude, longitude: effectiveLongitude } : {})
+                        ...(effectiveLatitude !== null && effectiveLongitude !== null ? { latitude: effectiveLatitude, longitude: effectiveLongitude } : {}),
+                        ...(resolvedClinicDeptBundle ? { services: clinicServices, department_ids: clinicDeptIds } : {})
                     };
                     existingClinic = await Clinic.findByIdAndUpdate(existingClinic.id, clinicPatch);
                 }
-                createdClinicRecord = existingClinic;
+                createdClinicRecord = existingClinic ? {
+                    ...existingClinic,
+                    verified: false,
+                    verification_status: VERIFICATION_STATUS.PENDING,
+                    ...(resolvedClinicDeptBundle ? {
+                        services: clinicServices,
+                        departments: clinicServices,
+                        departmentIds: clinicDeptIds,
+                        department_ids: clinicDeptIds
+                    } : {})
+                } : null;
+
+                if (validatedRegistrationCert && (createdClinicRecord?.id || user?.id)) {
+                    const targetClinicId = createdClinicRecord?.id || user.id;
+                    const storedClinicCert = await storePrivateCertificate({
+                        entityType: 'clinic',
+                        entityId: targetClinicId,
+                        buffer: validatedRegistrationCert.buffer,
+                        fileName: validatedRegistrationCert.fileName,
+                        mimeType: validatedRegistrationCert.mimeType,
+                        extension: validatedRegistrationCert.extension,
+                    });
+                    const submittedAtIso = new Date().toISOString();
+                    await persistVerificationState({
+                        entityType: 'clinic',
+                        entityId: targetClinicId,
+                        userId: user.id,
+                        status: VERIFICATION_STATUS.PENDING,
+                        storagePath: storedClinicCert.storagePath,
+                        storageBucket: storedClinicCert.storageBucket,
+                        fileName: storedClinicCert.fileName,
+                        mimeType: storedClinicCert.mimeType,
+                        certificateType: CERTIFICATE_TYPES.DMHO_REGISTRATION,
+                        submittedAt: submittedAtIso,
+                        reviewedAt: null,
+                        reviewedBy: null,
+                        reviewerName: cName || user.name || 'Clinic',
+                        rejectionReason: '',
+                        auditAction: 'SUBMITTED',
+                        previousStatus: null,
+                    });
+                    if (createdClinicRecord) {
+                        createdClinicRecord.certificate_file_name = storedClinicCert.fileName;
+                        createdClinicRecord.certificate_type = CERTIFICATE_TYPES.DMHO_REGISTRATION;
+                        createdClinicRecord.certificate_submitted_at = submittedAtIso;
+                    }
+                    await Notification.create({
+                        recipient_role: 'Clinic',
+                        recipient_id: user.id,
+                        title: 'DM&HO Certificate Uploaded Successfully',
+                        message: 'Your DM&HO registration certificate was uploaded successfully and is pending Admin verification.',
+                        type: 'verification_submitted',
+                    }).catch(() => null);
+                }
+
+                if (resolvedClinicDeptBundle && user?.id) {
+                    try {
+                        let existingTokenMeta = {};
+                        if (user.device_token && typeof user.device_token === 'string' && user.device_token.trim().startsWith('{')) {
+                            existingTokenMeta = JSON.parse(user.device_token);
+                        }
+                        await User.findByIdAndUpdate(user.id, {
+                            device_token: JSON.stringify({
+                                ...existingTokenMeta,
+                                clinicName: cName,
+                                departments: clinicServices,
+                                departmentIds: clinicDeptIds
+                            })
+                        }).catch(() => null);
+                    } catch (_) { }
+                }
             } catch (cErr) {
                 console.error('⚠️ Clinic user registration table link notice:', cErr.message);
             }
@@ -963,7 +1146,12 @@ exports.register = async (req, res) => {
                     longitude: effectiveLongitude,
                     licenseNumber: createdDentistRecord?.license_number || licenseNumber || '',
                     availability_status: 'Available',
-                    isAvailable: true
+                    isAvailable: true,
+                    verificationStatus: VERIFICATION_STATUS.PENDING,
+                    verification_status: VERIFICATION_STATUS.PENDING,
+                    statusLabel: 'Pending Verification',
+                    hasCertificate: Boolean(validatedRegistrationCert),
+                    certificateFileName: createdDentistRecord?.certificate_file_name || validatedRegistrationCert?.fileName || ''
                 } : {}),
                 ...(createdClinicRecord ? {
                     clinicId: createdClinicRecord.id,
@@ -974,7 +1162,17 @@ exports.register = async (req, res) => {
                     state: createdClinicRecord.state || effectiveState,
                     pincode: createdClinicRecord.pincode || effectivePincode,
                     latitude: createdClinicRecord.latitude ?? effectiveLatitude,
-                    longitude: createdClinicRecord.longitude ?? effectiveLongitude
+                    longitude: createdClinicRecord.longitude ?? effectiveLongitude,
+                    coverImageUrl: createdClinicRecord.coverImageUrl || createdClinicRecord.cover_image_url || '',
+                    departments: Array.isArray(createdClinicRecord.departments) ? createdClinicRecord.departments : (Array.isArray(createdClinicRecord.services) ? createdClinicRecord.services : []),
+                    services: Array.isArray(createdClinicRecord.services) ? createdClinicRecord.services : [],
+                    departmentIds: Array.isArray(createdClinicRecord.departmentIds) ? createdClinicRecord.departmentIds : (Array.isArray(createdClinicRecord.department_ids) ? createdClinicRecord.department_ids : []),
+                    verified: false,
+                    verificationStatus: VERIFICATION_STATUS.PENDING,
+                    verification_status: VERIFICATION_STATUS.PENDING,
+                    statusLabel: 'Pending Verification',
+                    hasCertificate: Boolean(validatedRegistrationCert),
+                    certificateFileName: createdClinicRecord?.certificate_file_name || validatedRegistrationCert?.fileName || ''
                 } : {})
             },
             accessToken,
@@ -1205,6 +1403,10 @@ exports.login = async (req, res) => {
                     pincode: clinicRec?.pincode || user.pincode || tokenMeta.pincode || '',
                     latitude: resolvedClinicLat !== null && Number.isFinite(Number(resolvedClinicLat)) ? Number(resolvedClinicLat) : null,
                     longitude: resolvedClinicLng !== null && Number.isFinite(Number(resolvedClinicLng)) ? Number(resolvedClinicLng) : null,
+                    coverImageUrl: clinicRec?.coverImageUrl || clinicRec?.cover_image_url || tokenMeta.coverImageUrl || '',
+                    departments: Array.isArray(clinicRec?.departments) ? clinicRec.departments : (Array.isArray(clinicRec?.services) ? clinicRec.services : (Array.isArray(tokenMeta.departments) ? tokenMeta.departments : [])),
+                    services: Array.isArray(clinicRec?.services) ? clinicRec.services : (Array.isArray(tokenMeta.departments) ? tokenMeta.departments : []),
+                    departmentIds: Array.isArray(clinicRec?.departmentIds) ? clinicRec.departmentIds : (Array.isArray(clinicRec?.department_ids) ? clinicRec.department_ids : (Array.isArray(tokenMeta.departmentIds) ? tokenMeta.departmentIds : [])),
                 };
             } catch (_) { }
         }
@@ -2814,6 +3016,10 @@ exports.verifyOTP = async (req, res) => {
                         pincode: clinicRec?.pincode || user.pincode || tokenMeta.pincode || '',
                         latitude: resolvedClinicLat !== null && Number.isFinite(Number(resolvedClinicLat)) ? Number(resolvedClinicLat) : null,
                         longitude: resolvedClinicLng !== null && Number.isFinite(Number(resolvedClinicLng)) ? Number(resolvedClinicLng) : null,
+                        coverImageUrl: clinicRec?.coverImageUrl || clinicRec?.cover_image_url || tokenMeta.coverImageUrl || '',
+                        departments: Array.isArray(clinicRec?.departments) ? clinicRec.departments : (Array.isArray(clinicRec?.services) ? clinicRec.services : (Array.isArray(tokenMeta.departments) ? tokenMeta.departments : [])),
+                        services: Array.isArray(clinicRec?.services) ? clinicRec.services : (Array.isArray(tokenMeta.departments) ? tokenMeta.departments : []),
+                        departmentIds: Array.isArray(clinicRec?.departmentIds) ? clinicRec.departmentIds : (Array.isArray(clinicRec?.department_ids) ? clinicRec.department_ids : (Array.isArray(tokenMeta.departmentIds) ? tokenMeta.departmentIds : [])),
                     };
                 } catch (_) { }
             }
@@ -2844,6 +3050,13 @@ exports.verifyOTP = async (req, res) => {
                     bloodGroup: user.blood_group || tokenMeta.bloodGroup || '',
                     emergencyContact: user.emergency_contact || tokenMeta.emergencyContact || '',
                     languages: resolvedUserLanguages,
+                    preferredLanguage: String(
+                        user.preferred_language ||
+                        tokenMeta.preferredLanguage ||
+                        resolvedUserLanguages.find((l) => String(l).trim().toLowerCase() !== 'english') ||
+                        resolvedUserLanguages[0] ||
+                        'English'
+                    ).trim(),
                     profilePhoto: user.biometric_token || null,
                     isProfileComplete: isPatientProfileComplete(user, tokenMeta),
                     permissions: resolvedPermissions,
@@ -3006,6 +3219,7 @@ exports.updatePatientProfile = async (req, res) => {
             bloodGroup,
             emergencyContact,
             languages,
+            preferredLanguage,
             pincode,
             age,
             gender,
@@ -3115,6 +3329,13 @@ exports.updatePatientProfile = async (req, res) => {
             address: nextAddress,
             bloodGroup: nextBloodGroup,
             languages: nextLanguages,
+            preferredLanguage: String(
+                preferredLanguage ||
+                existingMeta.preferredLanguage ||
+                nextLanguages.find((l) => String(l).trim().toLowerCase() !== 'english') ||
+                nextLanguages[0] ||
+                'English'
+            ).trim(),
             ...(nextPhoto ? { profilePhoto: nextPhoto } : {})
         };
 

@@ -703,9 +703,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           ),
           const Divider(height: 20, color: Color(0xFFF1F5F9)),
           _buildModuleRow(
-            icon: Icons.calculate_rounded,
-            title: 'Cost Estimator & Insurance Check',
-            subtitle: 'View transparent procedure pricing, insurance coverage, and co-pay breakdowns.',
+            icon: Icons.medical_information_rounded,
+            title: 'Care Plans & Insurance Guidance',
+            subtitle: 'Explore verified clinical care pathways, treatment options, and insurance guidance.',
             color: const Color(0xFF012A58),
           ),
           const Divider(height: 20, color: Color(0xFFF1F5F9)),

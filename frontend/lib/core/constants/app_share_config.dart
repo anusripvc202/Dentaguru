@@ -25,6 +25,12 @@ class AppShareConfig {
       'appointments, and access convenient healthcare services. '
       'Download the GS Health app today.';
 
+  /// Professional promotional message for Clinic Profile Share App (contains zero clinic/patient PII).
+  static const String clinicPromotionalMessage =
+      'Discover GS Health! Connect with healthcare professionals, manage '
+      'clinic services, and access convenient healthcare features. '
+      'Download the GS Health app today.';
+
   /// Configured official Google Play Store URL via `--dart-define=PLAY_STORE_URL=...`.
   static const String _configuredPlayStoreUrl =
       String.fromEnvironment('PLAY_STORE_URL', defaultValue: '');

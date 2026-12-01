@@ -113,8 +113,8 @@ function validateDoctorRegistrationClinicFields({
 
 /**
  * Validates Doctor Registration fields:
- * - Mandatory: Doctor Name, Speciality, Languages You Consult In (>= 1), Qualification, and City.
- * - Optional: Clinic Name, Clinic Address, State, Pincode, Years of Practice, and Clinic Map Coordinates.
+ * - Mandatory: Doctor Name, Speciality, Languages You Consult In (>= 1), Qualification, City, and 6-digit Pincode.
+ * - Optional: Clinic Name, Clinic Address, State, Years of Practice, and Clinic Map Coordinates.
  * - Any optional field provided by the doctor is still validated properly.
  * - Never injects default or hardcoded coordinates when map location is omitted.
  */
@@ -163,7 +163,7 @@ function validateOptionalDoctorRegistrationFields({
     if (!cleanCity) {
         return { ok: false, message: 'City is required for doctor registration.' };
     }
-    if (cleanPincode.length > 0 && !isValidIndianPincode(cleanPincode)) {
+    if (!cleanPincode || !isValidIndianPincode(cleanPincode)) {
         return { ok: false, message: 'Please enter a valid 6-digit pincode.' };
     }
 

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
@@ -830,7 +831,11 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     final filteredDoctors = _getFilteredDoctors();
     final filteredClinics = _getFilteredClinics();
 
-    return Scaffold(
+    return PatientLocaleScope(
+      child: Builder(
+        builder: (context) {
+          final l10n = context.pl10n;
+          return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
         child: Center(
@@ -852,9 +857,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           // Subtitle Description
-                          const Text(
-                            'Share a doctor or clinic you trust. We\'ll keep track of the referral for you.',
-                            style: TextStyle(
+                          Text(
+                            l10n.t('refer_friend_subtitle'),
+                            style: const TextStyle(
                               fontSize: 14,
                               color: Color(0xFF64748B),
                               height: 1.4,
@@ -864,7 +869,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       const SizedBox(height: 22),
 
                       // 1. Friend's Name
-                      _buildSectionLabel('FRIEND\'S NAME'),
+                      _buildSectionLabel(l10n.t('friend_name')),
                       const SizedBox(height: 8),
                       TextFormField(
                         key: const ValueKey('referral_friend_name_input'),
@@ -876,10 +881,10 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                           fontWeight: FontWeight.w500,
                           color: Color(0xFF0F172A),
                         ),
-                        decoration: _inputDecoration(hintText: 'e.g. Amit Verma'),
+                        decoration: _inputDecoration(hintText: l10n.t('friend_name_hint')),
                         validator: (val) {
                           if (val == null || val.trim().isEmpty) {
-                            return 'Please enter your friend\'s full name.';
+                            return l10n.t('required_field_error');
                           }
                           return null;
                         },
@@ -887,7 +892,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       const SizedBox(height: 20),
 
                       // 2. Friend's Mobile Number
-                      _buildSectionLabel('FRIEND\'S MOBILE (+91)'),
+                      _buildSectionLabel('${l10n.t('friend_phone')} (+91)'),
                       const SizedBox(height: 8),
                       TextFormField(
                         key: const ValueKey('referral_friend_mobile_input'),
@@ -904,14 +909,14 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                           color: Color(0xFF0F172A),
                           letterSpacing: 0.5,
                         ),
-                        decoration: _inputDecoration(hintText: '98765 43210'),
+                        decoration: _inputDecoration(hintText: l10n.t('friend_phone_hint')),
                         validator: (val) {
                           if (val == null || val.trim().isEmpty) {
-                            return 'Please enter your friend\'s 10-digit mobile number.';
+                            return l10n.t('invalid_phone_error');
                           }
                           final digits = val.replaceAll(RegExp(r'[^0-9]'), '');
                           if (digits.length != 10) {
-                            return 'Please enter a valid 10-digit Indian mobile number.';
+                            return l10n.t('invalid_phone_error');
                           }
                           return null;
                         },
@@ -1298,12 +1303,16 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
         ),
       ),
     );
+        },
+      ),
+    );
   }
 
   // ─────────────────────────────────────────────
   // UI SUB-COMPONENTS
   // ─────────────────────────────────────────────
   Widget _buildHeader(BuildContext context) {
+    final l10n = PatientLocaleService();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: const BoxDecoration(
@@ -1334,15 +1343,16 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             ),
           ),
           const SizedBox(width: 14),
-          const Expanded(
+          Expanded(
             child: Text(
-              'Refer a friend',
-              style: TextStyle(
+              l10n.t('refer_a_friend'),
+              style: const TextStyle(
                 fontSize: 22,
                 fontWeight: FontWeight.bold,
                 color: Color(0xFF0F172A),
                 letterSpacing: -0.3,
               ),
+              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],
@@ -2012,12 +2022,13 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                 )
               : const Icon(Icons.send_rounded, size: 18),
           label: Text(
-            _isSubmitting ? 'Sending referral...' : 'Send referral',
+            _isSubmitting ? PatientLocaleService().t('saving') : PatientLocaleService().t('send_referral'),
             style: const TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.bold,
               letterSpacing: 0.2,
             ),
+            overflow: TextOverflow.ellipsis,
           ),
           style: ElevatedButton.styleFrom(
             backgroundColor: AppTheme.gsNavy,

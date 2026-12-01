@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/constants/booking_rules_config.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -593,14 +594,16 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
   }
 
   String _formatDate(DateTime dt) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    return '${weekdays[dt.weekday - 1]}, ${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}';
+    return PatientLocaleService().formatDate(dt);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
+    return PatientLocaleScope(
+      child: Builder(
+        builder: (context) {
+          final l10n = context.pl10n;
+          return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       clipBehavior: Clip.antiAlias,
@@ -631,13 +634,14 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                 : null,
             title: Text(
               _currentStep == 5
-                  ? 'Booking Confirmed'
-                  : 'Book Consultation ($_currentStep/4)',
+                  ? l10n.t('status_confirmed')
+                  : '${l10n.t('book_consultation')} ($_currentStep/4)',
               style: const TextStyle(
                 color: AppTheme.textDark,
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
               ),
+              overflow: TextOverflow.ellipsis,
             ),
             actions: [
               IconButton(
@@ -663,6 +667,9 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
             ),
           ),
         ),
+      ),
+    );
+        },
       ),
     );
   }
@@ -719,7 +726,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
             children: [
               TextField(
                 decoration: InputDecoration(
-                  hintText: 'Search doctor, specialty, or clinic...',
+                  hintText: PatientLocaleService().t('search_doctor_hint'),
                   prefixIcon: const Icon(Icons.search_rounded, size: 20, color: AppTheme.textMuted),
                   filled: true,
                   fillColor: const Color(0xFFF8FAFC),
@@ -1781,45 +1788,36 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                   icon: _selectedConsultationMode == 'Online'
                       ? Icons.videocam_rounded
                       : Icons.local_hospital_rounded,
-                  label: 'Consultation Mode',
+                  label: PatientLocaleService().t('consultation_mode'),
                   value: _selectedConsultationMode == 'Online'
-                      ? 'Online Consultation'
-                      : 'In-Person Consultation',
+                      ? PatientLocaleService().t('online_consultation')
+                      : PatientLocaleService().t('in_person_consultation'),
                   subValue: _selectedDoctor?.clinicName.isNotEmpty == true
                       ? _selectedDoctor!.clinicName
-                      : 'Verified Healthcare Practice',
+                      : null,
                 ),
                 const Divider(height: 18, color: Color(0xFFF1F5F9)),
                 _buildSummaryRow(
                   icon: Icons.calendar_today_rounded,
-                  label: 'Date & Time',
+                  label: '${PatientLocaleService().t('date')} & ${PatientLocaleService().t('time_slot')}',
                   value: _formatDate(_selectedDate),
-                  subValue: _selectedTimeSlot ?? '',
+                  subValue: PatientLocaleService().formatTimeSlot(_selectedTimeSlot ?? ''),
                 ),
                 const Divider(height: 18, color: Color(0xFFF1F5F9)),
                 _buildSummaryRow(
                   icon: Icons.medical_services_rounded,
-                  label: 'Reason for Visit',
+                  label: PatientLocaleService().t('treatment_problem'),
                   value: _selectedCategory,
                   subValue: _symptomsController.text.trim().isNotEmpty
                       ? _symptomsController.text.trim()
-                      : 'Severity: $_selectedSeverity',
+                      : '${PatientLocaleService().t('severity')}: $_selectedSeverity',
                 ),
                 const Divider(height: 18, color: Color(0xFFF1F5F9)),
                 _buildSummaryRow(
                   icon: Icons.account_circle_rounded,
-                  label: 'Patient',
-                  value: patient.name.isNotEmpty ? patient.name : 'Registered Patient',
+                  label: PatientLocaleService().t('patient_default_name'),
+                  value: patient.name.isNotEmpty ? patient.name : PatientLocaleService().t('patient_default_name'),
                   subValue: patient.phone.isNotEmpty ? patient.phone : null,
-                ),
-                const Divider(height: 18, color: Color(0xFFF1F5F9)),
-                _buildSummaryRow(
-                  icon: Icons.payments_rounded,
-                  label: 'Consultation Fee',
-                  value: BookingRulesConfig.formatRealFee(_selectedDoctor?.consultationFee),
-                  subValue: _selectedConsultationMode == 'Online'
-                      ? 'Online consultation fee'
-                      : 'Pay at clinic during visit',
                 ),
               ],
             ),
@@ -1835,8 +1833,11 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                   : const Icon(Icons.check_circle_rounded, size: 18),
               label: Text(
-                _isSubmitting ? 'Confirming Booking...' : 'Confirm & Book Appointment',
+                _isSubmitting
+                    ? PatientLocaleService().t('confirming_booking')
+                    : PatientLocaleService().t('confirm_and_book'),
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                overflow: TextOverflow.ellipsis,
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.primaryBlue,
@@ -1907,14 +1908,14 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
               child: const Icon(Icons.check_rounded, color: Color(0xFF012A58), size: 48),
             ),
             const SizedBox(height: 18),
-            const Text(
-              'Visit Booked Successfully!',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 19, color: AppTheme.textDark),
+            Text(
+              PatientLocaleService().t('appointment_booked_msg'),
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 19, color: AppTheme.textDark),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 8),
             Text(
-              'Your appointment with ${_selectedDoctor?.name ?? "your doctor"} is scheduled for ${_formatDate(_selectedDate)} at ${_selectedTimeSlot ?? ""}.',
+              '${_selectedDoctor?.name ?? ""} • ${_formatDate(_selectedDate)} • ${PatientLocaleService().formatTimeSlot(_selectedTimeSlot ?? "")}',
               style: const TextStyle(fontSize: 13, color: AppTheme.textMuted, height: 1.4),
               textAlign: TextAlign.center,
             ),

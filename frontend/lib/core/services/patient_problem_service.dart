@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'api_service.dart';
 import 'session_service.dart';
 import 'supabase_service.dart';
+import '../l10n/patient_locale_service.dart';
 import '../constants/booking_rules_config.dart';
 import '../constants/patient_profile_requirements.dart';
 import '../models/referral_model.dart';
@@ -1505,6 +1506,7 @@ class ClinicModel {
   final bool verified;
   final String verificationStatus; // 'VERIFIED', 'PENDING_VERIFICATION', 'REJECTED', 'SUSPENDED'
   final List<String> services;
+  final List<String> departmentIds;
   final List<Map<String, dynamic>> pricing;
 
   ClinicModel({
@@ -1530,8 +1532,10 @@ class ClinicModel {
     this.verified = true,
     this.verificationStatus = 'VERIFIED',
     List<String>? services,
+    List<String>? departmentIds,
     List<Map<String, dynamic>>? pricing,
   })  : services = services ?? const [],
+        departmentIds = departmentIds ?? const [],
         pricing = pricing ?? const [];
 
   String get displayAddress =>
@@ -1561,8 +1565,25 @@ class ClinicModel {
 
   factory ClinicModel.fromJson(Map<String, dynamic> json) {
     List<String> servList = [];
-    if (json['services'] is List) {
-      servList = (json['services'] as List).map((s) => s.toString()).where((s) => s.trim().isNotEmpty).toList();
+    final rawServ = json['departments'] is List ? json['departments'] : json['services'];
+    if (rawServ is List) {
+      final seen = <String>{};
+      for (final s in rawServ) {
+        final clean = s.toString().trim();
+        if (clean.isNotEmpty && seen.add(clean.toLowerCase())) {
+          servList.add(clean);
+        }
+      }
+      servList.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    }
+    List<String> deptIdList = [];
+    final rawDeptIds = json['departmentIds'] is List ? json['departmentIds'] : json['department_ids'];
+    if (rawDeptIds is List) {
+      deptIdList = rawDeptIds
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toSet()
+          .toList();
     }
     List<Map<String, dynamic>> priceList = [];
     if (json['pricing'] is List) {
@@ -1607,6 +1628,7 @@ class ClinicModel {
       verified: json['verified'] ?? true,
       verificationStatus: json['verification_status'] ?? json['verificationStatus'] ?? 'VERIFIED',
       services: servList,
+      departmentIds: deptIdList,
       pricing: priceList,
     );
   }
@@ -1634,6 +1656,8 @@ class ClinicModel {
         'verified': verified,
         'verificationStatus': verificationStatus,
         'services': services,
+        'departments': services,
+        'departmentIds': departmentIds,
         'pricing': pricing,
       };
 }
@@ -3361,6 +3385,8 @@ class PatientProblemService extends ChangeNotifier {
     String? featuredPlan,
     String? coverImageUrl,
     Uint8List? coverImageBytes,
+    List<String>? departments,
+    List<String>? departmentIds,
   }) {
     final cleanName = clinicName.trim();
     final cleanId = (id ?? '').trim();
@@ -3415,7 +3441,8 @@ class PatientProblemService extends ChangeNotifier {
           reviewsCount: existing.reviewsCount,
           verified: existing.verified,
           verificationStatus: existing.verificationStatus,
-          services: existing.services,
+          services: (departments != null && departments.isNotEmpty) ? departments : existing.services,
+          departmentIds: (departmentIds != null && departmentIds.isNotEmpty) ? departmentIds : existing.departmentIds,
           pricing: existing.pricing,
         );
       } else {
@@ -3429,6 +3456,8 @@ class PatientProblemService extends ChangeNotifier {
             coverImageUrl: _authenticatedClinicCoverUrl,
             isFeatured: _authenticatedClinicIsFeatured,
             featuredPlan: _authenticatedClinicFeaturedPlan,
+            services: departments ?? const [],
+            departmentIds: departmentIds ?? const [],
             verified: true,
             verificationStatus: 'VERIFIED',
           ),
@@ -4756,6 +4785,23 @@ class PatientProblemService extends ChangeNotifier {
       _allClinics
         ..clear()
         ..addAll(freshClinics);
+      // Hydrate cross-device saved cover URLs from backend into clinic lookup maps & active clinic session
+      for (final c in freshClinics) {
+        final cCover = c.coverImageUrl.trim();
+        final idKey = c.id.trim().toLowerCase();
+        final nameKey = c.clinicName.trim().toLowerCase();
+        if (cCover.isNotEmpty) {
+          if (idKey.isNotEmpty) _clinicCoverUrlByKey[idKey] = cCover;
+          if (nameKey.isNotEmpty) _clinicCoverUrlByKey[nameKey] = cCover;
+        }
+        final matchesAuthClinic = (_authenticatedClinicId.trim().isNotEmpty &&
+                c.id.trim() == _authenticatedClinicId.trim()) ||
+            (_authenticatedClinicName.trim().isNotEmpty &&
+                c.clinicName.trim().toLowerCase() == _authenticatedClinicName.trim().toLowerCase());
+        if (matchesAuthClinic && cCover.isNotEmpty) {
+          _authenticatedClinicCoverUrl = cCover;
+        }
+      }
       _saveToStorage();
       notifyListeners();
     } catch (e) {
@@ -6677,17 +6723,41 @@ class PatientProblemService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> updatePatientLanguages(List<String> languages) async {
+  Future<void> updatePatientLanguages(
+    List<String> languages, {
+    String? preferredLanguage,
+  }) async {
     final cleaned = languages
         .map((l) => l.trim())
         .where((l) => l.isNotEmpty)
         .toSet()
         .toList();
     final effectiveLanguages = cleaned.isNotEmpty ? cleaned : <String>['English'];
+    final activeLang = (preferredLanguage != null && preferredLanguage.trim().isNotEmpty)
+        ? preferredLanguage.trim()
+        : (effectiveLanguages.firstWhere(
+            (l) => l.toLowerCase() != 'english',
+            orElse: () => effectiveLanguages.first,
+          ));
 
     currentPatient.languages = effectiveLanguages;
+    await PatientLocaleService().setLanguage(
+      activeLang,
+      patientId: currentPatient.id.trim().isNotEmpty
+          ? currentPatient.id.trim()
+          : (SessionService().currentSession?.userId ?? ''),
+    );
     await _saveToStorage();
     notifyListeners();
+
+    try {
+      await SessionService().updateSessionUser(
+        additionalMetadata: {
+          'languages': effectiveLanguages,
+          'preferredLanguage': activeLang,
+        },
+      );
+    } catch (_) {}
 
     try {
       final profileMeta = jsonEncode({
@@ -6700,6 +6770,7 @@ class PatientProblemService extends ChangeNotifier {
         'state': currentPatient.state.trim(),
         'address': currentPatient.address.trim(),
         'languages': effectiveLanguages,
+        'preferredLanguage': activeLang,
       });
       if (currentPatient.id.trim().isNotEmpty) {
         await Supabase.instance.client
@@ -8602,6 +8673,8 @@ class PatientProblemService extends ChangeNotifier {
     required String referredPatientLocation,
     required String requiredSpecialist,
     required String clinicalComplaint,
+    String referralReason = '',
+    String notes = '',
     String doctorId = '',
     String clinicId = '',
     String? referrerPatientId,
@@ -8677,6 +8750,8 @@ class PatientProblemService extends ChangeNotifier {
         referredPatientLocation: referredPatientLocation,
         requiredSpecialist: requiredSpecialist,
         clinicalComplaint: clinicalComplaint,
+        referralReason: referralReason,
+        notes: notes,
         doctorId: doctorId,
         clinicId: clinicId,
         referrerPatientId: referrerId,
@@ -8693,9 +8768,19 @@ class PatientProblemService extends ChangeNotifier {
 
       if (res['success'] == true && res['referral'] != null) {
         try {
-          final newRef = PatientReferral.fromJson(Map<String, dynamic>.from(res['referral']));
+          final rawRef = Map<String, dynamic>.from(res['referral']);
+          final isClinicSender = SessionService().currentSession?.role.toLowerCase().contains('clinic') == true ||
+              (rawRef['referrerType'] ?? '').toString().toLowerCase() == 'clinic';
+          if (isClinicSender && (rawRef['direction'] ?? '').toString().isEmpty) {
+            rawRef['direction'] = 'outgoing';
+          }
+          final newRef = PatientReferral.fromJson(rawRef);
           _myCreatedPatientReferrals.removeWhere((r) => r.id == newRef.id);
           _myCreatedPatientReferrals.insert(0, newRef);
+          if (isClinicSender) {
+            _clinicPatientReferrals.removeWhere((r) => r.id == newRef.id);
+            _clinicPatientReferrals.insert(0, newRef);
+          }
           _adminPatientReferrals.removeWhere((r) => r.id == newRef.id);
           _adminPatientReferrals.insert(0, newRef);
           if (doc != null && (newRef.doctorId == doc.id || newRef.doctorId == doc.userId)) {
@@ -10038,9 +10123,12 @@ class PatientProblemService extends ChangeNotifier {
   /// All registered medical specialties (active and inactive)
   List<MedicalSpecialtyModel> get specialties => List.unmodifiable(_specialties);
 
-  /// Active medical specialties available for Patient discovery and Doctor registration
-  List<MedicalSpecialtyModel> get activeSpecialties =>
-      List.unmodifiable(_specialties.where((s) => s.isActive).toList());
+  /// Active medical specialties/departments sorted strictly A–Z (case-insensitive)
+  List<MedicalSpecialtyModel> get activeSpecialties {
+    final list = _specialties.where((s) => s.isActive).toList()
+      ..sort((a, b) => a.name.trim().toLowerCase().compareTo(b.name.trim().toLowerCase()));
+    return List.unmodifiable(list);
+  }
 
   /// Active medical specialty names
   List<String> get activeSpecialtyNames =>
@@ -10786,9 +10874,22 @@ class PatientProblemService extends ChangeNotifier {
     }).toList();
   }
 
-  List<PatientReferral> clinicReferralsFor({required String clinicName}) {
+  List<PatientReferral> clinicReferralsFor({required String clinicName, String? clinicId}) {
     final cleanClinic = clinicName.trim().toLowerCase();
-    if (cleanClinic.isEmpty) return const [];
+    final cleanClinicId = (clinicId ?? _authenticatedClinicId).trim();
+    final sessUserId = (SessionService().currentSession?.userId ?? '').trim();
+    if (cleanClinic.isEmpty && cleanClinicId.isEmpty) return const [];
+
+    final ownClinicIds = <String>{
+      if (cleanClinicId.isNotEmpty) cleanClinicId,
+      if (_authenticatedClinicId.trim().isNotEmpty) _authenticatedClinicId.trim(),
+      if (sessUserId.isNotEmpty) sessUserId,
+    };
+    final resolvedClinic = resolveClinic(explicitClinicName: clinicName);
+    if (resolvedClinic != null) {
+      if (resolvedClinic.id.trim().isNotEmpty) ownClinicIds.add(resolvedClinic.id.trim());
+      if (resolvedClinic.userId.trim().isNotEmpty) ownClinicIds.add(resolvedClinic.userId.trim());
+    }
 
     final attachedDocs = clinicDoctorsFor(clinicName);
     final docIds = <String>{
@@ -10806,26 +10907,42 @@ class PatientProblemService extends ChangeNotifier {
     final Map<String, PatientReferral> result = {};
     final pool = [
       ..._clinicPatientReferrals,
+      ..._myCreatedPatientReferrals,
       ..._adminPatientReferrals,
       ..._doctorReceivedPatientReferrals,
     ];
     for (final ref in pool) {
+      final refSenderId = ref.referrerPatientId.trim();
+      final refReferringClinicId = ref.referringClinicId.trim();
+      final isOutgoing = ref.direction == 'outgoing' ||
+          (refSenderId.isNotEmpty && ownClinicIds.contains(refSenderId)) ||
+          (refReferringClinicId.isNotEmpty && ownClinicIds.contains(refReferringClinicId)) ||
+          (cleanClinic.isNotEmpty &&
+              ref.normalizedReferrerType == 'Clinic' &&
+              ref.displayReferrerName.trim().toLowerCase() == cleanClinic);
+
+      final refClinicId = ref.clinicId.trim();
       final refClinic = ref.doctorClinicName.trim().toLowerCase();
       final refDocId = ref.doctorId.trim();
       final refDocName = ref.doctorName.replaceAll('Dr.', '').trim().toLowerCase();
-      final matchesClinic = refClinic.isNotEmpty &&
-          (refClinic == cleanClinic ||
-              (cleanClinic.length > 3 && refClinic.contains(cleanClinic)));
+      final matchesDestClinic = (refClinicId.isNotEmpty && ownClinicIds.contains(refClinicId)) ||
+          (cleanClinic.isNotEmpty &&
+              refClinic.isNotEmpty &&
+              (refClinic == cleanClinic ||
+                  (cleanClinic.length > 3 && refClinic.contains(cleanClinic))));
       final matchesDoc = (refDocId.isNotEmpty && docIds.contains(refDocId)) ||
           (refDocName.isNotEmpty &&
               docNames.any((n) => refDocName == n || refDocName.contains(n) || n.contains(refDocName)));
-      if (matchesClinic || matchesDoc) {
-        if (ref.id.isNotEmpty) {
+
+      if (isOutgoing || matchesDestClinic || matchesDoc) {
+        if (ref.id.isNotEmpty && !result.containsKey(ref.id)) {
           result[ref.id] = ref;
         }
       }
     }
-    return result.values.toList();
+    final list = result.values.toList()
+      ..sort((a, b) => b.referralDate.compareTo(a.referralDate));
+    return list;
   }
 
   Future<Map<String, dynamic>> updateClinicDetails({
@@ -10835,6 +10952,9 @@ class PatientProblemService extends ChangeNotifier {
     String? previousClinicName,
     String? coverImageUrl,
     Uint8List? coverImageBytes,
+    bool removeCoverPhoto = false,
+    List<String>? departmentIds,
+    List<String>? departments,
     bool? isFeatured,
     String? featuredPlan,
   }) async {
@@ -10849,11 +10969,16 @@ class PatientProblemService extends ChangeNotifier {
     if (clinicId.trim().isNotEmpty) {
       _authenticatedClinicId = clinicId.trim();
     }
-    if (coverImageUrl != null) {
-      _authenticatedClinicCoverUrl = coverImageUrl.trim();
-    }
-    if (coverImageBytes != null) {
-      _authenticatedClinicCoverBytes = coverImageBytes;
+    if (removeCoverPhoto) {
+      _authenticatedClinicCoverUrl = '';
+      _authenticatedClinicCoverBytes = null;
+    } else {
+      if (coverImageUrl != null) {
+        _authenticatedClinicCoverUrl = coverImageUrl.trim();
+      }
+      if (coverImageBytes != null) {
+        _authenticatedClinicCoverBytes = coverImageBytes;
+      }
     }
     if (isFeatured != null) {
       _authenticatedClinicIsFeatured = isFeatured;
@@ -10867,9 +10992,14 @@ class PatientProblemService extends ChangeNotifier {
     final prevKey = prevName.toLowerCase();
     for (final key in {idKey, nameKey, prevKey}) {
       if (key.isEmpty) continue;
-      if (coverImageBytes != null) _clinicCoverBytesByKey[key] = coverImageBytes;
-      if (coverImageUrl != null && coverImageUrl.trim().isNotEmpty) {
-        _clinicCoverUrlByKey[key] = coverImageUrl.trim();
+      if (removeCoverPhoto) {
+        _clinicCoverUrlByKey.remove(key);
+        _clinicCoverBytesByKey.remove(key);
+      } else {
+        if (coverImageBytes != null) _clinicCoverBytesByKey[key] = coverImageBytes;
+        if (coverImageUrl != null && coverImageUrl.trim().isNotEmpty) {
+          _clinicCoverUrlByKey[key] = coverImageUrl.trim();
+        }
       }
       if (isFeatured != null) _clinicFeaturedByKey[key] = isFeatured;
       if (featuredPlan != null && featuredPlan.trim().isNotEmpty) {
@@ -10892,14 +11022,21 @@ class PatientProblemService extends ChangeNotifier {
         clinicName: cleanName.isNotEmpty ? cleanName : base.clinicName,
         location: cleanLoc,
         phone: base.phone,
-        coverImageUrl: coverImageUrl != null ? coverImageUrl.trim() : base.coverImageUrl,
+        coverImageUrl: removeCoverPhoto
+            ? ''
+            : (coverImageUrl != null && coverImageUrl.trim().isNotEmpty
+                ? coverImageUrl.trim()
+                : base.coverImageUrl),
         isFeatured: isFeatured ?? base.isFeatured,
         featuredPlan: featuredPlan != null ? featuredPlan.trim() : base.featuredPlan,
         rating: base.rating,
         reviewsCount: base.reviewsCount,
         verified: base.verified,
         verificationStatus: base.verificationStatus,
-        services: base.services,
+        services: departments != null
+            ? (List<String>.from(departments)..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase())))
+            : base.services,
+        departmentIds: departmentIds != null ? List<String>.from(departmentIds) : base.departmentIds,
         pricing: base.pricing,
       );
     } else if (cleanName.isNotEmpty) {
@@ -10916,6 +11053,10 @@ class PatientProblemService extends ChangeNotifier {
           coverImageUrl: _authenticatedClinicCoverUrl,
           isFeatured: _authenticatedClinicIsFeatured,
           featuredPlan: _authenticatedClinicFeaturedPlan,
+          services: departments != null
+              ? (List<String>.from(departments)..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase())))
+              : const [],
+          departmentIds: departmentIds != null ? List<String>.from(departmentIds) : const [],
         ),
       );
     }
@@ -10966,7 +11107,10 @@ class PatientProblemService extends ChangeNotifier {
       clinicId: resolvedId,
       clinicName: cleanName,
       location: cleanLoc,
-      coverImageUrl: coverImageUrl,
+      coverImageUrl: removeCoverPhoto ? null : coverImageUrl,
+      removeCoverPhoto: removeCoverPhoto,
+      departmentIds: departmentIds,
+      departments: departments,
       isFeatured: isFeatured,
       featuredPlan: featuredPlan,
     );

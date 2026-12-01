@@ -5,7 +5,10 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
+import '../../../../core/utils/record_file_helper.dart';
+import '../../../../core/widgets/certificate_upload_card.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
+import '../../../clinic/presentation/widgets/clinic_department_selector.dart';
 
 /// Role enum for GS HEALTH authentication and registration.
 enum UserRole { patient, dentist, clinic, admin }
@@ -102,6 +105,14 @@ class GsHealthRegistrationView extends StatelessWidget {
   final VoidCallback onOpenAdminSignIn;
   final List<GsRegistrationClinicOption> clinicOptions;
   final ValueChanged<GsRegistrationClinicOption?>? onClinicSelected;
+  final List<MedicalSpecialtyModel> clinicDepartmentOptions;
+  final List<String> selectedClinicDepartmentIds;
+  final List<String> selectedClinicDepartmentNames;
+  final void Function(List<String> ids, List<String> names)? onClinicDepartmentsChanged;
+  final PickedRecordFile? pickedCertificateFile;
+  final String? certificateErrorText;
+  final VoidCallback? onPickCertificate;
+  final VoidCallback? onRemoveCertificate;
 
   const GsHealthRegistrationView({
     super.key,
@@ -151,6 +162,14 @@ class GsHealthRegistrationView extends StatelessWidget {
     required this.onOpenAdminSignIn,
     this.clinicOptions = const <GsRegistrationClinicOption>[],
     this.onClinicSelected,
+    this.clinicDepartmentOptions = const <MedicalSpecialtyModel>[],
+    this.selectedClinicDepartmentIds = const <String>[],
+    this.selectedClinicDepartmentNames = const <String>[],
+    this.onClinicDepartmentsChanged,
+    this.pickedCertificateFile,
+    this.certificateErrorText,
+    this.onPickCertificate,
+    this.onRemoveCertificate,
   });
 
   bool get _isRestrictedAdminSelected =>
@@ -816,7 +835,7 @@ class GsHealthRegistrationView extends StatelessWidget {
         ),
         const SizedBox(height: 16),
 
-        // 10. State & Pincode (Optional, Responsive for narrow viewports)
+        // 10. State (Optional) & Pincode (Mandatory, Responsive for narrow viewports)
         LayoutBuilder(
           builder: (context, box) {
             final stateField = Column(
@@ -838,7 +857,7 @@ class GsHealthRegistrationView extends StatelessWidget {
             final pincodeField = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildFieldLabel('PINCODE (OPTIONAL)'),
+                _buildFieldLabel('PINCODE *'),
                 const SizedBox(height: 8),
                 TextFormField(
                   key: const Key('reg_dentist_pincode_field'),
@@ -853,7 +872,7 @@ class GsHealthRegistrationView extends StatelessWidget {
                   style: _fieldTextStyle(),
                   validator: (val) {
                     final v = (val ?? '').trim();
-                    if (v.isEmpty) return null;
+                    if (v.isEmpty) return 'Please enter 6-digit pincode';
                     if (!ClinicDirectionsHelper.isValidPincode(v)) {
                       return 'Enter 6-digit pincode';
                     }
@@ -890,6 +909,26 @@ class GsHealthRegistrationView extends StatelessWidget {
         _buildFieldLabel('CLINIC LOCATION ON MAP (OPTIONAL)'),
         const SizedBox(height: 8),
         _buildMapLocationSection(isRequired: false),
+        const SizedBox(height: 18),
+
+        // 12. Mandatory Medical / Dental Council Registration Certificate
+        _buildFieldLabel('MEDICAL / DENTAL COUNCIL REGISTRATION CERTIFICATE *'),
+        const SizedBox(height: 8),
+        CertificateUploadCard(
+          keyPrefix: 'reg_doctor_cert',
+          title: _isDentalSpecialty(selectedSpecialty)
+              ? 'Dental Council Registration Certificate'
+              : 'Medical / Dental Council Registration Certificate',
+          subtitle: _isDentalSpecialty(selectedSpecialty)
+              ? 'Upload your Dental Council registration certificate for Admin verification.'
+              : 'Upload your Medical Council / State Medical Council (or Dental Council) registration certificate.',
+          selectedFile: pickedCertificateFile,
+          errorText: certificateErrorText,
+          enabled: !isRegistering,
+          isRequired: true,
+          onPickFile: onPickCertificate ?? () {},
+          onRemoveFile: onRemoveCertificate,
+        ),
 
         if (!isOtpVerified) ...[
           const SizedBox(height: 20),
@@ -1299,6 +1338,17 @@ class GsHealthRegistrationView extends StatelessWidget {
     );
   }
 
+  bool _isDentalSpecialty(String? spec) {
+    final lower = (spec ?? '').trim().toLowerCase();
+    return lower.contains('dent') ||
+        lower.contains('orthodont') ||
+        lower.contains('endodont') ||
+        lower.contains('periodont') ||
+        lower.contains('prosthodont') ||
+        lower.contains('oral') ||
+        lower.contains('maxillofacial');
+  }
+
   Widget _buildClinicFormSection() {
     return Column(
       key: const ValueKey('clinic_form_section'),
@@ -1402,10 +1452,71 @@ class GsHealthRegistrationView extends StatelessWidget {
         ),
         const SizedBox(height: 18),
 
-        // 6. Clinic Location – OpenStreetMap Map Picker (Required)
+        // 6. Clinic Departments (Multi-select, Searchable, Alphabetical A–Z)
+        if (clinicDepartmentOptions.isNotEmpty && onClinicDepartmentsChanged != null) ...[
+          ClinicDepartmentSelector(
+            allDepartments: clinicDepartmentOptions,
+            selectedDepartmentIds: selectedClinicDepartmentIds,
+            selectedDepartmentNames: selectedClinicDepartmentNames,
+            onSelectionChanged: onClinicDepartmentsChanged!,
+            enabled: !isRegistering,
+            keyPrefix: 'reg_clinic',
+            helperText: 'Select one or more departments offered by your clinic',
+          ),
+          const SizedBox(height: 18),
+        ],
+
+        // 7. Clinic Location – OpenStreetMap Map Picker (Required)
         _buildFieldLabel('CLINIC LOCATION (OPENSTREETMAP)'),
         const SizedBox(height: 8),
         _buildMapLocationSection(isRequired: true),
+        const SizedBox(height: 18),
+
+        // 8. Mandatory DM&HO Registration Certificate
+        _buildFieldLabel('DM&HO REGISTRATION CERTIFICATE *'),
+        const SizedBox(height: 8),
+        CertificateUploadCard(
+          keyPrefix: 'reg_clinic_cert',
+          title: 'DM&HO Registration Certificate',
+          subtitle: 'Upload your clinic/hospital DM&HO registration certificate for Admin approval.',
+          selectedFile: pickedCertificateFile,
+          errorText: certificateErrorText,
+          enabled: !isRegistering,
+          isRequired: true,
+          onPickFile: onPickCertificate ?? () {},
+          onRemoveFile: onRemoveCertificate,
+        ),
+        const SizedBox(height: 16),
+        Container(
+          key: const Key('reg_clinic_review_note'),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 1),
+                child: Icon(Icons.verified_user_rounded, size: 18, color: AppTheme.gsRed),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'New clinics remain hidden from public listings until GS HEALTH Admin verifies and approves the DM&HO certificate.',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 13,
+                    height: 1.45,
+                    fontWeight: FontWeight.w500,
+                    color: const Color(0xFF475569),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
 
         if (!isOtpVerified) ...[
           const SizedBox(height: 20),

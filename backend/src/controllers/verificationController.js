@@ -1,60 +1,268 @@
+const multer = require('multer');
 const { Dentist, Clinic, User, Notification } = require('../models/Schemas');
 const { supabaseAdmin } = require('../config/supabase');
+const {
+    VERIFICATION_STATUS,
+    CERTIFICATE_TYPES,
+    MAX_CERTIFICATE_BYTES,
+    isAdminVerifier,
+    getVerificationStatusLabel,
+    resolveCertificateInfo,
+    resolveDoctorCertificateType,
+    detectCertificateFileType,
+    parseCertificateInput,
+    storePrivateCertificate,
+    fetchPrivateCertificateBuffer,
+    persistVerificationState,
+} = require('../utils/certificateVerificationHelper');
 
-// 1. ADMIN: GET DENTISTS FOR VERIFICATION
+const certUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_CERTIFICATE_BYTES + 1024 * 1024 },
+});
+
+function requireAuthorizedAdmin(req, res) {
+    if (!req.user) {
+        res.status(401).json({ success: false, message: 'Authentication required.' });
+        return false;
+    }
+    if (!isAdminVerifier(req)) {
+        res.status(403).json({
+            success: false,
+            code: 'ADMIN_VERIFICATION_ONLY',
+            message: 'Access denied. Only authorized Admin users can access verification documents or approve/reject certificates.'
+        });
+        return false;
+    }
+    return true;
+}
+
+function buildDoctorVerificationItem(d) {
+    const uObj = Array.isArray(d.users) ? (d.users[0] || {}) : (d.users || d.user || {});
+    const cObj = Array.isArray(d.clinics) ? (d.clinics[0] || {}) : (d.clinics || d.clinic || {});
+    const info = resolveCertificateInfo(d, 'doctor');
+    const rawName = String(d.name || uObj.name || 'Doctor').trim();
+    const displayName = rawName.toLowerCase().startsWith('dr.') || rawName.toLowerCase().startsWith('dr ')
+        ? rawName
+        : `Dr. ${rawName}`;
+    const specialty = String(d.speciality || d.specialty || 'General Medicine').trim();
+
+    return {
+        id: String(d.id || ''),
+        entityType: 'doctor',
+        userId: String(d.user_id || uObj.id || ''),
+        name: displayName,
+        specialty,
+        speciality: specialty,
+        qualification: String(d.qualifications || d.qualification || '').trim(),
+        licenseNumber: String(d.license_number || d.licenseNumber || '').trim(),
+        phone: String(d.phone || uObj.phone || '').trim(),
+        email: String(d.email || uObj.email || '').trim(),
+        clinicName: String(d.clinic_name || cObj.clinic_name || '').trim(),
+        city: String(d.city || uObj.city || '').trim(),
+        state: String(d.state || uObj.state || '').trim(),
+        verificationStatus: info.verificationStatus,
+        verification_status: info.verificationStatus,
+        statusLabel: info.statusLabel,
+        isApproved: info.isApproved,
+        hasCertificate: info.hasCertificate,
+        needsCertificateReview: info.needsCertificateReview,
+        isLegacyUnverified: info.isLegacyUnverified,
+        certificateType: info.certificateType || resolveDoctorCertificateType(specialty),
+        certificateFileName: info.certificateFileName,
+        certificateMimeType: info.certificateMimeType,
+        submittedAt: info.certificateSubmittedAt || d.created_at || null,
+        reviewedAt: info.certificateReviewedAt,
+        reviewedBy: info.certificateReviewedBy,
+        rejectionReason: info.rejectionReason,
+        auditHistory: info.auditHistory,
+    };
+}
+
+function buildClinicVerificationItem(c) {
+    const uObj = Array.isArray(c.users) ? (c.users[0] || {}) : (c.users || c.user || {});
+    const info = resolveCertificateInfo(c, 'clinic');
+    const clinicAddress = String(c.clinic_address || c.clinicAddress || c.location || '').trim();
+
+    return {
+        id: String(c.id || ''),
+        entityType: 'clinic',
+        userId: String(c.user_id || uObj.id || ''),
+        clinicName: String(c.clinic_name || c.clinicName || uObj.name || 'Clinic').trim(),
+        clinicAddress,
+        location: String(c.location || clinicAddress).trim(),
+        city: String(c.city || uObj.city || '').trim(),
+        state: String(c.state || uObj.state || '').trim(),
+        pincode: String(c.pincode || uObj.pincode || '').trim(),
+        phone: String(c.phone || uObj.phone || '').trim(),
+        email: String(c.email || uObj.email || '').trim(),
+        verified: info.isApproved,
+        verificationStatus: info.verificationStatus,
+        verification_status: info.verificationStatus,
+        statusLabel: info.statusLabel,
+        isApproved: info.isApproved,
+        hasCertificate: info.hasCertificate,
+        needsCertificateReview: info.needsCertificateReview,
+        isLegacyUnverified: info.isLegacyUnverified,
+        certificateType: CERTIFICATE_TYPES.DMHO_REGISTRATION,
+        certificateFileName: info.certificateFileName,
+        certificateMimeType: info.certificateMimeType,
+        submittedAt: info.certificateSubmittedAt || c.created_at || null,
+        reviewedAt: info.certificateReviewedAt,
+        reviewedBy: info.certificateReviewedBy,
+        rejectionReason: info.rejectionReason,
+        auditHistory: info.auditHistory,
+    };
+}
+
+function computeSummaryCounts(items) {
+    const summary = {
+        total: items.length,
+        pending: 0,
+        resubmitted: 0,
+        approved: 0,
+        rejected: 0,
+        missingCertificate: 0,
+    };
+    for (const item of items) {
+        if (item.verificationStatus === VERIFICATION_STATUS.APPROVED) summary.approved++;
+        else if (item.verificationStatus === VERIFICATION_STATUS.REJECTED) summary.rejected++;
+        else if (item.verificationStatus === VERIFICATION_STATUS.RESUBMITTED) summary.resubmitted++;
+        else summary.pending++;
+        if (!item.hasCertificate) summary.missingCertificate++;
+    }
+    return summary;
+}
+
+function filterVerificationItems(items, rawStatus) {
+    const filter = String(rawStatus || '').trim().toUpperCase();
+    if (!filter || filter === 'ALL') return items;
+    if (filter === 'MISSING_CERTIFICATE') {
+        return items.filter((item) => !item.hasCertificate);
+    }
+    if (filter === 'PENDING') {
+        return items.filter((item) => item.verificationStatus === VERIFICATION_STATUS.PENDING);
+    }
+    return items.filter((item) => item.verificationStatus === filter);
+}
+
+// 1. ADMIN: GET DOCTORS FOR CERTIFICATE VERIFICATION
 exports.getDentistsForVerification = async (req, res) => {
+    if (!requireAuthorizedAdmin(req, res)) return;
     try {
-        const { status } = req.query;
-        let query = supabaseAdmin.from('dentists').select('*, users(name, email, phone, state, city, pincode, latitude, longitude), clinics(clinic_name, location)');
-        if (status) {
-            query = query.eq('verification_status', status);
-        }
-        const { data, error } = await query.order('created_at', { ascending: false });
-        if (error) {
-            const fallback = await Dentist.find();
-            return res.json({ success: true, count: fallback.length, dentists: fallback });
-        }
-        res.json({ success: true, count: data.length, dentists: data });
+        const rawDentists = await Dentist.find({}).catch(() => []);
+        const items = (rawDentists || []).map(buildDoctorVerificationItem);
+        const summary = computeSummaryCounts(items);
+        const filtered = filterVerificationItems(items, req.query?.status);
+
+        res.json({
+            success: true,
+            count: filtered.length,
+            summary,
+            dentists: filtered,
+            doctors: filtered,
+        });
     } catch (err) {
         console.error('Get Doctors Verification Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to fetch doctors for verification.' });
     }
 };
 
-// 2. ADMIN: VERIFY / APPROVE / REJECT / SUSPEND DOCTOR
+// 2. ADMIN: APPROVE / REJECT DOCTOR CERTIFICATE
 exports.verifyDentist = async (req, res) => {
+    if (!requireAuthorizedAdmin(req, res)) return;
     const { id } = req.params;
-    const { status, notes } = req.body; // 'VERIFIED', 'REJECTED', 'SUSPENDED'
+    const rawStatus = String(req.body?.status || '').trim().toUpperCase();
+    const reason = String(req.body?.rejectionReason ?? req.body?.reason ?? req.body?.notes ?? '').trim();
+
     try {
-        const validStatuses = ['VERIFIED', 'REJECTED', 'SUSPENDED', 'PENDING_VERIFICATION'];
-        if (!validStatuses.includes(status)) {
-            return res.status(400).json({ success: false, message: 'Invalid verification status.' });
-        }
-
-        const { data, error } = await supabaseAdmin
-            .from('dentists')
-            .update({ verification_status: status, updated_at: new Date().toISOString() })
-            .eq('id', id)
-            .select()
-            .single();
-
-        if (error) throw error;
-
-        // Create Notification for Doctor
-        if (data && data.user_id) {
-            await Notification.create({
-                recipient_role: 'Dentist',
-                recipient_id: data.user_id,
-                title: `Account Verification Update`,
-                message: `Your doctor verification status is now set to: ${status}. ${notes || ''}`,
-                type: 'verification'
+        const normalizedTarget = rawStatus === 'VERIFIED' ? VERIFICATION_STATUS.APPROVED : rawStatus;
+        const validStatuses = [
+            VERIFICATION_STATUS.APPROVED,
+            VERIFICATION_STATUS.REJECTED,
+            VERIFICATION_STATUS.PENDING,
+        ];
+        if (!validStatuses.includes(normalizedTarget)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid verification status. Allowed: APPROVED, REJECTED, PENDING_VERIFICATION.'
             });
         }
 
+        if (normalizedTarget === VERIFICATION_STATUS.REJECTED && !reason) {
+            return res.status(400).json({
+                success: false,
+                code: 'REJECTION_REASON_REQUIRED',
+                message: 'A rejection reason is required when rejecting a doctor certificate.'
+            });
+        }
+
+        const doctor = await Dentist.findById(id) || await Dentist.findOne({ user_id: id }).catch(() => null);
+        if (!doctor) {
+            return res.status(404).json({ success: false, message: 'Doctor record not found.' });
+        }
+
+        const prevInfo = resolveCertificateInfo(doctor, 'doctor');
+        const reviewerId = String(req.user?.id || '').trim() || null;
+        const reviewerName = String(req.user?.name || req.user?.email || 'Admin').trim();
+        const nowIso = new Date().toISOString();
+
+        const auditEntry = await persistVerificationState({
+            entityType: 'doctor',
+            entityId: doctor.id,
+            userId: doctor.user_id || doctor.users?.id || null,
+            status: normalizedTarget,
+            storagePath: prevInfo.storagePath || undefined,
+            storageBucket: prevInfo.storageBucket || undefined,
+            fileName: prevInfo.certificateFileName || undefined,
+            mimeType: prevInfo.certificateMimeType || undefined,
+            certificateType: prevInfo.certificateType || resolveDoctorCertificateType(doctor.speciality || doctor.specialty),
+            reviewedAt: nowIso,
+            reviewedBy: reviewerId,
+            reviewerName,
+            rejectionReason: normalizedTarget === VERIFICATION_STATUS.REJECTED ? reason : '',
+            auditAction: normalizedTarget === VERIFICATION_STATUS.APPROVED
+                ? 'APPROVED'
+                : (normalizedTarget === VERIFICATION_STATUS.REJECTED ? 'REJECTED' : 'PENDING_REVIEW'),
+            previousStatus: prevInfo.verificationStatus,
+        });
+
+        const recipientId = doctor.user_id || doctor.users?.id || doctor.id;
+        if (recipientId) {
+            if (normalizedTarget === VERIFICATION_STATUS.APPROVED) {
+                await Notification.create({
+                    recipient_role: 'Dentist',
+                    recipient_id: recipientId,
+                    title: 'Certificate Verification Approved',
+                    message: 'Your registration certificate has been approved by Admin. Your doctor profile is now visible to patients.',
+                    type: 'verification_approved',
+                }).catch(() => null);
+            } else if (normalizedTarget === VERIFICATION_STATUS.REJECTED) {
+                await Notification.create({
+                    recipient_role: 'Dentist',
+                    recipient_id: recipientId,
+                    title: 'Certificate Verification Rejected — Action Required',
+                    message: `Your registration certificate was rejected. Reason: ${reason}. Please upload a corrected certificate for Admin review.`,
+                    type: 'verification_rejected',
+                }).catch(() => null);
+            }
+        }
+
+        const updatedItem = buildDoctorVerificationItem({
+            ...doctor,
+            verification_status: normalizedTarget,
+            certificate_reviewed_at: nowIso,
+            certificate_reviewed_by: reviewerId,
+            certificate_rejection_reason: normalizedTarget === VERIFICATION_STATUS.REJECTED ? reason : '',
+            verification_audit_history: [auditEntry, ...(prevInfo.auditHistory || [])],
+        });
+
         res.json({
             success: true,
-            message: `Doctor verification status updated to ${status}.`,
-            dentist: data
+            message: `Doctor verification status updated to ${getVerificationStatusLabel(normalizedTarget)}.`,
+            dentist: updatedItem,
+            doctor: updatedItem,
+            auditEntry,
         });
     } catch (err) {
         console.error('Verify Doctor Error:', err.message);
@@ -62,58 +270,538 @@ exports.verifyDentist = async (req, res) => {
     }
 };
 
-// 3. ADMIN: GET CLINICS FOR VERIFICATION
+// 3. ADMIN: GET CLINICS FOR CERTIFICATE VERIFICATION
 exports.getClinicsForVerification = async (req, res) => {
+    if (!requireAuthorizedAdmin(req, res)) return;
     try {
-        const { status } = req.query;
-        let query = supabaseAdmin.from('clinics').select('*');
-        if (status) {
-            query = query.eq('verification_status', status);
-        }
-        const { data, error } = await query.order('created_at', { ascending: false });
-        if (error) {
-            const fallback = await Clinic.find();
-            return res.json({ success: true, count: fallback.length, clinics: fallback });
-        }
-        res.json({ success: true, count: data.length, clinics: data });
+        const rawClinics = await Clinic.find({}).catch(() => []);
+        const items = (rawClinics || []).map(buildClinicVerificationItem);
+        const summary = computeSummaryCounts(items);
+        const filtered = filterVerificationItems(items, req.query?.status);
+
+        res.json({
+            success: true,
+            count: filtered.length,
+            summary,
+            clinics: filtered,
+        });
     } catch (err) {
         console.error('Get Clinics Verification Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to fetch clinics for verification.' });
     }
 };
 
-// 4. ADMIN: VERIFY / APPROVE / REJECT / SUSPEND CLINIC
+// 4. ADMIN: APPROVE / REJECT CLINIC DM&HO CERTIFICATE
 exports.verifyClinic = async (req, res) => {
+    if (!requireAuthorizedAdmin(req, res)) return;
     const { id } = req.params;
-    const { status, notes } = req.body; // 'VERIFIED', 'REJECTED', 'SUSPENDED'
+    const rawStatus = String(req.body?.status || '').trim().toUpperCase();
+    const reason = String(req.body?.rejectionReason ?? req.body?.reason ?? req.body?.notes ?? '').trim();
+
     try {
-        const validStatuses = ['VERIFIED', 'REJECTED', 'SUSPENDED', 'PENDING_VERIFICATION'];
-        if (!validStatuses.includes(status)) {
-            return res.status(400).json({ success: false, message: 'Invalid verification status.' });
+        const normalizedTarget = rawStatus === 'VERIFIED' ? VERIFICATION_STATUS.APPROVED : rawStatus;
+        const validStatuses = [
+            VERIFICATION_STATUS.APPROVED,
+            VERIFICATION_STATUS.REJECTED,
+            VERIFICATION_STATUS.PENDING,
+        ];
+        if (!validStatuses.includes(normalizedTarget)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid verification status. Allowed: APPROVED, REJECTED, PENDING_VERIFICATION.'
+            });
         }
 
-        const isVerifiedBool = status === 'VERIFIED';
+        if (normalizedTarget === VERIFICATION_STATUS.REJECTED && !reason) {
+            return res.status(400).json({
+                success: false,
+                code: 'REJECTION_REASON_REQUIRED',
+                message: 'A rejection reason is required when rejecting a clinic DM&HO certificate.'
+            });
+        }
 
-        const { data, error } = await supabaseAdmin
-            .from('clinics')
-            .update({
-                verification_status: status,
-                verified: isVerifiedBool,
-                updated_at: new Date().toISOString()
-            })
-            .eq('id', id)
-            .select()
-            .single();
+        const clinic = await Clinic.findById(id) || await Clinic.findOne({ user_id: id }).catch(() => null);
+        if (!clinic) {
+            return res.status(404).json({ success: false, message: 'Clinic record not found.' });
+        }
 
-        if (error) throw error;
+        const prevInfo = resolveCertificateInfo(clinic, 'clinic');
+        const reviewerId = String(req.user?.id || '').trim() || null;
+        const reviewerName = String(req.user?.name || req.user?.email || 'Admin').trim();
+        const nowIso = new Date().toISOString();
+
+        const auditEntry = await persistVerificationState({
+            entityType: 'clinic',
+            entityId: clinic.id,
+            userId: clinic.user_id || clinic.users?.id || null,
+            status: normalizedTarget,
+            storagePath: prevInfo.storagePath || undefined,
+            storageBucket: prevInfo.storageBucket || undefined,
+            fileName: prevInfo.certificateFileName || undefined,
+            mimeType: prevInfo.certificateMimeType || undefined,
+            certificateType: CERTIFICATE_TYPES.DMHO_REGISTRATION,
+            reviewedAt: nowIso,
+            reviewedBy: reviewerId,
+            reviewerName,
+            rejectionReason: normalizedTarget === VERIFICATION_STATUS.REJECTED ? reason : '',
+            auditAction: normalizedTarget === VERIFICATION_STATUS.APPROVED
+                ? 'APPROVED'
+                : (normalizedTarget === VERIFICATION_STATUS.REJECTED ? 'REJECTED' : 'PENDING_REVIEW'),
+            previousStatus: prevInfo.verificationStatus,
+        });
+
+        const recipientId = clinic.user_id || clinic.users?.id || clinic.id;
+        if (recipientId) {
+            if (normalizedTarget === VERIFICATION_STATUS.APPROVED) {
+                await Notification.create({
+                    recipient_role: 'Clinic',
+                    recipient_id: recipientId,
+                    title: 'DM&HO Certificate Verification Approved',
+                    message: 'Your clinic DM&HO registration certificate has been approved by Admin. Your clinic is now publicly visible.',
+                    type: 'verification_approved',
+                }).catch(() => null);
+            } else if (normalizedTarget === VERIFICATION_STATUS.REJECTED) {
+                await Notification.create({
+                    recipient_role: 'Clinic',
+                    recipient_id: recipientId,
+                    title: 'DM&HO Certificate Verification Rejected — Action Required',
+                    message: `Your clinic DM&HO registration certificate was rejected. Reason: ${reason}. Please upload a corrected certificate for Admin review.`,
+                    type: 'verification_rejected',
+                }).catch(() => null);
+            }
+        }
+
+        const updatedItem = buildClinicVerificationItem({
+            ...clinic,
+            verified: normalizedTarget === VERIFICATION_STATUS.APPROVED,
+            verification_status: normalizedTarget,
+            certificate_reviewed_at: nowIso,
+            certificate_reviewed_by: reviewerId,
+            certificate_rejection_reason: normalizedTarget === VERIFICATION_STATUS.REJECTED ? reason : '',
+            verification_audit_history: [auditEntry, ...(prevInfo.auditHistory || [])],
+        });
 
         res.json({
             success: true,
-            message: `Clinic verification status updated to ${status}.`,
-            clinic: data
+            message: `Clinic verification status updated to ${getVerificationStatusLabel(normalizedTarget)}.`,
+            clinic: updatedItem,
+            auditEntry,
         });
     } catch (err) {
         console.error('Verify Clinic Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to update clinic verification status.' });
     }
 };
+
+// 5. ADMIN-ONLY: SECURE CERTIFICATE VIEW / DOWNLOAD (NO PUBLIC URLS)
+exports.viewOrDownloadCertificate = async (req, res) => {
+    if (!requireAuthorizedAdmin(req, res)) return;
+    const rawType = String(req.params?.entityType || '').trim().toLowerCase();
+    const entityId = String(req.params?.id || '').trim();
+
+    if (!['doctor', 'dentist', 'clinic'].includes(rawType) || !entityId) {
+        return res.status(400).json({ success: false, message: 'Valid entityType (doctor|clinic) and id are required.' });
+    }
+    const entityType = rawType === 'clinic' ? 'clinic' : 'doctor';
+
+    try {
+        const record = entityType === 'clinic'
+            ? (await Clinic.findById(entityId) || await Clinic.findOne({ user_id: entityId }).catch(() => null))
+            : (await Dentist.findById(entityId) || await Dentist.findOne({ user_id: entityId }).catch(() => null));
+
+        if (!record) {
+            return res.status(404).json({ success: false, message: `${entityType === 'clinic' ? 'Clinic' : 'Doctor'} record not found.` });
+        }
+
+        const info = resolveCertificateInfo(record, entityType);
+        if (!info.storagePath) {
+            return res.status(404).json({
+                success: false,
+                code: 'CERTIFICATE_NOT_UPLOADED',
+                message: 'No verification certificate has been uploaded for this account yet.'
+            });
+        }
+
+        const fileObj = await fetchPrivateCertificateBuffer({
+            storagePath: info.storagePath,
+            storageBucket: info.storageBucket,
+        });
+        if (!fileObj || !fileObj.buffer || fileObj.buffer.length === 0) {
+            return res.status(404).json({
+                success: false,
+                code: 'CERTIFICATE_FILE_MISSING',
+                message: 'Certificate file could not be retrieved from private storage.'
+            });
+        }
+
+        const mimeType = info.certificateMimeType || fileObj.mimeType || 'application/octet-stream';
+        const fileName = (info.certificateFileName || fileObj.fileName || 'certificate').replace(/["\r\n]/g, '_');
+
+        res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+        if (String(req.query?.format || '').toLowerCase() === 'json') {
+            return res.json({
+                success: true,
+                entityType,
+                entityId: String(record.id),
+                fileName,
+                mimeType,
+                sizeBytes: fileObj.buffer.length,
+                base64: fileObj.buffer.toString('base64'),
+            });
+        }
+
+        const disposition = String(req.query?.download || '') === '1' || String(req.query?.download || '').toLowerCase() === 'true'
+            ? 'attachment'
+            : 'inline';
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Content-Disposition', `${disposition}; filename="${fileName}"`);
+        return res.status(200).send(fileObj.buffer);
+    } catch (err) {
+        console.error('View/Download Certificate Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to retrieve verification certificate.' });
+    }
+};
+
+// 6. ADMIN-ONLY: AUDIT HISTORY FOR DOCTOR OR CLINIC
+exports.getVerificationAuditHistory = async (req, res) => {
+    if (!requireAuthorizedAdmin(req, res)) return;
+    const rawType = String(req.params?.entityType || '').trim().toLowerCase();
+    const entityId = String(req.params?.id || '').trim();
+    const entityType = rawType === 'clinic' ? 'clinic' : 'doctor';
+
+    try {
+        let dbLogs = [];
+        try {
+            const { data } = await supabaseAdmin
+                .from('verification_audit_logs')
+                .select('*')
+                .eq('entity_type', entityType)
+                .eq('entity_id', entityId)
+                .order('created_at', { ascending: false });
+            if (Array.isArray(data)) dbLogs = data;
+        } catch (_) { }
+
+        const record = entityType === 'clinic'
+            ? (await Clinic.findById(entityId).catch(() => null))
+            : (await Dentist.findById(entityId).catch(() => null));
+        const info = record ? resolveCertificateInfo(record, entityType) : { auditHistory: [] };
+        const history = dbLogs.length > 0 ? dbLogs : (info.auditHistory || []);
+
+        return res.json({
+            success: true,
+            entityType,
+            entityId,
+            count: history.length,
+            auditHistory: history,
+        });
+    } catch (err) {
+        console.error('Get Verification Audit History Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to fetch verification audit history.' });
+    }
+};
+
+// 7. AUTHENTICATED DOCTOR OR CLINIC: GET OWN VERIFICATION STATUS
+exports.getMyVerificationStatus = async (req, res) => {
+    if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Authentication required.' });
+    }
+    try {
+        const callerId = String(req.user.id || '').trim();
+        const roleLower = String(req.user.role || '').trim().toLowerCase();
+
+        if (roleLower === 'clinic' || roleLower === 'clinic_admin') {
+            const clinic = await Clinic.findOne({ user_id: callerId }).catch(() => null)
+                || await Clinic.findById(callerId).catch(() => null);
+            if (!clinic) {
+                return res.status(404).json({ success: false, message: 'Clinic profile not found.' });
+            }
+            const item = buildClinicVerificationItem(clinic);
+            return res.json({ success: true, entityType: 'clinic', verification: item });
+        }
+
+        if (roleLower === 'dentist' || roleLower === 'doctor') {
+            const doctor = await Dentist.findOne({ user_id: callerId }).catch(() => null)
+                || await Dentist.findById(callerId).catch(() => null);
+            if (!doctor) {
+                return res.status(404).json({ success: false, message: 'Doctor profile not found.' });
+            }
+            const item = buildDoctorVerificationItem(doctor);
+            return res.json({ success: true, entityType: 'doctor', verification: item });
+        }
+
+        return res.status(403).json({ success: false, message: 'Verification status applies to Doctor and Clinic accounts only.' });
+    } catch (err) {
+        console.error('Get My Verification Status Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to fetch verification status.' });
+    }
+};
+
+// 8. DOCTOR: UPLOAD OR RE-UPLOAD REGISTRATION CERTIFICATE (NEVER AUTO-APPROVES)
+exports.uploadDoctorCertificate = [
+    (req, res, next) => {
+        if (req.is('multipart/form-data')) {
+            return certUpload.single('certificate')(req, res, (err) => {
+                if (err) return res.status(400).json({ success: false, message: err.message });
+                next();
+            });
+        }
+        next();
+    },
+    async (req, res) => {
+        if (!req.user) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+        const { id } = req.params;
+        try {
+            const doctor = await Dentist.findById(id) || await Dentist.findOne({ user_id: id }).catch(() => null);
+            if (!doctor) {
+                return res.status(404).json({ success: false, message: 'Doctor record not found.' });
+            }
+
+            const callerId = String(req.user.id || '').trim();
+            const isOwner = callerId && (callerId === String(doctor.user_id || '').trim() || callerId === String(doctor.id || '').trim());
+            if (!isOwner && !isAdminVerifier(req)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access denied. You can only upload certificates for your own doctor account.'
+                });
+            }
+
+            const parsed = parseCertificateInput(req);
+            if (!parsed.present) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'CERTIFICATE_REQUIRED',
+                    message: 'Please attach your Medical / Dental Council Registration Certificate (PDF, JPG, JPEG, or PNG).'
+                });
+            }
+
+            const validation = detectCertificateFileType(parsed.buffer, parsed.fileName, parsed.mimeType);
+            if (!validation.valid) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_CERTIFICATE_FILE',
+                    message: validation.message
+                });
+            }
+
+            const prevInfo = resolveCertificateInfo(doctor, 'doctor');
+            const stored = await storePrivateCertificate({
+                entityType: 'doctor',
+                entityId: doctor.id,
+                buffer: parsed.buffer,
+                fileName: parsed.fileName,
+                mimeType: validation.mimeType,
+                extension: validation.extension,
+            });
+
+            // Re-upload NEVER auto-approves; transitions to RESUBMITTED if previously rejected/uploaded, else PENDING_VERIFICATION
+            const nextStatus = (prevInfo.verificationStatus === VERIFICATION_STATUS.REJECTED || prevInfo.hasCertificate)
+                ? VERIFICATION_STATUS.RESUBMITTED
+                : VERIFICATION_STATUS.PENDING;
+            const nowIso = new Date().toISOString();
+            const certType = parsed.certificateType || resolveDoctorCertificateType(doctor.speciality || doctor.specialty);
+
+            const auditEntry = await persistVerificationState({
+                entityType: 'doctor',
+                entityId: doctor.id,
+                userId: doctor.user_id || doctor.users?.id || null,
+                status: nextStatus,
+                storagePath: stored.storagePath,
+                storageBucket: stored.storageBucket,
+                fileName: stored.fileName,
+                mimeType: stored.mimeType,
+                certificateType: certType,
+                submittedAt: nowIso,
+                reviewedAt: null,
+                reviewedBy: null,
+                reviewerName: String(req.user?.name || 'Doctor').trim(),
+                rejectionReason: '',
+                auditAction: nextStatus === VERIFICATION_STATUS.RESUBMITTED ? 'RESUBMITTED' : 'SUBMITTED',
+                previousStatus: prevInfo.verificationStatus,
+            });
+
+            const recipientId = doctor.user_id || doctor.users?.id || doctor.id;
+            if (recipientId) {
+                await Notification.create({
+                    recipient_role: 'Dentist',
+                    recipient_id: recipientId,
+                    title: 'Certificate Uploaded Successfully',
+                    message: nextStatus === VERIFICATION_STATUS.RESUBMITTED
+                        ? 'Your corrected registration certificate has been resubmitted and is awaiting fresh Admin approval.'
+                        : 'Your registration certificate has been uploaded and is pending Admin verification.',
+                    type: 'verification_submitted',
+                }).catch(() => null);
+            }
+            await Notification.create({
+                recipient_role: 'Admin',
+                recipient_id: 'ALL_ADMINS',
+                title: nextStatus === VERIFICATION_STATUS.RESUBMITTED
+                    ? 'Doctor Certificate Resubmitted for Review'
+                    : 'Doctor Certificate Uploaded for Verification',
+                message: `Dr. ${String(doctor.name || doctor.users?.name || 'Doctor').replace(/^Dr\.?\s*/i, '')} uploaded a registration certificate for Admin review.`,
+                type: 'verification_pending',
+            }).catch(() => null);
+
+            const updatedItem = buildDoctorVerificationItem({
+                ...doctor,
+                verification_status: nextStatus,
+                certificate_storage_path: stored.storagePath,
+                certificate_storage_bucket: stored.storageBucket,
+                certificate_file_name: stored.fileName,
+                certificate_mime_type: stored.mimeType,
+                certificate_type: certType,
+                certificate_submitted_at: nowIso,
+                certificate_rejection_reason: '',
+                verification_audit_history: [auditEntry, ...(prevInfo.auditHistory || [])],
+            });
+
+            return res.status(200).json({
+                success: true,
+                message: nextStatus === VERIFICATION_STATUS.RESUBMITTED
+                    ? 'Corrected certificate resubmitted. Your profile will remain hidden until Admin approves the new document.'
+                    : 'Certificate uploaded successfully. Your profile is pending Admin verification.',
+                verification: updatedItem,
+                doctor: updatedItem,
+            });
+        } catch (err) {
+            console.error('Upload Doctor Certificate Error:', err.message);
+            return res.status(500).json({ success: false, message: 'Failed to upload doctor registration certificate.' });
+        }
+    }
+];
+
+// 9. CLINIC: UPLOAD OR RE-UPLOAD DM&HO REGISTRATION CERTIFICATE (NEVER AUTO-APPROVES)
+exports.uploadClinicCertificate = [
+    (req, res, next) => {
+        if (req.is('multipart/form-data')) {
+            return certUpload.single('certificate')(req, res, (err) => {
+                if (err) return res.status(400).json({ success: false, message: err.message });
+                next();
+            });
+        }
+        next();
+    },
+    async (req, res) => {
+        if (!req.user) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+        const { id } = req.params;
+        try {
+            const clinic = await Clinic.findById(id) || await Clinic.findOne({ user_id: id }).catch(() => null);
+            if (!clinic) {
+                return res.status(404).json({ success: false, message: 'Clinic record not found.' });
+            }
+
+            const callerId = String(req.user.id || '').trim();
+            const isOwner = callerId && (callerId === String(clinic.user_id || '').trim() || callerId === String(clinic.id || '').trim());
+            if (!isOwner && !isAdminVerifier(req)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access denied. You can only upload certificates for your own clinic account.'
+                });
+            }
+
+            const parsed = parseCertificateInput(req);
+            if (!parsed.present) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'CERTIFICATE_REQUIRED',
+                    message: 'Please attach your DM&HO Registration Certificate (PDF, JPG, JPEG, or PNG).'
+                });
+            }
+
+            const validation = detectCertificateFileType(parsed.buffer, parsed.fileName, parsed.mimeType);
+            if (!validation.valid) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_CERTIFICATE_FILE',
+                    message: validation.message
+                });
+            }
+
+            const prevInfo = resolveCertificateInfo(clinic, 'clinic');
+            const stored = await storePrivateCertificate({
+                entityType: 'clinic',
+                entityId: clinic.id,
+                buffer: parsed.buffer,
+                fileName: parsed.fileName,
+                mimeType: validation.mimeType,
+                extension: validation.extension,
+            });
+
+            // Re-upload NEVER auto-approves
+            const nextStatus = (prevInfo.verificationStatus === VERIFICATION_STATUS.REJECTED || prevInfo.hasCertificate)
+                ? VERIFICATION_STATUS.RESUBMITTED
+                : VERIFICATION_STATUS.PENDING;
+            const nowIso = new Date().toISOString();
+
+            const auditEntry = await persistVerificationState({
+                entityType: 'clinic',
+                entityId: clinic.id,
+                userId: clinic.user_id || clinic.users?.id || null,
+                status: nextStatus,
+                storagePath: stored.storagePath,
+                storageBucket: stored.storageBucket,
+                fileName: stored.fileName,
+                mimeType: stored.mimeType,
+                certificateType: CERTIFICATE_TYPES.DMHO_REGISTRATION,
+                submittedAt: nowIso,
+                reviewedAt: null,
+                reviewedBy: null,
+                reviewerName: String(req.user?.name || clinic.clinic_name || 'Clinic').trim(),
+                rejectionReason: '',
+                auditAction: nextStatus === VERIFICATION_STATUS.RESUBMITTED ? 'RESUBMITTED' : 'SUBMITTED',
+                previousStatus: prevInfo.verificationStatus,
+            });
+
+            const recipientId = clinic.user_id || clinic.users?.id || clinic.id;
+            if (recipientId) {
+                await Notification.create({
+                    recipient_role: 'Clinic',
+                    recipient_id: recipientId,
+                    title: 'DM&HO Certificate Uploaded Successfully',
+                    message: nextStatus === VERIFICATION_STATUS.RESUBMITTED
+                        ? 'Your corrected DM&HO registration certificate has been resubmitted and is awaiting fresh Admin approval.'
+                        : 'Your DM&HO registration certificate has been uploaded and is pending Admin verification.',
+                    type: 'verification_submitted',
+                }).catch(() => null);
+            }
+            await Notification.create({
+                recipient_role: 'Admin',
+                recipient_id: 'ALL_ADMINS',
+                title: nextStatus === VERIFICATION_STATUS.RESUBMITTED
+                    ? 'Clinic DM&HO Certificate Resubmitted for Review'
+                    : 'Clinic DM&HO Certificate Uploaded for Verification',
+                message: `Clinic "${clinic.clinic_name || 'Clinic'}" uploaded a DM&HO registration certificate for Admin review.`,
+                type: 'verification_pending',
+            }).catch(() => null);
+
+            const updatedItem = buildClinicVerificationItem({
+                ...clinic,
+                verified: false,
+                verification_status: nextStatus,
+                certificate_storage_path: stored.storagePath,
+                certificate_storage_bucket: stored.storageBucket,
+                certificate_file_name: stored.fileName,
+                certificate_mime_type: stored.mimeType,
+                certificate_type: CERTIFICATE_TYPES.DMHO_REGISTRATION,
+                certificate_submitted_at: nowIso,
+                certificate_rejection_reason: '',
+                verification_audit_history: [auditEntry, ...(prevInfo.auditHistory || [])],
+            });
+
+            return res.status(200).json({
+                success: true,
+                message: nextStatus === VERIFICATION_STATUS.RESUBMITTED
+                    ? 'Corrected DM&HO certificate resubmitted. Your clinic will remain hidden until Admin approves the new document.'
+                    : 'DM&HO certificate uploaded successfully. Your clinic is pending Admin verification.',
+                verification: updatedItem,
+                clinic: updatedItem,
+            });
+        } catch (err) {
+            console.error('Upload Clinic Certificate Error:', err.message);
+            return res.status(500).json({ success: false, message: 'Failed to upload clinic DM&HO certificate.' });
+        }
+    }
+];

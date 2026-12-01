@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -520,8 +521,22 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     _triggerBackendFilterFetch();
   }
 
+  String _tr(String key, String adminFallback) =>
+      widget.isAdminView ? adminFallback : PatientLocaleService().t(key);
+
   @override
   Widget build(BuildContext context) {
+    if (!widget.isAdminView) {
+      return PatientLocaleScope(
+        child: Builder(
+          builder: (ctx) => _buildScaffold(ctx),
+        ),
+      );
+    }
+    return _buildScaffold(context);
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     final allDocs = _patientService.allDoctors;
     final myDocs = _patientService.myDoctors;
     final isFavTab = !widget.isAdminView && _doctorTabFilter == 1;
@@ -579,7 +594,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         _selectedSpecialty.trim().isNotEmpty && _selectedSpecialty.trim().toLowerCase() != 'all';
     final pageTitle = (widget.isSpecialtyPage && isSpecificSpecialty)
         ? FindDoctorsScreen.formatSpecialtyTitle(_selectedSpecialty, isAdminView: widget.isAdminView, isSpecialtyPage: widget.isSpecialtyPage)
-        : (widget.isAdminView ? 'Doctors Directory' : 'Find Doctors');
+        : (widget.isAdminView ? 'Doctors Directory' : _tr('find_doctors', 'Find Doctors'));
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -598,17 +613,17 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
               Navigator.of(context).pop();
             }
           },
-          child: const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.arrow_back_ios_new_rounded, size: 18, color: AppTheme.textDark),
-                SizedBox(width: 4),
+                const Icon(Icons.arrow_back_ios_new_rounded, size: 18, color: AppTheme.textDark),
+                const SizedBox(width: 4),
                 Flexible(
                   child: Text(
-                    'Back',
-                    style: TextStyle(
+                    _tr('back_btn', 'Back'),
+                    style: const TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                       color: AppTheme.textDark,
@@ -789,10 +804,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
             children: [
               const Icon(Icons.tune_rounded, size: 16, color: AppTheme.gsNavy),
               const SizedBox(width: 6),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'Consultation Mode',
-                  style: TextStyle(
+                  _tr('consultation_mode', 'Consultation Mode'),
+                  style: const TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w800,
                     color: AppTheme.textDark,
@@ -1232,7 +1247,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
           _triggerBackendFilterFetch(debounce: true);
         },
         decoration: InputDecoration(
-          hintText: 'Name, speciality, clinic or pincode...',
+          hintText: _tr('search_doctor_hint', 'Name, speciality, clinic or pincode...'),
           hintStyle: const TextStyle(color: AppTheme.textMuted, fontSize: 13.5),
           prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.gsNavy, size: 20),
           suffixIcon: _searchQuery.isNotEmpty
@@ -2075,7 +2090,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
   }
 
   /// Doctor listing card showing name, photo, specialization, qualifications, experience,
-  /// clinic/hospital, languages, real consultation fee, online/available status, and next slot.
+  /// clinic/hospital, languages, online/available status, and next slot.
   Widget _buildDoctorRow(DoctorModel doc) {
     final cleanName = doc.name.replaceAll('Dr. ', '').replaceAll('Dr.', '').trim();
     final initial = cleanName.isNotEmpty ? cleanName[0].toUpperCase() : 'D';
@@ -2098,11 +2113,6 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     final isDocOnline = doc.isOnline;
     final isDocBusy = doc.isBusy;
     final expText = doc.experienceYears > 0 ? '${doc.experienceYears} yrs exp' : '';
-    final cleanFee = doc.consultationFee.trim();
-    final hasRealFee = cleanFee.isNotEmpty &&
-        cleanFee.toLowerCase() != 'null' &&
-        cleanFee != r'$75' &&
-        cleanFee != '75';
     final nextSlot = doc.nextAvailableSlots.isNotEmpty ? doc.nextAvailableSlots.first.trim() : '';
 
     return Container(
@@ -2425,23 +2435,13 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                             ],
                           ),
                         ],
-                        if (hasRealFee || nextSlot.isNotEmpty || (doc.reviewCount > 0 && doc.rating > 0)) ...[
+                        if (nextSlot.isNotEmpty || (doc.reviewCount > 0 && doc.rating > 0)) ...[
                           const SizedBox(height: 4),
                           Wrap(
                             spacing: 8,
                             runSpacing: 3,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              if (hasRealFee)
-                                Text(
-                                  'Fee: $cleanFee',
-                                  key: Key('doctor_fee_${doc.id}'),
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppTheme.gsNavy,
-                                  ),
-                                ),
                               if (nextSlot.isNotEmpty)
                                 Text(
                                   'Next: $nextSlot',
@@ -2651,9 +2651,9 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                           onReferralSubmitted: () => _patientService.syncReferralsFromApi(),
                         ),
                         icon: const Icon(Icons.person_add_alt_1_rounded, size: 14),
-                        label: const Text(
-                          'Refer a Friend',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                        label: Text(
+                          _tr('refer_a_friend', 'Refer a Friend'),
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -2682,9 +2682,9 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                           initialConsultationMode: 'Online',
                         ),
                         icon: const Icon(Icons.videocam_rounded, size: 14),
-                        label: const Text(
-                          'Book Online',
-                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                        label: Text(
+                          _tr('online_consultation', 'Book Online'),
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
                         ),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF0284C7),
@@ -2705,9 +2705,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                         ),
                         icon: const Icon(Icons.calendar_month_rounded, size: 14),
                         label: Text(
-                          _selectedConsultationMode == 'Offline'
-                              ? 'Book Clinic Appointment'
-                              : 'Book Appointment',
+                          _tr('book_appointment', 'Book Appointment'),
                           style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
                         ),
                         style: ElevatedButton.styleFrom(

@@ -16,12 +16,26 @@ const {
     isDoctorBookableForWindow
 } = require('./clinicController');
 
-// 1. GET MEDICAL SPECIALTIES (Public / Patient / Doctor / Admin)
+// 1. GET MEDICAL SPECIALTIES / DEPARTMENTS (Public / Patient / Doctor / Clinic / Admin)
 exports.getSpecialties = async (req, res) => {
     try {
         const activeOnly = req.query.activeOnly === 'true' || req.query.is_active === 'true';
+        const searchQuery = String(req.query.search || req.query.q || '').trim().toLowerCase();
         const rawSpecialties = await MedicalSpecialty.find({ activeOnly });
-        const specialties = rawSpecialties.map(spec => {
+        const filtered = searchQuery
+            ? rawSpecialties.filter((spec) => {
+                const name = String(spec?.name || '').toLowerCase();
+                const dept = String(spec?.department || '').toLowerCase();
+                return name.includes(searchQuery) || dept.includes(searchQuery);
+            })
+            : rawSpecialties;
+        // Guarantee strict ascending case-insensitive alphabetical order (A–Z)
+        const sorted = [...filtered].sort((a, b) =>
+            String(a?.name || '').trim().toLowerCase().localeCompare(
+                String(b?.name || '').trim().toLowerCase()
+            )
+        );
+        const specialties = sorted.map(spec => {
             const clinical = getSpecialtyClinicalConfig(spec.name);
             return {
                 ...spec,
@@ -33,7 +47,8 @@ exports.getSpecialties = async (req, res) => {
         res.json({
             success: true,
             count: specialties.length,
-            specialties
+            specialties,
+            departments: specialties
         });
     } catch (err) {
         console.error('Get Specialties Error:', err.message);

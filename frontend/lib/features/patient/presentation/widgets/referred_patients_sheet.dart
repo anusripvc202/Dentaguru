@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
@@ -392,7 +393,9 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                             children: [
                               Flexible(
                                 child: Text(
-                                  'Referred Patients',
+                                  _isDoctorSession
+                                      ? 'Referred Patients'
+                                      : PatientLocaleService().t('my_referrals'),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/constants/booking_rules_config.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/models/doctor_availability.dart';
 import '../../../../core/models/medical_specialty_model.dart';
@@ -488,8 +489,24 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
     );
   }
 
+  bool get _isPatientMode => !widget.isAdminView && !widget.isClinicView;
+
+  String _tr(String key, String fallback) =>
+      _isPatientMode ? PatientLocaleService().t(key) : fallback;
+
   @override
   Widget build(BuildContext context) {
+    if (_isPatientMode) {
+      return PatientLocaleScope(
+        child: Builder(
+          builder: (ctx) => _buildScaffold(ctx),
+        ),
+      );
+    }
+    return _buildScaffold(context);
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     final latestDoc = _patientService.allDoctors.cast<DoctorModel?>().firstWhere(
           (d) => d != null && (d.id == widget.doctor.id || (widget.doctor.userId.isNotEmpty && d.userId == widget.doctor.userId)),
           orElse: () => null,
@@ -511,17 +528,17 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
           key: const Key('back_to_find_doctors_button'),
           borderRadius: BorderRadius.circular(12),
           onTap: () => Navigator.of(context).pop(),
-          child: const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.arrow_back_ios_new_rounded, size: 18, color: AppTheme.textDark),
-                SizedBox(width: 4),
+                const Icon(Icons.arrow_back_ios_new_rounded, size: 18, color: AppTheme.textDark),
+                const SizedBox(width: 4),
                 Flexible(
                   child: Text(
-                    'Back',
-                    style: TextStyle(
+                    _tr('back_btn', 'Back'),
+                    style: const TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                       color: AppTheme.textDark,
@@ -536,19 +553,22 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
         title: Text(
           widget.isAdminView
               ? 'Doctor Profile (Admin)'
-              : (widget.isClinicView ? 'Doctor Profile' : 'Doctor Details'),
+              : (widget.isClinicView ? 'Doctor Profile' : _tr('doctor_profile', 'Doctor Details')),
           style: const TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
             color: AppTheme.textDark,
           ),
+          overflow: TextOverflow.ellipsis,
         ),
         actions: [
           if (!widget.isAdminView && !widget.isClinicView && !hideDetailsForPatient)
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: IconButton(
-                tooltip: isFav ? 'Remove from Favourites' : 'Add to Favourites',
+                tooltip: isFav
+                    ? _tr('remove_favourite_doctor', 'Remove from Favourites')
+                    : _tr('add_favourite_doctor', 'Add to Favourites'),
                 onPressed: () async {
                   if (isFav) {
                     await _patientService.removeDoctorFromMyDoctors(doc);
@@ -897,7 +917,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
           const SizedBox(height: 18),
           const Divider(height: 1),
           const SizedBox(height: 16),
-          // Key metrics strip: Experience, Rating, Consultation Fee
+          // Key metrics strip: Experience, Rating
           Wrap(
             spacing: 12,
             runSpacing: 12,
@@ -914,7 +934,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 label: 'Rating',
                 value: '${doc.rating.toStringAsFixed(1)} (${doc.reviewCount} reviews)',
               ),
-              if (doc.consultationFee.trim().isNotEmpty)
+              if (widget.isAdminView && doc.consultationFee.trim().isNotEmpty)
                 _buildMetricPill(
                   icon: Icons.payments_outlined,
                   iconColor: _successGreen,
@@ -1293,9 +1313,9 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 key: const Key('patient_doctor_directions_button'),
                 onPressed: openDirections,
                 icon: const Icon(Icons.directions_rounded, size: 18),
-                label: const Text(
-                  'Get Directions',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                label: Text(
+                  _tr('get_directions', 'Get Directions'),
+                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                   overflow: TextOverflow.ellipsis,
                 ),
                 style: ElevatedButton.styleFrom(
@@ -2287,10 +2307,10 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                     : const Icon(Icons.calendar_today_rounded, size: 18),
                 label: Text(
                   _isBooking
-                      ? 'Booking Appointment...'
+                      ? _tr('confirming_booking', 'Booking Appointment...')
                       : (_selectedTimeSlot != null
-                          ? 'Book Appointment ($_selectedTimeSlot)'
-                          : 'Book Appointment'),
+                          ? '${_tr('book_appointment', 'Book Appointment')} (${_isPatientMode ? PatientLocaleService().formatTimeSlot(_selectedTimeSlot!) : _selectedTimeSlot})'
+                          : _tr('book_appointment', 'Book Appointment')),
                   style: const TextStyle(
                     fontSize: 14.5,
                     fontWeight: FontWeight.w800,

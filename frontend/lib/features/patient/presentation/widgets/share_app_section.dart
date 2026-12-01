@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/constants/app_share_config.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/app_share_service.dart';
 import '../../../../core/theme/app_theme.dart';
 
@@ -126,6 +127,116 @@ class ShareAppSection extends StatefulWidget {
                   subtitle: 'Share via WhatsApp, Instagram, Facebook or copy link',
                   showMoreAppsNativeShareButton: true,
                   sectionKey: Key('doctor_share_app_options_section'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Clinic Profile Share App entry point:
+  /// 1. Tries native OS share sheet (Android `ACTION_SEND`) or Web Share API (`navigator.share`) first.
+  /// 2. Falls back cleanly to a responsive modal bottom sheet with WhatsApp, Instagram,
+  ///    Facebook, native share sheet retry, and Copy Link options when native sharing is unavailable.
+  static Future<void> openClinicShareApp(BuildContext context) async {
+    final nativeResult = await AppShareService.openNativeShareSheet(
+      promotionalMessageOverride: AppShareConfig.clinicPromotionalMessage,
+    );
+    if (!context.mounted) return;
+
+    if (nativeResult.status == AppShareOutcomeStatus.openedNativeShareSheet) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(nativeResult.message),
+          backgroundColor: AppTheme.gsNavy,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+
+    final shareText = AppShareConfig.buildShareText(
+      promotionalMessageOverride: AppShareConfig.clinicPromotionalMessage,
+    );
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: SingleChildScrollView(
+            key: const Key('clinic_share_app_sheet'),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFCBD5E1),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Share GS Health App',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.textDark,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      key: const Key('clinic_share_app_sheet_close_btn'),
+                      onPressed: () => Navigator.of(sheetCtx).pop(),
+                      icon: const Icon(Icons.close_rounded, color: Color(0xFF64748B)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: SelectableText(
+                    shareText,
+                    key: const Key('clinic_share_app_preview_text'),
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppTheme.textDark,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const ShareAppSection(
+                  promotionalMessageOverride: AppShareConfig.clinicPromotionalMessage,
+                  subtitle: 'Share via WhatsApp, Instagram, Facebook or copy link',
+                  showMoreAppsNativeShareButton: true,
+                  sectionKey: Key('clinic_share_app_options_section'),
                 ),
               ],
             ),
@@ -525,6 +636,13 @@ class _ShareAppSectionState extends State<ShareAppSection> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = PatientLocaleScope.maybeOf(context);
+    final titleText = l10n != null ? l10n.t('share_app') : 'Share App';
+    final subtitleText = (l10n != null && widget.subtitle == 'Share GS Health with family & friends')
+        ? l10n.t('share_app_subtitle')
+        : widget.subtitle;
+    final copyLinkText = l10n != null ? l10n.t('copy_link') : 'Copy Link';
+
     return Container(
       key: widget.sectionKey,
       width: double.infinity,
@@ -564,9 +682,9 @@ class _ShareAppSectionState extends State<ShareAppSection> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'Share App',
-                      style: TextStyle(
+                    Text(
+                      titleText,
+                      style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w800,
                         color: AppTheme.textDark,
@@ -576,7 +694,7 @@ class _ShareAppSectionState extends State<ShareAppSection> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      widget.subtitle,
+                      subtitleText,
                       style: const TextStyle(
                         fontSize: 12.5,
                         color: Color(0xFF64748B),
@@ -595,16 +713,16 @@ class _ShareAppSectionState extends State<ShareAppSection> {
                   key: const Key('share_app_copy_link_btn'),
                   onTap: _isBusy ? null : _handleCopyLink,
                   borderRadius: BorderRadius.circular(10),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.link_rounded, size: 15, color: AppTheme.gsNavy),
-                        SizedBox(width: 4),
+                        const Icon(Icons.link_rounded, size: 15, color: AppTheme.gsNavy),
+                        const SizedBox(width: 4),
                         Text(
-                          'Copy Link',
-                          style: TextStyle(
+                          copyLinkText,
+                          style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                             color: AppTheme.gsNavy,

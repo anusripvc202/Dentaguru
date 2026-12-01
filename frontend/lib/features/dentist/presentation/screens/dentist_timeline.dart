@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
+import '../../../../core/widgets/verification_status_banner.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
@@ -1152,6 +1153,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   ],
                 ),
                 const SizedBox(height: 16),
+
+                if ((_patientService.currentDoctor?.id ?? SessionService().currentSession?.userId ?? '').isNotEmpty)
+                  VerificationStatusBanner(
+                    entityType: 'doctor',
+                    entityId: _patientService.currentDoctor?.id ??
+                        SessionService().currentSession?.userId ??
+                        '',
+                    specialty: _patientService.currentDoctor?.specialty,
+                    onStatusUpdated: () => _patientService.syncDoctorsFromApi(includeUnavailable: true),
+                  ),
 
                 // 2. Horizontally Scrollable Date Selector
                 SizedBox(

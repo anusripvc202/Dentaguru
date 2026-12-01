@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../../core/constants/patient_profile_requirements.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -283,7 +284,11 @@ class _PatientProfileCompletionScreenState
         : 'GS HEALTH services';
     final verifiedMobile = _resolveVerifiedMobile();
 
-    return Scaffold(
+    return PatientLocaleScope(
+      child: Builder(
+        builder: (context) {
+          final l10n = context.pl10n;
+          return Scaffold(
       key: const Key('patient_profile_completion_screen'),
       backgroundColor: Colors.white,
       appBar: AppBar(
@@ -330,7 +335,7 @@ class _PatientProfileCompletionScreenState
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      'Complete your profile',
+                      l10n.t('complete_profile'),
                       style: GoogleFonts.plusJakartaSans(
                         fontSize: 24,
                         fontWeight: FontWeight.w800,
@@ -987,9 +992,9 @@ class _PatientProfileCompletionScreenState
                                   strokeWidth: 2.2,
                                 ),
                               )
-                            : const Text(
-                                'Save & Continue',
-                                style: TextStyle(
+                            : Text(
+                                l10n.t('save_changes'),
+                                style: const TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -1002,6 +1007,9 @@ class _PatientProfileCompletionScreenState
             ),
           ),
         ),
+      ),
+    );
+        },
       ),
     );
   }

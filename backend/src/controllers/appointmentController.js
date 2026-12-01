@@ -50,8 +50,41 @@ const {
     getAppointmentOccupiedInterval,
 } = require('../config/bookingRulesConfig');
 
-function enrichAppointmentRecord(a) {
+function isAdminFeeViewer(req) {
+    const role = (req?.user?.role || '').toString().trim().toLowerCase();
+    return (
+        role === 'admin' ||
+        role === 'superadmin' ||
+        role === 'super_admin' ||
+        role === 'primaryadmin' ||
+        role === 'primary_admin' ||
+        role === 'sub-admin' ||
+        role === 'subadmin'
+    );
+}
+
+function stripFeeFieldsFromRecord(obj) {
+    if (!obj || typeof obj !== 'object') return obj;
+    const copy = { ...obj };
+    delete copy.consultation_fee;
+    delete copy.consultationFee;
+    delete copy.procedure_fee;
+    delete copy.procedureFee;
+    delete copy.procedure_fees;
+    delete copy.procedureFees;
+    delete copy.treatment_price;
+    delete copy.treatmentPrice;
+    delete copy.treatment_prices;
+    delete copy.treatmentPrices;
+    delete copy.pricing;
+    delete copy.service_charges;
+    delete copy.serviceCharges;
+    return copy;
+}
+
+function enrichAppointmentRecord(a, options = {}) {
     if (!a || typeof a !== 'object') return a;
+    const includeFees = Boolean(options?.includeFees);
     const patientObj = a.patient && typeof a.patient === 'object' ? a.patient : {};
     const dentistObj = a.dentist && typeof a.dentist === 'object' ? a.dentist : {};
     const dentistUserObj = dentistObj.users && typeof dentistObj.users === 'object' ? dentistObj.users : {};
@@ -125,8 +158,22 @@ function enrichAppointmentRecord(a) {
     const resolvedPatientGender = (patientObj.gender || patientMeta.gender || '').toString().trim();
     const resolvedPatientBloodGroup = (patientObj.blood_group || patientMeta.bloodGroup || '').toString().trim();
 
+    const baseRecord = includeFees ? { ...a } : stripFeeFieldsFromRecord(a);
+    if (!includeFees) {
+        if (baseRecord.dentist && typeof baseRecord.dentist === 'object') {
+            const cleanDentist = stripFeeFieldsFromRecord(baseRecord.dentist);
+            if (cleanDentist.clinics && typeof cleanDentist.clinics === 'object') {
+                cleanDentist.clinics = stripFeeFieldsFromRecord(cleanDentist.clinics);
+            }
+            baseRecord.dentist = cleanDentist;
+        }
+        if (baseRecord.clinic && typeof baseRecord.clinic === 'object') {
+            baseRecord.clinic = stripFeeFieldsFromRecord(baseRecord.clinic);
+        }
+    }
+
     return {
-        ...a,
+        ...baseRecord,
         patient_name: resolvedPatientName,
         patient_phone: resolvedPatientPhone,
         patient_email: resolvedPatientEmail,
@@ -137,8 +184,10 @@ function enrichAppointmentRecord(a) {
         dentist_name: formattedDocName,
         doctor_specialty: resolvedSpecialty,
         doctor_photo: resolvedPhoto,
-        consultation_fee: resolvedFee,
-        consultationFee: resolvedFee,
+        ...(includeFees ? {
+            consultation_fee: resolvedFee,
+            consultationFee: resolvedFee,
+        } : {}),
         consultation_type: resolvedConsultationMode,
         consultationMode: resolvedConsultationMode,
         duration_minutes: resolvedDurationMinutes,
@@ -164,7 +213,7 @@ function enrichAppointmentRecord(a) {
             name: formattedDocName,
             specialty: resolvedSpecialty,
             qualification: dentistObj.qualifications || dentistObj.qualification || '',
-            consultationFee: resolvedFee,
+            ...(includeFees ? { consultationFee: resolvedFee } : {}),
             profilePhoto: resolvedPhoto,
             clinicId: resolvedClinicId,
             clinicName: resolvedClinicName,
@@ -652,7 +701,8 @@ exports.bookAppointment = async (req, res) => {
 
         // Fetch enriched record so notifications and response carry full patient, doctor, and clinic metadata
         const fullAppt = await Appointment.findById(appointment.id).catch(() => null);
-        const enrichedAppt = enrichAppointmentRecord(fullAppt || appointment);
+        const includeFees = isAdminFeeViewer(req);
+        const enrichedAppt = enrichAppointmentRecord(fullAppt || appointment, { includeFees });
         const patientDisplayName = enrichedAppt.patient_name || 'Patient';
         const doctorDisplayName = enrichedAppt.dentist_name || 'Selected Doctor';
         const resolvedClinicId = enrichedAppt.clinic_id || appointment.clinic_id || null;
@@ -937,8 +987,9 @@ exports.getAppointments = async (req, res) => {
             if (r?.appointment_id) referralByApptId.set(String(r.appointment_id), r);
         }
 
+        const includeFees = isAdminFeeViewer(req);
         const enrichedList = await Promise.all(pagedRawList.map(async (a) => {
-            const enriched = enrichAppointmentRecord(a);
+            const enriched = enrichAppointmentRecord(a, { includeFees });
             const linkedRef = referralByApptId.get(String(a.id));
             if (linkedRef) {
                 enriched.referral_id = linkedRef.id;
@@ -3198,9 +3249,10 @@ exports.getAdminGlobalVisitsCalendar = async (req, res) => {
         }
 
         // Enrich and scope appointments (Strictly by PATIENT's verified districtId for Sub-Admins; never doctor/clinic district!)
+        const includeFees = isAdminFeeViewer(req);
         const allPermittedAppts = (rawAppts || [])
             .map(a => {
-                const enriched = enrichAppointmentRecord(a);
+                const enriched = enrichAppointmentRecord(a, { includeFees });
                 const apptYmd = normalizeDateToTimezoneYmd(enriched.date, tz);
                 return { ...enriched, asiaKolkataDate: apptYmd };
             })

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/constants/booking_rules_config.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/patient_problem_service.dart';
 
@@ -72,12 +73,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
   }
 
   String _formatDate(String? raw) {
-    if (raw == null || raw.isEmpty) return 'Pending Confirmation';
-    final dt = DateTime.tryParse(raw);
-    if (dt == null) return raw;
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    return '${weekdays[dt.weekday - 1]}, ${dt.day.toString().padLeft(2, '0')} ${months[dt.month - 1]} ${dt.year}';
+    return PatientLocaleService().formatDateString(raw);
   }
 
   bool _isSlotBooked(String slot) {
@@ -125,7 +121,11 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
+    return PatientLocaleScope(
+      child: Builder(
+        builder: (context) {
+          final l10n = context.pl10n;
+          return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       clipBehavior: Clip.antiAlias,
@@ -144,10 +144,10 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                   Expanded(
                     child: Text(
                       _mode == AppointmentManagementMode.details
-                          ? 'Appointment Details'
+                          ? l10n.t('appointment_details')
                           : _mode == AppointmentManagementMode.reschedule
-                              ? 'Reschedule Visit'
-                              : 'Cancel Appointment',
+                              ? l10n.t('reschedule_visit')
+                              : l10n.t('cancel_visit'),
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: AppTheme.textDark),
                     ),
                   ),
@@ -192,6 +192,9 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
             ],
           ),
         ),
+      ),
+    );
+        },
       ),
     );
   }
@@ -248,31 +251,30 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
         ),
         const SizedBox(height: 16),
 
-        _buildDetailItem(Icons.calendar_today_rounded, 'Date', _formatDate(req.confirmedDate)),
+        _buildDetailItem(Icons.calendar_today_rounded, PatientLocaleService().t('date'), _formatDate(req.confirmedDate)),
         const SizedBox(height: 10),
-        _buildDetailItem(Icons.access_time_rounded, 'Time Slot', req.confirmedTimeSlot ?? 'Pending Confirmation'),
+        _buildDetailItem(
+          Icons.access_time_rounded,
+          PatientLocaleService().t('time_slot'),
+          req.confirmedTimeSlot != null && req.confirmedTimeSlot!.trim().isNotEmpty
+              ? PatientLocaleService().formatTimeSlot(req.confirmedTimeSlot!)
+              : PatientLocaleService().t('status_pending'),
+        ),
         const SizedBox(height: 10),
-        _buildDetailItem(Icons.medical_services_rounded, 'Treatment / Problem', req.problemCategory),
+        _buildDetailItem(Icons.medical_services_rounded, PatientLocaleService().t('treatment_problem'), req.problemCategory),
         if (req.problemDescription.isNotEmpty && req.problemDescription != 'Scheduled dental consultation' && req.problemDescription != 'Scheduled medical consultation') ...[
           const SizedBox(height: 10),
-          _buildDetailItem(Icons.notes_rounded, 'Symptoms / Notes', req.problemDescription),
+          _buildDetailItem(Icons.notes_rounded, PatientLocaleService().t('symptoms_notes'), req.problemDescription),
         ],
         const SizedBox(height: 10),
         _buildDetailItem(
           req.displayConsultationMode == 'Online'
               ? Icons.videocam_outlined
               : Icons.local_hospital_outlined,
-          'Consultation Mode',
-          '${req.displayConsultationMode} Consultation',
-        ),
-        const SizedBox(height: 10),
-        _buildDetailItem(
-          Icons.payments_rounded,
-          'Consultation Fee',
-          BookingRulesConfig.formatRealFee(
-            req.displayConsultationFee,
-            emptyFallback: 'As per clinic tariff',
-          ),
+          PatientLocaleService().t('consultation_mode'),
+          req.displayConsultationMode == 'Online'
+              ? PatientLocaleService().t('online_consultation')
+              : PatientLocaleService().t('in_person_consultation'),
         ),
         if (req.delayMinutes > 0 || (req.estimatedStartTime != null && req.estimatedStartTime!.isNotEmpty)) ...[
           const SizedBox(height: 14),
@@ -355,7 +357,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                     _errorMessage = null;
                   }),
                   icon: const Icon(Icons.edit_calendar_rounded, size: 16),
-                  label: const Text('Reschedule', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  label: Text(PatientLocaleService().t('reschedule'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13), overflow: TextOverflow.ellipsis),
                   style: OutlinedButton.styleFrom(
                     side: const BorderSide(color: AppTheme.primaryBlue),
                     padding: const EdgeInsets.symmetric(vertical: 12),
@@ -371,7 +373,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                     _errorMessage = null;
                   }),
                   icon: const Icon(Icons.cancel_outlined, size: 16),
-                  label: const Text('Cancel Visit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  label: Text(PatientLocaleService().t('cancel_visit'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13), overflow: TextOverflow.ellipsis),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0x14FE3434),
                     foregroundColor: const Color(0xFFFE3434),
@@ -428,11 +430,12 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
             ? const Color(0xFF012A58)
             : const Color(0xFFFE3434);
 
+    final localizedLabel = PatientLocaleService().formatStatus(status);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
       child: Text(
-        label,
+        localizedLabel,
         style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: text),
       ),
     );
@@ -440,10 +443,11 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
 
   // Reschedule View
   Widget _buildRescheduleContent() {
+    final l10n = PatientLocaleService();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Select New Appointment Date', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppTheme.textDark)),
+        Text(l10n.t('select_date'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppTheme.textDark)),
         const SizedBox(height: 8),
 
         SizedBox(
@@ -457,7 +461,6 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
               final isSelected = date.year == _newDate.year &&
                   date.month == _newDate.month &&
                   date.day == _newDate.day;
-              const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
               return InkWell(
                 onTap: () => setState(() {
@@ -476,7 +479,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(weekdays[date.weekday - 1], style: TextStyle(fontSize: 10.5, color: isSelected ? Colors.white : AppTheme.textMuted)),
+                      Text(l10n.t('day_${date.weekday}'), style: TextStyle(fontSize: 10.5, color: isSelected ? Colors.white : AppTheme.textMuted)),
                       Text(date.day.toString().padLeft(2, '0'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: isSelected ? Colors.white : AppTheme.textDark)),
                     ],
                   ),
@@ -487,7 +490,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
         ),
         const SizedBox(height: 16),
 
-        const Text('Select New Time Slot', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppTheme.textDark)),
+        Text(l10n.t('select_time_slot'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppTheme.textDark)),
         const SizedBox(height: 8),
 
         Wrap(
@@ -508,7 +511,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                   border: Border.all(color: isBooked ? const Color(0xFFE2E8F0) : isSelected ? AppTheme.primaryBlue : const Color(0xFFCBD5E1)),
                 ),
                 child: Text(
-                  slot,
+                  l10n.formatTimeSlot(slot),
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.bold,
@@ -531,7 +534,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                child: const Text('Back', style: TextStyle(fontWeight: FontWeight.bold)),
+                child: Text(l10n.t('back_btn'), style: const TextStyle(fontWeight: FontWeight.bold)),
               ),
             ),
             const SizedBox(width: 10),
@@ -546,7 +549,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                 ),
                 child: _isProcessing
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                    : const Text('Confirm Reschedule', style: TextStyle(fontWeight: FontWeight.bold)),
+                    : Text(l10n.t('reschedule_visit'), style: const TextStyle(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
               ),
             ),
           ],
@@ -557,6 +560,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
 
   // Cancel View
   Widget _buildCancelContent() {
+    final l10n = PatientLocaleService();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -567,14 +571,14 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: const Color(0x14FE3434)),
           ),
-          child: const Row(
+          child: Row(
             children: [
-              Icon(Icons.warning_amber_rounded, color: Color(0xFFFE3434), size: 24),
-              SizedBox(width: 10),
+              const Icon(Icons.warning_amber_rounded, color: Color(0xFFFE3434), size: 24),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Are you sure you want to cancel this appointment? You can book a new appointment at any time.',
-                  style: TextStyle(fontSize: 12, color: Color(0xFFFE3434)),
+                  l10n.t('cancel_visit_confirm_msg'),
+                  style: const TextStyle(fontSize: 12, color: Color(0xFFFE3434)),
                 ),
               ),
             ],
@@ -591,7 +595,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                child: const Text('Keep Visit', style: TextStyle(fontWeight: FontWeight.bold)),
+                child: Text(l10n.t('keep_visit'), style: const TextStyle(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
               ),
             ),
             const SizedBox(width: 10),
@@ -606,7 +610,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                 ),
                 child: _isProcessing
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                    : const Text('Yes, Cancel Visit', style: TextStyle(fontWeight: FontWeight.bold)),
+                    : Text(l10n.t('confirm_cancel_visit'), style: const TextStyle(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis),
               ),
             ),
           ],

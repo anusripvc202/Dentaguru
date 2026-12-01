@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -242,7 +243,9 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
     final screenWidth = MediaQuery.of(context).size.width;
     final dialogWidth = screenWidth > 520 ? 460.0 : screenWidth - 28;
 
-    return Dialog(
+    return PatientLocaleScope(
+      child: Builder(
+        builder: (context) => Dialog(
       key: const Key('favourite_doctor_refer_dialog'),
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
@@ -250,10 +253,13 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
         width: dialogWidth,
         child: _createdReferralId != null ? _buildSuccessView() : _buildFormView(),
       ),
+    ),
+      ),
     );
   }
 
   Widget _buildFormView() {
+    final l10n = PatientLocaleService();
     final doc = widget.favouriteDoctor;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -277,13 +283,13 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
                 child: const Icon(Icons.person_add_alt_1_rounded, color: Colors.white, size: 20),
               ),
               const SizedBox(width: 12),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Refer a Friend',
-                      style: TextStyle(
+                      l10n.t('refer_a_friend'),
+                      style: const TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w800,
                         color: Colors.white,
@@ -291,10 +297,10 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    SizedBox(height: 2),
+                    const SizedBox(height: 2),
                     Text(
-                      'Recommend your favourite specialist directly',
-                      style: TextStyle(fontSize: 11.5, color: Colors.white70),
+                      l10n.t('refer_friend_subtitle'),
+                      style: const TextStyle(fontSize: 11.5, color: Colors.white70),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -305,7 +311,7 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
                 key: const Key('refer_dialog_close_btn'),
                 onPressed: _isSubmitting ? null : () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close_rounded, color: Colors.white),
-                tooltip: 'Close',
+                tooltip: l10n.t('close'),
               ),
             ],
           ),

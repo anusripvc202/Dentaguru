@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/specialty_clinical_config.dart';
 import '../../../../core/services/api_service.dart';
@@ -419,7 +420,11 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
     final doctorsList = filteredDoctorsOutcome.doctors;
     final usedGeneralMedicineFallback = filteredDoctorsOutcome.usedGeneralMedicineFallback;
 
-    return Scaffold(
+    return PatientLocaleScope(
+      child: Builder(
+        builder: (context) {
+          final l10n = context.pl10n;
+          return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
       body: SafeArea(
         child: Column(
@@ -454,22 +459,22 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
                             ),
                           ),
                           const SizedBox(width: 12),
-                          const Expanded(
+                          Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'AI Clinical Triage',
-                                  style: TextStyle(
+                                  l10n.t('ai_triage'),
+                                  style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 16,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                                SizedBox(height: 2),
+                                const SizedBox(height: 2),
                                 Text(
-                                  'Select a medical specialty, describe what you feel, and get multi-specialty triage guidance.',
-                                  style: TextStyle(
+                                  l10n.t('symptoms_placeholder'),
+                                  style: const TextStyle(
                                     color: Colors.white70,
                                     fontSize: 12,
                                     height: 1.3,
@@ -1120,9 +1125,13 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
         ),
       ),
     );
+        },
+      ),
+    );
   }
 
   Widget _buildHeader(BuildContext context) {
+    final l10n = PatientLocaleService();
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       child: Row(
@@ -1152,13 +1161,13 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
             ),
           ),
           const SizedBox(width: 14),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'GS HEALTH Clinical Assistant',
-                  style: TextStyle(
+                  l10n.t('ai_symptom_check'),
+                  style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                     color: Color(0xFF64748B),
@@ -1166,10 +1175,10 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                SizedBox(height: 2),
+                const SizedBox(height: 2),
                 Text(
-                  'AI Health Triage',
-                  style: TextStyle(
+                  l10n.t('ai_triage'),
+                  style: const TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w800,
                     color: Color(0xFF0F172A),

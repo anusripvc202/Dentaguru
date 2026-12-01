@@ -109,12 +109,21 @@ router.get('/admin/reports/assignment-statistics', optionalAuth, requirePermissi
 router.get('/admin/reports/districts', optionalAuth, requirePermission('REPORT_VIEW', ['REPORT_DISTRICT_VIEW']), assignments.getDistrictReports);
 
 // ─────────────────────────────────────────────
-// 3. ADMIN VERIFICATION ENDPOINTS
+// 3. CERTIFICATE VERIFICATION & ADMIN APPROVAL ENDPOINTS
 // ─────────────────────────────────────────────
-router.get('/admin/dentists/verification', optionalAuth, requirePermission('DENTIST_VIEW'), verification.getDentistsForVerification);
-router.patch('/admin/dentists/:id/verify', optionalAuth, requirePermission('DENTIST_EDIT', ['DENTIST_VERIFY', 'DENTIST_MANAGE']), verification.verifyDentist);
-router.get('/admin/clinics/verification', optionalAuth, requirePermission('CLINIC_VIEW', ['DENTIST_VIEW']), verification.getClinicsForVerification);
-router.patch('/admin/clinics/:id/verify', optionalAuth, requirePermission('CLINIC_MANAGE', ['DENTIST_EDIT', 'DENTIST_VERIFY', 'DENTIST_MANAGE']), verification.verifyClinic);
+router.get('/admin/dentists/verification', authenticateJWT, verification.getDentistsForVerification);
+router.get('/admin/doctors/verification', authenticateJWT, verification.getDentistsForVerification);
+router.patch('/admin/dentists/:id/verify', authenticateJWT, verification.verifyDentist);
+router.patch('/admin/doctors/:id/verify', authenticateJWT, verification.verifyDentist);
+router.get('/admin/clinics/verification', authenticateJWT, verification.getClinicsForVerification);
+router.patch('/admin/clinics/:id/verify', authenticateJWT, verification.verifyClinic);
+router.get('/admin/verification/certificate/:entityType/:id', authenticateJWT, verification.viewOrDownloadCertificate);
+router.get('/admin/verification/audit-history/:entityType/:id', authenticateJWT, verification.getVerificationAuditHistory);
+
+router.get('/verification/my-status', authenticateJWT, verification.getMyVerificationStatus);
+router.post('/verification/doctors/:id/certificate', authenticateJWT, verification.uploadDoctorCertificate);
+router.post('/verification/dentists/:id/certificate', authenticateJWT, verification.uploadDoctorCertificate);
+router.post('/verification/clinics/:id/certificate', authenticateJWT, verification.uploadClinicCertificate);
 
 // ─────────────────────────────────────────────
 // 4. APPOINTMENTS STATE MACHINE & NOTIFICATIONS ENDPOINTS
@@ -175,6 +184,8 @@ router.patch('/notifications/:id/read', optionalAuth, appointments.markNotificat
 router.post('/clinics', optionalAuth, clinics.registerClinicProfile);
 router.get('/clinics', optionalAuth, clinics.getClinics);
 router.put('/clinics/:id', optionalAuth, clinics.updateClinicDepartments);
+router.post('/clinics/:id/cover-photo', authenticateJWT, clinics.uploadClinicCoverPhoto);
+router.delete('/clinics/:id/cover-photo', authenticateJWT, clinics.removeClinicCoverPhoto);
 router.patch('/clinics/:id/departments', optionalAuth, clinics.updateClinicDepartments);
 router.delete('/clinics/:id', optionalAuth, requireMainAdmin, clinics.deleteClinic);
 router.get('/clinics/:clinicId/dentists', optionalAuth, clinics.getClinicDentists);
@@ -226,6 +237,12 @@ router.delete('/doctor/favourite-doctors', authenticateJWT, clinics.removeDoctor
 router.get('/doctor/my-doctors', authenticateJWT, clinics.getDoctorFavouriteDoctors);
 router.post('/doctor/my-doctors', authenticateJWT, clinics.addDoctorFavouriteDoctor);
 router.delete('/doctor/my-doctors/:doctorId', authenticateJWT, clinics.removeDoctorFavouriteDoctor);
+
+// Clinic-Scoped Patient Visibility & Referral Destination Search — Authenticated & Clinic-Scoped
+router.get('/clinic/patients', authenticateJWT, clinics.getClinicPatients);
+router.get('/clinic/my-patients', authenticateJWT, clinics.getClinicPatients);
+router.get('/clinic/patients/:id', authenticateJWT, clinics.getClinicPatientById);
+router.get('/clinic/referrals/destinations', authenticateJWT, clinics.searchClinicReferralDestinations);
 
 // ─────────────────────────────────────────────
 // 6. SECURE CLOUD STORAGE ENDPOINTS (SUPABASE / AWS S3)

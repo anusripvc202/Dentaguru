@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -409,9 +410,11 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    return PatientLocaleScope(
+      child: ListenableBuilder(
       listenable: _patientService,
       builder: (context, _) {
+        final l10n = context.pl10n;
         final onlineDentists = _getOnlineDentists();
         final hasOnlineDentists = onlineDentists.isNotEmpty;
 
@@ -466,10 +469,10 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                         const SizedBox(height: 24),
 
                         // Section label: WHAT'S BOTHERING YOU?
-                        const Text(
-                          "WHAT'S BOTHERING YOU?",
-                          key: Key('talk_to_dentist_concern_label'),
-                          style: TextStyle(
+                        Text(
+                          l10n.t('describe_symptoms'),
+                          key: const Key('talk_to_dentist_concern_label'),
+                          style: const TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
                             color: Color(0xFF64748B),
@@ -579,20 +582,20 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                                 borderRadius: BorderRadius.circular(14),
                               ),
                             ),
-                            child: const Row(
+                            child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.auto_awesome_rounded,
                                   color: Color(0xFF0F172A),
                                   size: 18,
                                 ),
-                                SizedBox(width: 8),
+                                const SizedBox(width: 8),
                                 Flexible(
                                   child: Text(
-                                    'Not sure? Try AI triage first',
-                                    style: TextStyle(
+                                    l10n.t('ai_symptom_check'),
+                                    style: const TextStyle(
                                       fontSize: 15,
                                       fontWeight: FontWeight.w700,
                                       color: Color(0xFF0F172A),
@@ -614,6 +617,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
           ),
         );
       },
+    ),
     );
   }
 
@@ -676,10 +680,10 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 2),
-                const Text(
-                  'Talk to a doctor now',
-                  key: Key('talk_to_dentist_title'),
-                  style: TextStyle(
+                Text(
+                  PatientLocaleService().t('talk_to_doctor_now'),
+                  key: const Key('talk_to_dentist_title'),
+                  style: const TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.w800,
                     color: Color(0xFF0F172A),

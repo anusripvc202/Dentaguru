@@ -1391,6 +1391,28 @@ function _hydrateClinicRecord(c) {
     const resolvedCity = String(c.city || u?.city || uMeta.city || '').trim();
     const resolvedState = String(c.state || u?.state || uMeta.state || '').trim();
     const resolvedPincode = String(c.pincode || u?.pincode || uMeta.pincode || '').trim();
+    const hasExplicitCoverOnRow = c.cover_image_url !== undefined && c.cover_image_url !== null;
+    const resolvedCoverUrl = hasExplicitCoverOnRow
+        ? String(c.cover_image_url || '').trim()
+        : String(c.coverImageUrl ?? uMeta.coverImageUrl ?? '').trim();
+    const rawServices = Array.isArray(c.services)
+        ? c.services
+        : (Array.isArray(c.departments) ? c.departments : (Array.isArray(uMeta.departments) ? uMeta.departments : []));
+    const cleanedServices = [];
+    const seenServ = new Set();
+    for (const s of rawServices) {
+        const clean = String(s || '').trim();
+        const key = clean.toLowerCase();
+        if (clean && !seenServ.has(key)) {
+            seenServ.add(key);
+            cleanedServices.push(clean);
+        }
+    }
+    cleanedServices.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    const rawDeptIds = Array.isArray(c.department_ids)
+        ? c.department_ids
+        : (Array.isArray(c.departmentIds) ? c.departmentIds : (Array.isArray(uMeta.departmentIds) ? uMeta.departmentIds : []));
+    const cleanedDeptIds = Array.from(new Set(rawDeptIds.map((v) => String(v || '').trim()).filter(Boolean)));
     return {
         ...c,
         clinic_address: resolvedAddress,
@@ -1401,6 +1423,12 @@ function _hydrateClinicRecord(c) {
         pincode: resolvedPincode,
         latitude: parsedLat,
         longitude: parsedLng,
+        cover_image_url: resolvedCoverUrl,
+        coverImageUrl: resolvedCoverUrl,
+        services: cleanedServices,
+        departments: cleanedServices,
+        department_ids: cleanedDeptIds,
+        departmentIds: cleanedDeptIds,
         email: c.email || u?.email || '',
         phone: c.phone || u?.phone || ''
     };
@@ -1493,18 +1521,22 @@ const Clinic = {
             location: clinicData.location || cleanAddress || '',
             rating: clinicData.rating ?? 0,
             reviews_count: clinicData.reviews_count || clinicData.reviewsCount || 0,
-            verified: clinicData.verified !== undefined ? clinicData.verified : true,
+            verified: clinicData.verified !== undefined ? clinicData.verified : false,
             services: clinicData.services || clinicData.departments || ['General Medicine', 'General Consultation'],
             pricing: clinicData.pricing || [],
         };
         const fullPayload = {
             ...basePayload,
+            verification_status: clinicData.verification_status || clinicData.verificationStatus || 'PENDING_VERIFICATION',
             clinic_address: cleanAddress,
             city: cleanCity,
             state: cleanState,
             pincode: cleanPincode,
             latitude: Number.isFinite(parsedLat) ? parsedLat : null,
             longitude: Number.isFinite(parsedLng) ? parsedLng : null,
+            ...(Array.isArray(clinicData.department_ids || clinicData.departmentIds)
+                ? { department_ids: clinicData.department_ids || clinicData.departmentIds }
+                : {}),
         };
 
         let { data, error } = await supabaseAdmin.from('clinics').insert(fullPayload).select().single();
@@ -1543,6 +1575,10 @@ const Clinic = {
                 delete safePayload.pincode;
                 delete safePayload.latitude;
                 delete safePayload.longitude;
+                delete safePayload.cover_image_url;
+                delete safePayload.is_featured;
+                delete safePayload.featured_plan;
+                delete safePayload.department_ids;
                 const fb = await supabaseAdmin.from('clinics').update(safePayload).eq('id', id).select().maybeSingle();
                 if (!fb.error && fb.data) {
                     return _hydrateClinicRecord({ ...fb.data, ...updateData });
@@ -2416,7 +2452,7 @@ const Dentist = {
             experience_years: dentistData.experience_years ?? dentistData.experienceYears ?? 0,
             qualifications: resolvedQual,
             availability_status: dentistData.availability_status || dentistData.availabilityStatus || 'Available',
-            verification_status: dentistData.verification_status || 'VERIFIED',
+            verification_status: dentistData.verification_status || dentistData.verificationStatus || 'PENDING_VERIFICATION',
             languages: finalLanguages,
             rating: dentistData.rating ?? 0,
             reviews_count: dentistData.reviews_count ?? 0,
@@ -6814,6 +6850,87 @@ function sortMedicalSpecialtiesAlphabetically(list) {
     return deduped;
 }
 
+/**
+ * Resolves a clinic's selected department IDs and/or names against the authoritative
+ * `MedicalSpecialty` masterdata without creating duplicate department records or
+ * renaming existing departments. Returns deduplicated A-Z sorted names and canonical IDs.
+ */
+async function resolveClinicDepartmentsSelection({
+    departmentIds,
+    departments,
+    services
+} = {}) {
+    const masterList = await MedicalSpecialty.find({ activeOnly: false }).catch(() => [..._inMemorySpecialties]);
+    const byId = new Map();
+    const byCode = new Map();
+    const byName = new Map();
+
+    for (const spec of (masterList || [])) {
+        const sid = String(spec?.id || '').trim();
+        const scode = String(spec?.code || '').trim().toUpperCase();
+        const sname = String(spec?.name || '').trim();
+        if (sid) byId.set(sid.toLowerCase(), spec);
+        if (scode) byCode.set(scode, spec);
+        if (sname) byName.set(sname.toLowerCase(), spec);
+    }
+
+    const resolvedIds = [];
+    const seenIds = new Set();
+    const resolvedNames = [];
+    const seenNames = new Set();
+
+    const addMasterSpec = (spec) => {
+        if (!spec) return;
+        const sid = String(spec.id || '').trim();
+        const sname = String(spec.name || '').trim();
+        if (sid && !seenIds.has(sid.toLowerCase())) {
+            seenIds.add(sid.toLowerCase());
+            resolvedIds.push(sid);
+        }
+        if (sname && !seenNames.has(sname.toLowerCase())) {
+            seenNames.add(sname.toLowerCase());
+            resolvedNames.push(sname);
+        }
+    };
+
+    const rawIdList = Array.isArray(departmentIds) ? departmentIds : [];
+    for (const rawId of rawIdList) {
+        const clean = String(rawId || '').trim();
+        if (!clean) continue;
+        const matched = byId.get(clean.toLowerCase()) ||
+            byCode.get(clean.toUpperCase()) ||
+            byName.get(clean.toLowerCase());
+        if (matched) {
+            addMasterSpec(matched);
+        }
+    }
+
+    const rawNameList = Array.isArray(departments)
+        ? departments
+        : (Array.isArray(services) ? services : []);
+    for (const rawName of rawNameList) {
+        const clean = String(rawName || '').trim();
+        if (!clean) continue;
+        const matched = byName.get(clean.toLowerCase()) ||
+            byId.get(clean.toLowerCase()) ||
+            byCode.get(clean.toUpperCase());
+        if (matched) {
+            addMasterSpec(matched);
+        } else if (!seenNames.has(clean.toLowerCase())) {
+            // Preserve legacy clinic department names if previously stored on the clinic
+            seenNames.add(clean.toLowerCase());
+            resolvedNames.push(clean);
+        }
+    }
+
+    resolvedNames.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    return {
+        departmentIds: resolvedIds,
+        departments: resolvedNames,
+        services: resolvedNames
+    };
+}
+
 const _inMemorySpecialties = DEFAULT_MEDICAL_SPECIALTIES.map(s => ({
     ...s,
     created_at: new Date().toISOString(),
@@ -7131,6 +7248,8 @@ module.exports = {
     isDentalSpecialtyText,
     getDefaultQualificationForSpecialty,
     resolveMedicalSpecialtyRecord,
+    resolveClinicDepartmentsSelection,
+    sortMedicalSpecialtiesAlphabetically,
     matchesSpecialtyQuery,
     normalizeLanguagesList,
     parseLanguageFilters,

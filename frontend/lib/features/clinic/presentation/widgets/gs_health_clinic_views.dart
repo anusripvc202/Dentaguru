@@ -1,10 +1,14 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/constants/booking_rules_config.dart';
+import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
+import 'clinic_department_selector.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/dental_ads_banner.dart';
@@ -221,17 +225,20 @@ class GsHealthClinicOverview extends StatefulWidget {
   final int completedVisitsCount;
   final List<DoctorModel> attachedDoctors;
   final List<PatientConsultationRequest> recentAppointments;
+  final List<PatientReferral> recentReferrals;
   final VoidCallback onNotifications;
   final VoidCallback onProfile;
   final VoidCallback onEditDetails;
   final VoidCallback onOpenFeaturedPlan;
   final VoidCallback onOpenReferrals;
+  final VoidCallback? onReferPatient;
   final VoidCallback onOpenAdvertise;
   final void Function(String bookingFilter) onTapBookingsStat;
   final VoidCallback? onViewAllAppointments;
   final VoidCallback? onViewAllDoctors;
   final VoidCallback? onViewAllPatientActivity;
   final VoidCallback onAddDoctor;
+  final Widget? verificationBanner;
   final Future<void> Function() onRefresh;
   final void Function(DoctorModel doc) onToggleDoctorStatus;
   final void Function(DoctorModel doc) onViewDoctorProfile;
@@ -254,17 +261,20 @@ class GsHealthClinicOverview extends StatefulWidget {
     required this.completedVisitsCount,
     required this.attachedDoctors,
     this.recentAppointments = const <PatientConsultationRequest>[],
+    this.recentReferrals = const <PatientReferral>[],
     required this.onNotifications,
     required this.onProfile,
     required this.onEditDetails,
     required this.onOpenFeaturedPlan,
     required this.onOpenReferrals,
+    this.onReferPatient,
     required this.onOpenAdvertise,
     required this.onTapBookingsStat,
     this.onViewAllAppointments,
     this.onViewAllDoctors,
     this.onViewAllPatientActivity,
     required this.onAddDoctor,
+    this.verificationBanner,
     required this.onRefresh,
     required this.onToggleDoctorStatus,
     required this.onViewDoctorProfile,
@@ -313,6 +323,7 @@ class _GsHealthClinicOverviewState extends State<GsHealthClinicOverview> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (widget.verificationBanner != null) widget.verificationBanner!,
                     // 1. Clinic Cover Card + Edit details pill
                     _ClinicCoverCard(
                       clinicName: widget.clinicName,
@@ -406,18 +417,13 @@ class _GsHealthClinicOverviewState extends State<GsHealthClinicOverview> {
                     ),
                     const SizedBox(height: 12),
 
-                    // 5. Patient Referrals Card
-                    _ClinicActionListCard(
-                      key: const Key('clinic_patient_referrals_card'),
-                      icon: Icons.medical_information_outlined,
-                      iconColor: AppTheme.gsNavy,
-                      backgroundColor: Colors.white,
-                      borderColor: _kBorder,
-                      title: 'Patient referrals',
-                      subtitle:
-                          'Patients referred to you by doctors, with their files',
-                      badgeCount: widget.referralsCount,
-                      onTap: widget.onOpenReferrals,
+                    // 5. Patient Referrals Section (latest 2 preview + Refer Patient + View All)
+                    _ClinicPatientReferralsSection(
+                      clinicName: widget.clinicName,
+                      referrals: widget.recentReferrals,
+                      referralsCount: widget.referralsCount,
+                      onOpenReferrals: widget.onOpenReferrals,
+                      onReferPatient: widget.onReferPatient,
                     ),
                     const SizedBox(height: 12),
 
@@ -1367,19 +1373,6 @@ class _ClinicDoctorCard extends StatelessWidget {
                             color: AppTheme.textMedium,
                           ),
                         ),
-                        if (BookingRulesConfig.formatRealFee(doc.consultationFee, emptyFallback: '').isNotEmpty)
-                          Flexible(
-                            child: Text(
-                              ' · ${BookingRulesConfig.formatRealFee(doc.consultationFee, emptyFallback: '')}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.gsNavy,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                     if (doc.nextAvailableSlots.isNotEmpty) ...[
@@ -2404,20 +2397,121 @@ class _ClinicEmptyCard extends StatelessWidget {
 // CLINIC MODAL BOTTOM SHEETS (EDIT DETAILS, FEATURED, REFERRALS, ADS, PROFILE, NOTIFS)
 // =============================================================================
 
+const int kMaxClinicCoverImageBytes = 5 * 1024 * 1024;
+
+class PickedClinicCoverImage {
+  final Uint8List bytes;
+  final String fileName;
+  final String mimeType;
+
+  const PickedClinicCoverImage({
+    required this.bytes,
+    required this.fileName,
+    required this.mimeType,
+  });
+}
+
+@visibleForTesting
+Future<PickedClinicCoverImage?> Function()? debugPickClinicCoverImageOverride;
+
+({bool ok, String mimeType, String? error}) validateClinicCoverPhotoBytes(
+  Uint8List bytes, {
+  required String fileName,
+  String? mimeType,
+}) {
+  if (bytes.isEmpty) {
+    return (
+      ok: false,
+      mimeType: '',
+      error: 'Selected image is empty. Please choose another photo.',
+    );
+  }
+  if (bytes.length > kMaxClinicCoverImageBytes) {
+    return (
+      ok: false,
+      mimeType: '',
+      error: 'Cover photo exceeds the 5 MB size limit. Please choose a smaller image.',
+    );
+  }
+
+  final lowerName = fileName.trim().toLowerCase();
+  final lowerMime = (mimeType ?? '').trim().toLowerCase();
+  const allowedMimes = {'image/jpeg', 'image/jpg', 'image/png', 'image/webp'};
+  if (lowerMime.isNotEmpty && !allowedMimes.contains(lowerMime)) {
+    return (
+      ok: false,
+      mimeType: '',
+      error: 'Unsupported format. Please select a JPG, JPEG, PNG, or WebP image.',
+    );
+  }
+  if (lowerName.contains('.')) {
+    final ext = lowerName.split('.').last;
+    if (!{'jpg', 'jpeg', 'png', 'webp'}.contains(ext)) {
+      return (
+        ok: false,
+        mimeType: '',
+        error: 'Unsupported format. Please select a JPG, JPEG, PNG, or WebP image.',
+      );
+    }
+  }
+
+  if (bytes.length >= 12) {
+    final isJpeg = bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+    final isPng = bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A;
+    final isWebp = bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50;
+    if (isJpeg) return (ok: true, mimeType: 'image/jpeg', error: null);
+    if (isPng) return (ok: true, mimeType: 'image/png', error: null);
+    if (isWebp) return (ok: true, mimeType: 'image/webp', error: null);
+    return (
+      ok: false,
+      mimeType: '',
+      error: 'Invalid image file. Only JPG, JPEG, PNG, and WebP images are supported.',
+    );
+  }
+
+  return (
+    ok: false,
+    mimeType: '',
+    error: 'Invalid image file. Only JPG, JPEG, PNG, and WebP images are supported.',
+  );
+}
+
 Future<void> showEditClinicDetailsSheet({
   required BuildContext context,
   required String clinicId,
   required String initialName,
   required String initialLocation,
   required String initialCoverUrl,
-  required VoidCallback onOpenDepartments,
-  required VoidCallback onOpenProcedureRates,
+  Uint8List? initialCoverBytes,
+  List<MedicalSpecialtyModel>? availableDepartments,
+  List<String> initialDepartmentIds = const [],
+  List<String> initialDepartmentNames = const [],
+  VoidCallback? onOpenProcedureRates,
   required Future<void> Function({
     required String name,
     required String location,
     required String coverUrl,
+    Uint8List? coverBytes,
+    bool removeCoverPhoto,
+    List<String> departmentIds,
+    List<String> departmentNames,
   }) onSave,
 }) {
+  final effectiveDepartments = availableDepartments ?? PatientProblemService().activeSpecialties;
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -2427,17 +2521,20 @@ Future<void> showEditClinicDetailsSheet({
     ),
     builder: (ctx) {
       return _EditClinicDetailsBody(
+        clinicId: clinicId,
         initialName: initialName,
         initialLocation: initialLocation,
         initialCoverUrl: initialCoverUrl,
-        onOpenDepartments: () {
-          Navigator.pop(ctx);
-          onOpenDepartments();
-        },
-        onOpenProcedureRates: () {
-          Navigator.pop(ctx);
-          onOpenProcedureRates();
-        },
+        initialCoverBytes: initialCoverBytes,
+        availableDepartments: effectiveDepartments,
+        initialDepartmentIds: initialDepartmentIds,
+        initialDepartmentNames: initialDepartmentNames,
+        onOpenProcedureRates: onOpenProcedureRates == null
+            ? null
+            : () {
+                Navigator.pop(ctx);
+                onOpenProcedureRates();
+              },
         onSave: onSave,
       );
     },
@@ -2445,23 +2542,35 @@ Future<void> showEditClinicDetailsSheet({
 }
 
 class _EditClinicDetailsBody extends StatefulWidget {
+  final String clinicId;
   final String initialName;
   final String initialLocation;
   final String initialCoverUrl;
-  final VoidCallback onOpenDepartments;
-  final VoidCallback onOpenProcedureRates;
+  final Uint8List? initialCoverBytes;
+  final List<MedicalSpecialtyModel> availableDepartments;
+  final List<String> initialDepartmentIds;
+  final List<String> initialDepartmentNames;
+  final VoidCallback? onOpenProcedureRates;
   final Future<void> Function({
     required String name,
     required String location,
     required String coverUrl,
+    Uint8List? coverBytes,
+    bool removeCoverPhoto,
+    List<String> departmentIds,
+    List<String> departmentNames,
   }) onSave;
 
   const _EditClinicDetailsBody({
+    required this.clinicId,
     required this.initialName,
     required this.initialLocation,
     required this.initialCoverUrl,
-    required this.onOpenDepartments,
-    required this.onOpenProcedureRates,
+    this.initialCoverBytes,
+    this.availableDepartments = const [],
+    this.initialDepartmentIds = const [],
+    this.initialDepartmentNames = const [],
+    this.onOpenProcedureRates,
     required this.onSave,
   });
 
@@ -2472,23 +2581,220 @@ class _EditClinicDetailsBody extends StatefulWidget {
 class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
   late final TextEditingController _nameCtrl;
   late final TextEditingController _locCtrl;
-  late final TextEditingController _coverCtrl;
+
+  String _existingCoverUrl = '';
+  Uint8List? _existingCoverBytes;
+  Uint8List? _pickedBytes;
+  String _pickedFileName = '';
+  String _pickedMimeType = '';
+  bool _removedExistingCover = false;
+
+  List<String> _selectedDepartmentIds = [];
+  List<String> _selectedDepartmentNames = [];
+
+  bool _isPicking = false;
   bool _isSaving = false;
+  String? _statusMessage;
+  String? _coverError;
 
   @override
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.initialName);
     _locCtrl = TextEditingController(text: widget.initialLocation);
-    _coverCtrl = TextEditingController(text: widget.initialCoverUrl);
+    _existingCoverUrl = widget.initialCoverUrl.trim();
+    _existingCoverBytes = widget.initialCoverBytes;
+    final normalizedDepts = ClinicDepartmentSelector.normalizeSelection(
+      masterDepartments: widget.availableDepartments,
+      selectedIds: widget.initialDepartmentIds,
+      selectedNames: widget.initialDepartmentNames,
+    );
+    _selectedDepartmentIds = normalizedDepts.ids;
+    _selectedDepartmentNames = normalizedDepts.names;
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
     _locCtrl.dispose();
-    _coverCtrl.dispose();
     super.dispose();
+  }
+
+  bool get _hasVisiblePhoto =>
+      _pickedBytes != null ||
+      (!_removedExistingCover &&
+          (_existingCoverBytes != null || _existingCoverUrl.isNotEmpty));
+
+  Future<void> _pickCoverPhoto() async {
+    if (_isPicking || _isSaving) return;
+    setState(() {
+      _isPicking = true;
+      _coverError = null;
+    });
+
+    try {
+      PickedClinicCoverImage? picked;
+      final testOverride = debugPickClinicCoverImageOverride;
+      if (testOverride != null) {
+        picked = await testOverride();
+      } else {
+        final picker = ImagePicker();
+        final XFile? file = await picker.pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 1920,
+          imageQuality: 88,
+        );
+        if (file != null) {
+          final bytes = await file.readAsBytes();
+          final name = file.name.trim().isNotEmpty ? file.name.trim() : 'clinic_cover.jpg';
+          final mime = (file.mimeType ?? '').trim();
+          picked = PickedClinicCoverImage(
+            bytes: bytes,
+            fileName: name,
+            mimeType: mime,
+          );
+        }
+      }
+
+      if (!mounted) return;
+      if (picked == null) {
+        setState(() => _isPicking = false);
+        return;
+      }
+
+      final check = validateClinicCoverPhotoBytes(
+        picked.bytes,
+        fileName: picked.fileName,
+        mimeType: picked.mimeType,
+      );
+      if (!check.ok) {
+        setState(() {
+          _isPicking = false;
+          _coverError = check.error;
+        });
+        return;
+      }
+
+      setState(() {
+        _isPicking = false;
+        _pickedBytes = picked!.bytes;
+        _pickedFileName = picked.fileName;
+        _pickedMimeType = check.mimeType;
+        _removedExistingCover = false;
+        _coverError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isPicking = false;
+        _coverError = 'Unable to select image from gallery. Please try again.';
+      });
+    }
+  }
+
+  void _removeCoverPhoto() {
+    if (_isSaving) return;
+    setState(() {
+      _pickedBytes = null;
+      _pickedFileName = '';
+      _pickedMimeType = '';
+      _removedExistingCover = true;
+      _coverError = null;
+    });
+  }
+
+  Future<void> _handleSave() async {
+    final cleanName = _nameCtrl.text.trim();
+    if (cleanName.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Clinic name cannot be empty.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _coverError = null;
+      _statusMessage = _pickedBytes != null ? 'Uploading cover photo...' : 'Saving clinic details...';
+    });
+
+    try {
+      String finalCoverUrl = _removedExistingCover ? '' : _existingCoverUrl;
+      Uint8List? finalCoverBytes = _removedExistingCover ? null : _existingCoverBytes;
+      bool removeFlag = _removedExistingCover && _pickedBytes == null;
+
+      if (_pickedBytes != null) {
+        final uploadRes = await ApiService().uploadClinicCoverPhoto(
+          clinicId: widget.clinicId,
+          bytes: _pickedBytes!,
+          fileName: _pickedFileName.isNotEmpty ? _pickedFileName : 'clinic_cover.jpg',
+          mimeType: _pickedMimeType.isNotEmpty ? _pickedMimeType : 'image/jpeg',
+        );
+        if (!mounted) return;
+        if (uploadRes['success'] != true) {
+          // Preserve existing saved cover photo on upload failure
+          setState(() {
+            _isSaving = false;
+            _statusMessage = null;
+            _coverError = uploadRes['message']?.toString() ??
+                'Failed to upload cover photo. Existing clinic photo was preserved.';
+          });
+          return;
+        }
+        final uploadedUrl = (uploadRes['coverImageUrl'] ?? '').toString().trim();
+        if (uploadedUrl.isEmpty) {
+          setState(() {
+            _isSaving = false;
+            _statusMessage = null;
+            _coverError = 'Storage did not return a valid cover photo URL. Please try again.';
+          });
+          return;
+        }
+        finalCoverUrl = uploadedUrl;
+        finalCoverBytes = _pickedBytes;
+        removeFlag = false;
+      } else if (_removedExistingCover && _existingCoverUrl.isNotEmpty) {
+        final delRes = await ApiService().removeClinicCoverPhoto(clinicId: widget.clinicId);
+        if (!mounted) return;
+        if (delRes['success'] != true) {
+          setState(() {
+            _isSaving = false;
+            _statusMessage = null;
+            _coverError = delRes['message']?.toString() ?? 'Could not remove cover photo. Please try again.';
+          });
+          return;
+        }
+        finalCoverUrl = '';
+        finalCoverBytes = null;
+        removeFlag = true;
+      }
+
+      if (!mounted) return;
+      setState(() => _statusMessage = 'Saving clinic details...');
+
+      await widget.onSave(
+        name: cleanName,
+        location: _locCtrl.text.trim(),
+        coverUrl: finalCoverUrl,
+        coverBytes: finalCoverBytes,
+        removeCoverPhoto: removeFlag,
+        departmentIds: List<String>.from(_selectedDepartmentIds),
+        departmentNames: List<String>.from(_selectedDepartmentNames),
+      );
+
+      if (mounted) {
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _statusMessage = null;
+        _coverError = 'Failed to save clinic details: $e';
+      });
+    }
   }
 
   @override
@@ -2543,84 +2849,199 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
                 ),
               ),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('edit_clinic_cover_field'),
-              controller: _coverCtrl,
-              decoration: InputDecoration(
-                labelText: 'Cover Photo URL (optional)',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
+            const SizedBox(height: 16),
+
+            // ── Cover Photo Gallery Upload Section ──
+            const Text(
+              'Clinic Cover Photo',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+                color: AppTheme.gsNavy,
+              ),
+            ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                key: const Key('edit_clinic_cover_preview'),
+                height: 152,
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color: _kSurfaceBg,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: _kBorder),
+                ),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (_pickedBytes != null)
+                      Image.memory(_pickedBytes!, fit: BoxFit.cover)
+                    else if (!_removedExistingCover && _existingCoverBytes != null)
+                      Image.memory(_existingCoverBytes!, fit: BoxFit.cover)
+                    else if (!_removedExistingCover && _existingCoverUrl.isNotEmpty)
+                      Image.network(
+                        _existingCoverUrl,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => _buildCoverEmptyPlaceholder(),
+                      )
+                    else
+                      _buildCoverEmptyPlaceholder(),
+                    if (_pickedBytes != null)
+                      Positioned(
+                        left: 10,
+                        top: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: AppTheme.gsNavy.withValues(alpha: 0.88),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Text(
+                            'New photo selected',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: widget.onOpenDepartments,
-                    icon: const Icon(Icons.apartment_rounded, size: 16),
-                    label: const Text(
-                      'Departments',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppTheme.gsNavy,
-                      side: const BorderSide(color: _kSoftBorder),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+            const SizedBox(height: 10),
+            if (!_hasVisiblePhoto)
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  key: const Key('edit_clinic_upload_cover_btn'),
+                  onPressed: (_isPicking || _isSaving) ? null : _pickCoverPhoto,
+                  icon: _isPicking
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                  label: const Text(
+                    'Upload Cover Photo',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppTheme.gsNavy,
+                    side: const BorderSide(color: _kSoftBorder),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: widget.onOpenProcedureRates,
-                    icon: const Icon(Icons.receipt_long_rounded, size: 16),
-                    label: const Text(
-                      'Procedure Rates',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppTheme.gsRed,
-                      side: const BorderSide(color: _kSoftRedBorder),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+              )
+            else
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('edit_clinic_change_cover_btn'),
+                      onPressed: (_isPicking || _isSaving) ? null : _pickCoverPhoto,
+                      icon: const Icon(Icons.photo_library_outlined, size: 17),
+                      label: const Text(
+                        'Change Photo',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.gsNavy,
+                        side: const BorderSide(color: _kSoftBorder),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
                     ),
                   ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('edit_clinic_remove_cover_btn'),
+                      onPressed: _isSaving ? null : _removeCoverPhoto,
+                      icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                      label: const Text(
+                        'Remove Photo',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.gsRed,
+                        side: const BorderSide(color: _kSoftRedBorder),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            if (_coverError != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: const Key('edit_clinic_cover_error'),
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: _kSoftRedBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: _kSoftRedBorder),
                 ),
-              ],
-            ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline_rounded, size: 16, color: AppTheme.gsRed),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _coverError!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.gsRed,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (widget.availableDepartments.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              ClinicDepartmentSelector(
+                allDepartments: widget.availableDepartments,
+                selectedDepartmentIds: _selectedDepartmentIds,
+                selectedDepartmentNames: _selectedDepartmentNames,
+                onSelectionChanged: (ids, names) {
+                  setState(() {
+                    _selectedDepartmentIds = ids;
+                    _selectedDepartmentNames = names;
+                  });
+                },
+                enabled: !_isSaving,
+                keyPrefix: 'edit_clinic',
+                helperText: 'Search and select departments available at your clinic (A–Z)',
+                listMaxHeight: 190,
+              ),
+            ],
             const SizedBox(height: 18),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
                 key: const Key('save_clinic_details_button'),
-                onPressed: _isSaving
-                    ? null
-                    : () async {
-                        final cleanName = _nameCtrl.text.trim();
-                        if (cleanName.isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Clinic name cannot be empty.'),
-                            ),
-                          );
-                          return;
-                        }
-                        setState(() => _isSaving = true);
-                        await widget.onSave(
-                          name: cleanName,
-                          location: _locCtrl.text.trim(),
-                          coverUrl: _coverCtrl.text.trim(),
-                        );
-                        if (context.mounted) Navigator.pop(context);
-                      },
+                onPressed: _isSaving ? null : _handleSave,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.gsNavy,
                   foregroundColor: Colors.white,
@@ -2630,13 +3051,32 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
                   ),
                 ),
                 child: _isSaving
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
+                    ? Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          ),
+                          if (_statusMessage != null) ...[
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Text(
+                                _statusMessage!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       )
                     : const Text(
                         'Save Changes',
@@ -2650,6 +3090,29 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildCoverEmptyPlaceholder() {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: const [
+        Icon(Icons.add_a_photo_outlined, size: 30, color: AppTheme.gsNavy),
+        SizedBox(height: 6),
+        Text(
+          'No cover photo selected',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: AppTheme.gsNavy,
+          ),
+        ),
+        SizedBox(height: 2),
+        Text(
+          'JPG, JPEG, PNG, or WebP · Max 5 MB',
+          style: TextStyle(fontSize: 11.5, color: AppTheme.textMedium),
+        ),
+      ],
     );
   }
 }
@@ -3009,16 +3472,551 @@ Future<void> showAdvertiseOnGsHealthSheet({
   );
 }
 
+@visibleForTesting
+Future<bool> Function(Uri uri)? debugClinicReferralCallOverride;
+
+Future<bool> launchClinicReferralPhoneCall(BuildContext context, String rawPhone) async {
+  final sanitized = rawPhone.trim().replaceAll(RegExp(r'[^0-9+]'), '');
+  if (sanitized.replaceAll('+', '').length < 7) return false;
+  final uri = Uri(scheme: 'tel', path: sanitized);
+
+  final override = debugClinicReferralCallOverride;
+  if (override != null) {
+    return override(uri);
+  }
+
+  try {
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!launched && context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text('Contact number: $sanitized'),
+          backgroundColor: AppTheme.gsNavy,
+        ),
+      );
+    }
+    return launched;
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text('Contact number: $sanitized'),
+          backgroundColor: AppTheme.gsNavy,
+        ),
+      );
+    }
+    return false;
+  }
+}
+
+({Color bg, Color fg}) _referrerTypeBadgeColors(String type) {
+  switch (type.trim().toLowerCase()) {
+    case 'doctor':
+      return (bg: const Color(0x14012A58), fg: AppTheme.gsNavy);
+    case 'clinic':
+      return (bg: const Color(0xFFECFDF5), fg: const Color(0xFF047857));
+    case 'patient':
+      return (bg: const Color(0xFFE0F2FE), fg: const Color(0xFF0369A1));
+    default:
+      return (bg: const Color(0xFFF1F5F9), fg: const Color(0xFF475569));
+  }
+}
+
+bool _isOutgoingClinicReferral(
+  PatientReferral ref, {
+  String clinicId = '',
+  String clinicName = '',
+}) {
+  final dir = ref.direction.trim().toLowerCase();
+  if (dir == 'outgoing') return true;
+  if (dir == 'incoming') return false;
+  final cleanId = clinicId.trim().toLowerCase();
+  if (cleanId.isNotEmpty) {
+    if (ref.referringClinicId.trim().toLowerCase() == cleanId) return true;
+    if (ref.referrerPatientId.trim().toLowerCase() == cleanId) return true;
+  }
+  final cleanName = clinicName.trim().toLowerCase();
+  if (cleanName.isNotEmpty &&
+      ref.normalizedReferrerType.toLowerCase() == 'clinic' &&
+      ref.displayReferrerName.trim().toLowerCase() == cleanName) {
+    return true;
+  }
+  return false;
+}
+
+PatientReferral _copyReferralWithStatus(PatientReferral ref, String nextStatus) {
+  return PatientReferral(
+    id: ref.id,
+    referrerPatientId: ref.referrerPatientId,
+    referrerPatientName: ref.referrerPatientName,
+    referrerPatientPhone: ref.referrerPatientPhone,
+    referrerPatientEmail: ref.referrerPatientEmail,
+    referrerType: ref.referrerType,
+    referrerClinicName: ref.referrerClinicName,
+    referrerSpecialty: ref.referrerSpecialty,
+    destinationClinicAddress: ref.destinationClinicAddress,
+    destinationClinicPhone: ref.destinationClinicPhone,
+    referredPatientId: ref.referredPatientId,
+    referredPatientName: ref.referredPatientName,
+    referredPatientMobile: ref.referredPatientMobile,
+    referredPatientEmail: ref.referredPatientEmail,
+    referredPatientAge: ref.referredPatientAge,
+    referredPatientGender: ref.referredPatientGender,
+    referredPatientCity: ref.referredPatientCity,
+    referredPatientPincode: ref.referredPatientPincode,
+    referredPatientLocation: ref.referredPatientLocation,
+    requiredSpecialist: ref.requiredSpecialist,
+    clinicalComplaint: ref.clinicalComplaint,
+    referralReason: ref.referralReason,
+    notes: ref.notes,
+    direction: ref.direction,
+    destinationType: ref.destinationType,
+    referringClinicId: ref.referringClinicId,
+    doctorId: ref.doctorId,
+    clinicId: ref.clinicId,
+    doctorName: ref.doctorName,
+    doctorSpecialty: ref.doctorSpecialty,
+    doctorClinicName: ref.doctorClinicName,
+    doctorLocation: ref.doctorLocation,
+    doctorCity: ref.doctorCity,
+    doctorPincode: ref.doctorPincode,
+    doctorPhone: ref.doctorPhone,
+    doctorLanguages: ref.doctorLanguages,
+    referredPatientAccountDeleted: ref.referredPatientAccountDeleted,
+    doctorAccountDeleted: ref.doctorAccountDeleted,
+    referrerAccountDeleted: ref.referrerAccountDeleted,
+    status: nextStatus,
+    referralDate: ref.referralDate,
+  );
+}
+
+class _ClinicPatientReferralsSection extends StatelessWidget {
+  final String clinicName;
+  final List<PatientReferral> referrals;
+  final int referralsCount;
+  final VoidCallback onOpenReferrals;
+  final VoidCallback? onReferPatient;
+
+  const _ClinicPatientReferralsSection({
+    required this.clinicName,
+    required this.referrals,
+    required this.referralsCount,
+    required this.onOpenReferrals,
+    this.onReferPatient,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final sorted = List<PatientReferral>.from(referrals)
+      ..sort((a, b) => b.referralDate.compareTo(a.referralDate));
+    final latestTwo = sorted.take(2).toList();
+    final incomingCount = sorted
+        .where((r) => !_isOutgoingClinicReferral(r, clinicName: clinicName))
+        .length;
+    final outgoingCount = sorted
+        .where((r) => _isOutgoingClinicReferral(r, clinicName: clinicName))
+        .length;
+
+    return Container(
+      key: const Key('clinic_dashboard_patient_referrals_section'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: _kBorder),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A012A58),
+            blurRadius: 10,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            key: const Key('clinic_patient_referrals_card'),
+            onTap: onOpenReferrals,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: _kSoftNavy,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.medical_information_outlined,
+                      size: 20,
+                      color: AppTheme.gsNavy,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Flexible(
+                              child: Text(
+                                'Patient Referrals',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTheme.gsNavy,
+                                ),
+                              ),
+                            ),
+                            if (referralsCount > 0) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.gsRed,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '$referralsCount',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Incoming ($incomingCount) · Outgoing ($outgoingCount)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.textMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('clinic_dashboard_view_all_referrals_btn'),
+                    onPressed: onOpenReferrals,
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppTheme.gsNavy,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text(
+                      'View All',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (onReferPatient != null) ...[
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                key: const Key('clinic_dashboard_refer_patient_btn'),
+                onPressed: onReferPatient,
+                icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
+                label: const Text(
+                  'Refer Patient',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.gsNavy,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          if (latestTwo.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: _kSurfaceBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: _kBorder),
+              ),
+              child: const Text(
+                'No referral records yet. Tap Refer Patient to refer an authorized patient to a clinic or specialist.',
+                style: TextStyle(fontSize: 12, color: AppTheme.textMedium),
+              ),
+            )
+          else
+            Column(
+              children: latestTwo.map((ref) {
+                final isOutgoing =
+                    _isOutgoingClinicReferral(ref, clinicName: clinicName);
+                final statusLower = ref.status.trim().toLowerCase();
+                final isRejected =
+                    statusLower == 'rejected' || statusLower == 'declined';
+                final isAccepted =
+                    statusLower == 'accepted' || statusLower == 'completed';
+                final dt = ref.referralDate;
+                final dateStr =
+                    '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
+                final targetLabel = isOutgoing
+                    ? (ref.destinationType == 'clinic' ||
+                            ref.doctorName.trim().isEmpty
+                        ? (ref.doctorClinicName.trim().isNotEmpty
+                            ? ref.doctorClinicName.trim()
+                            : 'Destination Clinic')
+                        : ref.doctorName.trim())
+                    : ref.displayReferrerName;
+                final refType = ref.normalizedReferrerType;
+                final typeColors = _referrerTypeBadgeColors(refType);
+                final reasonText = ref.referralReason.trim().isNotEmpty
+                    ? ref.referralReason.trim()
+                    : ref.clinicalComplaint.trim();
+
+                return InkWell(
+                  key: Key('clinic_dashboard_referral_preview_${ref.id}'),
+                  onTap: () => showClinicReferralDetailsSheet(
+                    context: context,
+                    clinicName: clinicName,
+                    ref: ref,
+                    isOutgoing: isOutgoing,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: _kSurfaceBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: _kBorder),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isOutgoing
+                                    ? const Color(0xFFE0F2FE)
+                                    : const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                isOutgoing ? 'Outgoing' : 'Incoming',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: isOutgoing
+                                      ? const Color(0xFF0369A1)
+                                      : const Color(0xFF047857),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Patient: ${ref.referredPatientName}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.gsNavy,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              flex: 0,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isRejected
+                                      ? _kSoftRedBg
+                                      : isAccepted
+                                          ? const Color(0xFFECFDF5)
+                                          : _kSoftNavy,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  ref.status,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: isRejected
+                                        ? AppTheme.gsRed
+                                        : isAccepted
+                                            ? const Color(0xFF047857)
+                                            : AppTheme.gsNavy,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        if (!isOutgoing) ...[
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: typeColors.bg,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  refType,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: typeColors.fg,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Referred By: $targetLabel',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppTheme.textDark,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Referrer Phone: ${ref.displayReferrerPhone} · $dateStr',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: AppTheme.textMedium,
+                                  ),
+                                ),
+                              ),
+                              if (ref.hasCallableReferrerPhone)
+                                InkWell(
+                                  key: Key('clinic_preview_call_referrer_${ref.id}'),
+                                  onTap: () => launchClinicReferralPhoneCall(
+                                    context,
+                                    ref.referrerPatientPhone,
+                                  ),
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFECFDF5),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.call_rounded, size: 12, color: Color(0xFF047857)),
+                                        SizedBox(width: 3),
+                                        Text(
+                                          'Call',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: Color(0xFF047857),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ] else
+                          Text(
+                            'To: $targetLabel · $dateStr',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppTheme.textMedium,
+                            ),
+                          ),
+                        if (reasonText.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            'Reason: $reasonText',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppTheme.textMuted,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 Future<void> showClinicReferralsSheet({
   required BuildContext context,
   required String clinicName,
+  String clinicId = '',
   required List<PatientReferral> referrals,
   required VoidCallback onOpenReferralDirectory,
+  VoidCallback? onReferPatient,
   Future<bool> Function(String referralId)? onAcceptReferral,
   Future<bool> Function(String referralId)? onRejectReferral,
 }) {
-  final List<PatientReferral> localRefs = List<PatientReferral>.from(referrals);
+  final List<PatientReferral> localRefs = List<PatientReferral>.from(referrals)
+    ..sort((a, b) => b.referralDate.compareTo(a.referralDate));
   final Set<String> updatingIds = {};
+  String directionFilter = 'All'; // All | Incoming | Outgoing
+  String statusFilter = 'All'; // All | Pending | Accepted | Rejected | Completed
+  String searchQuery = '';
 
   return showModalBottomSheet<void>(
     context: context,
@@ -3028,171 +4026,496 @@ Future<void> showClinicReferralsSheet({
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setModalState) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx).size.height * 0.85,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 42,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: _kBorder,
-                      borderRadius: BorderRadius.circular(999),
+      builder: (ctx, setModalState) {
+        final q = searchQuery.trim().toLowerCase();
+        final filtered = localRefs.where((ref) {
+          final isOutgoing = _isOutgoingClinicReferral(
+            ref,
+            clinicId: clinicId,
+            clinicName: clinicName,
+          );
+          if (directionFilter == 'Incoming' && isOutgoing) return false;
+          if (directionFilter == 'Outgoing' && !isOutgoing) return false;
+
+          final st = ref.status.trim().toLowerCase();
+          if (statusFilter != 'All') {
+            final wanted = statusFilter.toLowerCase();
+            if (wanted == 'pending') {
+              if (st != 'pending' && st != 'new') return false;
+            } else if (wanted == 'rejected') {
+              if (st != 'rejected' && st != 'declined') return false;
+            } else if (st != wanted) {
+              return false;
+            }
+          }
+
+          if (q.isNotEmpty) {
+            final haystack = [
+              ref.id,
+              ref.referredPatientName,
+              ref.referredPatientMobile,
+              ref.doctorName,
+              ref.doctorClinicName,
+              ref.requiredSpecialist,
+              ref.displayReferrerName,
+              ref.referrerPatientPhone,
+              ref.referralReason,
+              ref.clinicalComplaint,
+              ref.status,
+            ].join(' ').toLowerCase();
+            if (!haystack.contains(q)) return false;
+          }
+          return true;
+        }).toList();
+
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.88,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+              child: Column(
+                key: const Key('clinic_referrals_full_sheet'),
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: _kBorder,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Patient referrals',
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w800,
-                              color: AppTheme.gsNavy,
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Patient referrals',
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.gsNavy,
+                              ),
                             ),
-                          ),
-                          Text(
-                            clinicName.trim().isNotEmpty
-                                ? 'Referred to $clinicName'
-                                : 'Patients referred to your clinic doctors',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              color: AppTheme.textMedium,
+                            Text(
+                              clinicName.trim().isNotEmpty
+                                  ? 'Incoming & outgoing referrals · $clinicName'
+                                  : 'Incoming & outgoing clinic referrals',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: AppTheme.textMedium,
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        onOpenReferralDirectory();
-                      },
-                      child: const Text(
-                        'All Tracker',
-                        style: TextStyle(
-                          color: AppTheme.gsNavy,
-                          fontWeight: FontWeight.w700,
+                          ],
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                if (localRefs.isEmpty)
-                  const _ClinicEmptyCard(
-                    icon: Icons.medical_information_outlined,
-                    title: 'No referrals received yet',
-                    subtitle:
-                        'When patients refer doctors at your clinic, their referral details will appear here.',
-                  )
-                else
-                  Flexible(
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: localRefs.length,
-                      itemBuilder: (_, idx) {
-                        final ref = localRefs[idx];
-                        final statusLower = ref.status.trim().toLowerCase();
-                        final isPending = statusLower == 'pending' || statusLower == 'new';
-                        final isAccepted = statusLower == 'accepted' || statusLower == 'completed';
-                        final isRejected = statusLower == 'rejected' || statusLower == 'declined';
-                        final shortRefId = ref.id.length > 8 ? ref.id.substring(0, 8).toUpperCase() : ref.id;
-                        final dt = ref.referralDate;
-                        final dateStr = '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
-                        final timeStr = '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-
-                        return Container(
-                          key: Key('clinic_referral_card_${ref.id}'),
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: _kSurfaceBg,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: _kBorder),
+                      if (onReferPatient != null) ...[
+                        ElevatedButton.icon(
+                          key: const Key('clinic_referrals_sheet_refer_btn'),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            onReferPatient();
+                          },
+                          icon: const Icon(Icons.person_add_alt_1_rounded, size: 15),
+                          label: const Text('Refer', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.gsNavy,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      ref.referredPatientName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w800,
-                                        color: AppTheme.gsNavy,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Container(
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      TextButton(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          onOpenReferralDirectory();
+                        },
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text(
+                          'All Tracker',
+                          style: TextStyle(
+                            color: AppTheme.gsNavy,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  // Search field
+                  TextField(
+                    key: const Key('clinic_referrals_search_input'),
+                    onChanged: (val) => setModalState(() => searchQuery = val),
+                    decoration: InputDecoration(
+                      hintText: 'Search by patient, clinic, doctor, or reason',
+                      hintStyle: const TextStyle(fontSize: 12.5, color: AppTheme.textMuted),
+                      prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppTheme.gsNavy),
+                      isDense: true,
+                      filled: true,
+                      fillColor: _kSurfaceBg,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: _kBorder),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: _kBorder),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  // Direction tabs: All / Incoming / Outgoing
+                  Row(
+                    children: ['All', 'Incoming', 'Outgoing'].map((tab) {
+                      final selected = directionFilter == tab;
+                      return Expanded(
+                        child: Padding(
+                          padding: EdgeInsets.only(right: tab == 'Outgoing' ? 0 : 6),
+                          child: InkWell(
+                            key: Key('clinic_referrals_tab_${tab.toLowerCase()}'),
+                            onTap: () => setModalState(() => directionFilter = tab),
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: selected ? AppTheme.gsNavy : _kSurfaceBg,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: selected ? AppTheme.gsNavy : _kBorder,
+                                ),
+                              ),
+                              child: Text(
+                                tab,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: selected ? Colors.white : AppTheme.gsNavy,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 8),
+                  // Status filter chips
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: ['All', 'Pending', 'Accepted', 'Rejected', 'Completed'].map((st) {
+                        final selected = statusFilter == st;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            key: Key('clinic_referrals_status_${st.toLowerCase()}'),
+                            label: Text(st, style: const TextStyle(fontSize: 11.5)),
+                            selected: selected,
+                            onSelected: (_) => setModalState(() => statusFilter = st),
+                            selectedColor: _kSoftNavy,
+                            labelStyle: TextStyle(
+                              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                              color: AppTheme.gsNavy,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (filtered.isEmpty)
+                    _ClinicEmptyCard(
+                      icon: Icons.medical_information_outlined,
+                      title: localRefs.isEmpty
+                          ? 'No referrals yet'
+                          : 'No matching referrals',
+                      subtitle: localRefs.isEmpty
+                          ? 'Incoming referrals from clinics/doctors and your outgoing patient referrals will appear here.'
+                          : 'Try adjusting your search or filter selections.',
+                    )
+                  else
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: filtered.length,
+                        itemBuilder: (_, idx) {
+                          final ref = filtered[idx];
+                          final isOutgoing = _isOutgoingClinicReferral(
+                            ref,
+                            clinicId: clinicId,
+                            clinicName: clinicName,
+                          );
+                          final statusLower = ref.status.trim().toLowerCase();
+                          final isPending = statusLower == 'pending' || statusLower == 'new';
+                          final isAccepted = statusLower == 'accepted' || statusLower == 'completed';
+                          final isRejected = statusLower == 'rejected' || statusLower == 'declined';
+                          final shortRefId = ref.id.length > 8 ? ref.id.substring(0, 8).toUpperCase() : ref.id;
+                          final dt = ref.referralDate;
+                          final dateStr = '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
+                          final timeStr = '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+
+                          final referrerDisplay = ref.displayReferrerName;
+                          final referrerPhoneDisplay = ref.displayReferrerPhone != 'Not Available'
+                              ? ref.displayReferrerPhone
+                              : '';
+                          final reasonText = ref.referralReason.trim().isNotEmpty
+                              ? ref.referralReason.trim()
+                              : ref.clinicalComplaint.trim();
+
+                          return Container(
+                            key: Key('clinic_referral_card_${ref.id}'),
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: _kSurfaceBg,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: _kBorder),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
                                       padding: const EdgeInsets.symmetric(
-                                        horizontal: 9,
-                                        vertical: 3,
+                                        horizontal: 8,
+                                        vertical: 2,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: isRejected ? _kSoftRedBg : _kSoftNavy,
+                                        color: isOutgoing
+                                            ? const Color(0xFFE0F2FE)
+                                            : const Color(0xFFECFDF5),
                                         borderRadius: BorderRadius.circular(999),
                                       ),
                                       child: Text(
-                                        ref.status,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                                        isOutgoing ? 'Outgoing' : 'Incoming',
                                         style: TextStyle(
-                                          fontSize: 11,
+                                          fontSize: 10.5,
                                           fontWeight: FontWeight.w700,
-                                          color: isRejected ? AppTheme.gsRed : AppTheme.gsNavy,
+                                          color: isOutgoing
+                                              ? const Color(0xFF0369A1)
+                                              : const Color(0xFF047857),
                                         ),
                                       ),
                                     ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        ref.referredPatientName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w800,
+                                          color: AppTheme.gsNavy,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      flex: 0,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 9,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: isRejected
+                                              ? _kSoftRedBg
+                                              : isAccepted
+                                                  ? const Color(0xFFECFDF5)
+                                                  : _kSoftNavy,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          ref.status,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: isRejected
+                                                ? AppTheme.gsRed
+                                                : isAccepted
+                                                    ? const Color(0xFF047857)
+                                                    : AppTheme.gsNavy,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 5),
+                                Text(
+                                  'Ref #$shortRefId · $dateStr $timeStr${ref.referredPatientMobile.isNotEmpty ? ' · +91 ${ref.referredPatientMobile}' : ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: AppTheme.textMedium,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                if (isOutgoing)
+                                  Text(
+                                    ref.destinationType == 'clinic' || ref.doctorName.trim().isEmpty
+                                        ? 'To Clinic: ${ref.doctorClinicName.isNotEmpty ? ref.doctorClinicName : 'Destination Clinic'}'
+                                        : 'To Doctor: ${ref.doctorName} · ${ref.requiredSpecialist}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppTheme.textDark,
+                                    ),
+                                  )
+                                else ...[
+                                  Text(
+                                    '${ref.doctorName.trim().isNotEmpty ? ref.doctorName : (ref.doctorClinicName.trim().isNotEmpty ? ref.doctorClinicName : clinicName)} · ${ref.requiredSpecialist}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppTheme.textDark,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: _kBorder),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                'Referred By: $referrerDisplay',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: AppTheme.gsNavy,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Builder(
+                                              builder: (_) {
+                                                final rType = ref.normalizedReferrerType;
+                                                final c = _referrerTypeBadgeColors(rType);
+                                                return Container(
+                                                  key: Key('clinic_referral_card_type_${ref.id}'),
+                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: c.bg,
+                                                    borderRadius: BorderRadius.circular(999),
+                                                  ),
+                                                  child: Text(
+                                                    rType,
+                                                    style: TextStyle(
+                                                      fontSize: 10.5,
+                                                      fontWeight: FontWeight.w700,
+                                                      color: c.fg,
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 5),
+                                        Row(
+                                          children: [
+                                            const Icon(Icons.phone_outlined, size: 14, color: AppTheme.textMedium),
+                                            const SizedBox(width: 5),
+                                            Expanded(
+                                              child: Text(
+                                                'Referrer Phone: ${referrerPhoneDisplay.isNotEmpty ? referrerPhoneDisplay : 'Not Available'}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: AppTheme.textDark,
+                                                ),
+                                              ),
+                                            ),
+                                            if (ref.hasCallableReferrerPhone) ...[
+                                              const SizedBox(width: 6),
+                                              InkWell(
+                                                key: Key('clinic_referral_card_call_${ref.id}'),
+                                                onTap: () => launchClinicReferralPhoneCall(
+                                                  ctx,
+                                                  ref.referrerPatientPhone,
+                                                ),
+                                                borderRadius: BorderRadius.circular(8),
+                                                child: Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(0xFFECFDF5),
+                                                    borderRadius: BorderRadius.circular(8),
+                                                    border: Border.all(color: const Color(0xFFA7F3D0)),
+                                                  ),
+                                                  child: const Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Icon(Icons.call_rounded, size: 13, color: Color(0xFF047857)),
+                                                      SizedBox(width: 4),
+                                                      Text(
+                                                        'Call',
+                                                        style: TextStyle(
+                                                          fontSize: 11.5,
+                                                          fontWeight: FontWeight.w700,
+                                                          color: Color(0xFF047857),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Ref #$shortRefId · $dateStr $timeStr${ref.referredPatientMobile.isNotEmpty ? ' · +91 ${ref.referredPatientMobile}' : ''}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  color: AppTheme.textMedium,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${ref.doctorName} · ${ref.requiredSpecialist}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppTheme.textDark,
-                                ),
-                              ),
-                              if (ref.clinicalComplaint.trim().isNotEmpty) ...[
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 5),
                                 Text(
-                                  ref.clinicalComplaint,
+                                  'Reason: ${reasonText.isNotEmpty ? reasonText : 'Not Available'}',
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -3200,107 +4523,596 @@ Future<void> showClinicReferralsSheet({
                                     color: AppTheme.textMedium,
                                   ),
                                 ),
-                              ],
-                              if (isPending && !isAccepted && !isRejected && (onAcceptReferral != null || onRejectReferral != null)) ...[
-                                const SizedBox(height: 10),
-                                Row(
-                                  children: [
-                                    if (onRejectReferral != null)
-                                      Expanded(
-                                        child: OutlinedButton(
-                                          key: Key('clinic_referral_decline_${ref.id}'),
-                                          onPressed: updatingIds.contains(ref.id)
-                                              ? null
-                                              : () async {
-                                                  setModalState(() => updatingIds.add(ref.id));
-                                                  final ok = await onRejectReferral(ref.id);
-                                                  if (!ctx.mounted) return;
-                                                  setModalState(() {
-                                                    updatingIds.remove(ref.id);
-                                                    if (ok) {
-                                                      localRefs[idx] = PatientReferral(
-                                                        id: ref.id,
-                                                        referrerPatientId: ref.referrerPatientId,
-                                                        referrerPatientName: ref.referrerPatientName,
-                                                        referredPatientName: ref.referredPatientName,
-                                                        referredPatientMobile: ref.referredPatientMobile,
-                                                        requiredSpecialist: ref.requiredSpecialist,
-                                                        clinicalComplaint: ref.clinicalComplaint,
-                                                        doctorId: ref.doctorId,
-                                                        doctorName: ref.doctorName,
-                                                        doctorSpecialty: ref.doctorSpecialty,
-                                                        doctorClinicName: ref.doctorClinicName,
-                                                        status: 'Rejected',
-                                                        referralDate: ref.referralDate,
-                                                      );
-                                                    }
-                                                  });
-                                                },
-                                          style: OutlinedButton.styleFrom(
-                                            foregroundColor: AppTheme.gsRed,
-                                            side: const BorderSide(color: _kSoftRedBorder),
-                                            padding: const EdgeInsets.symmetric(vertical: 8),
-                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                          ),
-                                          child: const Text('Decline', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                                        ),
-                                      ),
-                                    if (onAcceptReferral != null && onRejectReferral != null) const SizedBox(width: 8),
-                                    if (onAcceptReferral != null)
-                                      Expanded(
-                                        child: ElevatedButton(
-                                          key: Key('clinic_referral_accept_${ref.id}'),
-                                          onPressed: updatingIds.contains(ref.id)
-                                              ? null
-                                              : () async {
-                                                  setModalState(() => updatingIds.add(ref.id));
-                                                  final ok = await onAcceptReferral(ref.id);
-                                                  if (!ctx.mounted) return;
-                                                  setModalState(() {
-                                                    updatingIds.remove(ref.id);
-                                                    if (ok) {
-                                                      localRefs[idx] = PatientReferral(
-                                                        id: ref.id,
-                                                        referrerPatientId: ref.referrerPatientId,
-                                                        referrerPatientName: ref.referrerPatientName,
-                                                        referredPatientName: ref.referredPatientName,
-                                                        referredPatientMobile: ref.referredPatientMobile,
-                                                        requiredSpecialist: ref.requiredSpecialist,
-                                                        clinicalComplaint: ref.clinicalComplaint,
-                                                        doctorId: ref.doctorId,
-                                                        doctorName: ref.doctorName,
-                                                        doctorSpecialty: ref.doctorSpecialty,
-                                                        doctorClinicName: ref.doctorClinicName,
-                                                        status: 'Accepted',
-                                                        referralDate: ref.referralDate,
-                                                      );
-                                                    }
-                                                  });
-                                                },
-                                          style: ElevatedButton.styleFrom(
-                                            backgroundColor: AppTheme.gsNavy,
-                                            foregroundColor: Colors.white,
-                                            elevation: 0,
-                                            padding: const EdgeInsets.symmetric(vertical: 8),
-                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                          ),
-                                          child: const Text('Accept', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                                        ),
-                                      ),
-                                  ],
+                                if (ref.notes.trim().isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Notes: ${ref.notes.trim()}',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppTheme.textMuted,
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 8),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton.icon(
+                                    key: Key('clinic_referral_card_details_${ref.id}'),
+                                    onPressed: () => showClinicReferralDetailsSheet(
+                                      context: ctx,
+                                      clinicName: clinicName,
+                                      ref: ref,
+                                      isOutgoing: isOutgoing,
+                                      onAcceptReferral: (!isOutgoing && isPending && onAcceptReferral != null)
+                                          ? () async {
+                                              final ok = await onAcceptReferral(ref.id);
+                                              if (ok && ctx.mounted) {
+                                                setModalState(() {
+                                                  final orig = localRefs.indexWhere((r) => r.id == ref.id);
+                                                  if (orig != -1) {
+                                                    localRefs[orig] = _copyReferralWithStatus(ref, 'Accepted');
+                                                  }
+                                                });
+                                              }
+                                              return ok;
+                                            }
+                                          : null,
+                                      onRejectReferral: (!isOutgoing && isPending && onRejectReferral != null)
+                                          ? () async {
+                                              final ok = await onRejectReferral(ref.id);
+                                              if (ok && ctx.mounted) {
+                                                setModalState(() {
+                                                  final orig = localRefs.indexWhere((r) => r.id == ref.id);
+                                                  if (orig != -1) {
+                                                    localRefs[orig] = _copyReferralWithStatus(ref, 'Rejected');
+                                                  }
+                                                });
+                                              }
+                                              return ok;
+                                            }
+                                          : null,
+                                    ),
+                                    icon: const Icon(Icons.visibility_outlined, size: 15),
+                                    label: const Text(
+                                      'View Details',
+                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                    ),
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: AppTheme.gsNavy,
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                  ),
                                 ),
+                                if (!isOutgoing &&
+                                    isPending &&
+                                    !isAccepted &&
+                                    !isRejected &&
+                                    (onAcceptReferral != null || onRejectReferral != null)) ...[
+                                  const SizedBox(height: 10),
+                                  Row(
+                                    children: [
+                                      if (onRejectReferral != null)
+                                        Expanded(
+                                          child: OutlinedButton(
+                                            key: Key('clinic_referral_decline_${ref.id}'),
+                                            onPressed: updatingIds.contains(ref.id)
+                                                ? null
+                                                : () async {
+                                                    setModalState(() => updatingIds.add(ref.id));
+                                                    final ok = await onRejectReferral(ref.id);
+                                                    if (!ctx.mounted) return;
+                                                    setModalState(() {
+                                                      updatingIds.remove(ref.id);
+                                                      if (ok) {
+                                                        final originalIdx = localRefs.indexWhere((r) => r.id == ref.id);
+                                                        if (originalIdx != -1) {
+                                                          localRefs[originalIdx] = _copyReferralWithStatus(ref, 'Rejected');
+                                                        }
+                                                      }
+                                                    });
+                                                  },
+                                            style: OutlinedButton.styleFrom(
+                                              foregroundColor: AppTheme.gsRed,
+                                              side: const BorderSide(color: _kSoftRedBorder),
+                                              padding: const EdgeInsets.symmetric(vertical: 8),
+                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                            ),
+                                            child: const Text('Decline', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                          ),
+                                        ),
+                                      if (onAcceptReferral != null && onRejectReferral != null) const SizedBox(width: 8),
+                                      if (onAcceptReferral != null)
+                                        Expanded(
+                                          child: ElevatedButton(
+                                            key: Key('clinic_referral_accept_${ref.id}'),
+                                            onPressed: updatingIds.contains(ref.id)
+                                                ? null
+                                                : () async {
+                                                    setModalState(() => updatingIds.add(ref.id));
+                                                    final ok = await onAcceptReferral(ref.id);
+                                                    if (!ctx.mounted) return;
+                                                    setModalState(() {
+                                                      updatingIds.remove(ref.id);
+                                                      if (ok) {
+                                                        final originalIdx = localRefs.indexWhere((r) => r.id == ref.id);
+                                                        if (originalIdx != -1) {
+                                                          localRefs[originalIdx] = _copyReferralWithStatus(ref, 'Accepted');
+                                                        }
+                                                      }
+                                                    });
+                                                  },
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: AppTheme.gsNavy,
+                                              foregroundColor: Colors.white,
+                                              elevation: 0,
+                                              padding: const EdgeInsets.symmetric(vertical: 8),
+                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                            ),
+                                            child: const Text('Accept', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ],
                               ],
-                            ],
-                          ),
-                        );
-                      },
+                            ),
+                          );
+                        },
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
+        );
+      },
+    ),
+  );
+}
+
+Future<void> showClinicReferralDetailsSheet({
+  required BuildContext context,
+  required String clinicName,
+  required PatientReferral ref,
+  required bool isOutgoing,
+  Future<bool> Function()? onAcceptReferral,
+  Future<bool> Function()? onRejectReferral,
+}) {
+  final dt = ref.referralDate;
+  final dateStr =
+      '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year} · ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+  final refType = ref.normalizedReferrerType;
+  final typeColors = _referrerTypeBadgeColors(refType);
+  final reasonText = ref.referralReason.trim().isNotEmpty
+      ? ref.referralReason.trim()
+      : (ref.clinicalComplaint.trim().isNotEmpty ? ref.clinicalComplaint.trim() : 'Not Available');
+  final destinationClinicTitle = ref.doctorClinicName.trim().isNotEmpty
+      ? ref.doctorClinicName.trim()
+      : (clinicName.trim().isNotEmpty ? clinicName.trim() : 'Not Available');
+  final hasAssignedDoctor = ref.doctorName.trim().isNotEmpty &&
+      ref.doctorName.trim().toLowerCase() != destinationClinicTitle.toLowerCase() &&
+      !ref.doctorName.trim().toLowerCase().startsWith('any ');
+
+  bool isUpdating = false;
+  String currentStatus = ref.status;
+
+  Widget buildSectionCard({
+    required Key cardKey,
+    required IconData icon,
+    required String title,
+    required List<Widget> children,
+  }) {
+    return Container(
+      key: cardKey,
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _kSurfaceBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _kBorder),
       ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 17, color: AppTheme.gsNavy),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.gsNavy,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 14, color: _kBorder),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget buildDetailRow(String label, String value, {Widget? trailing}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 118,
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.textMuted,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value.trim().isNotEmpty ? value.trim() : 'Not Available',
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.textDark,
+              ),
+            ),
+          ),
+          if (trailing != null) ...[
+            const SizedBox(width: 6),
+            trailing,
+          ],
+        ],
+      ),
+    );
+  }
+
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.white,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDetailsState) {
+        final stLower = currentStatus.trim().toLowerCase();
+        final isPending = stLower == 'pending' || stLower == 'new';
+        final isRejected = stLower == 'rejected' || stLower == 'declined';
+        final isAccepted = stLower == 'accepted' || stLower == 'completed';
+
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.88,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+              child: Column(
+                key: const Key('clinic_referral_details_sheet'),
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: _kBorder,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Referral Details',
+                              style: TextStyle(
+                                fontSize: 19,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.gsNavy,
+                              ),
+                            ),
+                            Text(
+                              '${ref.displayReferralId} · $dateStr',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.textMedium,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: isRejected
+                              ? _kSoftRedBg
+                              : isAccepted
+                                  ? const Color(0xFFECFDF5)
+                                  : _kSoftNavy,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          currentStatus,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: isRejected
+                                ? AppTheme.gsRed
+                                : isAccepted
+                                    ? const Color(0xFF047857)
+                                    : AppTheme.gsNavy,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close_rounded, color: AppTheme.textMedium),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // 1. Patient Information
+                          buildSectionCard(
+                            cardKey: const Key('clinic_referral_details_patient_card'),
+                            icon: Icons.person_outline_rounded,
+                            title: 'Patient Information',
+                            children: [
+                              buildDetailRow('Patient Name', ref.referredPatientName),
+                              buildDetailRow(
+                                'Phone Number',
+                                ref.displayPatientPhone,
+                                trailing: ref.hasCallablePatientPhone
+                                    ? InkWell(
+                                        key: const Key('clinic_referral_details_call_patient_btn'),
+                                        onTap: () => launchClinicReferralPhoneCall(
+                                          ctx,
+                                          ref.referredPatientMobile,
+                                        ),
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFECFDF5),
+                                            borderRadius: BorderRadius.circular(8),
+                                            border: Border.all(color: const Color(0xFFA7F3D0)),
+                                          ),
+                                          child: const Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(Icons.call_rounded, size: 13, color: Color(0xFF047857)),
+                                              SizedBox(width: 4),
+                                              Text(
+                                                'Call',
+                                                style: TextStyle(
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: Color(0xFF047857),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      )
+                                    : null,
+                              ),
+                              if ((ref.referredPatientId ?? '').trim().isNotEmpty)
+                                buildDetailRow('Patient ID', ref.referredPatientId!.trim()),
+                              if (ref.referredPatientAge.trim().isNotEmpty &&
+                                  ref.referredPatientAge.trim().toLowerCase() != 'not specified')
+                                buildDetailRow('Age', ref.referredPatientAge.trim()),
+                              if (ref.referredPatientGender.trim().isNotEmpty &&
+                                  ref.referredPatientGender.trim().toLowerCase() != 'not specified')
+                                buildDetailRow('Gender', ref.referredPatientGender.trim()),
+                              if (ref.referredPatientCity.trim().isNotEmpty &&
+                                  ref.referredPatientCity.trim().toLowerCase() != 'not specified')
+                                buildDetailRow('City / Location', ref.referredPatientCity.trim()),
+                            ],
+                          ),
+
+                          // 2. Original Referring Source & Doctor/Clinic Details
+                          buildSectionCard(
+                            cardKey: const Key('clinic_referral_details_referrer_card'),
+                            icon: Icons.how_to_reg_outlined,
+                            title: 'Referring Source Information',
+                            children: [
+                              buildDetailRow(
+                                'Referred By',
+                                ref.displayReferrerName,
+                                trailing: Container(
+                                  key: const Key('clinic_referral_details_referrer_type'),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: typeColors.bg,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    refType,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: typeColors.fg,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              buildDetailRow(
+                                'Referrer Phone',
+                                ref.displayReferrerPhone,
+                                trailing: ref.hasCallableReferrerPhone
+                                    ? InkWell(
+                                        key: const Key('clinic_referral_details_call_referrer_btn'),
+                                        onTap: () => launchClinicReferralPhoneCall(
+                                          ctx,
+                                          ref.referrerPatientPhone,
+                                        ),
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFECFDF5),
+                                            borderRadius: BorderRadius.circular(8),
+                                            border: Border.all(color: const Color(0xFFA7F3D0)),
+                                          ),
+                                          child: const Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(Icons.call_rounded, size: 13, color: Color(0xFF047857)),
+                                              SizedBox(width: 4),
+                                              Text(
+                                                'Call',
+                                                style: TextStyle(
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: Color(0xFF047857),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      )
+                                    : null,
+                              ),
+                              if (ref.referrerClinicName.trim().isNotEmpty && refType == 'Doctor')
+                                buildDetailRow('Referring Clinic', ref.referrerClinicName.trim()),
+                              if (ref.referrerSpecialty.trim().isNotEmpty && refType == 'Doctor')
+                                buildDetailRow('Doctor Speciality', ref.referrerSpecialty.trim()),
+                              if (ref.referrerPatientEmail.trim().isNotEmpty)
+                                buildDetailRow('Referrer Email', ref.referrerPatientEmail.trim()),
+                            ],
+                          ),
+
+                          // 3. Destination Clinic Information
+                          buildSectionCard(
+                            cardKey: const Key('clinic_referral_details_destination_card'),
+                            icon: Icons.local_hospital_outlined,
+                            title: 'Destination Clinic Information',
+                            children: [
+                              buildDetailRow('Destination Clinic', destinationClinicTitle),
+                              if (ref.destinationClinicAddress.trim().isNotEmpty)
+                                buildDetailRow('Clinic Address', ref.destinationClinicAddress.trim()),
+                              if (ref.destinationClinicPhone.trim().isNotEmpty)
+                                buildDetailRow('Clinic Contact', ref.destinationClinicPhone.trim()),
+                              if (hasAssignedDoctor)
+                                buildDetailRow('Assigned Doctor', ref.doctorName.trim()),
+                              buildDetailRow('Category', ref.requiredSpecialist),
+                            ],
+                          ),
+
+                          // 4. Referral Reason, Notes & Status
+                          buildSectionCard(
+                            cardKey: const Key('clinic_referral_details_summary_card'),
+                            icon: Icons.description_outlined,
+                            title: 'Referral Reason & Notes',
+                            children: [
+                              buildDetailRow('Referral Reason', reasonText),
+                              if (ref.notes.trim().isNotEmpty)
+                                buildDetailRow('Notes', ref.notes.trim()),
+                              buildDetailRow('Referral Date', dateStr),
+                              buildDetailRow('Current Status', currentStatus),
+                            ],
+                          ),
+
+                          if (!isOutgoing &&
+                              isPending &&
+                              (onAcceptReferral != null || onRejectReferral != null)) ...[
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                if (onRejectReferral != null)
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed: isUpdating
+                                          ? null
+                                          : () async {
+                                              setDetailsState(() => isUpdating = true);
+                                              final ok = await onRejectReferral();
+                                              if (!ctx.mounted) return;
+                                              setDetailsState(() {
+                                                isUpdating = false;
+                                                if (ok) currentStatus = 'Rejected';
+                                              });
+                                            },
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: AppTheme.gsRed,
+                                        side: const BorderSide(color: _kSoftRedBorder),
+                                        padding: const EdgeInsets.symmetric(vertical: 11),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(12),
+                                        ),
+                                      ),
+                                      child: const Text('Decline', style: TextStyle(fontWeight: FontWeight.w700)),
+                                    ),
+                                  ),
+                                if (onAcceptReferral != null && onRejectReferral != null)
+                                  const SizedBox(width: 10),
+                                if (onAcceptReferral != null)
+                                  Expanded(
+                                    child: ElevatedButton(
+                                      onPressed: isUpdating
+                                          ? null
+                                          : () async {
+                                              setDetailsState(() => isUpdating = true);
+                                              final ok = await onAcceptReferral();
+                                              if (!ctx.mounted) return;
+                                              setDetailsState(() {
+                                                isUpdating = false;
+                                                if (ok) currentStatus = 'Accepted';
+                                              });
+                                            },
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: AppTheme.gsNavy,
+                                        foregroundColor: Colors.white,
+                                        elevation: 0,
+                                        padding: const EdgeInsets.symmetric(vertical: 11),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(12),
+                                        ),
+                                      ),
+                                      child: const Text('Accept', style: TextStyle(fontWeight: FontWeight.w700)),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     ),
   );
 }
@@ -3519,14 +5331,6 @@ Future<void> showClinicProfileSheet({
               onTap: () {
                 Navigator.pop(ctx);
                 onOpenDepartments();
-              },
-            ),
-            _ProfileMenuTile(
-              icon: Icons.receipt_long_rounded,
-              label: 'Procedure Rates & Services',
-              onTap: () {
-                Navigator.pop(ctx);
-                onOpenProcedureRates();
               },
             ),
             _ProfileMenuTile(

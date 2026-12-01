@@ -123,6 +123,12 @@ class ApiService {
     String? profilePhoto,
     List<String>? languages,
     String? referralCode,
+    List<String>? departmentIds,
+    List<String>? departments,
+    String? certificateFileBase64,
+    String? certificateFileName,
+    String? certificateMimeType,
+    String? certificateType,
   }) async {
     debugLastRegisterPayload = {
       'name': name,
@@ -144,6 +150,12 @@ class ApiService {
       'qualification': qualification,
       'experienceYears': experienceYears,
       'languages': languages,
+      if (departmentIds != null) 'departmentIds': departmentIds,
+      if (departments != null) 'departments': departments,
+      if (certificateFileBase64 != null) 'certificateFileBase64': certificateFileBase64,
+      if (certificateFileName != null) 'certificateFileName': certificateFileName,
+      if (certificateMimeType != null) 'certificateMimeType': certificateMimeType,
+      if (certificateType != null) 'certificateType': certificateType,
     };
     final registerOverride = debugRegisterOverride;
     if (registerOverride != null) {
@@ -239,6 +251,17 @@ class ApiService {
       if (experienceYears != null) 'experienceYears': experienceYears,
       if (profilePhoto != null) 'profilePhoto': profilePhoto,
       'languages': effectiveLanguages,
+      if (departmentIds != null) 'departmentIds': departmentIds,
+      if (departments != null) 'departments': departments,
+      if (departments != null) 'services': departments,
+      if (certificateFileBase64 != null && certificateFileBase64.trim().isNotEmpty)
+        'certificateFileBase64': certificateFileBase64.trim(),
+      if (certificateFileName != null && certificateFileName.trim().isNotEmpty)
+        'certificateFileName': certificateFileName.trim(),
+      if (certificateMimeType != null && certificateMimeType.trim().isNotEmpty)
+        'certificateMimeType': certificateMimeType.trim(),
+      if (certificateType != null && certificateType.trim().isNotEmpty)
+        'certificateType': certificateType.trim(),
       if (referralCode != null && referralCode.trim().isNotEmpty) 'referralCode': referralCode.trim(),
     });
 
@@ -7560,6 +7583,8 @@ class ApiService {
     required String referredPatientLocation,
     required String requiredSpecialist,
     required String clinicalComplaint,
+    String referralReason = '',
+    String notes = '',
     String doctorId = '',
     String clinicId = '',
     String? referrerPatientId,
@@ -7611,6 +7636,8 @@ class ApiService {
 
     final cleanEmail = referredPatientEmail.trim();
     final cleanReferredPatientId = (referredPatientId ?? '').trim();
+    final cleanReason = referralReason.trim();
+    final cleanNotes = notes.trim();
     final payload = {
       'referrerPatientId': currentUserId,
       'referrer_patient_id': currentUserId,
@@ -7620,6 +7647,8 @@ class ApiService {
       'referredPatientMobile': referredPatientMobile.trim(),
       if (cleanEmail.isNotEmpty) 'referredPatientEmail': cleanEmail,
       if (cleanEmail.isNotEmpty) 'friendEmail': cleanEmail,
+      if (cleanReason.isNotEmpty) 'referralReason': cleanReason,
+      if (cleanNotes.isNotEmpty) 'notes': cleanNotes,
       'referredPatientAge': cleanAge,
       'referredPatientGender': cleanGender,
       'referredPatientCity': cleanCity,
@@ -8160,6 +8189,107 @@ class ApiService {
       debugPrint('Supabase direct fetch doctor referrals notice: $supaErr');
     }
     return (succeeded: false, referrals: const <dynamic>[]);
+  }
+
+  @visibleForTesting
+  static Future<List<Map<String, dynamic>>> Function({String search})? debugFetchClinicPatientsOverride;
+
+  @visibleForTesting
+  static Future<({List<Map<String, dynamic>> clinics, List<Map<String, dynamic>> doctors, String? error})> Function({
+    required String type,
+    required String query,
+  })? debugSearchClinicReferralDestinationsOverride;
+
+  /// Clinic: Fetch ONLY patients legitimately associated with the authenticated clinic (excludes deleted patients)
+  Future<({bool succeeded, List<Map<String, dynamic>> patients, String? error})> fetchClinicPatients({
+    String search = '',
+  }) async {
+    final override = debugFetchClinicPatientsOverride;
+    if (override != null) {
+      final list = await override(search: search);
+      return (succeeded: true, patients: list, error: null);
+    }
+
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/clinic/patients').replace(queryParameters: {
+        if (search.trim().isNotEmpty) 'search': search.trim(),
+      });
+      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final raw = data['patients'];
+        if (raw is List) {
+          return (
+            succeeded: true,
+            patients: raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList(),
+            error: null,
+          );
+        }
+      }
+      final errData = jsonDecode(response.body);
+      return (
+        succeeded: false,
+        patients: const <Map<String, dynamic>>[],
+        error: errData['message']?.toString() ?? 'Failed to load clinic patients.',
+      );
+    } catch (e) {
+      return (
+        succeeded: false,
+        patients: const <Map<String, dynamic>>[],
+        error: 'Unable to load clinic patients right now.',
+      );
+    }
+  }
+
+  /// Clinic: Search-based destination discovery for Option A (Clinics) and Option B (Doctors)
+  Future<({List<Map<String, dynamic>> clinics, List<Map<String, dynamic>> doctors, String? error})>
+      searchClinicReferralDestinations({
+    required String type,
+    required String query,
+  }) async {
+    final cleanQuery = query.trim();
+    if (cleanQuery.isEmpty) {
+      return (
+        clinics: const <Map<String, dynamic>>[],
+        doctors: const <Map<String, dynamic>>[],
+        error: null,
+      );
+    }
+
+    final override = debugSearchClinicReferralDestinationsOverride;
+    if (override != null) {
+      return override(type: type, query: cleanQuery);
+    }
+
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/clinic/referrals/destinations').replace(queryParameters: {
+        'type': type.trim().isNotEmpty ? type.trim() : 'all',
+        'q': cleanQuery,
+      });
+      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final clinicsRaw = data['clinics'] is List ? data['clinics'] as List : const [];
+        final doctorsRaw = data['doctors'] is List ? data['doctors'] as List : const [];
+        return (
+          clinics: clinicsRaw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList(),
+          doctors: doctorsRaw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList(),
+          error: null,
+        );
+      }
+      final errData = jsonDecode(response.body);
+      return (
+        clinics: const <Map<String, dynamic>>[],
+        doctors: const <Map<String, dynamic>>[],
+        error: errData['message']?.toString() ?? 'Search failed.',
+      );
+    } catch (e) {
+      return (
+        clinics: const <Map<String, dynamic>>[],
+        doctors: const <Map<String, dynamic>>[],
+        error: 'Unable to search referral destinations right now.',
+      );
+    }
   }
 
   @visibleForTesting
@@ -9963,24 +10093,227 @@ class ApiService {
     }
   }
 
-  /// Update clinic profile details (name, address/location, optional cover & featured flags)
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String clinicId,
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  })? debugUploadClinicCoverPhotoOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String clinicId,
+  })? debugRemoveClinicCoverPhotoOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)?
+      debugUpdateClinicProfileOverride;
+
+  /// Upload a clinic cover photo (JPG, JPEG, PNG, WebP <= 5 MB) to Supabase Cloud Storage via backend API.
+  Future<Map<String, dynamic>> uploadClinicCoverPhoto({
+    required String clinicId,
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    final override = debugUploadClinicCoverPhotoOverride;
+    if (override != null) {
+      return override(
+        clinicId: clinicId,
+        bytes: bytes,
+        fileName: fileName,
+        mimeType: mimeType,
+      );
+    }
+
+    final cleanId = clinicId.trim();
+    if (cleanId.isEmpty || cleanId.startsWith('LOCAL-')) {
+      return {
+        'success': false,
+        'message': 'Clinic profile ID is missing. Please refresh and try again.',
+      };
+    }
+
+    final b64 = base64Encode(bytes);
+    final dataUri = 'data:$mimeType;base64,$b64';
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId/cover-photo');
+      final response = await http
+          .post(
+            uri,
+            headers: _headersWithUser(),
+            body: jsonEncode({
+              'imageData': dataUri,
+              'fileName': fileName,
+              'mimeType': mimeType,
+            }),
+          )
+          .timeout(const Duration(seconds: 35));
+
+      Map<String, dynamic> body = {};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) body = decoded;
+      } catch (_) {}
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final url = (body['coverImageUrl'] ??
+                body['cover_image_url'] ??
+                body['clinic']?['coverImageUrl'] ??
+                body['clinic']?['cover_image_url'] ??
+                '')
+            .toString()
+            .trim();
+        if (url.isNotEmpty) {
+          return {
+            'success': true,
+            'coverImageUrl': url,
+            'storagePath': body['storagePath'] ?? '',
+            'clinic': body['clinic'],
+          };
+        }
+      }
+      // Do NOT fallback on 4xx client validation/authorization errors
+      if (response.statusCode >= 400 && response.statusCode < 500) {
+        return {
+          'success': false,
+          'code': body['code'],
+          'message': body['message']?.toString() ?? 'Cover photo upload was rejected.',
+        };
+      }
+      return {
+        'success': false,
+        'code': body['code'] ?? 'COVER_IMAGE_UPLOAD_FAILED',
+        'message': body['message']?.toString() ?? 'Failed to upload cover photo to storage.',
+      };
+    } catch (e) {
+      debugPrint('uploadClinicCoverPhoto API notice ($e), attempting 24/7 Supabase Storage fallback...');
+      final sb = SupabaseService.safeClient;
+      if (sb != null) {
+        try {
+          final ext = mimeType == 'image/png'
+              ? 'png'
+              : (mimeType == 'image/webp' ? 'webp' : 'jpg');
+          final safeId = cleanId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+          final path = 'clinic-covers/$safeId/${DateTime.now().millisecondsSinceEpoch}.$ext';
+          await sb.storage.from('dentaguru-storage').uploadBinary(
+                path,
+                bytes,
+                fileOptions: FileOptions(contentType: mimeType, upsert: true),
+              );
+          final publicUrl = sb.storage.from('dentaguru-storage').getPublicUrl(path);
+          if (publicUrl.trim().isNotEmpty) {
+            try {
+              await sb.from('clinics').update({
+                'cover_image_url': publicUrl.trim(),
+                'updated_at': DateTime.now().toIso8601String(),
+              }).eq('id', cleanId);
+            } catch (_) {}
+            return {
+              'success': true,
+              'coverImageUrl': publicUrl.trim(),
+              'storagePath': path,
+            };
+          }
+        } catch (sbErr) {
+          debugPrint('uploadClinicCoverPhoto Supabase fallback error: $sbErr');
+        }
+      }
+      return {
+        'success': false,
+        'message': 'Could not upload cover photo right now. Please try again.',
+      };
+    }
+  }
+
+  /// Remove the clinic's saved cover photo cleanly on backend & Supabase without touching other clinic fields.
+  Future<Map<String, dynamic>> removeClinicCoverPhoto({
+    required String clinicId,
+  }) async {
+    final override = debugRemoveClinicCoverPhotoOverride;
+    if (override != null) {
+      return override(clinicId: clinicId);
+    }
+
+    final cleanId = clinicId.trim();
+    if (cleanId.isEmpty || cleanId.startsWith('LOCAL-')) {
+      return {'success': true, 'coverImageUrl': ''};
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId/cover-photo');
+      final response = await http
+          .delete(uri, headers: _headersWithUser())
+          .timeout(const Duration(seconds: 35));
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return {'success': true, 'coverImageUrl': ''};
+      }
+      if (response.statusCode >= 400 && response.statusCode < 500) {
+        Map<String, dynamic> body = {};
+        try {
+          body = jsonDecode(response.body) as Map<String, dynamic>;
+        } catch (_) {}
+        return {
+          'success': false,
+          'message': body['message']?.toString() ?? 'Unable to remove cover photo.',
+        };
+      }
+    } catch (_) {}
+
+    final sb = SupabaseService.safeClient;
+    if (sb != null) {
+      try {
+        await sb.from('clinics').update({
+          'cover_image_url': '',
+          'updated_at': DateTime.now().toIso8601String(),
+        }).eq('id', cleanId);
+        return {'success': true, 'coverImageUrl': ''};
+      } catch (_) {}
+    }
+
+    return {'success': false, 'message': 'Unable to remove cover photo right now.'};
+  }
+
+  /// Update clinic profile details (name, address/location, optional cover, departments & featured flags)
   Future<Map<String, dynamic>> updateClinicProfileApi({
     required String clinicId,
     required String clinicName,
     required String location,
     String? coverImageUrl,
+    bool removeCoverPhoto = false,
+    List<String>? departmentIds,
+    List<String>? departments,
     bool? isFeatured,
     String? featuredPlan,
   }) async {
     final cleanId = clinicId.trim();
     final payload = <String, dynamic>{
+      'clinicName': clinicName.trim(),
       'clinic_name': clinicName.trim(),
       'location': location.trim(),
+      'clinicAddress': location.trim(),
       'updated_at': DateTime.now().toIso8601String(),
-      if (coverImageUrl != null && coverImageUrl.trim().isNotEmpty) 'cover_image_url': coverImageUrl.trim(),
+      if (removeCoverPhoto) ...{
+        'removeCoverPhoto': true,
+        'coverImageUrl': '',
+        'cover_image_url': '',
+      } else if (coverImageUrl != null && coverImageUrl.trim().isNotEmpty) ...{
+        'coverImageUrl': coverImageUrl.trim(),
+        'cover_image_url': coverImageUrl.trim(),
+      },
+      if (departmentIds != null) 'departmentIds': departmentIds,
+      if (departments != null) 'departments': departments,
+      if (departments != null) 'services': departments,
       if (isFeatured != null) 'is_featured': isFeatured,
       if (featuredPlan != null && featuredPlan.trim().isNotEmpty) 'featured_plan': featuredPlan.trim(),
     };
+
+    final override = debugUpdateClinicProfileOverride;
+    if (override != null) {
+      return override({'clinicId': cleanId, ...payload});
+    }
 
     if (cleanId.isNotEmpty && !cleanId.startsWith('LOCAL-')) {
       try {
@@ -9988,7 +10321,7 @@ class ApiService {
         final response = await http
             .put(
               uri,
-              headers: _headers,
+              headers: _headersWithUser(),
               body: jsonEncode(payload),
             )
             .timeout(const Duration(seconds: 35));
@@ -9997,8 +10330,21 @@ class ApiService {
         }
       } catch (_) {}
 
+      final sbPayload = <String, dynamic>{
+        'clinic_name': clinicName.trim(),
+        'location': location.trim(),
+        'updated_at': DateTime.now().toIso8601String(),
+        if (removeCoverPhoto)
+          'cover_image_url': ''
+        else if (coverImageUrl != null && coverImageUrl.trim().isNotEmpty)
+          'cover_image_url': coverImageUrl.trim(),
+        if (departments != null) 'services': departments,
+        if (isFeatured != null) 'is_featured': isFeatured,
+        if (featuredPlan != null && featuredPlan.trim().isNotEmpty) 'featured_plan': featuredPlan.trim(),
+      };
+
       try {
-        await Supabase.instance.client.from('clinics').update(payload).eq('id', cleanId);
+        await Supabase.instance.client.from('clinics').update(sbPayload).eq('id', cleanId);
         return {'success': true};
       } on PostgrestException catch (_) {
         // Fallback with guaranteed base schema columns when optional columns do not exist
@@ -11738,6 +12084,203 @@ class ApiService {
       'success': false,
       'message': 'Unable to load Requests & Referrals Calendar data.',
     };
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // DOCTOR & CLINIC CERTIFICATE VERIFICATION WITH ADMIN APPROVAL
+  // ───────────────────────────────────────────────────────────────────────────
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function()? debugGetMyVerificationStatusOverride;
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String entityType,
+    required String entityId,
+    required String base64File,
+    required String fileName,
+    required String mimeType,
+    String? certificateType,
+  })? debugUploadCertificateOverride;
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({String? status})? debugFetchAdminDoctorsVerificationOverride;
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({String? status})? debugFetchAdminClinicsVerificationOverride;
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String entityType,
+    required String entityId,
+    required String status,
+    String? rejectionReason,
+  })? debugAdminVerifyEntityOverride;
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String entityType,
+    required String entityId,
+  })? debugAdminFetchCertificateOverride;
+
+  Future<Map<String, dynamic>> getMyVerificationStatus() async {
+    if (debugGetMyVerificationStatusOverride != null) {
+      return debugGetMyVerificationStatusOverride!();
+    }
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/verification/my-status');
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+      return {'success': false, 'message': 'Unable to load verification status.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Unable to load verification status: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> uploadVerificationCertificate({
+    required String entityType, // 'doctor' | 'clinic'
+    required String entityId,
+    required Uint8List bytes,
+    required String fileName,
+    required String mimeType,
+    String? certificateType,
+  }) async {
+    final encoded = base64Encode(bytes);
+    if (debugUploadCertificateOverride != null) {
+      return debugUploadCertificateOverride!(
+        entityType: entityType,
+        entityId: entityId,
+        base64File: encoded,
+        fileName: fileName,
+        mimeType: mimeType,
+        certificateType: certificateType,
+      );
+    }
+    try {
+      final pathSeg = entityType == 'clinic' ? 'clinics' : 'doctors';
+      final uri = Uri.parse('${ApiConstants.baseUrl}/verification/$pathSeg/$entityId/certificate');
+      final response = await http
+          .post(
+            uri,
+            headers: _headers,
+            body: jsonEncode({
+              'certificateFileBase64': encoded,
+              'certificateFileName': fileName,
+              'certificateMimeType': mimeType,
+              if (certificateType != null && certificateType.isNotEmpty) 'certificateType': certificateType,
+            }),
+          )
+          .timeout(const Duration(seconds: 35));
+      if (response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+      return {'success': false, 'message': 'Failed to upload certificate.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Failed to upload certificate: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> fetchAdminDoctorsForVerification({String? status}) async {
+    if (debugFetchAdminDoctorsVerificationOverride != null) {
+      return debugFetchAdminDoctorsVerificationOverride!(status: status);
+    }
+    try {
+      final queryParams = <String, String>{
+        if (status != null && status.trim().isNotEmpty && status != 'ALL') 'status': status.trim(),
+      };
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/dentists/verification')
+          .replace(queryParameters: queryParams.isEmpty ? null : queryParams);
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+      return {'success': false, 'doctors': const [], 'message': 'Unable to load doctor verification list.'};
+    } catch (e) {
+      return {'success': false, 'doctors': const [], 'message': 'Unable to load doctor verification list: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> fetchAdminClinicsForVerification({String? status}) async {
+    if (debugFetchAdminClinicsVerificationOverride != null) {
+      return debugFetchAdminClinicsVerificationOverride!(status: status);
+    }
+    try {
+      final queryParams = <String, String>{
+        if (status != null && status.trim().isNotEmpty && status != 'ALL') 'status': status.trim(),
+      };
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/clinics/verification')
+          .replace(queryParameters: queryParams.isEmpty ? null : queryParams);
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+      return {'success': false, 'clinics': const [], 'message': 'Unable to load clinic verification list.'};
+    } catch (e) {
+      return {'success': false, 'clinics': const [], 'message': 'Unable to load clinic verification list: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> adminReviewVerification({
+    required String entityType, // 'doctor' | 'clinic'
+    required String entityId,
+    required String status, // 'APPROVED' | 'REJECTED' | 'PENDING_VERIFICATION'
+    String? rejectionReason,
+  }) async {
+    if (debugAdminVerifyEntityOverride != null) {
+      return debugAdminVerifyEntityOverride!(
+        entityType: entityType,
+        entityId: entityId,
+        status: status,
+        rejectionReason: rejectionReason,
+      );
+    }
+    try {
+      final pathSeg = entityType == 'clinic' ? 'clinics' : 'dentists';
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/$pathSeg/$entityId/verify');
+      final response = await http
+          .patch(
+            uri,
+            headers: _headers,
+            body: jsonEncode({
+              'status': status,
+              if (rejectionReason != null && rejectionReason.trim().isNotEmpty)
+                'rejectionReason': rejectionReason.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 35));
+      if (response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+      return {'success': false, 'message': 'Failed to update verification status.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Failed to update verification status: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> adminFetchVerificationCertificate({
+    required String entityType, // 'doctor' | 'clinic'
+    required String entityId,
+  }) async {
+    if (debugAdminFetchCertificateOverride != null) {
+      return debugAdminFetchCertificateOverride!(
+        entityType: entityType,
+        entityId: entityId,
+      );
+    }
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/verification/certificate/$entityType/$entityId')
+          .replace(queryParameters: {'format': 'json'});
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+      return {'success': false, 'message': 'Failed to retrieve certificate document.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Failed to retrieve certificate document: $e'};
+    }
   }
 }
 

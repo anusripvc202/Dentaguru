@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
@@ -794,20 +795,25 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
     final allClinics = _service.allClinics;
     final displayed = _filterClinics(_activeTab == 0 ? favClinics : allClinics);
 
-    return Scaffold(
+    return PatientLocaleScope(
+      child: Builder(
+        builder: (context) {
+          final l10n = context.pl10n;
+          return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
       appBar: AppBar(
         backgroundColor: Colors.white,
         foregroundColor: AppTheme.textDark,
         elevation: 0,
         surfaceTintColor: Colors.white,
-        title: const Text(
-          'My Favourite Clinics',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+        title: Text(
+          l10n.t('my_favourite_clinics'),
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          overflow: TextOverflow.ellipsis,
         ),
         actions: [
           IconButton(
-            tooltip: 'Refresh',
+            tooltip: l10n.t('retry'),
             onPressed: _isRefreshing ? null : _refreshData,
             icon: _isRefreshing
                 ? const SizedBox(
@@ -850,7 +856,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                                 ),
                                 alignment: Alignment.center,
                                 child: Text(
-                                  'My Favourites (${favClinics.length})',
+                                  '${l10n.t('favourite_clinics')} (${favClinics.length})',
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
@@ -874,7 +880,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                                 ),
                                 alignment: Alignment.center,
                                 child: Text(
-                                  'All Clinics (${allClinics.length})',
+                                  '${l10n.t('explore_clinics')} (${allClinics.length})',
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
@@ -895,7 +901,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                       controller: _searchController,
                       onChanged: (v) => setState(() => _searchQuery = v),
                       decoration: InputDecoration(
-                        hintText: 'Search clinic, city, district or doctor...',
+                        hintText: l10n.t('search_clinics_hint'),
                         hintStyle: const TextStyle(fontSize: 13.5, color: Color(0xFF94A3B8)),
                         prefixIcon: const Icon(Icons.search_rounded, size: 20, color: Color(0xFF64748B)),
                         suffixIcon: _searchQuery.isNotEmpty
@@ -944,6 +950,9 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
             ],
           ),
         ),
+      ),
+    );
+        },
       ),
     );
   }

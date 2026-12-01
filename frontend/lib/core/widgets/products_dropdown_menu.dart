@@ -120,18 +120,8 @@ class ProductsDropdownMenu extends StatelessWidget {
               )),
               const SizedBox(height: 18),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Catalog Price', style: TextStyle(fontSize: 10, color: AppTheme.textMuted)),
-                      Text(
-                        details['price'] as String,
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: details['color'] as Color),
-                      ),
-                    ],
-                  ),
                   ElevatedButton.icon(
                     icon: const Icon(Icons.shopping_bag_rounded, size: 16, color: Colors.white),
                     label: const Text('Inquire Product', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),

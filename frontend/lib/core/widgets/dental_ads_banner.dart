@@ -1888,7 +1888,7 @@ class _GsCoursesSheet extends StatelessWidget {
                                 const SizedBox(width: 6),
                                 Expanded(
                                   child: Text(
-                                    '${c['cme']} • Fee: ${c['fee']}',
+                                    '${c['cme']}',
                                     style: const TextStyle(color: Color(0xFFFE3434), fontSize: 11, fontWeight: FontWeight.bold),
                                     overflow: TextOverflow.ellipsis,
                                   ),

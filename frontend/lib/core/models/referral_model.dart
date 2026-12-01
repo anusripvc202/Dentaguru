@@ -13,6 +13,10 @@ class PatientReferral {
   final String referrerPatientPhone;
   final String referrerPatientEmail;
   final String referrerType; // 'Doctor' | 'Clinic' | 'Patient' | 'Other'
+  final String referrerClinicName;
+  final String referrerSpecialty;
+  final String destinationClinicAddress;
+  final String destinationClinicPhone;
 
   final String? referredPatientId;
   final String referredPatientName;
@@ -30,6 +34,11 @@ class PatientReferral {
 
   final String requiredSpecialist;
   final String clinicalComplaint;
+  final String referralReason;
+  final String notes;
+  final String direction; // 'incoming' | 'outgoing' | ''
+  final String destinationType; // 'clinic' | 'doctor'
+  final String referringClinicId;
 
   final String doctorId;
   final String clinicId;
@@ -113,6 +122,10 @@ class PatientReferral {
     this.referrerPatientPhone = '',
     this.referrerPatientEmail = '',
     this.referrerType = 'Other',
+    this.referrerClinicName = '',
+    this.referrerSpecialty = '',
+    this.destinationClinicAddress = '',
+    this.destinationClinicPhone = '',
     this.referredPatientId,
     required this.referredPatientName,
     required this.referredPatientMobile,
@@ -128,6 +141,11 @@ class PatientReferral {
     this.referredPatientLocation = '',
     required this.requiredSpecialist,
     required this.clinicalComplaint,
+    this.referralReason = '',
+    this.notes = '',
+    this.direction = '',
+    this.destinationType = '',
+    this.referringClinicId = '',
     this.doctorId = '',
     this.clinicId = '',
     this.doctorName = 'Any available specialist',
@@ -293,6 +311,10 @@ class PatientReferral {
       referrerPatientPhone: rawReferrerPhone,
       referrerPatientEmail: (json['referrerEmail'] ?? json['referrerPatientEmail'] ?? (json['referrer'] is Map ? json['referrer']['email'] : '') ?? '').toString(),
       referrerType: resolvedReferrerType,
+      referrerClinicName: (json['referrerClinicName'] ?? json['referrer_clinic_name'] ?? '').toString().trim(),
+      referrerSpecialty: (json['referrerSpecialty'] ?? json['referrer_specialty'] ?? '').toString().trim(),
+      destinationClinicAddress: (json['destinationClinicAddress'] ?? json['destination_clinic_address'] ?? loc).toString().trim(),
+      destinationClinicPhone: (json['destinationClinicPhone'] ?? json['destination_clinic_phone'] ?? '').toString().trim(),
 
       referredPatientId: json['referredPatientId']?.toString() ?? json['referred_patient_id']?.toString() ?? json['referredUserId']?.toString() ?? json['referred_user_id']?.toString(),
       referredPatientName: json['referredPatientName']?.toString() ?? json['referred_patient_name']?.toString() ?? json['referredUserName']?.toString() ?? 'Referred Patient',
@@ -310,6 +332,11 @@ class PatientReferral {
 
       requiredSpecialist: json['requiredSpecialist']?.toString() ?? json['required_specialist']?.toString() ?? 'General Dentistry',
       clinicalComplaint: cleanedComplaint,
+      referralReason: (json['referralReason'] ?? json['referral_reason'] ?? cleanedComplaint).toString().trim(),
+      notes: (json['notes'] ?? json['additionalNotes'] ?? '').toString().trim(),
+      direction: (json['direction'] ?? '').toString().trim().toLowerCase(),
+      destinationType: (json['destinationType'] ?? json['destination_type'] ?? (rawDoctorId.isNotEmpty ? 'doctor' : 'clinic')).toString().trim().toLowerCase(),
+      referringClinicId: (json['referringClinicId'] ?? json['referring_clinic_id'] ?? '').toString().trim(),
 
       doctorId: json['doctorId']?.toString() ?? json['doctor_id']?.toString() ?? json['assigned_doctor_id']?.toString() ?? '',
       clinicId: json['clinicId']?.toString() ?? json['clinic_id']?.toString() ?? '',
@@ -349,6 +376,10 @@ class PatientReferral {
       'referrer_patient_phone': referrerPatientPhone,
       'referrer_type': referrerType,
       'referral_source_type': referrerType,
+      'referrer_clinic_name': referrerClinicName,
+      'referrer_specialty': referrerSpecialty,
+      'destination_clinic_address': destinationClinicAddress,
+      'destination_clinic_phone': destinationClinicPhone,
       'referred_patient_id': referredPatientId,
       'referred_patient_name': referredPatientName,
       'referred_patient_mobile': referredPatientMobile,

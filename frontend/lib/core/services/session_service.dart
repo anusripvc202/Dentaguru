@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../l10n/patient_locale_service.dart';
 import '../models/user_session.dart';
 import 'api_service.dart';
 import 'firebase_service.dart';
@@ -299,6 +300,14 @@ class SessionService {
         preserveExistingPhoto: false,
         syncRemote: false,
       );
+      final metaLangs = meta['languages'] is List
+          ? (meta['languages'] as List).map((e) => e.toString()).toList()
+          : PatientProblemService().currentPatient.languages;
+      await PatientLocaleService().restoreLanguageForPatient(
+        patientId: session.userId,
+        serverPreferredLanguage: meta['preferredLanguage']?.toString(),
+        fallbackLanguages: metaLangs,
+      );
       PatientProblemService().syncCurrentPatientProfileFromApi();
     }
 
@@ -366,6 +375,7 @@ class SessionService {
     SupabaseService().clearRealtimeAuth();
     PatientProblemService().clearSubAdminSession();
     await PatientProblemService().clearPatientSessionCache();
+    PatientLocaleService().resetInMemoryOnLogout();
 
     try {
       await Supabase.instance.client.auth.signOut();

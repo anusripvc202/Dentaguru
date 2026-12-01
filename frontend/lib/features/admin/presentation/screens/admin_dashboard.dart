@@ -19,6 +19,7 @@ import 'patient_details_screen.dart';
 import '../widgets/admin_global_visits_calendar.dart';
 import '../widgets/admin_doctor_activity_calendar.dart';
 import '../widgets/admin_clinic_management_panel.dart';
+import '../widgets/admin_certificate_verification_panel.dart';
 import '../widgets/doctor_slot_management_dialog.dart';
 import '../widgets/gs_health_admin_overview.dart';
 import '../widgets/gs_health_district_management_panel.dart';
@@ -1859,6 +1860,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         _buildMobileNavPill(11, 'Referrals', Icons.group_add_rounded, badgeCount: referralBadge),
         _buildMobileNavPill(3, 'Patients', Icons.people_outline_rounded),
         _buildMobileNavPill(1, 'Clinics', Icons.local_hospital_outlined),
+        _buildMobileNavPill(17, 'Verification', Icons.verified_user_outlined),
         _buildMobileNavPill(12, 'Specialties', Icons.category_outlined),
         _buildMobileNavPill(2, 'Doctors', Icons.medical_services_outlined),
         _buildMobileNavPill(16, 'Doctor Calendar', Icons.calendar_month_rounded),
@@ -1939,6 +1941,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         return 'Patient Assignment Audit';
       case 16:
         return 'Doctor Calendar';
+      case 17:
+        return 'Document & Certificate Verification';
       default:
         return 'Admin Dashboard';
     }
@@ -1988,6 +1992,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   _buildSubNavItem(12, Icons.category_rounded, 'Medical Specialties', badgeCount: _problemService.activeSpecialties.length),
                   _buildSubNavItem(1, Icons.domain_rounded, 'Clinics Directory'),
                   _buildSubNavItem(2, Icons.medical_services_rounded, 'Doctors & Specialists'),
+                  _buildSubNavItem(17, Icons.verified_user_rounded, 'Certificate Verification'),
                   _buildSubNavItem(16, Icons.calendar_month_rounded, 'Doctor Calendar'),
                 ],
               ),
@@ -3612,6 +3617,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         return GsHealthPatientAssignmentPanel(problemService: _problemService, onRefresh: _refreshOverviewData);
       case 16:
         return AdminDoctorActivityCalendarSection(problemService: _problemService);
+      case 17:
+        return AdminCertificateVerificationPanel(
+          onVerificationChanged: _refreshOverviewData,
+        );
       default:
         return _buildAdminOverviewPanel();
     }

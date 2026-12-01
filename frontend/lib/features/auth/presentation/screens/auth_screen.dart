@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/constants/api_constants.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
@@ -16,6 +17,7 @@ import '../../../../core/services/analytics_service.dart';
 import '../../../../core/services/session_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
+import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../widgets/gs_health_registration_view.dart';
 export '../widgets/gs_health_registration_view.dart' show UserRole;
@@ -118,6 +120,8 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   final _qualificationController = TextEditingController();
   final _clinicAddressController = TextEditingController();
   String? _selectedSpecialty = 'General Medicine';
+  List<String> _selectedClinicDepartmentIds = [];
+  List<String> _selectedClinicDepartmentNames = [];
 
   // Role-Specific Fields - Sub-Admin / Admin
   final _adminEmployeeIdController = TextEditingController();
@@ -143,6 +147,52 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   Uint8List? _pickedImageBytes;
   String? _pickedImageName;
   String? _registrationImageError;
+
+  // Mandatory Registration Certificate (Doctor: Medical/Dental Council; Clinic: DM&HO)
+  PickedRecordFile? _pickedCertificateFile;
+  String? _certificateError;
+
+  Future<void> _pickRegistrationCertificate() async {
+    try {
+      final picked = await RecordFileHelper.pickRecordFile();
+      if (picked == null) return;
+      final ext = picked.extension.trim().toUpperCase();
+      if (!const ['PDF', 'JPG', 'JPEG', 'PNG'].contains(ext)) {
+        setState(() {
+          _certificateError = 'Unsupported format. Allowed: PDF, JPG, JPEG, PNG.';
+        });
+        return;
+      }
+      if (picked.bytes.isEmpty) {
+        setState(() {
+          _certificateError = 'The selected certificate file is empty.';
+        });
+        return;
+      }
+      if (picked.sizeBytes > 10 * 1024 * 1024) {
+        setState(() {
+          _certificateError = 'Certificate file exceeds the maximum 10 MB limit.';
+        });
+        return;
+      }
+      setState(() {
+        _pickedCertificateFile = picked;
+        _certificateError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _certificateError = 'Unable to pick certificate file. Please try again.';
+      });
+    }
+  }
+
+  void _removeRegistrationCertificate() {
+    setState(() {
+      _pickedCertificateFile = null;
+      _certificateError = null;
+    });
+  }
 
   // OTP Verification States for Registration Flow
   bool _isOtpVerified = false;
@@ -821,12 +871,24 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                   '')
               .toString()
               .trim();
+          final List<String> loginClinicDepts = (userData['departments'] is List)
+              ? (userData['departments'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+              : ((userData['services'] is List)
+                  ? (userData['services'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+                  : const <String>[]);
+          final List<String> loginClinicDeptIds = (userData['departmentIds'] is List)
+              ? (userData['departmentIds'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+              : const <String>[];
+          final String loginClinicCover = (userData['coverImageUrl'] ?? userData['cover_image_url'] ?? '').toString().trim();
           PatientProblemService().setAuthenticatedClinicSession(
             id: effectiveClinicSessionId,
             clinicName: clinicName.isNotEmpty ? clinicName : effectiveName,
             location: clinicAddress,
             phone: userPhone,
             email: effectiveEmail,
+            coverImageUrl: loginClinicCover.isNotEmpty ? loginClinicCover : null,
+            departments: loginClinicDepts.isNotEmpty ? loginClinicDepts : null,
+            departmentIds: loginClinicDeptIds.isNotEmpty ? loginClinicDeptIds : null,
           );
           await SessionService().saveSession(
             token: effectiveToken,
@@ -1070,6 +1132,17 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             preserveExistingPhoto: false,
             syncRemote: false,
           );
+          final String loginPrefLang = cleanVal(
+            userData['preferredLanguage'] ??
+                userData['preferred_language'] ??
+                dbProfileMeta['preferredLanguage'] ??
+                cachedMap['preferredLanguage'],
+          );
+          await PatientLocaleService().restoreLanguageForPatient(
+            patientId: effectiveUserId,
+            serverPreferredLanguage: loginPrefLang.isNotEmpty ? loginPrefLang : null,
+            fallbackLanguages: loginLanguages,
+          );
           await SessionService().saveSession(
             token: effectiveToken,
             role: 'Patient',
@@ -1177,6 +1250,9 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     final bool isFormValid = _registerFormKey.currentState!.validate();
     final bool isClinicMissingMap = _selectedRole == UserRole.clinic &&
         !ClinicDirectionsHelper.hasValidCoordinates(_selectedLatitude, _selectedLongitude);
+    final bool isMissingCertificate =
+        (_selectedRole == UserRole.dentist || _selectedRole == UserRole.clinic) &&
+            (_pickedCertificateFile == null || _pickedCertificateFile!.bytes.isEmpty);
     if (isClinicMissingMap) {
       setState(() {
         _mapLocationError = 'Please select your clinic location on the map.';
@@ -1184,8 +1260,28 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     } else if (_mapLocationError != null) {
       setState(() => _mapLocationError = null);
     }
-    if (!isFormValid || isClinicMissingMap) {
-      if (isClinicMissingMap) {
+    if (isMissingCertificate) {
+      setState(() {
+        _certificateError = _selectedRole == UserRole.clinic
+            ? 'Please upload your DM&HO Registration Certificate (PDF, JPG, JPEG, or PNG).'
+            : 'Please upload your Medical / Dental Council Registration Certificate (PDF, JPG, JPEG, or PNG).';
+      });
+    } else if (_certificateError != null) {
+      setState(() => _certificateError = null);
+    }
+    if (!isFormValid || isClinicMissingMap || isMissingCertificate) {
+      if (isMissingCertificate) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _selectedRole == UserRole.clinic
+                  ? 'Please upload your DM&HO Registration Certificate before registering.'
+                  : 'Please upload your Medical / Dental Council Registration Certificate before registering.',
+            ),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+      } else if (isClinicMissingMap) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('⚠️ Please select your clinic location on the map before continuing.'),
@@ -1331,6 +1427,15 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         );
         return;
       }
+      if (!ClinicDirectionsHelper.isValidPincode(pincode)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ Pincode is mandatory. Please enter a valid 6-digit Pincode.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
     }
 
     setState(() => _isRegistering = true);
@@ -1387,6 +1492,25 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         longitude: submittedLongitude,
         profilePhoto: photoBase64,
         languages: selectedLangs,
+        departmentIds: _selectedRole == UserRole.clinic ? _selectedClinicDepartmentIds : null,
+        departments: _selectedRole == UserRole.clinic ? _selectedClinicDepartmentNames : null,
+        certificateFileBase64: (_selectedRole == UserRole.dentist || _selectedRole == UserRole.clinic) &&
+                _pickedCertificateFile != null
+            ? base64Encode(_pickedCertificateFile!.bytes)
+            : null,
+        certificateFileName: (_selectedRole == UserRole.dentist || _selectedRole == UserRole.clinic)
+            ? _pickedCertificateFile?.name
+            : null,
+        certificateMimeType: (_selectedRole == UserRole.dentist || _selectedRole == UserRole.clinic)
+            ? _pickedCertificateFile?.mimeType
+            : null,
+        certificateType: _selectedRole == UserRole.clinic
+            ? 'DMHO_REGISTRATION_CERTIFICATE'
+            : (_selectedRole == UserRole.dentist
+                ? ((_selectedSpecialty ?? '').toLowerCase().contains('dent')
+                    ? 'DENTAL_COUNCIL_CERTIFICATE'
+                    : 'MEDICAL_COUNCIL_CERTIFICATE')
+                : null),
         referralCode: _selectedRole == UserRole.patient && _referralCodeController.text.trim().isNotEmpty
             ? _referralCodeController.text.trim().toUpperCase()
             : null,
@@ -1446,6 +1570,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           PatientProblemService().currentPatient.districtId = resolvedRegDist.districtId;
           PatientProblemService().currentPatient.district = resolvedRegDist.districtName;
           PatientProblemService().currentPatient.districtIdentificationStatus = resolvedRegDist.status;
+          await PatientLocaleService().restoreLanguageForPatient(
+            patientId: regUserId,
+            serverPreferredLanguage: (regUser['preferredLanguage'] ?? '').toString(),
+            fallbackLanguages: selectedLangs,
+          );
           await SessionService().saveSession(
             token: regToken,
             role: 'Patient',
@@ -1468,6 +1597,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               'pincode': pincode,
               'address': location,
               'languages': selectedLangs,
+              'preferredLanguage': PatientLocaleService().languageName,
               if (_selectedLatitude != null) 'latitude': _selectedLatitude,
               if (_selectedLongitude != null) 'longitude': _selectedLongitude,
             },
@@ -1545,16 +1675,25 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               .toString()
               .trim();
           final resolvedClinicAddr = clinicAddress.isNotEmpty ? clinicAddress : location;
+          final savedDepts = (regUser['departments'] is List)
+              ? (regUser['departments'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+              : List<String>.from(_selectedClinicDepartmentNames);
+          final savedDeptIds = (regUser['departmentIds'] is List)
+              ? (regUser['departmentIds'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+              : List<String>.from(_selectedClinicDepartmentIds);
           PatientProblemService().setAuthenticatedClinicSession(
             id: resolvedClinicId,
             clinicName: resolvedClinicName,
             location: resolvedClinicAddr.isNotEmpty ? resolvedClinicAddr : city,
             phone: phone,
             email: email,
+            departments: savedDepts,
+            departmentIds: savedDeptIds,
           );
           await PatientProblemService().registerClinic(
             clinicName: resolvedClinicName,
             location: resolvedClinicAddr.isNotEmpty ? resolvedClinicAddr : city,
+            services: savedDepts.isNotEmpty ? savedDepts : null,
           );
           await PatientProblemService().syncClinicsFromApi();
           await SessionService().saveSession(
@@ -1575,6 +1714,8 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               'city': city,
               'state': stateValue,
               'pincode': pincode,
+              'departments': savedDepts,
+              'departmentIds': savedDeptIds,
               if (submittedLatitude != null) 'latitude': submittedLatitude,
               if (submittedLongitude != null) 'longitude': submittedLongitude,
             },
@@ -2851,6 +2992,19 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         });
       },
       clinicOptions: _registeredClinicOptions(service),
+      clinicDepartmentOptions: service.activeSpecialties,
+      selectedClinicDepartmentIds: _selectedClinicDepartmentIds,
+      selectedClinicDepartmentNames: _selectedClinicDepartmentNames,
+      onClinicDepartmentsChanged: (ids, names) {
+        setState(() {
+          _selectedClinicDepartmentIds = ids;
+          _selectedClinicDepartmentNames = names;
+        });
+      },
+      pickedCertificateFile: _pickedCertificateFile,
+      certificateErrorText: _certificateError,
+      onPickCertificate: _pickRegistrationCertificate,
+      onRemoveCertificate: _removeRegistrationCertificate,
       onClinicSelected: (clinic) {
         setState(() {
           if (clinic == null) {

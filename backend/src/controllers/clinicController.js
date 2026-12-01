@@ -1,5 +1,9 @@
+const crypto = require('crypto');
+const multer = require('multer');
 const { supabaseAdmin } = require('../config/supabase');
 const { isCloudEnv } = require('../config/secrets');
+const supabaseStorageService = require('../services/supabaseStorageService');
+const { resolveStrictClinicScope } = require('../utils/clinicPatientAccessHelper');
 const {
     User,
     Clinic,
@@ -8,6 +12,7 @@ const {
     Notification,
     resolveClinicIds,
     resolveMedicalSpecialtyRecord,
+    resolveClinicDepartmentsSelection,
     matchesSpecialtyQuery,
     getDefaultQualificationForSpecialty,
     isDoctorRecordAvailable,
@@ -25,9 +30,52 @@ const {
     isValidIndianPincode,
     parseUserDeviceMeta
 } = require('../utils/doctorClinicLocationHelper');
+const {
+    VERIFICATION_STATUS,
+    isAdminVerifier,
+    resolveCertificateInfo,
+    isDoctorPubliclyApproved,
+    isClinicPubliclyApproved,
+    hasVerificationStatusTamperingAttempt,
+} = require('../utils/certificateVerificationHelper');
 
-function formatClinicRecord(c, associatedDoctorsCount = null) {
+function isAdminFeeViewer(req) {
+    const role = (req?.user?.role || '').toString().trim().toLowerCase();
+    return (
+        role === 'admin' ||
+        role === 'superadmin' ||
+        role === 'super_admin' ||
+        role === 'primaryadmin' ||
+        role === 'primary_admin' ||
+        role === 'sub-admin' ||
+        role === 'subadmin'
+    );
+}
+
+function stripFeeAndPricingFields(obj) {
+    if (!obj || typeof obj !== 'object') return obj;
+    const copy = { ...obj };
+    delete copy.pricing;
+    delete copy.procedure_fees;
+    delete copy.procedureFees;
+    delete copy.treatment_prices;
+    delete copy.treatmentPrices;
+    delete copy.consultation_fee;
+    delete copy.consultationFee;
+    delete copy.service_charges;
+    delete copy.serviceCharges;
+    return copy;
+}
+
+function formatClinicRecord(c, associatedDoctorsCount = null, options = {}) {
     if (!c) return null;
+    const includeFees = Boolean(options?.includeFees);
+    const baseRecord = includeFees ? { ...c } : stripFeeAndPricingFields(c);
+    delete baseRecord.certificate_storage_path;
+    delete baseRecord.certificate_storage_bucket;
+    delete baseRecord.certificateStoragePath;
+    delete baseRecord.certificateStorageBucket;
+    const certInfo = resolveCertificateInfo(c, 'clinic');
     const uObj = Array.isArray(c.users) ? (c.users[0] || {}) : (c.users || {});
     const uMeta = parseUserDeviceMeta(uObj.device_token);
     const clinicAddress = String(c.clinic_address || c.clinicAddress || c.location || uMeta.clinicAddress || '').trim();
@@ -38,9 +86,15 @@ function formatClinicRecord(c, associatedDoctorsCount = null) {
     const rawLng = c.longitude ?? uObj.longitude ?? uMeta.longitude ?? null;
     const latitude = rawLat !== null && rawLat !== '' && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
     const longitude = rawLng !== null && rawLng !== '' && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null;
+    const hasRowCover = c.cover_image_url !== undefined && c.cover_image_url !== null;
+    const coverImageUrl = hasRowCover
+        ? String(c.cover_image_url || '').trim()
+        : String(c.coverImageUrl ?? uMeta.coverImageUrl ?? '').trim();
+    const isFeatured = Boolean(c.is_featured ?? c.isFeatured ?? uMeta.isFeatured ?? false);
+    const featuredPlan = String(c.featured_plan ?? c.featuredPlan ?? uMeta.featuredPlan ?? '').trim();
 
     return {
-        ...c,
+        ...baseRecord,
         id: c.id,
         clinicId: c.id,
         user_id: c.user_id || uObj.id || null,
@@ -55,11 +109,26 @@ function formatClinicRecord(c, associatedDoctorsCount = null) {
         pincode,
         latitude,
         longitude,
+        cover_image_url: coverImageUrl,
+        coverImageUrl,
+        is_featured: isFeatured,
+        isFeatured,
+        featured_plan: featuredPlan,
+        featuredPlan,
         phone: c.phone || uObj.phone || '',
         email: c.email || uObj.email || '',
-        verified: c.verified !== undefined ? c.verified : true,
+        verified: certInfo.isApproved,
+        verificationStatus: certInfo.verificationStatus,
+        verification_status: certInfo.verificationStatus,
+        statusLabel: certInfo.statusLabel,
+        isApproved: certInfo.isApproved,
+        hasCertificate: certInfo.hasCertificate,
+        rejectionReason: certInfo.rejectionReason,
         services: Array.isArray(c.services) ? c.services : [],
-        pricing: Array.isArray(c.pricing) ? c.pricing : [],
+        departments: Array.isArray(c.departments) ? c.departments : (Array.isArray(c.services) ? c.services : []),
+        departmentIds: Array.isArray(c.departmentIds) ? c.departmentIds : (Array.isArray(c.department_ids) ? c.department_ids : []),
+        department_ids: Array.isArray(c.department_ids) ? c.department_ids : (Array.isArray(c.departmentIds) ? c.departmentIds : []),
+        ...(includeFees ? { pricing: Array.isArray(c.pricing) ? c.pricing : [] } : {}),
         ...(associatedDoctorsCount !== null ? {
             associatedDoctorsCount,
             totalDoctors: associatedDoctorsCount
@@ -149,9 +218,11 @@ function resolveDoctorFullName(d = {}, uObjInput = null) {
     return normalizeDoctorDisplayName(best || 'Doctor');
 }
 
-function formatDentistRecord(d) {
+function formatDentistRecord(d, options = {}) {
+    const includeFees = Boolean(options?.includeFees);
     const uObj = Array.isArray(d.users) ? (d.users[0] || {}) : (d.users || d.user || {});
-    const cObj = Array.isArray(d.clinics) ? (d.clinics[0] || {}) : (d.clinics || d.clinic || {});
+    const rawClinicObj = Array.isArray(d.clinics) ? (d.clinics[0] || {}) : (d.clinics || d.clinic || {});
+    const cObj = includeFees ? rawClinicObj : stripFeeAndPricingFields(rawClinicObj);
     const formattedName = resolveDoctorFullName(d, uObj);
 
     const doctorLangs = extractDoctorLanguages(d);
@@ -187,6 +258,7 @@ function formatDentistRecord(d) {
     const resolvedLat = rawLat !== null && rawLat !== '' && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
     const resolvedLng = rawLng !== null && rawLng !== '' && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null;
     const consultModes = resolveDoctorConsultationModes(d);
+    const certInfo = resolveCertificateInfo(d, 'doctor');
 
     return {
         id: d.id,
@@ -208,8 +280,10 @@ function formatDentistRecord(d) {
         qualification: resolvedQual,
         experienceYears: d.experience_years || d.experienceYears || 5,
         experience_years: d.experience_years || d.experienceYears || 5,
-        consultation_fee: d.consultation_fee || d.consultationFee || '',
-        consultationFee: d.consultation_fee || d.consultationFee || '',
+        ...(includeFees ? {
+            consultation_fee: d.consultation_fee || d.consultationFee || '',
+            consultationFee: d.consultation_fee || d.consultationFee || '',
+        } : {}),
         bio: d.bio || '',
         rating: reviewCountVal > 0 ? (Number(d.rating) || 0) : 0,
         reviews_count: reviewCountVal,
@@ -235,7 +309,12 @@ function formatDentistRecord(d) {
         supportsInPersonConsultation: isAvailable && consultModes.inPersonConsultationEnabled,
         consultationModes: consultModes.consultationModes,
         consultationModeLabel: consultModes.consultationModeLabel,
-        verificationStatus: d.verification_status || d.verificationStatus || 'VERIFIED',
+        verificationStatus: certInfo.verificationStatus,
+        verification_status: certInfo.verificationStatus,
+        statusLabel: certInfo.statusLabel,
+        isApproved: certInfo.isApproved,
+        hasCertificate: certInfo.hasCertificate,
+        rejectionReason: certInfo.rejectionReason,
         profilePhoto: uObj.biometric_token || d.profilePhoto || null,
         users: uObj,
         clinics: cObj
@@ -324,6 +403,9 @@ exports.registerClinicProfile = async (req, res) => {
         pincode,
         latitude,
         longitude,
+        departmentIds,
+        department_ids,
+        departments,
         services,
         pricing,
         coordinates
@@ -403,6 +485,19 @@ exports.registerClinicProfile = async (req, res) => {
             }
         }
 
+        const hasDeptSelection =
+            Array.isArray(departmentIds) ||
+            Array.isArray(department_ids) ||
+            Array.isArray(departments) ||
+            Array.isArray(services);
+        const resolvedDeptBundle = hasDeptSelection
+            ? await resolveClinicDepartmentsSelection({
+                departmentIds: Array.isArray(departmentIds) ? departmentIds : department_ids,
+                departments,
+                services
+            })
+            : null;
+
         const clinic = await Clinic.create({
             userId: req.user?.id || null,
             clinicName: cleanName,
@@ -413,7 +508,10 @@ exports.registerClinicProfile = async (req, res) => {
             pincode: cleanPincode,
             latitude: resolvedLat,
             longitude: resolvedLng,
-            services,
+            verified: false,
+            verification_status: VERIFICATION_STATUS.PENDING,
+            services: resolvedDeptBundle ? resolvedDeptBundle.departments : services,
+            department_ids: resolvedDeptBundle ? resolvedDeptBundle.departmentIds : undefined,
             pricing,
             coordinates: coordinates ? { type: 'Point', coordinates } : undefined
         });
@@ -472,14 +570,30 @@ exports.getClinics = async (req, res) => {
             }
         }
 
-        let formatted = (rawClinics || []).map((c) => {
-            const cId = String(c.id || '').trim();
-            const cNameLower = String(c.clinic_name || c.clinicName || '').trim().toLowerCase();
-            const count = (cId && docCountByClinicId.has(cId))
-                ? docCountByClinicId.get(cId)
-                : (docCountByClinicName.get(cNameLower) || 0);
-            return formatClinicRecord(c, count);
-        });
+        const includeFees = isAdminFeeViewer(req);
+        const isAdminCaller = isAdminVerifier(req);
+        const callerId = String(req.user?.id || '').trim();
+        const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+        const isClinicRoleCaller = callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin';
+
+        let formatted = (rawClinics || [])
+            .filter((c) => {
+                if (isAdminCaller) return true;
+                if (isClinicPubliclyApproved(c)) return true;
+                // Allow a logged-in clinic owner to fetch ONLY their own clinic for dashboard/re-upload UI
+                if (isClinicRoleCaller && callerId && (callerId === String(c.user_id || '').trim() || callerId === String(c.id || '').trim())) {
+                    return true;
+                }
+                return false;
+            })
+            .map((c) => {
+                const cId = String(c.id || '').trim();
+                const cNameLower = String(c.clinic_name || c.clinicName || '').trim().toLowerCase();
+                const count = (cId && docCountByClinicId.has(cId))
+                    ? docCountByClinicId.get(cId)
+                    : (docCountByClinicName.get(cNameLower) || 0);
+                return formatClinicRecord(c, count, { includeFees });
+            });
 
         const searchKw = String(search || q || '').trim().toLowerCase();
         if (searchKw) {
@@ -640,10 +754,30 @@ exports.getClinicDentists = async (req, res) => {
             }
         }
 
-        const formattedDentists = rawDentists.map(formatDentistRecord);
+        const includeFees = isAdminFeeViewer(req);
+        const isAdminCaller = isAdminVerifier(req);
+        const callerId = String(req.user?.id || '').trim();
+        const isClinicOwner = Boolean(
+            callerId &&
+            resolvedScope.clinic &&
+            (callerId === String(resolvedScope.clinic.user_id || '').trim() ||
+                callerId === String(resolvedScope.clinic.id || '').trim())
+        );
+        if (!isAdminCaller && !isClinicOwner && resolvedScope.clinic && !isClinicPubliclyApproved(resolvedScope.clinic)) {
+            return res.status(403).json({
+                success: false,
+                code: 'CLINIC_NOT_APPROVED',
+                message: 'Clinic profile is pending verification and not publicly visible.'
+            });
+        }
+
+        const formattedDentists = rawDentists.map((d) => formatDentistRecord(d, { includeFees }));
         let visibleDentists = allowUnavailable
             ? formattedDentists
             : formattedDentists.filter(d => d.isAvailable);
+        if (!isAdminCaller && !isClinicOwner) {
+            visibleDentists = visibleDentists.filter(d => d.isApproved === true);
+        }
 
         const rawConsultMode = String(req.query.consultationMode || req.query.consultationType || '').trim().toLowerCase();
         if (rawConsultMode === 'online' || rawConsultMode === 'online consultation') {
@@ -703,7 +837,7 @@ exports.getClinicDentists = async (req, res) => {
             count: paginated.length,
             totalCount: totalItems,
             ...(pagination ? { pagination } : {}),
-            clinic: resolvedScope.clinic ? formatClinicRecord(resolvedScope.clinic, formattedDentists.length) : null,
+            clinic: resolvedScope.clinic ? formatClinicRecord(resolvedScope.clinic, formattedDentists.length, { includeFees }) : null,
             dentists: paginated,
             doctors: paginated
         });
@@ -833,7 +967,21 @@ exports.getAllDentists = async (req, res) => {
             }
         }
 
-        let formattedDentists = dentists.map(formatDentistRecord);
+        const includeFees = isAdminFeeViewer(req);
+        const isAdminCaller = isAdminVerifier(req);
+        const callerId = String(req.user?.id || '').trim();
+        const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+        const isDoctorRoleCaller = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
+        let formattedDentists = dentists
+            .filter((d) => {
+                if (isAdminCaller) return true;
+                if (isDoctorPubliclyApproved(d)) return true;
+                if (isDoctorRoleCaller && callerId && (callerId === String(d.user_id || '').trim() || callerId === String(d.id || '').trim())) {
+                    return true;
+                }
+                return false;
+            })
+            .map((d) => formatDentistRecord(d, { includeFees }));
 
         // Enforce Availability ON/OFF & Online presence visibility on backend
         const onlineOnlyRequested = String(req.query.onlineOnly || '').trim().toLowerCase() === 'true';
@@ -1072,6 +1220,21 @@ exports.getDoctorById = async (req, res) => {
 
         const isAvailable = isDoctorRecordAvailable(doctor);
         const canViewUnavailable = isPrivilegedDoctorViewer(req, doctor);
+        const isAdminCaller = isAdminVerifier(req);
+        const callerId = String(req.user?.id || '').trim();
+        const isSelfDoctor = Boolean(
+            callerId &&
+            (callerId === String(doctor.id || '').trim() ||
+                callerId === String(doctor.user_id || doctor.users?.id || '').trim())
+        );
+
+        if (!isAdminCaller && !isSelfDoctor && !isDoctorPubliclyApproved(doctor)) {
+            return res.status(403).json({
+                success: false,
+                code: 'DOCTOR_NOT_APPROVED',
+                message: 'Doctor profile is pending verification and not publicly visible.'
+            });
+        }
 
         if (!isAvailable && !canViewUnavailable) {
             return res.status(403).json({
@@ -1082,7 +1245,7 @@ exports.getDoctorById = async (req, res) => {
             });
         }
 
-        const formatted = formatDentistRecord(doctor);
+        const formatted = formatDentistRecord(doctor, { includeFees: isAdminFeeViewer(req) });
         res.json({
             success: true,
             isAvailable: formatted.isAvailable,
@@ -1267,13 +1430,9 @@ const filterActiveFavouriteDoctorIds = async (rawDoctorIds) => {
     const activeIds = new Set();
     for (const d of (rawDentists || [])) {
         if (isDoctorRowDeletedWithUsers(d, userLookup)) continue;
+        if (!isDoctorPubliclyApproved(d)) continue;
         if (d.id) activeIds.add(String(d.id).trim());
         if (d.user_id) activeIds.add(String(d.user_id).trim());
-    }
-    for (const u of doctorRoleUsers) {
-        if (!isRecordDeleted(u)) {
-            activeIds.add(String(u.id).trim());
-        }
     }
     return ids.filter((id) => activeIds.has(String(id || '').trim()));
 };
@@ -1291,6 +1450,7 @@ const filterActiveFavouriteClinicIds = async (rawClinicIds) => {
     const activeIds = new Set();
     for (const c of (rawClinics || [])) {
         if (isClinicRowDeletedWithUsers(c, userLookup)) continue;
+        if (!isClinicPubliclyApproved(c)) continue;
         if (c.id) activeIds.add(String(c.id).trim());
         if (c.user_id) activeIds.add(String(c.user_id).trim());
     }
@@ -1511,8 +1671,10 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
             loadUserLookupMap(),
         ]);
 
-        // Exclude soft-deleted and permanently-deleted clinics before indexing
-        const activeClinics = (rawClinics || []).filter((c) => !isClinicRowDeletedWithUsers(c, userLookup));
+        // Exclude soft-deleted, permanently-deleted, and unapproved clinics before indexing
+        const activeClinics = (rawClinics || []).filter(
+            (c) => !isClinicRowDeletedWithUsers(c, userLookup) && isClinicPubliclyApproved(c)
+        );
 
         // Index active clinics by ID & lowercase name so doctors inherit clinic address/pincode when needed
         const clinicById = new Map();
@@ -1531,6 +1693,7 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
 
         for (const d of (rawDentists || [])) {
             if (isDoctorRowDeletedWithUsers(d, userLookup)) continue;
+            if (!isDoctorPubliclyApproved(d)) continue;
             if (!isDoctorRecordAvailable(d)) continue;
             const cObj = (d.clinic_id && clinicById.get(String(d.clinic_id).trim()))
                 || (d.clinics?.id && clinicById.get(String(d.clinics.id).trim()))
@@ -1567,7 +1730,6 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
                 email: String(d.email || uObj.email || '').trim(),
                 status: 'Available',
                 isAvailable: true,
-                consultationFee: String(d.consultation_fee || d.consultationFee || '₹500'),
                 resultType: 'doctor',
             };
             allAvailableDoctors.push(docItem);
@@ -1738,6 +1900,7 @@ const buildSafeSpecialistRecords = async ({ excludeDoctorIds = new Set(), favour
     const seenIds = new Set();
     for (const d of (rawDentists || [])) {
         if (isDoctorRowDeletedWithUsers(d, userLookup)) continue;
+        if (!isDoctorPubliclyApproved(d)) continue;
         if (!isDoctorRecordAvailable(d)) continue;
         const dId = String(d.id || '').trim();
         const dUserId = String(d.user_id || '').trim();
@@ -1783,7 +1946,6 @@ const buildSafeSpecialistRecords = async ({ excludeDoctorIds = new Set(), favour
             status: 'Available',
             isAvailable: true,
             isFavourite: Boolean(isFav),
-            consultationFee: String(d.consultation_fee || d.consultationFee || ''),
         });
     }
 
@@ -2040,6 +2202,13 @@ exports.deleteDentist = async (req, res) => {
 // 9. UPDATE DOCTOR PROFESSIONAL PROFILE (Specialty, Qualification, Experience, Clinic, Location, Availability)
 exports.updateDoctorProfile = async (req, res) => {
     if (!ensureClinicOrDoctorMutationAuth(req, res)) return;
+    if (!isAdminVerifier(req) && hasVerificationStatusTamperingAttempt(req.body)) {
+        return res.status(403).json({
+            success: false,
+            code: 'VERIFICATION_STATUS_FORBIDDEN',
+            message: 'Access denied. Only authorized Admin users can modify doctor verification status.'
+        });
+    }
     const { id } = req.params;
     const {
         name,
@@ -2302,7 +2471,8 @@ exports.updateDoctorProfile = async (req, res) => {
         }
 
         const refreshed = await Dentist.findById(updatedDentist?.id || id) || updatedDentist;
-        const formattedDoctor = refreshed ? formatDentistRecord(refreshed) : updatedDentist;
+        const includeFees = isAdminFeeViewer(req);
+        const formattedDoctor = refreshed ? formatDentistRecord(refreshed, { includeFees }) : (includeFees ? updatedDentist : stripFeeAndPricingFields(updatedDentist));
         if (formattedDoctor) {
             if (uploadedPhotoUrl !== undefined) formattedDoctor.profilePhoto = uploadedPhotoUrl;
             if (cleanClinicName !== undefined) formattedDoctor.clinicName = cleanClinicName;
@@ -2335,24 +2505,395 @@ exports.updateDoctorProfile = async (req, res) => {
     }
 };
 
+// ── Clinic Cover Photo Helpers (JPG / JPEG / PNG / WebP, max 5 MB, strict ownership) ──
+const MAX_CLINIC_COVER_BYTES = 5 * 1024 * 1024;
+const ALLOWED_COVER_MIME_TYPES = new Set([
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp'
+]);
+
+const clinicCoverMulter = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024 } // Allow up to 10 MB into memory so we return a clean 400 COVER_IMAGE_TOO_LARGE for > 5 MB
+});
+
+function detectCoverImageMagicType(buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+    // JPEG: FF D8 FF
+    if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
+        return { mimeType: 'image/jpeg', ext: 'jpg' };
+    }
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4E &&
+        buffer[3] === 0x47 &&
+        buffer[4] === 0x0D &&
+        buffer[5] === 0x0A &&
+        buffer[6] === 0x1A &&
+        buffer[7] === 0x0A
+    ) {
+        return { mimeType: 'image/png', ext: 'png' };
+    }
+    // WebP: RIFF....WEBP
+    if (
+        buffer[0] === 0x52 &&
+        buffer[1] === 0x49 &&
+        buffer[2] === 0x46 &&
+        buffer[3] === 0x46 &&
+        buffer[8] === 0x57 &&
+        buffer[9] === 0x45 &&
+        buffer[10] === 0x42 &&
+        buffer[11] === 0x50
+    ) {
+        return { mimeType: 'image/webp', ext: 'webp' };
+    }
+    return null;
+}
+
+function validateClinicCoverImageInput({ buffer, declaredMime = '' }) {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+        return {
+            ok: false,
+            status: 400,
+            code: 'EMPTY_COVER_IMAGE',
+            message: 'Selected cover photo is empty. Please select a valid image.'
+        };
+    }
+    if (buffer.length > MAX_CLINIC_COVER_BYTES) {
+        return {
+            ok: false,
+            status: 400,
+            code: 'COVER_IMAGE_TOO_LARGE',
+            message: 'Cover photo exceeds the 5 MB size limit. Please choose a smaller image.'
+        };
+    }
+
+    const cleanDeclared = String(declaredMime || '').trim().toLowerCase();
+    if (cleanDeclared && !ALLOWED_COVER_MIME_TYPES.has(cleanDeclared)) {
+        return {
+            ok: false,
+            status: 400,
+            code: 'INVALID_COVER_IMAGE_TYPE',
+            message: 'Unsupported image format. Please select a JPG, JPEG, PNG, or WebP image.'
+        };
+    }
+
+    const detected = detectCoverImageMagicType(buffer);
+    if (!detected) {
+        return {
+            ok: false,
+            status: 400,
+            code: 'INVALID_COVER_IMAGE_TYPE',
+            message: 'Invalid image file. Only JPG, JPEG, PNG, and WebP images are supported.'
+        };
+    }
+    return {
+        ok: true,
+        mimeType: detected.mimeType,
+        ext: detected.ext
+    };
+}
+
+async function authorizeClinicProfileOwnerOrAdmin(req, res, targetClinicId) {
+    if (!req.user || !req.user.id) {
+        res.status(401).json({
+            success: false,
+            code: 'AUTH_REQUIRED',
+            message: 'Authentication required to update clinic profile.'
+        });
+        return null;
+    }
+
+    const role = String(req.user.role || '').trim().toLowerCase();
+    const isAdmin = role === 'admin' || role === 'superadmin' || role === 'super_admin' ||
+        role === 'primaryadmin' || role === 'primary_admin' || role === 'subadmin' || role === 'sub-admin';
+    const isClinicCaller = role === 'clinic' || role === 'clinic_admin' || role.includes('clinic');
+
+    if (!isAdmin && !isClinicCaller) {
+        res.status(403).json({
+            success: false,
+            code: 'FORBIDDEN_CLINIC_UPDATE',
+            message: 'Forbidden: Only authorized clinic accounts can update clinic cover photos.'
+        });
+        return null;
+    }
+
+    const cleanTargetId = String(targetClinicId || '').trim();
+    let clinic = cleanTargetId
+        ? (await Clinic.findById(cleanTargetId).catch(() => null)
+            || await Clinic.findOne({ user_id: cleanTargetId }).catch(() => null))
+        : null;
+
+    if (isClinicCaller) {
+        const scope = await resolveStrictClinicScope(req.user.id);
+        if (!clinic && scope?.clinicId) {
+            clinic = await Clinic.findById(scope.clinicId).catch(() => null);
+        }
+        if (!clinic) {
+            res.status(404).json({
+                success: false,
+                code: 'CLINIC_NOT_FOUND',
+                message: 'Clinic profile not found.'
+            });
+            return null;
+        }
+        const ownsClinic = Boolean(
+            scope && (
+                scope.allClinicIds.has(String(clinic.id || '').trim()) ||
+                (clinic.user_id && scope.allClinicIds.has(String(clinic.user_id).trim())) ||
+                (cleanTargetId && scope.allClinicIds.has(cleanTargetId))
+            )
+        );
+        if (!ownsClinic) {
+            res.status(403).json({
+                success: false,
+                code: 'FORBIDDEN_CLINIC_UPDATE',
+                message: 'Access Denied: You can only update your own clinic profile.'
+            });
+            return null;
+        }
+        return clinic;
+    }
+
+    if (!clinic) {
+        res.status(404).json({
+            success: false,
+            code: 'CLINIC_NOT_FOUND',
+            message: 'Clinic profile not found.'
+        });
+        return null;
+    }
+    return clinic;
+}
+
+async function syncClinicOwnerMetadata(clinic, patchMeta = {}) {
+    if (!clinic?.user_id) return;
+    try {
+        const ownerUser = await User.findById(clinic.user_id).catch(() => null);
+        if (!ownerUser) return;
+        const existingMeta = parseUserDeviceMeta(ownerUser.device_token);
+        const nextMeta = {
+            ...existingMeta,
+            ...patchMeta
+        };
+        await User.findByIdAndUpdate(ownerUser.id, {
+            ...(patchMeta.city !== undefined ? { city: patchMeta.city } : {}),
+            ...(patchMeta.state !== undefined ? { state: patchMeta.state } : {}),
+            ...(patchMeta.pincode !== undefined ? { pincode: patchMeta.pincode } : {}),
+            ...(patchMeta.latitude !== undefined && patchMeta.longitude !== undefined
+                ? { latitude: patchMeta.latitude, longitude: patchMeta.longitude }
+                : {}),
+            device_token: JSON.stringify(nextMeta),
+        }).catch(() => null);
+    } catch (_) { }
+}
+
+// 10a. UPLOAD CLINIC COVER PHOTO (Gallery/File Upload -> Supabase Cloud Storage)
+exports.uploadClinicCoverPhoto = [
+    (req, res, next) => {
+        const ct = String(req.headers['content-type'] || '').toLowerCase();
+        if (ct.includes('multipart/form-data')) {
+            clinicCoverMulter.any()(req, res, (err) => {
+                if (err) {
+                    const isSize = err.code === 'LIMIT_FILE_SIZE';
+                    return res.status(400).json({
+                        success: false,
+                        code: isSize ? 'COVER_IMAGE_TOO_LARGE' : 'INVALID_COVER_IMAGE_UPLOAD',
+                        message: isSize
+                            ? 'Cover photo exceeds the 5 MB size limit. Please choose a smaller image.'
+                            : (err.message || 'Invalid cover photo upload.')
+                    });
+                }
+                next();
+            });
+        } else {
+            next();
+        }
+    },
+    async (req, res) => {
+        try {
+            const clinic = await authorizeClinicProfileOwnerOrAdmin(req, res, req.params.id);
+            if (!clinic) return;
+
+            let fileBuffer = null;
+            let declaredMime = '';
+
+            // 1. Multipart file upload (`coverPhoto` or `file`)
+            const uploadedFile = req.file || (Array.isArray(req.files) && req.files.length > 0 ? req.files[0] : null);
+            if (uploadedFile && Buffer.isBuffer(uploadedFile.buffer)) {
+                fileBuffer = uploadedFile.buffer;
+                declaredMime = String(uploadedFile.mimetype || '').trim().toLowerCase();
+            } else {
+                // 2. JSON base64 data URI (`imageData` / `coverImageData` / `fileBase64`)
+                const rawData = String(
+                    req.body?.imageData || req.body?.coverImageData || req.body?.fileBase64 || ''
+                ).trim();
+                if (!rawData) {
+                    return res.status(400).json({
+                        success: false,
+                        code: 'EMPTY_COVER_IMAGE',
+                        message: 'No cover photo file provided.'
+                    });
+                }
+                const dataUriMatch = rawData.match(/^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+                if (dataUriMatch) {
+                    declaredMime = String(dataUriMatch[1] || '').trim().toLowerCase();
+                    fileBuffer = Buffer.from(dataUriMatch[2].replace(/\s+/g, ''), 'base64');
+                } else {
+                    declaredMime = String(req.body?.mimeType || '').trim().toLowerCase();
+                    fileBuffer = Buffer.from(rawData.replace(/\s+/g, ''), 'base64');
+                }
+            }
+
+            const validation = validateClinicCoverImageInput({ buffer: fileBuffer, declaredMime });
+            if (!validation.ok) {
+                return res.status(validation.status).json({
+                    success: false,
+                    code: validation.code,
+                    message: validation.message
+                });
+            }
+
+            const safeClinicId = String(clinic.id || 'clinic').replace(/[^a-zA-Z0-9_-]/g, '');
+            const filePath = `clinic-covers/${safeClinicId}/${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${validation.ext}`;
+
+            let uploadedUrl = '';
+            let storagePath = filePath;
+            try {
+                const uploaded = await supabaseStorageService.uploadFile(
+                    fileBuffer,
+                    filePath,
+                    validation.mimeType
+                );
+                if (!uploaded || !uploaded.publicUrl) {
+                    throw new Error('Storage did not return a public cover photo URL.');
+                }
+                uploadedUrl = String(uploaded.publicUrl).trim();
+                storagePath = uploaded.path || filePath;
+            } catch (uploadErr) {
+                console.error('Clinic Cover Photo Storage Upload Error:', uploadErr.message);
+                // Critical safety guarantee: NEVER overwrite or lose the existing saved cover photo on failure!
+                return res.status(502).json({
+                    success: false,
+                    code: 'COVER_IMAGE_UPLOAD_FAILED',
+                    message: 'Failed to upload cover photo to storage. Your existing clinic details were preserved. Please try again.'
+                });
+            }
+
+            const updated = await Clinic.findByIdAndUpdate(clinic.id, {
+                cover_image_url: uploadedUrl
+            });
+            await syncClinicOwnerMetadata(clinic, {
+                coverImageUrl: uploadedUrl
+            });
+
+            const formatted = formatClinicRecord(updated ? { ...updated, cover_image_url: uploadedUrl } : { ...clinic, cover_image_url: uploadedUrl });
+            return res.status(200).json({
+                success: true,
+                message: 'Clinic cover photo uploaded and saved successfully.',
+                coverImageUrl: uploadedUrl,
+                storagePath,
+                clinic: formatted
+            });
+        } catch (err) {
+            console.error('Upload Clinic Cover Photo Error:', err.message);
+            return res.status(500).json({
+                success: false,
+                code: 'COVER_IMAGE_UPLOAD_ERROR',
+                message: 'Unexpected error while uploading clinic cover photo.'
+            });
+        }
+    }
+];
+
+// 10b. REMOVE CLINIC COVER PHOTO (Clears cover photo cleanly while preserving all other clinic details)
+exports.removeClinicCoverPhoto = async (req, res) => {
+    try {
+        const clinic = await authorizeClinicProfileOwnerOrAdmin(req, res, req.params.id);
+        if (!clinic) return;
+
+        const updated = await Clinic.findByIdAndUpdate(clinic.id, {
+            cover_image_url: ''
+        });
+        await syncClinicOwnerMetadata(clinic, {
+            coverImageUrl: ''
+        });
+
+        const formatted = formatClinicRecord(updated ? { ...updated, cover_image_url: '' } : { ...clinic, cover_image_url: '' });
+        return res.status(200).json({
+            success: true,
+            message: 'Clinic cover photo removed successfully.',
+            coverImageUrl: '',
+            clinic: formatted
+        });
+    } catch (err) {
+        console.error('Remove Clinic Cover Photo Error:', err.message);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to remove clinic cover photo.'
+        });
+    }
+};
+
 // 10. UPDATE CLINIC DETAILS, LOCATION & DEPARTMENTS (Multi-Specialty Clinic Management)
 exports.updateClinicDepartments = async (req, res) => {
     if (!ensureClinicOrDoctorMutationAuth(req, res)) return;
+    if (!isAdminVerifier(req) && hasVerificationStatusTamperingAttempt(req.body)) {
+        return res.status(403).json({
+            success: false,
+            code: 'VERIFICATION_STATUS_FORBIDDEN',
+            message: 'Access denied. Only authorized Admin users can modify clinic verification status.'
+        });
+    }
     const { id } = req.params;
     const {
-        clinicName,
-        clinicAddress,
+        clinicName: rawClinicName,
+        clinic_name: rawClinicNameSnake,
+        clinicAddress: rawClinicAddress,
+        clinic_address: rawClinicAddressSnake,
         location,
         city,
         state,
         pincode,
         latitude,
         longitude,
+        departmentIds: rawDepartmentIds,
+        department_ids: rawDepartmentIdsSnake,
         departments,
         services,
-        pricing
+        pricing,
+        coverImageUrl: rawCoverImageUrl,
+        cover_image_url: rawCoverImageUrlSnake,
+        removeCoverPhoto,
+        isFeatured: rawIsFeatured,
+        is_featured: rawIsFeaturedSnake,
+        featuredPlan: rawFeaturedPlan,
+        featured_plan: rawFeaturedPlanSnake
     } = req.body;
+    const clinicName = rawClinicName !== undefined ? rawClinicName : rawClinicNameSnake;
+    const clinicAddress = rawClinicAddress !== undefined ? rawClinicAddress : rawClinicAddressSnake;
+    const hasCoverUpdate = removeCoverPhoto === true || rawCoverImageUrl !== undefined || rawCoverImageUrlSnake !== undefined;
+    const resolvedCoverInput = removeCoverPhoto === true
+        ? ''
+        : (rawCoverImageUrl !== undefined
+            ? String(rawCoverImageUrl || '').trim()
+            : (rawCoverImageUrlSnake !== undefined ? String(rawCoverImageUrlSnake || '').trim() : undefined));
+    const resolvedFeatured = rawIsFeatured !== undefined ? rawIsFeatured : rawIsFeaturedSnake;
+    const resolvedFeaturedPlan = rawFeaturedPlan !== undefined ? rawFeaturedPlan : rawFeaturedPlanSnake;
     try {
+        // Strict ownership check when caller is a Clinic account
+        const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+        if (req.user?.id && (callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin' || callerRoleLower.includes('clinic'))) {
+            if (id && id !== 'default') {
+                const owned = await authorizeClinicProfileOwnerOrAdmin(req, res, id);
+                if (!owned) return;
+            }
+        }
+
         const cleanPincode = pincode !== undefined ? String(pincode || '').trim() : undefined;
         if (cleanPincode !== undefined && cleanPincode.length > 0 && !isValidIndianPincode(cleanPincode)) {
             return res.status(400).json({ success: false, message: 'Please enter a valid 6-digit pincode.' });
@@ -2362,9 +2903,19 @@ exports.updateClinicDepartments = async (req, res) => {
             return res.status(400).json({ success: false, message: coordCheck.message });
         }
 
-        const mergedServices = Array.isArray(departments) && departments.length > 0
-            ? departments
-            : (Array.isArray(services) ? services : undefined);
+        const hasDeptUpdate =
+            rawDepartmentIds !== undefined ||
+            rawDepartmentIdsSnake !== undefined ||
+            departments !== undefined ||
+            services !== undefined;
+        let resolvedDeptSelection = null;
+        if (hasDeptUpdate) {
+            resolvedDeptSelection = await resolveClinicDepartmentsSelection({
+                departmentIds: rawDepartmentIds !== undefined ? rawDepartmentIds : rawDepartmentIdsSnake,
+                departments,
+                services
+            });
+        }
 
         const cleanAddress = clinicAddress !== undefined
             ? String(clinicAddress || '').trim()
@@ -2385,7 +2936,13 @@ exports.updateClinicDepartments = async (req, res) => {
             updatePayload.latitude = coordCheck.latitude;
             updatePayload.longitude = coordCheck.longitude;
         }
-        if (mergedServices) updatePayload.services = mergedServices;
+        if (hasCoverUpdate) updatePayload.cover_image_url = resolvedCoverInput;
+        if (resolvedFeatured !== undefined) updatePayload.is_featured = Boolean(resolvedFeatured);
+        if (resolvedFeaturedPlan !== undefined) updatePayload.featured_plan = String(resolvedFeaturedPlan || '').trim();
+        if (resolvedDeptSelection) {
+            updatePayload.services = resolvedDeptSelection.departments;
+            updatePayload.department_ids = resolvedDeptSelection.departmentIds;
+        }
         if (pricing) updatePayload.pricing = pricing;
 
         let clinic = null;
@@ -2405,42 +2962,43 @@ exports.updateClinicDepartments = async (req, res) => {
                     pincode: cleanPincode || '',
                     latitude: coordCheck.hasUpdate ? coordCheck.latitude : null,
                     longitude: coordCheck.hasUpdate ? coordCheck.longitude : null,
-                    services: mergedServices || ['General Medicine', 'Dentistry'],
+                    services: resolvedDeptSelection ? resolvedDeptSelection.departments : ['General Medicine', 'Dentistry'],
+                    department_ids: resolvedDeptSelection ? resolvedDeptSelection.departmentIds : [],
                     pricing: pricing || []
                 });
             }
         }
 
-        // Sync structured address/coordinates to linked clinic owner user row for pre-Migration-06 persistence
-        if (clinic?.user_id) {
-            try {
-                const ownerUser = await User.findById(clinic.user_id).catch(() => null);
-                if (ownerUser) {
-                    const existingMeta = parseUserDeviceMeta(ownerUser.device_token);
-                    const nextMeta = {
-                        ...existingMeta,
-                        ...(updatePayload.clinic_name ? { clinicName: updatePayload.clinic_name } : {}),
-                        ...(cleanAddress !== undefined ? { clinicAddress: cleanAddress, location: cleanAddress } : {}),
-                        ...(cleanCity !== undefined ? { city: cleanCity } : {}),
-                        ...(cleanState !== undefined ? { state: cleanState } : {}),
-                        ...(cleanPincode !== undefined ? { pincode: cleanPincode } : {}),
-                        ...(coordCheck.hasUpdate ? { latitude: coordCheck.latitude, longitude: coordCheck.longitude } : {}),
-                    };
-                    await User.findByIdAndUpdate(ownerUser.id, {
-                        ...(cleanCity !== undefined ? { city: cleanCity } : {}),
-                        ...(cleanState !== undefined ? { state: cleanState } : {}),
-                        ...(cleanPincode !== undefined ? { pincode: cleanPincode } : {}),
-                        ...(coordCheck.hasUpdate ? { latitude: coordCheck.latitude, longitude: coordCheck.longitude } : {}),
-                        device_token: JSON.stringify(nextMeta),
-                    }).catch(() => null);
-                }
-            } catch (_) { }
-        }
+        // Sync structured address/coordinates/cover photo/departments to linked clinic owner user row for pre-migration persistence
+        await syncClinicOwnerMetadata(clinic, {
+            ...(updatePayload.clinic_name ? { clinicName: updatePayload.clinic_name } : {}),
+            ...(cleanAddress !== undefined ? { clinicAddress: cleanAddress, location: cleanAddress } : {}),
+            ...(cleanCity !== undefined ? { city: cleanCity } : {}),
+            ...(cleanState !== undefined ? { state: cleanState } : {}),
+            ...(cleanPincode !== undefined ? { pincode: cleanPincode } : {}),
+            ...(coordCheck.hasUpdate ? { latitude: coordCheck.latitude, longitude: coordCheck.longitude } : {}),
+            ...(hasCoverUpdate ? { coverImageUrl: resolvedCoverInput } : {}),
+            ...(resolvedDeptSelection ? {
+                departments: resolvedDeptSelection.departments,
+                departmentIds: resolvedDeptSelection.departmentIds
+            } : {}),
+            ...(resolvedFeatured !== undefined ? { isFeatured: Boolean(resolvedFeatured) } : {}),
+            ...(resolvedFeaturedPlan !== undefined ? { featuredPlan: String(resolvedFeaturedPlan || '').trim() } : {}),
+        });
 
         res.json({
             success: true,
-            message: 'Clinic profile and departments updated successfully.',
-            clinic: clinic ? formatClinicRecord(clinic) : null
+            message: 'Clinic profile updated successfully.',
+            clinic: clinic ? formatClinicRecord({
+                ...clinic,
+                ...(hasCoverUpdate ? { cover_image_url: resolvedCoverInput } : {}),
+                ...(resolvedDeptSelection ? {
+                    services: resolvedDeptSelection.departments,
+                    departments: resolvedDeptSelection.departments,
+                    departmentIds: resolvedDeptSelection.departmentIds,
+                    department_ids: resolvedDeptSelection.departmentIds
+                } : {})
+            }) : null
         });
     } catch (err) {
         console.error('Update Clinic Departments Error:', err.message);
@@ -2906,7 +3464,11 @@ exports.associateClinicDoctor = async (req, res) => {
             doctors: associatedDoctors,
             alreadyAssociated,
             notFound,
-            extra: { consultationFee, availableDays, availableSlots }
+            extra: {
+                ...(isAdminFeeViewer(req) ? { consultationFee } : {}),
+                availableDays,
+                availableSlots
+            }
         });
     } catch (err) {
         console.error('Associate Clinic Doctor Error:', err.message);
@@ -2964,6 +3526,215 @@ exports.deleteClinic = async (req, res) => {
     } catch (err) {
         console.error('Delete Clinic Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to delete clinic.' });
+    }
+};
+
+// 14. CLINIC-SCOPED PATIENT LIST & REFERRAL DESTINATION SEARCH (Authenticated & Strictly Clinic-Scoped)
+const resolveAuthorizedClinicCaller = async (req) => {
+    const authUser = req.user;
+    const authId = String(authUser?.id || '').trim();
+    if (!authId) {
+        return {
+            ok: false,
+            status: 401,
+            message: 'Authentication required to access clinic referral tools.'
+        };
+    }
+
+    const roleLower = String(authUser?.role || '').trim().toLowerCase();
+    const isClinic = roleLower === 'clinic' || roleLower === 'clinic_admin';
+    const isAdmin = roleLower === 'admin' || roleLower === 'primaryadmin' || roleLower === 'superadmin' || roleLower === 'super_admin';
+    if (!isClinic && !isAdmin) {
+        return {
+            ok: false,
+            status: 403,
+            message: 'Access Denied: Only authorized Clinic/Hospital accounts can access this endpoint.'
+        };
+    }
+
+    const { resolveStrictClinicScope } = require('../utils/clinicPatientAccessHelper');
+    const requestedClinicId = String(req.query?.clinicId || req.body?.clinicId || '').trim();
+    const scope = await resolveStrictClinicScope(isAdmin && requestedClinicId ? requestedClinicId : authId);
+
+    if (isClinic && requestedClinicId && !scope.allClinicIds.has(requestedClinicId)) {
+        return {
+            ok: false,
+            status: 403,
+            message: 'Access Denied: You cannot access another clinic\'s patient records.'
+        };
+    }
+
+    return { ok: true, isClinic, isAdmin, authId, scope };
+};
+
+exports.getClinicPatients = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedClinicCaller(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const { getAuthorizedPatientsForClinic } = require('../utils/clinicPatientAccessHelper');
+        const search = String(req.query?.search || req.query?.q || '').trim();
+        const targetClinicKey = authCheck.scope.clinicId || authCheck.authId;
+        const patients = await getAuthorizedPatientsForClinic(targetClinicKey, { search });
+
+        return res.json({
+            success: true,
+            clinicId: authCheck.scope.clinicId,
+            clinicName: authCheck.scope.clinicName,
+            count: patients.length,
+            patients
+        });
+    } catch (err) {
+        console.error('Get Clinic Patients Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to fetch clinic patients.' });
+    }
+};
+
+exports.getClinicPatientById = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedClinicCaller(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const patientId = String(req.params?.id || '').trim();
+        if (!patientId) {
+            return res.status(400).json({ success: false, message: 'Patient ID is required.' });
+        }
+
+        const { isPatientAuthorizedForClinic } = require('../utils/clinicPatientAccessHelper');
+        const targetClinicKey = authCheck.scope.clinicId || authCheck.authId;
+        const check = await isPatientAuthorizedForClinic(targetClinicKey, { patientId });
+        if (check.deleted) {
+            return res.status(404).json({
+                success: false,
+                code: 'PATIENT_ACCOUNT_DELETED',
+                message: 'This patient account has been deleted and is not eligible for referrals.'
+            });
+        }
+        if (!check.authorized || !check.patient) {
+            return res.status(403).json({
+                success: false,
+                code: 'CLINIC_PATIENT_ACCESS_DENIED',
+                message: 'Access Denied: You can only view patients associated with your clinic.'
+            });
+        }
+
+        return res.json({
+            success: true,
+            patient: check.patient
+        });
+    } catch (err) {
+        console.error('Get Clinic Patient By ID Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to retrieve clinic patient.' });
+    }
+};
+
+// Strictly search-based referral destination discovery for Clinic/Hospital accounts:
+// - Returns EMPTY lists when search query `q` is empty (never dumps all clinics/doctors by default).
+// - Excludes calling clinic itself, deleted accounts, and inactive/unavailable destinations.
+exports.searchClinicReferralDestinations = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedClinicCaller(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const rawQuery = String(req.query?.q || req.query?.search || '').trim();
+        const searchKw = rawQuery.toLowerCase();
+        const rawType = String(req.query?.type || 'all').trim().toLowerCase();
+        const wantClinics = rawType === 'all' || rawType === 'clinic' || rawType === 'clinics' || rawType === 'hospital';
+        const wantDoctors = rawType === 'all' || rawType === 'doctor' || rawType === 'doctors' || rawType === 'specialist';
+
+        if (!searchKw) {
+            return res.json({
+                success: true,
+                query: '',
+                type: rawType,
+                clinics: [],
+                doctors: []
+            });
+        }
+
+        const { isTemporarilyDeactivated } = require('../utils/accountStatusHelper');
+        const userLookup = await loadUserLookupMap();
+        let matchedClinics = [];
+        let matchedDoctors = [];
+
+        if (wantClinics) {
+            const rawClinics = await Clinic.find({}).catch(() => []);
+            for (const c of (rawClinics || [])) {
+                if (isClinicRowDeletedWithUsers(c, userLookup)) continue;
+                if (isTemporarilyDeactivated(c)) continue;
+                if (!isClinicPubliclyApproved(c)) continue;
+                const cId = String(c.id || '').trim();
+                const cUserId = String(c.user_id || '').trim();
+                // Exclude calling clinic itself
+                if ((cId && authCheck.scope.allClinicIds.has(cId)) || (cUserId && authCheck.scope.allClinicIds.has(cUserId))) {
+                    continue;
+                }
+                const fc = formatClinicRecord(c);
+                const hay = [
+                    fc.clinicName,
+                    fc.clinicAddress,
+                    fc.location,
+                    fc.city,
+                    fc.state,
+                    fc.pincode
+                ].join(' ').toLowerCase();
+                if (!hay.includes(searchKw)) continue;
+                matchedClinics.push({
+                    id: fc.id,
+                    clinicId: fc.id,
+                    clinicName: fc.clinicName,
+                    clinicAddress: fc.clinicAddress || fc.location,
+                    location: fc.location || fc.clinicAddress,
+                    city: fc.city,
+                    state: fc.state,
+                    pincode: fc.pincode,
+                    phone: fc.phone,
+                    resultType: 'clinic'
+                });
+            }
+            matchedClinics.sort((a, b) => a.clinicName.toLowerCase().localeCompare(b.clinicName.toLowerCase()));
+        }
+
+        if (wantDoctors) {
+            const allSpecialists = await buildSafeSpecialistRecords();
+            matchedDoctors = allSpecialists.filter((d) => {
+                const hay = [
+                    d.name,
+                    d.specialty,
+                    d.qualification,
+                    d.clinicName,
+                    d.clinicAddress,
+                    d.location,
+                    d.city,
+                    d.state,
+                    d.pincode
+                ].join(' ').toLowerCase();
+                return hay.includes(searchKw);
+            }).map((d) => ({
+                ...d,
+                resultType: 'doctor'
+            }));
+            matchedDoctors.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+        }
+
+        return res.json({
+            success: true,
+            query: rawQuery,
+            type: rawType,
+            clinicsCount: matchedClinics.length,
+            doctorsCount: matchedDoctors.length,
+            clinics: matchedClinics,
+            doctors: matchedDoctors
+        });
+    } catch (err) {
+        console.error('Search Clinic Referral Destinations Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to search referral destinations.' });
     }
 };
 

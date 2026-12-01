@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
+import '../../../../core/widgets/verification_status_banner.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -13,9 +15,11 @@ import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../admin/presentation/widgets/doctor_slot_management_dialog.dart';
 import '../../../patient/presentation/screens/doctor_profile_screen.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
+import '../../../patient/presentation/widgets/share_app_section.dart';
 import '../widgets/clinic_add_doctors_dialog.dart';
 import '../widgets/gs_health_clinic_views.dart';
 import 'clinic_profile_screen.dart';
+import '../widgets/clinic_refer_patient_sheet.dart';
 import 'package:go_router/go_router.dart';
 
 class ClinicDashboardScreen extends StatefulWidget {
@@ -323,7 +327,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
       }
     }
 
-    final referrals = _problemService.clinicReferralsFor(clinicName: clinicName);
+    final referrals = _problemService.clinicReferralsFor(clinicName: clinicName, clinicId: clinicId);
     final notifications = _problemService.getNotificationsForRole(
       'Clinic',
       clinicId: clinicId,
@@ -344,12 +348,28 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
       ]);
     }
 
+    void openReferPatientSheet() {
+      ClinicReferPatientSheet.show(
+        context,
+        clinicId: clinicId,
+        clinicName: clinicName,
+        clinicPhone: clinic?.phone ?? _problemService.authenticatedClinicPhone,
+        clinicAddress: clinicLocation,
+        onReferralSubmitted: () {
+          _problemService.syncClinicReferralsFromApi(clinicId: clinicId, clinicName: clinicName);
+          if (mounted) setState(() {});
+        },
+      );
+    }
+
     void openReferralsSheet() {
       showClinicReferralsSheet(
         context: context,
         clinicName: clinicName,
-        referrals: _problemService.clinicReferralsFor(clinicName: clinicName),
+        clinicId: clinicId,
+        referrals: _problemService.clinicReferralsFor(clinicName: clinicName, clinicId: clinicId),
         onOpenReferralDirectory: () => ReferredPatientsSheet.show(context),
+        onReferPatient: openReferPatientSheet,
         onAcceptReferral: (refId) => _problemService.acceptPatientReferralByDoctor(refId),
         onRejectReferral: (refId) => _problemService.rejectPatientReferralByDoctor(
           refId,
@@ -382,25 +402,49 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
     }
 
     void openEditDetails() {
+      final sessionMeta = SessionService().currentSession?.metadata ?? const <String, dynamic>{};
+      final metaDeptIds = (sessionMeta['departmentIds'] is List)
+          ? (sessionMeta['departmentIds'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+          : const <String>[];
+      final metaDepts = (sessionMeta['departments'] is List)
+          ? (sessionMeta['departments'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+          : const <String>[];
+      final initDeptIds = (clinic?.departmentIds.isNotEmpty == true)
+          ? clinic!.departmentIds
+          : metaDeptIds;
+      final initDeptNames = (clinic?.services.isNotEmpty == true)
+          ? clinic!.services
+          : metaDepts;
+
       showEditClinicDetailsSheet(
         context: context,
         clinicId: clinicId,
         initialName: clinicName,
         initialLocation: clinicLocation,
         initialCoverUrl: coverUrl,
-        onOpenDepartments: () => _openDepartmentsSheet(context, theme),
-        onOpenProcedureRates: () => _openProcedureRatesSheet(context, theme),
+        initialCoverBytes: coverBytes,
+        availableDepartments: _problemService.activeSpecialties,
+        initialDepartmentIds: initDeptIds,
+        initialDepartmentNames: initDeptNames,
         onSave: ({
           required String name,
           required String location,
           required String coverUrl,
+          Uint8List? coverBytes,
+          bool removeCoverPhoto = false,
+          List<String> departmentIds = const [],
+          List<String> departmentNames = const [],
         }) async {
           await _problemService.updateClinicDetails(
             clinicId: clinicId,
             clinicName: name,
             location: location,
             previousClinicName: clinicName,
-            coverImageUrl: coverUrl,
+            coverImageUrl: removeCoverPhoto ? '' : coverUrl,
+            coverImageBytes: removeCoverPhoto ? null : coverBytes,
+            removeCoverPhoto: removeCoverPhoto,
+            departmentIds: departmentIds,
+            departments: departmentNames,
           );
           if (SessionService().currentSession?.role.toLowerCase().contains('clinic') == true) {
             await SessionService().updateSessionUser(
@@ -409,6 +453,9 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                 'clinicName': name,
                 'clinic_name': name,
                 'location': location,
+                'coverImageUrl': removeCoverPhoto ? '' : coverUrl,
+                'departmentIds': departmentIds,
+                'departments': departmentNames,
               },
             );
           }
@@ -472,10 +519,19 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
               clinicLocation: clinicLocation,
               coverImageUrl: coverUrl,
               coverImageBytes: coverBytes,
+              verificationBanner: clinicId.isNotEmpty
+                  ? VerificationStatusBanner(
+                      entityType: 'clinic',
+                      entityId: clinicId,
+                      onStatusUpdated: () => _problemService.syncClinicsFromApi(),
+                    )
+                  : null,
               isFeatured: isFeatured,
               featuredPlan: featuredPlan,
               unreadNotifications: unreadCount,
               referralsCount: referrals.length,
+              recentReferrals: referrals,
+              onReferPatient: openReferPatientSheet,
               visitsTodayCount: visitsTodayCount,
               awaitingConfirmationCount: awaitingCount,
               completedVisitsCount: completedCount,
@@ -590,12 +646,15 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
               clinicId: clinicId,
               clinicName: clinicName,
               clinicLocation: clinicLocation,
+              coverImageUrl: coverUrl,
+              coverImageBytes: coverBytes,
               attachedDoctorsCount: attachedDoctors.length,
               totalAppointmentsCount: bookings.length,
               pendingAppointmentsCount: awaitingCount,
               completedAppointmentsCount: completedCount,
               onEditDetails: openEditDetails,
               onOpenFullProfile: openProfile,
+              onReferPatient: openReferPatientSheet,
               onRefresh: refreshAll,
             ),
           ],
@@ -890,12 +949,15 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
     required String clinicId,
     required String clinicName,
     required String clinicLocation,
+    String coverImageUrl = '',
+    Uint8List? coverImageBytes,
     required int attachedDoctorsCount,
     required int totalAppointmentsCount,
     required int pendingAppointmentsCount,
     required int completedAppointmentsCount,
     required VoidCallback onEditDetails,
     required VoidCallback onOpenFullProfile,
+    VoidCallback? onReferPatient,
     required Future<void> Function() onRefresh,
   }) {
     final sessionMeta = SessionService().currentSession?.metadata ?? const <String, dynamic>{};
@@ -926,6 +988,24 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (coverImageBytes != null || coverImageUrl.trim().isNotEmpty) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: SizedBox(
+                      key: const Key('clinic_profile_tab_cover_photo'),
+                      height: 150,
+                      width: double.infinity,
+                      child: coverImageBytes != null
+                          ? Image.memory(coverImageBytes, fit: BoxFit.cover)
+                          : Image.network(
+                              coverImageUrl.trim(),
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Row(
                   children: [
                     const Icon(Icons.local_hospital_rounded, color: AppTheme.gsNavy, size: 22),
@@ -962,6 +1042,41 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                     Chip(label: Text('Completed: $completedAppointmentsCount')),
                   ],
                 ),
+                if ((clinic?.services.isNotEmpty == true) ||
+                    (sessionMeta['departments'] is List && (sessionMeta['departments'] as List).isNotEmpty)) ...[
+                  const SizedBox(height: 12),
+                  Column(
+                    key: const Key('clinic_profile_tab_departments_section'),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Departments',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.gsNavy,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: (() {
+                          final raw = (clinic?.services.isNotEmpty == true)
+                              ? clinic!.services
+                              : (sessionMeta['departments'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+                          final sorted = List<String>.from(raw)
+                            ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+                          return sorted.map((dept) => Chip(
+                                label: Text(dept, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                                backgroundColor: const Color(0x14012A58),
+                                visualDensity: VisualDensity.compact,
+                              )).toList();
+                        })(),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 12),
                 if (hasCoords)
                   OsmLocationPreviewCard(
@@ -1035,14 +1150,41 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                     label: const Text('Select Clinic Location on OpenStreetMap'),
                   ),
                 const SizedBox(height: 12),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.gsNavy,
-                    foregroundColor: Colors.white,
-                  ),
-                  onPressed: onEditDetails,
-                  icon: const Icon(Icons.edit_outlined, size: 16),
-                  label: const Text('Edit Clinic Details'),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.gsNavy,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: onEditDetails,
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('Edit Clinic Details'),
+                    ),
+                    if (onReferPatient != null)
+                      OutlinedButton.icon(
+                        key: const Key('clinic_profile_tab_refer_patient_btn'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppTheme.gsNavy,
+                          side: const BorderSide(color: AppTheme.gsNavy),
+                        ),
+                        onPressed: onReferPatient,
+                        icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+                        label: const Text('Refer Patient'),
+                      ),
+                    OutlinedButton.icon(
+                      key: const Key('clinic_profile_tab_share_app_btn'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.gsNavy,
+                        side: const BorderSide(color: Color(0xFFCBD5E1)),
+                      ),
+                      onPressed: () => ShareAppSection.openClinicShareApp(context),
+                      icon: const Icon(Icons.share_rounded, size: 16),
+                      label: const Text('Share App'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -2234,7 +2376,6 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
     final licenseCtrl = TextEditingController();
     final qualCtrl = TextEditingController();
     final expCtrl = TextEditingController();
-    final feeCtrl = TextEditingController();
     final bioCtrl = TextEditingController();
     final cityCtrl = TextEditingController();
     final pincodeCtrl = TextEditingController();
@@ -2504,7 +2645,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                               ),
                               const SizedBox(height: 10),
 
-                              // Registration Number & Years of Experience & Fee
+                              // Registration Number & Years of Experience
                               Row(
                                 children: [
                                   Expanded(
@@ -2533,22 +2674,6 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                                         labelText: 'Years Exp.',
                                         hintText: '5',
                                         prefixIcon: const Icon(Icons.work_history_outlined, size: 18),
-                                        filled: true,
-                                        fillColor: const Color(0xFFF8FAFC),
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    flex: 1,
-                                    child: TextField(
-                                      controller: feeCtrl,
-                                      decoration: InputDecoration(
-                                        labelText: 'Fee',
-                                        hintText: '₹500',
-                                        prefixIcon: const Icon(Icons.payments_outlined, size: 18),
                                         filled: true,
                                         fillColor: const Color(0xFFF8FAFC),
                                         contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
@@ -2717,7 +2842,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                                             ? _displayClinicName
                                             : (_currentClinicName.isNotEmpty ? _currentClinicName : detectedExistingDoctor!.clinicName),
                                         specialty: selectedSpecialty,
-                                        consultationFee: feeCtrl.text.trim().isNotEmpty ? feeCtrl.text.trim() : detectedExistingDoctor!.consultationFee,
+                                        consultationFee: detectedExistingDoctor!.consultationFee,
                                         availableDays: selectedDays,
                                         availableSlots: selectedSlots,
                                       );
@@ -2782,7 +2907,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                                         qualification: qual,
                                         experienceYears: expYears,
                                         licenseNumber: license,
-                                        consultationFee: feeCtrl.text.trim(),
+                                        consultationFee: '',
                                         bio: bioCtrl.text.trim(),
                                         city: city,
                                         pincode: pincode,
@@ -2833,7 +2958,6 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
     final nameCtrl = TextEditingController(text: doc.name);
     final qualCtrl = TextEditingController(text: doc.qualification);
     final expCtrl = TextEditingController(text: '${doc.experienceYears}');
-    final feeCtrl = TextEditingController(text: doc.consultationFee);
     final licenseCtrl = TextEditingController(text: doc.licenseNumber);
     final bioCtrl = TextEditingController(text: doc.bio);
     String selectedSpecialty = doc.specialty;
@@ -2895,33 +3019,15 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: expCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: InputDecoration(
-                              labelText: 'Years Exp.',
-                              filled: true,
-                              fillColor: const Color(0xFFF8FAFC),
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: feeCtrl,
-                            decoration: InputDecoration(
-                              labelText: 'Consultation Fee',
-                              filled: true,
-                              fillColor: const Color(0xFFF8FAFC),
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
-                          ),
-                        ),
-                      ],
+                    TextField(
+                      controller: expCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: 'Years Exp.',
+                        filled: true,
+                        fillColor: const Color(0xFFF8FAFC),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
                     ),
                     const SizedBox(height: 10),
                     TextField(
@@ -2976,7 +3082,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                       specialty: selectedSpecialty,
                       qualification: qualCtrl.text.trim().isNotEmpty ? qualCtrl.text.trim() : doc.qualification,
                       experienceYears: expYears,
-                      consultationFee: feeCtrl.text.trim().isNotEmpty ? feeCtrl.text.trim() : doc.consultationFee,
+                      consultationFee: doc.consultationFee,
                       licenseNumber: licenseCtrl.text.trim().isNotEmpty ? licenseCtrl.text.trim() : doc.licenseNumber,
                       bio: bioCtrl.text.trim().isNotEmpty ? bioCtrl.text.trim() : doc.bio,
                       status: selectedStatus,
@@ -3055,16 +3161,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text('Procedure Price List', style: theme.textTheme.titleMedium),
-            IconButton(
-              icon: const Icon(Icons.add_box_outlined, color: Color(0xFF012A58)),
-              onPressed: () => _showAddProcedureDialog(context),
-            )
-          ],
-        ),
+        Text('Clinical Services & Procedures', style: theme.textTheme.titleMedium),
         const SizedBox(height: 16),
         ..._procedurePrices.entries.map((entry) => _buildServicePricingRow(entry.key, entry.value)),
       ],
@@ -3075,19 +3172,9 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: ListTile(
+        leading: const Icon(Icons.medical_services_outlined, color: Color(0xFF012A58)),
         title: Text(service, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(price, style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF012A58), fontSize: 16)),
-            const SizedBox(width: 8),
-            IconButton(
-              icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xFF012A58)),
-              onPressed: () => _showEditPriceDialog(service, price),
-            ),
-          ],
-        ),
-        subtitle: const Text('Duration: 45 Mins • Standard Practice Rate'),
+        subtitle: const Text('Duration: 45 Mins • Available at Clinic'),
       ),
     );
   }

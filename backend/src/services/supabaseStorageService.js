@@ -69,6 +69,74 @@ class SupabaseStorageService {
     }
 
     /**
+     * Upload a private file (e.g. verification certificates) WITHOUT exposing a public URL.
+     * Falls back to defaultBucket under a private prefix if the dedicated private bucket does not exist yet.
+     */
+    async uploadPrivateFile(fileBuffer, fileName, mimeType, bucket = 'verification-certificates') {
+        const targetBucket = bucket || 'verification-certificates';
+        try {
+            const { data, error } = await supabaseAdmin.storage
+                .from(targetBucket)
+                .upload(fileName, fileBuffer, {
+                    contentType: mimeType,
+                    upsert: true
+                });
+
+            if (error) {
+                // If dedicated private bucket isn't provisioned yet, fall back to defaultBucket with private prefix
+                if (targetBucket !== this.defaultBucket) {
+                    const fallbackPath = `private-verification/${fileName.replace(/^\/+/, '')}`;
+                    const fb = await supabaseAdmin.storage
+                        .from(this.defaultBucket)
+                        .upload(fallbackPath, fileBuffer, {
+                            contentType: mimeType,
+                            upsert: true
+                        });
+                    if (fb.error) throw fb.error;
+                    return {
+                        success: true,
+                        path: fb.data?.path || fallbackPath,
+                        bucket: this.defaultBucket
+                    };
+                }
+                throw error;
+            }
+
+            return {
+                success: true,
+                path: data?.path || fileName,
+                bucket: targetBucket
+            };
+        } catch (err) {
+            console.error('Supabase Private Storage Upload Error:', err.message);
+            throw err;
+        }
+    }
+
+    /**
+     * Download a private file as a Buffer using service-role credentials (never public URL).
+     */
+    async downloadPrivateFile(filePath, bucket = 'verification-certificates') {
+        const targetBucket = bucket || 'verification-certificates';
+        try {
+            const { data, error } = await supabaseAdmin.storage
+                .from(targetBucket)
+                .download(filePath);
+            if (error) throw error;
+            if (Buffer.isBuffer(data)) return data;
+            if (data && typeof data.arrayBuffer === 'function') {
+                const ab = await data.arrayBuffer();
+                return Buffer.from(ab);
+            }
+            if (data instanceof Uint8Array) return Buffer.from(data);
+            throw new Error('Unsupported binary payload returned from storage.');
+        } catch (err) {
+            console.error('Supabase Private Storage Download Error:', err.message);
+            throw err;
+        }
+    }
+
+    /**
      * Delete a file from Supabase Storage
      * @param {string} filePath - Path of file to delete
      * @param {string} bucket - Bucket name
