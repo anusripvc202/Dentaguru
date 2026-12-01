@@ -7,12 +7,14 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
+import '../../../patient/presentation/widgets/share_app_section.dart';
 import 'dentist_timeline.dart';
 
 typedef DentistProfileScreen = DoctorProfileScreen;
@@ -186,7 +188,15 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
   Future<void> _showEditProfileDialog(BuildContext context, DoctorModel doc) async {
     final nameCtrl = TextEditingController(text: doc.name);
     final phoneCtrl = TextEditingController(text: doc.phone);
-    final specialtyCtrl = TextEditingController(text: doc.specialty);
+    final specialtyOptions = MedicalSpecialtyModel.buildCanonicalDoctorSpecialties(
+      activeSpecialtyNames: _patientService.activeSpecialtyNames,
+      extraSpecialties: [if (doc.specialty.trim().isNotEmpty) doc.specialty.trim()],
+    );
+    String selectedSpecialty = specialtyOptions.firstWhere(
+      (s) => s.toLowerCase() == doc.specialty.trim().toLowerCase(),
+      orElse: () => doc.specialty.trim().isNotEmpty ? doc.specialty.trim() : specialtyOptions.first,
+    );
+    final specialtyCtrl = TextEditingController(text: selectedSpecialty);
     final qualCtrl = TextEditingController(text: doc.qualification);
     final clinicCtrl = TextEditingController(text: doc.clinicName);
     final clinicAddressCtrl = TextEditingController(text: doc.clinicAddress);
@@ -522,16 +532,34 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                         validator: (v) => (v == null || v.trim().isEmpty) ? 'Please enter phone number' : null,
                       ),
                       const SizedBox(height: 12),
-                      TextFormField(
-                        controller: specialtyCtrl,
+                      DropdownButtonFormField<String>(
+                        key: const Key('edit_doctor_specialty_field'),
+                        initialValue: specialtyOptions.contains(selectedSpecialty)
+                            ? selectedSpecialty
+                            : specialtyOptions.first,
+                        isExpanded: true,
                         decoration: InputDecoration(
-                          labelText: 'Specialization (e.g. Endodontist)',
+                          labelText: 'Specialization',
                           prefixIcon: const Icon(Icons.medical_services_outlined),
                           filled: true,
                           fillColor: const Color(0xFFF8FAFC),
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                         ),
-                        validator: (v) => (v == null || v.trim().isEmpty) ? 'Please enter specialization' : null,
+                        items: specialtyOptions
+                            .map((s) => DropdownMenuItem<String>(
+                                  value: s,
+                                  child: Text(s, overflow: TextOverflow.ellipsis),
+                                ))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) {
+                            setSheetState(() {
+                              selectedSpecialty = v;
+                              specialtyCtrl.text = v;
+                            });
+                          }
+                        },
+                        validator: (v) => (v == null || v.trim().isEmpty) ? 'Please select specialization' : null,
                       ),
                       const SizedBox(height: 12),
                       TextFormField(
@@ -744,9 +772,11 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                           borderRadius: BorderRadius.circular(14),
                           border: Border.all(color: const Color(0xFFE2E8F0)),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
                             const Text(
                               'CONSULTATION MODES OFFERED',
                               style: TextStyle(
@@ -825,7 +855,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                       });
                                     },
                             ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                             ],
@@ -1772,22 +1803,32 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                     else
                       Container(
                         key: const Key('doctor_profile_no_map_pin_banner'),
+                        width: double.infinity,
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                         decoration: BoxDecoration(
                           color: const Color(0xFFF8FAFC),
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: const Color(0xFFE2E8F0)),
                         ),
-                        child: Row(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          alignment: WrapAlignment.spaceBetween,
                           children: [
-                            const Icon(Icons.location_off_outlined, size: 16, color: Color(0xFF64748B)),
-                            const SizedBox(width: 8),
-                            const Expanded(
-                              child: Text(
-                                'Clinic map location not set yet',
-                                style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                            const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.location_off_outlined, size: 16, color: Color(0xFF64748B)),
+                                SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(
+                                    'Clinic map location not set yet',
+                                    style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
                             ),
                             TextButton(
                               onPressed: () => _showEditProfileDialog(context, doc),
@@ -1849,13 +1890,17 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                             color: const Color(0xFFFE3434),
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            doc.verified ? 'VERIFIED ON GS HEALTH' : 'PENDING VERIFICATION ON GS HEALTH',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF012A58),
-                              letterSpacing: 0.5,
+                          Flexible(
+                            child: Text(
+                              doc.verified ? 'VERIFIED ON GS HEALTH' : 'PENDING VERIFICATION ON GS HEALTH',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF012A58),
+                                letterSpacing: 0.5,
+                              ),
                             ),
                           ),
                         ],
@@ -1901,6 +1946,13 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       icon: Icons.star_outline_rounded,
                       title: 'Patient reviews',
                       onTap: () => _showDoctorReviewsDialog(context, doc),
+                    ),
+                    const Divider(height: 1, thickness: 1, color: Color(0xFFF1F5F9)),
+                    _buildMenuItem(
+                      key: const Key('doctor_profile_share_app_button'),
+                      icon: Icons.share_outlined,
+                      title: 'Share App',
+                      onTap: () => ShareAppSection.openDoctorShareApp(context),
                     ),
                   ],
                 ),

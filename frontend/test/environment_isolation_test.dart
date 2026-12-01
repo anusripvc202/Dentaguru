@@ -780,5 +780,103 @@ void main() {
       expect(initUrl, 'https://ojinzcdldwugpnxrnjcq.supabase.co');
       expect(SupabaseService.initializedUrl, 'https://ojinzcdldwugpnxrnjcq.supabase.co');
     });
+
+    test('Chrome Web and Android APK share staging backend URL with zero localhost:5000 fallback', () async {
+      final String validStagingAnonJwt = buildSyntheticTestJwt(
+        ref: 'ojinzcdldwugpnxrnjcq',
+        role: 'anon',
+      );
+
+      // 1. Chrome Web debug mode without TEST_API_URL defaults to staging backend (never localhost:5000)
+      final webDebugDefault = ApiConstants.resolveBaseUrl(
+        isRelease: false,
+        isDebug: true,
+        isWeb: true,
+        platform: TargetPlatform.windows,
+        testApiUrl: '',
+        localApiUrl: '',
+      );
+      expect(webDebugDefault, 'https://dentaguru-backend-test.onrender.com/api/v1');
+      expect(webDebugDefault.contains('localhost:5000'), isFalse);
+      expect(webDebugDefault.contains('127.0.0.1:5000'), isFalse);
+
+      // 2. Chrome Web staging release build (APP_ENV=staging -> isStagingFlavor: true) resolves strictly to staging backend & staging Supabase
+      final webStagingRelease = ApiConstants.resolveBaseUrl(
+        isRelease: true,
+        isStagingFlavor: true,
+        isDebug: false,
+        isWeb: true,
+        platform: TargetPlatform.windows,
+        testApiUrl: ApiConstants.stagingBackendUrl,
+      );
+      expect(webStagingRelease, 'https://dentaguru-backend-test.onrender.com/api/v1');
+
+      final webStagingSupa = ApiConstants.resolveSupabaseConfig(
+        isRelease: true,
+        isStagingFlavor: true,
+        isDebug: false,
+        isWeb: true,
+        platform: TargetPlatform.windows,
+        testApiUrl: ApiConstants.stagingBackendUrl,
+        testSupabaseUrl: 'https://ojinzcdldwugpnxrnjcq.supabase.co',
+        testSupabaseAnonKey: validStagingAnonJwt,
+      );
+      expect(webStagingSupa.url, 'https://ojinzcdldwugpnxrnjcq.supabase.co');
+      expect(webStagingSupa.anonKey, validStagingAnonJwt);
+
+      // 3. Verify OTP request & verify on Web staging hit staging backend only (never localhost:5000)
+      ApiConstants.debugBaseUrlOverride = webStagingRelease;
+      ApiConstants.debugAllowOnScreenOtpOverride = true;
+      ApiConstants.debugStagingOtpAccessKeyOverride = 'staging-web-apk-key';
+      expect(ApiConstants.isUsingLocalhostBackend, isFalse);
+
+      final hitUrls = <Uri>[];
+      final mockWebClient = MockClient((request) async {
+        hitUrls.add(request.url);
+        if (request.url.path.endsWith('/auth/otp/request')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'otp': '123456',
+              'deliveryMode': 'on_screen',
+              'message': 'OTP ready on screen',
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/auth/otp/verify')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'token': 'jwt_staging_token',
+              'refreshToken': 'refresh_staging_token',
+              'user': {
+                'id': 'coord-1',
+                'name': 'District Coordinator',
+                'phone': '9111100005',
+                'role': 'sub_admin',
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'success': false}), 404);
+      });
+
+      final otpRes = await ApiService().requestOtp(phone: '9111100005', client: mockWebClient);
+      expect(otpRes['success'], isTrue);
+      expect(otpRes['otp'], '123456');
+
+      final verifyRes = await ApiService().verifyOtp(phone: '9111100005', code: '123456', client: mockWebClient);
+      expect(verifyRes['success'], isTrue);
+      expect(verifyRes['user']['role'], 'sub_admin');
+
+      expect(hitUrls.length, 2);
+      for (final uri in hitUrls) {
+        expect(uri.host, 'dentaguru-backend-test.onrender.com');
+        expect(uri.toString().contains('localhost'), isFalse);
+        expect(uri.toString().contains('127.0.0.1'), isFalse);
+      }
+    });
   });
 }

@@ -1136,7 +1136,7 @@ class SpecialtyClinicalConfig {
       final resolved = forSpecialty(dSpec);
       addUnique(resolved.name);
     }
-    return result;
+    return MedicalSpecialtyModel.sortSpecialtiesAlphabetically(result);
   }
 
   /// Local deterministic specialty-contextual AI triage fallback (never gives a definitive diagnosis).

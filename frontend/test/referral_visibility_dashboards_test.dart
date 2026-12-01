@@ -180,7 +180,7 @@ void main() {
       expect(find.byKey(const Key('doctor_today_incoming_referrals_section')), findsOneWidget);
       expect(find.byKey(const Key('doctor_today_received_referral_card_$referralId')), findsOneWidget);
       expect(find.textContaining('Anu Sharma'), findsWidgets);
-      expect(find.textContaining('Referred by: Dr. Rohitha'), findsOneWidget);
+      expect(find.textContaining('Referred By: Dr. Rohitha'), findsOneWidget);
       expect(find.byKey(const Key('today_accept_referral_btn_$referralId')), findsOneWidget);
       expect(find.byKey(const Key('today_decline_referral_btn_$referralId')), findsOneWidget);
       expect(tester.takeException(), isNull);

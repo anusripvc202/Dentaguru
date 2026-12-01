@@ -305,9 +305,10 @@ class _PatientProfileCompletionScreenState
                   }
                 },
         ),
+        centerTitle: true,
         title: const GsHealthLogo(
-          height: 26,
-          alignment: Alignment.centerLeft,
+          height: 42,
+          alignment: Alignment.center,
         ),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),

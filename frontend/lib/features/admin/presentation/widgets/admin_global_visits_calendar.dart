@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/constants/booking_rules_config.dart';
+import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -678,11 +679,14 @@ class _AdminGlobalVisitsCalendarSectionState extends State<AdminGlobalVisitsCale
           .where((s) => s.isNotEmpty && s != 'Dr. '),
       ...widget.appointments.map((a) => a.dentistName.trim()).where((s) => s.isNotEmpty),
     }.toList();
-    final specialtyOptions = <String>{
-      'All',
-      ...widget.doctors.map((d) => d.specialty.trim()).where((s) => s.isNotEmpty),
-      ...widget.appointments.map((a) => a.doctorSpecialty.trim()).where((s) => s.isNotEmpty),
-    }.toList();
+    final specialtyOptions = MedicalSpecialtyModel.sortSpecialtiesAlphabetically(
+      <String>[
+        'All',
+        ...widget.doctors.map((d) => d.specialty),
+        ...widget.appointments.map((a) => a.doctorSpecialty),
+      ],
+      pinFirst: 'All',
+    );
 
     final safeHospital = hospitalOptions.contains(_selectedHospitalFilter) ? _selectedHospitalFilter : 'All';
     final safeDoctor = doctorOptions.contains(_selectedDoctorFilter) ? _selectedDoctorFilter : 'All';

@@ -12,10 +12,12 @@ class PatientReferral {
   final String referrerPatientName;
   final String referrerPatientPhone;
   final String referrerPatientEmail;
+  final String referrerType; // 'Doctor' | 'Clinic' | 'Patient' | 'Other'
 
   final String? referredPatientId;
   final String referredPatientName;
   final String referredPatientMobile;
+  final String referredPatientEmail;
   final String referredPatientAge;
   final String referredPatientGender;
   final String referredPatientCity;
@@ -30,6 +32,7 @@ class PatientReferral {
   final String clinicalComplaint;
 
   final String doctorId;
+  final String clinicId;
   final String doctorName;
   final String doctorSpecialty;
   final String doctorClinicName;
@@ -42,19 +45,78 @@ class PatientReferral {
   final String status; // 'Pending' | 'Accepted' | 'Rejected'
   final String? rejectionReason;
   final String whatsappStatus; // 'Pending' | 'Sent' | 'Failed'
+  final String referralCode;
+  final bool referredPatientAccountDeleted;
+  final bool doctorAccountDeleted;
+  final bool referrerAccountDeleted;
   final DateTime referralDate;
   final DateTime createdAt;
   final DateTime updatedAt;
 
+  String get displayReferralId {
+    final code = referralCode.trim();
+    if (code.isNotEmpty) return code.toUpperCase();
+    final clean = id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
+    if (clean.isEmpty) return 'REF-PENDING';
+    return 'REF-${clean.length > 8 ? clean.substring(0, 8) : clean}';
+  }
+
+  String get displayReferrerName {
+    final raw = referrerPatientName.trim();
+    final lower = raw.toLowerCase();
+    if (raw.isEmpty || lower == 'patient referrer' || lower == 'null') {
+      return 'Not Available';
+    }
+    return raw;
+  }
+
+  String get displayReferrerPhone {
+    final raw = referrerPatientPhone.trim();
+    if (raw.isEmpty || raw.toLowerCase() == 'null') {
+      return 'Not Available';
+    }
+    return raw;
+  }
+
+  String get displayPatientPhone {
+    final raw = referredPatientMobile.trim();
+    if (raw.isEmpty || raw.toLowerCase() == 'null') {
+      return 'Not Available';
+    }
+    return raw;
+  }
+
+  bool get hasCallableReferrerPhone =>
+      referrerPatientPhone.replaceAll(RegExp(r'\D'), '').length >= 7;
+
+  bool get hasCallablePatientPhone =>
+      referredPatientMobile.replaceAll(RegExp(r'\D'), '').length >= 7;
+
+  String get normalizedReferrerType {
+    final t = referrerType.trim();
+    final lower = t.toLowerCase();
+    if (lower == 'doctor' || lower == 'dentist') return 'Doctor';
+    if (lower == 'clinic' || lower == 'clinic_admin') return 'Clinic';
+    if (lower == 'patient') return 'Patient';
+    if (lower == 'other') return 'Other';
+    if (displayReferrerName.toLowerCase().startsWith('dr.') ||
+        displayReferrerName.toLowerCase().startsWith('dr ')) {
+      return 'Doctor';
+    }
+    return 'Other';
+  }
+
   PatientReferral({
     required this.id,
     required this.referrerPatientId,
-    this.referrerPatientName = 'Patient',
+    this.referrerPatientName = 'Not Available',
     this.referrerPatientPhone = '',
     this.referrerPatientEmail = '',
+    this.referrerType = 'Other',
     this.referredPatientId,
     required this.referredPatientName,
     required this.referredPatientMobile,
+    this.referredPatientEmail = '',
     this.referredPatientAge = '',
     this.referredPatientGender = '',
     this.referredPatientCity = '',
@@ -67,6 +129,7 @@ class PatientReferral {
     required this.requiredSpecialist,
     required this.clinicalComplaint,
     this.doctorId = '',
+    this.clinicId = '',
     this.doctorName = 'Any available specialist',
     this.doctorSpecialty = '',
     this.doctorClinicName = '',
@@ -78,6 +141,10 @@ class PatientReferral {
     this.status = 'Pending',
     this.rejectionReason,
     this.whatsappStatus = 'Pending',
+    this.referralCode = '',
+    this.referredPatientAccountDeleted = false,
+    this.doctorAccountDeleted = false,
+    this.referrerAccountDeleted = false,
     DateTime? referralDate,
     DateTime? createdAt,
     DateTime? updatedAt,
@@ -98,9 +165,19 @@ class PatientReferral {
         (json['doctor'] is Map ? (json['doctor']['users']?['name'] ?? json['doctor']['name'])?.toString() : null) ??
         '';
     final rawDoctorId = json['doctorId']?.toString() ?? json['doctor_id']?.toString() ?? json['assigned_doctor_id']?.toString() ?? '';
+    final doctorDeletedFlag = json['doctorAccountDeleted'] == true ||
+        json['doctor_account_deleted'] == true ||
+        (json['doctorAccountStatus'] ?? json['doctor_account_status'] ?? '').toString().trim().toUpperCase() == 'DELETED';
+    final patientDeletedFlag = json['referredPatientAccountDeleted'] == true ||
+        json['referred_patient_account_deleted'] == true ||
+        (json['referredPatientAccountStatus'] ?? json['referred_patient_account_status'] ?? '').toString().trim().toUpperCase() == 'DELETED';
+    final referrerDeletedFlag = json['referrerAccountDeleted'] == true ||
+        json['referrer_account_deleted'] == true ||
+        (json['referrerAccountStatus'] ?? json['referrer_account_status'] ?? '').toString().trim().toUpperCase() == 'DELETED';
+
     if (docName.trim().isEmpty || (rawDoctorId.isEmpty && (docName == 'Doctor' || docName == 'Specialist'))) {
-      docName = 'Any available specialist';
-    } else {
+      docName = doctorDeletedFlag ? 'Account Deleted' : 'Any available specialist';
+    } else if (docName.trim().toLowerCase() != 'account deleted') {
       while (docName.toLowerCase().startsWith('dr. dr.') ||
           docName.toLowerCase().startsWith('dr. dr ') ||
           docName.toLowerCase().startsWith('dr dr ')) {
@@ -114,10 +191,58 @@ class PatientReferral {
       }
     }
 
-    final referrerName = json['referrerPatientName']?.toString() ??
-        (json['referrer'] is Map ? json['referrer']['name']?.toString() : null) ??
-        json['referrerName']?.toString() ??
-        'Patient Referrer';
+    final rawReferrerName = (json['referrerName'] ??
+            json['referrerPatientName'] ??
+            json['referrer_name'] ??
+            json['referrer_patient_name'] ??
+            (json['referrer'] is Map ? json['referrer']['name'] : null) ??
+            '')
+        .toString()
+        .trim();
+
+    final rawReferrerPhone = (json['referrerPhone'] ??
+            json['referrerPatientPhone'] ??
+            json['referrer_phone'] ??
+            json['referrer_patient_phone'] ??
+            (json['referrer'] is Map ? json['referrer']['phone'] : null) ??
+            '')
+        .toString()
+        .trim();
+
+    final rawReferrerType = (json['referrerType'] ??
+            json['referralSourceType'] ??
+            json['referrer_type'] ??
+            json['referral_source_type'] ??
+            (json['referrer'] is Map ? json['referrer']['role'] : null) ??
+            '')
+        .toString()
+        .trim();
+
+    String resolvedReferrerType;
+    final refTypeLower = rawReferrerType.toLowerCase();
+    if (refTypeLower == 'doctor' || refTypeLower == 'dentist') {
+      resolvedReferrerType = 'Doctor';
+    } else if (refTypeLower == 'clinic' || refTypeLower == 'clinic_admin') {
+      resolvedReferrerType = 'Clinic';
+    } else if (refTypeLower == 'patient') {
+      resolvedReferrerType = 'Patient';
+    } else if (refTypeLower == 'other') {
+      resolvedReferrerType = 'Other';
+    } else if (rawReferrerName.toLowerCase().startsWith('dr.') ||
+        rawReferrerName.toLowerCase().startsWith('dr ')) {
+      resolvedReferrerType = 'Doctor';
+    } else {
+      resolvedReferrerType = 'Other';
+    }
+
+    String referrerName = rawReferrerName;
+    if (referrerName.isEmpty || referrerName.toLowerCase() == 'patient referrer') {
+      referrerName = 'Not Available';
+    } else if (resolvedReferrerType == 'Doctor' &&
+        !referrerName.toLowerCase().startsWith('dr.') &&
+        !referrerName.toLowerCase().startsWith('dr ')) {
+      referrerName = 'Dr. $referrerName';
+    }
 
     final clinic = json['doctorClinicName']?.toString() ??
         json['doctor_clinic_name']?.toString() ??
@@ -140,16 +265,39 @@ class PatientReferral {
             : (json['doctor'] is Map ? json['doctor']['phone']?.toString() : '')) ??
         '';
 
+    final rawComplaint = json['clinicalComplaint']?.toString() ?? json['clinical_complaint']?.toString() ?? '';
+    final emailMatch = RegExp(r'(?:^|\n|\|\s*)Friend Email:\s*([^\s|,\n]+@[^\s|,\n]+)', caseSensitive: false)
+        .firstMatch(rawComplaint);
+    final extractedEmail = emailMatch?.group(1)?.trim() ?? '';
+    final cleanedComplaint = rawComplaint
+        .replaceAll(RegExp(r'\s*\|\s*Friend Email:\s*[^\s|,\n]+@[^\s|,\n]+', caseSensitive: false), '')
+        .replaceAll(RegExp(r'(?:^|\n)Friend Email:\s*[^\s|,\n]+@[^\s|,\n]+\s*', caseSensitive: false), '')
+        .trim();
+    final resolvedFriendEmail = (json['referredPatientEmail'] ??
+            json['referred_patient_email'] ??
+            json['friendEmail'] ??
+            extractedEmail)
+        .toString()
+        .trim();
+    final resolvedCode = (json['displayReferralId'] ??
+            json['referralCode'] ??
+            json['referral_code'] ??
+            '')
+        .toString()
+        .trim();
+
     return PatientReferral(
       id: json['id']?.toString() ?? json['referralId']?.toString() ?? '',
       referrerPatientId: json['referrerPatientId']?.toString() ?? json['referrer_patient_id']?.toString() ?? json['referrerId']?.toString() ?? json['referrer_id']?.toString() ?? '',
       referrerPatientName: referrerName,
-      referrerPatientPhone: json['referrerPatientPhone']?.toString() ?? (json['referrer'] is Map ? json['referrer']['phone']?.toString() : '') ?? '',
-      referrerPatientEmail: json['referrerPatientEmail']?.toString() ?? (json['referrer'] is Map ? json['referrer']['email']?.toString() : '') ?? '',
+      referrerPatientPhone: rawReferrerPhone,
+      referrerPatientEmail: (json['referrerEmail'] ?? json['referrerPatientEmail'] ?? (json['referrer'] is Map ? json['referrer']['email'] : '') ?? '').toString(),
+      referrerType: resolvedReferrerType,
 
       referredPatientId: json['referredPatientId']?.toString() ?? json['referred_patient_id']?.toString() ?? json['referredUserId']?.toString() ?? json['referred_user_id']?.toString(),
       referredPatientName: json['referredPatientName']?.toString() ?? json['referred_patient_name']?.toString() ?? json['referredUserName']?.toString() ?? 'Referred Patient',
       referredPatientMobile: json['referredPatientMobile']?.toString() ?? json['referred_patient_mobile']?.toString() ?? json['referredUserPhone']?.toString() ?? '',
+      referredPatientEmail: resolvedFriendEmail,
       referredPatientAge: json['referredPatientAge']?.toString() ?? json['referred_patient_age']?.toString() ?? '',
       referredPatientGender: json['referredPatientGender']?.toString() ?? json['referred_patient_gender']?.toString() ?? '',
       referredPatientCity: json['referredPatientCity']?.toString() ?? json['referred_patient_city']?.toString() ?? '',
@@ -161,9 +309,10 @@ class PatientReferral {
       referredPatientLocation: json['referredPatientLocation']?.toString() ?? json['referred_patient_location']?.toString() ?? '',
 
       requiredSpecialist: json['requiredSpecialist']?.toString() ?? json['required_specialist']?.toString() ?? 'General Dentistry',
-      clinicalComplaint: json['clinicalComplaint']?.toString() ?? json['clinical_complaint']?.toString() ?? '',
+      clinicalComplaint: cleanedComplaint,
 
       doctorId: json['doctorId']?.toString() ?? json['doctor_id']?.toString() ?? json['assigned_doctor_id']?.toString() ?? '',
+      clinicId: json['clinicId']?.toString() ?? json['clinic_id']?.toString() ?? '',
       doctorName: docName,
       doctorSpecialty: json['doctorSpecialty']?.toString() ?? json['doctor_specialty']?.toString() ?? (json['doctor'] is Map ? (json['doctor']['speciality'] ?? json['doctor']['specialty'])?.toString() : null) ?? '',
       doctorClinicName: clinic,
@@ -176,6 +325,10 @@ class PatientReferral {
       status: json['status']?.toString() ?? json['referralStatus']?.toString() ?? 'Pending',
       rejectionReason: json['rejectionReason']?.toString() ?? json['rejection_reason']?.toString(),
       whatsappStatus: json['whatsappStatus']?.toString() ?? json['whatsapp_status']?.toString() ?? 'Pending',
+      referralCode: resolvedCode,
+      referredPatientAccountDeleted: patientDeletedFlag,
+      doctorAccountDeleted: doctorDeletedFlag,
+      referrerAccountDeleted: referrerDeletedFlag,
       referralDate: json['referralDate'] != null
           ? DateTime.tryParse(json['referralDate'].toString()) ?? DateTime.now()
           : (json['referral_date'] != null ? DateTime.tryParse(json['referral_date'].toString()) ?? DateTime.now() : DateTime.now()),
@@ -193,6 +346,9 @@ class PatientReferral {
       'id': id,
       'referrer_patient_id': referrerPatientId,
       'referrer_patient_name': referrerPatientName,
+      'referrer_patient_phone': referrerPatientPhone,
+      'referrer_type': referrerType,
+      'referral_source_type': referrerType,
       'referred_patient_id': referredPatientId,
       'referred_patient_name': referredPatientName,
       'referred_patient_mobile': referredPatientMobile,
@@ -208,6 +364,7 @@ class PatientReferral {
       'required_specialist': requiredSpecialist,
       'clinical_complaint': clinicalComplaint,
       'doctor_id': doctorId,
+      if (clinicId.isNotEmpty) 'clinic_id': clinicId,
       'doctor_name': doctorName,
       'doctor_clinic_name': doctorClinicName,
       'doctor_city': doctorCity,
@@ -217,6 +374,9 @@ class PatientReferral {
       'status': status,
       'rejection_reason': rejectionReason,
       'whatsapp_status': whatsappStatus,
+      'referredPatientAccountDeleted': referredPatientAccountDeleted,
+      'doctorAccountDeleted': doctorAccountDeleted,
+      'referrerAccountDeleted': referrerAccountDeleted,
       'referral_date': referralDate.toIso8601String(),
       'created_at': createdAt.toIso8601String(),
       'updated_at': updatedAt.toIso8601String(),

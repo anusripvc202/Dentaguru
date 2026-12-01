@@ -18,6 +18,7 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     companion object {
         private const val RECORD_FILES_CHANNEL = "com.example.dentaguru/record_files"
+        private const val APP_SHARE_CHANNEL = "com.example.dentaguru/app_share"
         private const val REQ_PICK_RECORD_FILE = 4109
         private const val MAX_RECORD_FILE_BYTES = 20 * 1024 * 1024 // 20 MB
     }
@@ -26,6 +27,36 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_SHARE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "shareText" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val subject = call.argument<String>("subject") ?: "GS Health"
+                        if (text.isBlank()) {
+                            result.success(false)
+                        } else {
+                            result.success(handleShareTextChooser(text, subject))
+                        }
+                    }
+                    "shareTextToPackage" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val subject = call.argument<String>("subject") ?: "GS Health"
+                        val packages = call.argument<List<String>>("packages") ?: emptyList()
+                        if (text.isBlank() || packages.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            result.success(handleShareTextToPackage(text, subject, packages))
+                        }
+                    }
+                    "isAnyPackageInstalled" -> {
+                        val packages = call.argument<List<String>>("packages") ?: emptyList()
+                        result.success(packages.any { isPackageInstalled(it) })
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, RECORD_FILES_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -200,5 +231,65 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             result.error("SAVE_ERROR", e.message ?: "Failed to save medical record", null)
         }
+    }
+
+    private fun isPackageInstalled(packageName: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun handleShareTextChooser(text: String, subject: String): Boolean {
+        return try {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(sendIntent, "Share GS Health").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun handleShareTextToPackage(
+        text: String,
+        subject: String,
+        packages: List<String>
+    ): Boolean {
+        for (pkg in packages) {
+            if (!isPackageInstalled(pkg)) continue
+            try {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    setPackage(pkg)
+                    putExtra(Intent.EXTRA_SUBJECT, subject)
+                    putExtra(Intent.EXTRA_TEXT, text)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(sendIntent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+                continue
+            } catch (_: Exception) {
+                continue
+            }
+        }
+        return false
     }
 }

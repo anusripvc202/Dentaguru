@@ -8,6 +8,7 @@ import '../../../../core/utils/clinic_directions_helper.dart';
 import '../../../auth/presentation/widgets/gs_health_registration_view.dart' show kGsHealthLanguages;
 import '../widgets/book_consultation_fab.dart';
 import '../widgets/book_visit_flow_dialog.dart';
+import '../widgets/favourite_doctor_refer_dialog.dart';
 import 'doctor_profile_screen.dart';
 
 class FindDoctorsScreen extends StatefulWidget {
@@ -90,26 +91,16 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
   );
 
   List<String> get _availableSpecialtyOptions {
-    final specs = <String>[
-      'All',
-      ...MedicalSpecialtyModel.coreInitialSpecialties,
-    ];
-    for (final s in _patientService.activeSpecialties) {
-      if (!specs.any((item) => item.toLowerCase() == s.name.toLowerCase())) {
-        specs.add(s.name);
-      }
-    }
-    for (final d in _patientService.allDoctors) {
-      final sp = d.specialty.trim();
-      if (sp.isNotEmpty && !specs.any((item) => item.toLowerCase() == sp.toLowerCase())) {
-        specs.add(sp);
-      }
-    }
-    if (_selectedSpecialty.trim().isNotEmpty &&
-        !specs.any((item) => item.toLowerCase() == _selectedSpecialty.trim().toLowerCase())) {
-      specs.add(_selectedSpecialty.trim());
-    }
-    return specs;
+    return MedicalSpecialtyModel.sortSpecialtiesAlphabetically(
+      <String>[
+        'All',
+        ...MedicalSpecialtyModel.coreInitialSpecialties,
+        ..._patientService.activeSpecialties.map((s) => s.name),
+        ..._patientService.allDoctors.map((d) => d.specialty),
+        if (_selectedSpecialty.trim().isNotEmpty) _selectedSpecialty.trim(),
+      ],
+      pinFirst: 'All',
+    );
   }
 
   /// Merges all canonical supported application languages with backend & registered
@@ -2135,10 +2126,14 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
           borderRadius: BorderRadius.circular(14),
           onTap: () => _openDoctorDetails(doc),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                 // Circular Doctor Profile Image with live Online dot (Left)
                 GestureDetector(
                   key: Key('doctor_image_${doc.id}'),
@@ -2242,31 +2237,36 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                               ),
                             ),
                             const SizedBox(width: 6),
-                            Container(
-                              key: Key('doctor_availability_badge_${doc.id}'),
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                              decoration: BoxDecoration(
-                                color: !isDocAvailable
-                                    ? const Color(0xFFF1F5F9)
-                                    : isDocBusy
-                                        ? const Color(0xFFFEF3C7)
-                                        : const Color(0x14012A58),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                !isDocAvailable
-                                    ? 'Unavailable'
-                                    : isDocBusy
-                                        ? 'Busy'
-                                        : (isDocOnline ? 'Online • Available' : 'Available'),
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
+                            Flexible(
+                              flex: 0,
+                              child: Container(
+                                key: Key('doctor_availability_badge_${doc.id}'),
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                                decoration: BoxDecoration(
                                   color: !isDocAvailable
-                                      ? const Color(0xFF64748B)
+                                      ? const Color(0xFFF1F5F9)
                                       : isDocBusy
-                                          ? const Color(0xFFB45309)
-                                          : const Color(0xFF012A58),
+                                          ? const Color(0xFFFEF3C7)
+                                          : const Color(0x14012A58),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  !isDocAvailable
+                                      ? 'Unavailable'
+                                      : isDocBusy
+                                          ? 'Busy'
+                                          : (isDocOnline ? 'Online' : 'Available'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: !isDocAvailable
+                                        ? const Color(0xFF64748B)
+                                        : isDocBusy
+                                            ? const Color(0xFFB45309)
+                                            : const Color(0xFF012A58),
+                                  ),
                                 ),
                               ),
                             ),
@@ -2554,83 +2554,177 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                             ),
                           ],
                         ),
-                        if (!widget.isAdminView && doc.isAvailable) ...[
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            children: [
-                              if (doc.onlineConsultationEnabled && _selectedConsultationMode != 'Offline')
-                                ElevatedButton.icon(
-                                  key: Key('doctor_book_online_btn_${doc.id}'),
-                                  onPressed: () => BookVisitFlowDialog.show(
-                                    context,
-                                    preselectedDoctor: doc,
-                                    initialConsultationMode: 'Online',
-                                  ),
-                                  icon: const Icon(Icons.videocam_rounded, size: 14),
-                                  label: const Text(
-                                    'Book Online',
-                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
-                                  ),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF0284C7),
-                                    foregroundColor: Colors.white,
-                                    elevation: 0,
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                                    minimumSize: const Size(0, 32),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                  ),
-                                ),
-                              if (doc.inPersonConsultationEnabled && _selectedConsultationMode != 'Online')
-                                ElevatedButton.icon(
-                                  key: Key('doctor_book_offline_btn_${doc.id}'),
-                                  onPressed: () => BookVisitFlowDialog.show(
-                                    context,
-                                    preselectedDoctor: doc,
-                                    initialConsultationMode: 'In-Person',
-                                  ),
-                                  icon: const Icon(Icons.calendar_month_rounded, size: 14),
-                                  label: Text(
-                                    _selectedConsultationMode == 'Offline'
-                                        ? 'Book Clinic Appointment'
-                                        : 'Book Appointment',
-                                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
-                                  ),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: AppTheme.gsNavy,
-                                    foregroundColor: Colors.white,
-                                    elevation: 0,
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                                    minimumSize: const Size(0, 32),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                // Subtle Right-Arrow Indicator
-                InkWell(
-                  key: Key('view_profile_button_${doc.id}'),
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: () => _openDoctorDetails(doc),
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: Icon(
-                      Icons.arrow_forward_ios_rounded,
-                      size: 16,
-                      color: Colors.grey.shade500,
+                const SizedBox(width: 6),
+                // Favourite Heart Toggle + Right-Arrow Indicator
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!widget.isAdminView)
+                      Builder(
+                        builder: (context) {
+                          final isFav = _patientService.isDoctorAdded(doc.id);
+                          return IconButton(
+                            key: Key('find_doctor_heart_btn_${doc.id}'),
+                            tooltip: isFav ? 'Remove from Favourites' : 'Add to Favourites',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                            onPressed: () async {
+                              if (isFav) {
+                                await _patientService.removeDoctorFromMyDoctors(doc);
+                              } else {
+                                await _patientService.addDoctorToMyDoctors(doc);
+                              }
+                            },
+                            icon: Icon(
+                              isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                              size: 20,
+                              color: isFav ? AppTheme.gsRed : const Color(0xFF94A3B8),
+                            ),
+                          );
+                        },
+                      ),
+                    InkWell(
+                      key: Key('view_profile_button_${doc.id}'),
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () => _openDoctorDetails(doc),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Icon(
+                          Icons.arrow_forward_ios_rounded,
+                          size: 16,
+                          color: Colors.grey.shade500,
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ],
             ),
-          ),
+            // Full-width Action Row below doctor summary for clean mobile & desktop layout
+            if (!widget.isAdminView && doc.isAvailable) ...[
+              const SizedBox(height: 10),
+              if (_doctorTabFilter == 1)
+                Row(
+                  key: Key('fav_tab_actions_row_${doc.id}'),
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        key: Key('fav_tab_book_visit_btn_${doc.id}'),
+                        onPressed: () {
+                          final mode = (!doc.inPersonConsultationEnabled && doc.onlineConsultationEnabled)
+                              ? 'Online'
+                              : 'In-Person';
+                          BookVisitFlowDialog.show(
+                            context,
+                            preselectedDoctor: doc,
+                            initialConsultationMode: mode,
+                          );
+                        },
+                        icon: const Icon(Icons.calendar_month_rounded, size: 14),
+                        label: const Text(
+                          'Book Visit',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.gsNavy,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                          minimumSize: const Size(0, 36),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: Key('fav_tab_refer_friend_btn_${doc.id}'),
+                        onPressed: () => FavouriteDoctorReferDialog.show(
+                          context,
+                          favouriteDoctor: doc,
+                          onReferralSubmitted: () => _patientService.syncReferralsFromApi(),
+                        ),
+                        icon: const Icon(Icons.person_add_alt_1_rounded, size: 14),
+                        label: const Text(
+                          'Refer a Friend',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppTheme.gsNavy,
+                          side: const BorderSide(color: AppTheme.gsNavy, width: 1.25),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                          minimumSize: const Size(0, 36),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (doc.onlineConsultationEnabled && _selectedConsultationMode != 'Offline')
+                      ElevatedButton.icon(
+                        key: Key('doctor_book_online_btn_${doc.id}'),
+                        onPressed: () => BookVisitFlowDialog.show(
+                          context,
+                          preselectedDoctor: doc,
+                          initialConsultationMode: 'Online',
+                        ),
+                        icon: const Icon(Icons.videocam_rounded, size: 14),
+                        label: const Text(
+                          'Book Online',
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF0284C7),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                          minimumSize: const Size(0, 32),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                    if (doc.inPersonConsultationEnabled && _selectedConsultationMode != 'Online')
+                      ElevatedButton.icon(
+                        key: Key('doctor_book_offline_btn_${doc.id}'),
+                        onPressed: () => BookVisitFlowDialog.show(
+                          context,
+                          preselectedDoctor: doc,
+                          initialConsultationMode: 'In-Person',
+                        ),
+                        icon: const Icon(Icons.calendar_month_rounded, size: 14),
+                        label: Text(
+                          _selectedConsultationMode == 'Offline'
+                              ? 'Book Clinic Appointment'
+                              : 'Book Appointment',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.gsNavy,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                          minimumSize: const Size(0, 32),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          ],
+        ),
+      ),
         ),
       ),
     );

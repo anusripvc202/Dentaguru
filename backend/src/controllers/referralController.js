@@ -1,4 +1,5 @@
-const { Referral, User, Appointment, Dentist, Clinic, Notification, PatientProblemRequest, District, SubAdminDistrict, isDoctorRecordAvailable } = require('../models/Schemas');
+const crypto = require('crypto');
+const { Referral, User, Appointment, Dentist, Clinic, Notification, PatientProblemRequest, District, SubAdminDistrict, isDoctorRecordAvailable, canonicalPhone10 } = require('../models/Schemas');
 const { isCloudEnv } = require('../config/secrets');
 const { sendPushNotification } = require('../services/notificationService');
 const { resolveCallerAccessContext } = require('../middleware/auth');
@@ -11,6 +12,14 @@ const {
     isWhatsAppProviderConfigured
 } = require('../services/whatsappService');
 const { resolveClinicRecordAndDoctorIds } = require('./clinicController');
+const { isPatientAuthorizedForDoctor } = require('../utils/doctorPatientAccessHelper');
+const {
+    isRecordDeleted,
+    getAccountDeletionState,
+    isDoctorAccountDeleted,
+    isClinicAccountDeleted,
+    isPatientAccountDeleted
+} = require('../utils/accountStatusHelper');
 
 /**
  * Helper to extract user ID from authenticated request
@@ -264,6 +273,197 @@ const authorizeReferralAccess = async (req, ref, { forStatusMutation = false } =
     };
 };
 
+const generateUniqueReferralCode = () => {
+    const now = new Date();
+    const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+    const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+    return `REF-${ymd}-${rand}`;
+};
+
+const extractEmailFromComplaint = (rawComplaint) => {
+    const text = String(rawComplaint || '');
+    const m = text.match(/(?:^|\n|\|\s*)Friend Email:\s*([^\s|,\n]+@[^\s|,\n]+)/i);
+    return m ? m[1].trim() : '';
+};
+
+const stripEmailMetaFromComplaint = (rawComplaint) => {
+    return String(rawComplaint || '')
+        .replace(/\s*\|\s*Friend Email:\s*[^\s|,\n]+@[^\s|,\n]+/ig, '')
+        .replace(/(?:^|\n)Friend Email:\s*[^\s|,\n]+@[^\s|,\n]+\s*/ig, '')
+        .trim();
+};
+
+const isValidEmailFormat = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(email || '').trim());
+
+const formatDisplayReferralId = (ref) => {
+    const code = String(ref?.referral_code || ref?.referralCode || '').trim();
+    if (code) return code.toUpperCase();
+    const rawId = String(ref?.id || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (!rawId) return 'REF-PENDING';
+    return `REF-${rawId.slice(0, 8)}`;
+};
+
+const formatDoctorDisplayName = (rawName) => {
+    let clean = String(rawName || '').trim();
+    if (!clean) return '';
+    while (
+        clean.toLowerCase().startsWith('dr. dr.') ||
+        clean.toLowerCase().startsWith('dr. dr ') ||
+        clean.toLowerCase().startsWith('dr dr ')
+    ) {
+        clean = clean.substring(3).trim();
+        if (clean.startsWith('.')) clean = clean.substring(1).trim();
+    }
+    if (!clean.toLowerCase().startsWith('dr.') && !clean.toLowerCase().startsWith('dr ')) {
+        clean = `Dr. ${clean}`;
+    }
+    return clean;
+};
+
+/**
+ * Resolves the true referring source (Doctor, Clinic, Patient, or Other) strictly from
+ * the referral's referrer ID — NEVER falling back to the receiving specialist doctor.
+ * Missing legacy referrer details safely resolve to 'Not Available' without inventing data.
+ */
+const resolveReferrerSourceDetails = async (ref, receivingDoctorIds = new Set()) => {
+    const referrerId = String(ref?.referrer_patient_id || ref?.referrer_id || '').trim();
+    const explicitSnapshotName = String(ref?.referrer_name || ref?.referrer_patient_name || '').trim();
+    const explicitSnapshotPhone = String(ref?.referrer_phone || ref?.referrer_patient_phone || '').trim();
+    const explicitSnapshotType = String(ref?.referrer_type || ref?.referral_source_type || '').trim();
+
+    // Guard: never display the receiving doctor as the referring source
+    if (!referrerId || receivingDoctorIds.has(referrerId)) {
+        return {
+            referrerUser: null,
+            name: explicitSnapshotName && explicitSnapshotName.toLowerCase() !== 'patient referrer'
+                ? explicitSnapshotName
+                : 'Not Available',
+            phone: explicitSnapshotPhone || '',
+            email: '',
+            type: ['Doctor', 'Clinic', 'Patient', 'Other'].includes(explicitSnapshotType)
+                ? explicitSnapshotType
+                : 'Other'
+        };
+    }
+
+    let referrerUser = await User.findById(referrerId).catch(() => null);
+    let referrerDentist = null;
+    let referrerClinic = null;
+
+    if (!referrerUser) {
+        referrerDentist = await Dentist.findById(referrerId).catch(() => null);
+        if (referrerDentist?.user_id) {
+            referrerUser = await User.findById(referrerDentist.user_id).catch(() => null);
+        }
+    } else if (isDoctorRoleString(referrerUser.role)) {
+        referrerDentist = await Dentist.findOne({ user_id: referrerUser.id }).catch(() => null);
+    }
+
+    if (!referrerDentist) {
+        if (!referrerUser) {
+            referrerClinic = await Clinic.findById(referrerId).catch(() => null);
+            if (referrerClinic?.user_id) {
+                referrerUser = await User.findById(referrerClinic.user_id).catch(() => null);
+            }
+        } else if (isClinicRoleString(referrerUser.role)) {
+            referrerClinic = await Clinic.findOne({ user_id: referrerUser.id }).catch(() => null);
+        }
+    }
+
+    // Secondary guard: if the resolved dentist/user matches the receiving specialist doctor, never expose them as referrer
+    const resolvedEntityIds = [
+        referrerUser?.id,
+        referrerDentist?.id,
+        referrerDentist?.user_id
+    ].filter(Boolean).map((v) => String(v).trim());
+    if (resolvedEntityIds.some((id) => receivingDoctorIds.has(id))) {
+        return {
+            referrerUser: null,
+            name: 'Not Available',
+            phone: '',
+            email: '',
+            type: 'Other'
+        };
+    }
+
+    // 1. Clinic referral source
+    if (referrerClinic || isClinicRoleString(referrerUser?.role)) {
+        const clinicName = String(
+            referrerClinic?.clinic_name ||
+            referrerClinic?.name ||
+            referrerUser?.name ||
+            explicitSnapshotName ||
+            ''
+        ).trim();
+        const clinicPhone = String(
+            referrerClinic?.phone ||
+            referrerUser?.phone ||
+            explicitSnapshotPhone ||
+            ''
+        ).trim();
+        return {
+            referrerUser,
+            name: clinicName || 'Not Available',
+            phone: clinicPhone,
+            email: String(referrerClinic?.email || referrerUser?.email || '').trim(),
+            type: 'Clinic'
+        };
+    }
+
+    // 2. Doctor-to-doctor referral source
+    if (referrerDentist || isDoctorRoleString(referrerUser?.role)) {
+        const rawName = String(
+            referrerUser?.name ||
+            referrerDentist?.users?.name ||
+            referrerDentist?.name ||
+            explicitSnapshotName ||
+            ''
+        ).trim();
+        const docPhone = String(
+            referrerUser?.phone ||
+            referrerDentist?.users?.phone ||
+            referrerDentist?.phone ||
+            explicitSnapshotPhone ||
+            ''
+        ).trim();
+        return {
+            referrerUser,
+            name: rawName ? formatDoctorDisplayName(rawName) : 'Not Available',
+            phone: docPhone,
+            email: String(referrerUser?.email || referrerDentist?.email || '').trim(),
+            type: 'Doctor'
+        };
+    }
+
+    // 3. Patient / Individual referral source
+    if (referrerUser) {
+        const roleLower = String(referrerUser.role || 'patient').trim().toLowerCase();
+        const sourceType = (roleLower === 'patient' || roleLower === '') ? 'Patient' : 'Other';
+        const personName = String(referrerUser.name || explicitSnapshotName || '').trim();
+        const personPhone = String(referrerUser.phone || explicitSnapshotPhone || '').trim();
+        return {
+            referrerUser,
+            name: personName || 'Not Available',
+            phone: personPhone,
+            email: String(referrerUser.email || '').trim(),
+            type: sourceType
+        };
+    }
+
+    // 4. Legacy / Missing referrer record — never invent details
+    return {
+        referrerUser: null,
+        name: explicitSnapshotName && explicitSnapshotName.toLowerCase() !== 'patient referrer'
+            ? explicitSnapshotName
+            : 'Not Available',
+        phone: explicitSnapshotPhone || '',
+        email: '',
+        type: ['Doctor', 'Clinic', 'Patient', 'Other'].includes(explicitSnapshotType)
+            ? explicitSnapshotType
+            : 'Other'
+    };
+};
+
 /**
  * Helper to populate rich referral object with referrer, doctor, clinic, and patient info
  */
@@ -274,14 +474,10 @@ const populateReferralData = async (ref) => {
     const referredId = ref.referred_patient_id || ref.referred_user_id;
     const doctorId = ref.doctor_id || ref.assigned_doctor_id;
 
-    // 1. Fetch Referrer User
-    let referrer = null;
-    if (referrerId) {
-        referrer = await User.findById(referrerId);
-    }
-
-    // 2. Fetch Doctor & Clinic Info
+    // 1. Fetch Receiving Doctor & Clinic Info first so we can strictly guard against receiving-doctor confusion
     let doctor = null;
+    let doctorLinkedUser = null;
+    let doctorAccountDeleted = false;
     let clinic = null;
     if (doctorId) {
         doctor = await Dentist.findById(doctorId);
@@ -291,6 +487,7 @@ const populateReferralData = async (ref) => {
         if (!doctor) {
             const userDoc = await User.findById(doctorId);
             if (userDoc) {
+                doctorLinkedUser = userDoc;
                 doctor = {
                     id: userDoc.id,
                     user_id: userDoc.id,
@@ -302,6 +499,9 @@ const populateReferralData = async (ref) => {
                     specialty: userDoc.specialty,
                     speciality: userDoc.specialty,
                     clinic_name: userDoc.clinic_name,
+                    status: userDoc.status,
+                    is_deleted: userDoc.is_deleted,
+                    deleted_at: userDoc.deleted_at,
                     clinics: null,
                     clinic_address: '',
                     location: '',
@@ -309,20 +509,56 @@ const populateReferralData = async (ref) => {
                     users: userDoc
                 };
             }
+        } else if (doctor.user_id) {
+            doctorLinkedUser = await User.findById(doctor.user_id).catch(() => null);
         }
+
+        if (!doctor) {
+            // Historical referral references a doctor who has since been permanently deleted
+            doctorAccountDeleted = true;
+        } else {
+            const hasDocUserId = Boolean(doctor.user_id);
+            doctorAccountDeleted = isDoctorAccountDeleted(doctor, doctorLinkedUser, {
+                userLookupPerformed: hasDocUserId
+            });
+        }
+
         if (doctor && doctor.clinic_id) {
             clinic = await Clinic.findById(doctor.clinic_id);
         }
     }
+    if (!clinic && ref.clinic_id) {
+        clinic = await Clinic.findById(ref.clinic_id).catch(() => null);
+    }
 
-    // 3. Fetch Existing Referred User if linked
+    const receivingDoctorIds = new Set(
+        [doctorId, ref.doctor_id, ref.assigned_doctor_id, doctor?.id, doctor?.user_id]
+            .filter(Boolean)
+            .map((v) => String(v).trim())
+    );
+
+    // 2. Fetch Actual Referring Source (Doctor, Clinic, Patient, or Other — never the receiving doctor)
+    const referrerInfo = await resolveReferrerSourceDetails(ref, receivingDoctorIds);
+    const referrer = referrerInfo.referrerUser;
+    const referrerAccountDeleted = Boolean(
+        referrerId &&
+        !receivingDoctorIds.has(referrerId) &&
+        ((!referrer && referrerInfo.name === 'Not Available') || (referrer && isRecordDeleted(referrer)))
+    );
+
+    // 3. Fetch Existing Referred User if linked (NEVER mutates or deletes historical referral)
     let referredUser = null;
     if (referredId) {
         referredUser = await User.findById(referredId);
     } else if (ref.referred_patient_mobile) {
         referredUser = await User.findOne({ phone: ref.referred_patient_mobile });
     }
+    const referredPatientAccountDeleted = Boolean(
+        (referredId && !referredUser) ||
+        (referredUser && isPatientAccountDeleted(referredUser))
+    );
 
+    const clinicName = ref.doctor_clinic_name || ref.doctorClinicName || clinic?.clinic_name || doctor?.clinics?.clinic_name || doctor?.clinic_name || '';
     let rawDocName = ref.doctor_name || ref.doctorName || doctor?.users?.name || doctor?.name || '';
     if (!doctorId && (!rawDocName || rawDocName === 'Doctor' || rawDocName === 'Specialist')) {
         rawDocName = '';
@@ -331,20 +567,22 @@ const populateReferralData = async (ref) => {
         rawDocName = rawDocName.substring(3).trim();
         if (rawDocName.startsWith('.')) rawDocName = rawDocName.substring(1).trim();
     }
-    const formattedDoctorName = (!rawDocName.trim() || rawDocName.toLowerCase().startsWith('any '))
-        ? (rawDocName.trim() || 'Any Available Specialist')
-        : ((rawDocName.toLowerCase().startsWith('dr.') || rawDocName.toLowerCase().startsWith('dr '))
-            ? rawDocName
-            : `Dr. ${rawDocName}`);
+    const isClinicOnlyReferral = !doctorId && Boolean(ref.clinic_id || clinic?.id) && Boolean(clinicName);
+    const formattedDoctorName = isClinicOnlyReferral
+        ? clinicName
+        : (doctorAccountDeleted && !rawDocName.trim()
+            ? 'Account Deleted'
+            : ((!rawDocName.trim() || rawDocName.toLowerCase().startsWith('any '))
+                ? (rawDocName.trim() || 'Any Available Specialist')
+                : ((rawDocName.toLowerCase().startsWith('dr.') || rawDocName.toLowerCase().startsWith('dr '))
+                    ? rawDocName
+                    : `Dr. ${rawDocName}`)));
     const docSpecialty = doctor?.speciality || doctor?.specialty || ref.required_specialist || 'Specialist Consultation';
-    const clinicName = ref.doctor_clinic_name || ref.doctorClinicName || clinic?.clinic_name || doctor?.clinics?.clinic_name || doctor?.clinic_name || '';
 
-    let referrerName = referrer?.name || 'Patient Referrer';
-    if (referrer && isDoctorRoleString(referrer.role)) {
-        if (!referrerName.startsWith('Dr.') && !referrerName.startsWith('Dr ')) {
-            referrerName = `Dr. ${referrerName}`;
-        }
-    }
+    const referrerName = referrerInfo.name;
+    const referrerPhone = referrerInfo.phone;
+    const referrerEmail = referrerInfo.email;
+    const referrerType = referrerInfo.type;
 
     const patientLocForDistrict = (referredUser || ref.referred_patient_city || ref.referred_patient_pincode)
         ? {
@@ -358,21 +596,38 @@ const populateReferralData = async (ref) => {
         : (referrer && String(referrer.role || 'Patient').trim().toLowerCase() === 'patient' ? referrer : {});
     const patientDistInfo = District.resolvePatientDistrictStrict(patientLocForDistrict);
 
+    const rawComplaint = ref.clinical_complaint || '';
+    const extractedEmail = extractEmailFromComplaint(rawComplaint);
+    const referredUserEmail = (referredUser?.email && !String(referredUser.email).toLowerCase().endsWith('@dentaguru.internal'))
+        ? String(referredUser.email).trim()
+        : '';
+    const resolvedFriendEmail = String(ref.referred_patient_email || extractedEmail || referredUserEmail || '').trim();
+    const displayReferralId = formatDisplayReferralId(ref);
+
     return {
         id: ref.id,
         referralId: ref.id,
+        displayReferralId,
         referrerPatientId: referrerId,
+        referrerName,
         referrerPatientName: referrerName,
-        referrerPatientPhone: referrer?.phone || '',
-        referrerPatientEmail: referrer?.email || '',
+        referrerPhone,
+        referrerPatientPhone: referrerPhone,
+        referrerEmail,
+        referrerPatientEmail: referrerEmail,
+        referrerType,
+        referralSourceType: referrerType,
+        referrerAccountDeleted,
+        referrerAccountStatus: referrerAccountDeleted ? 'DELETED' : getAccountDeletionState(referrer),
 
         referredPatientId: referredId || referredUser?.id || null,
-        referredPatientName: ref.referred_patient_name || referredUser?.name || 'Referred Patient',
+        referredPatientName: ref.referred_patient_name || referredUser?.name || (referredPatientAccountDeleted ? 'Account Deleted' : 'Referred Patient'),
         referredPatientMobile: ref.referred_patient_mobile || referredUser?.phone || '',
+        referredPatientEmail: resolvedFriendEmail,
+        referredPatientAccountDeleted,
+        referredPatientAccountStatus: referredPatientAccountDeleted ? 'DELETED' : getAccountDeletionState(referredUser),
         referredPatientAge: ref.referred_patient_age || '',
         referredPatientGender: ref.referred_patient_gender || '',
-        referredPatientCity: ref.referred_patient_city || '',
-        referredPatientPincode: ref.referred_patient_pincode || '',
         referredPatientCity: ref.referred_patient_city || referredUser?.city || '',
         referredPatientState: patientDistInfo.state || ref.referred_patient_state || referredUser?.state || '',
         referredPatientDistrict: patientDistInfo.districtName || '',
@@ -385,11 +640,13 @@ const populateReferralData = async (ref) => {
         referredPatientLocation: ref.referred_patient_location || '',
 
         requiredSpecialist: ref.required_specialist || docSpecialty,
-        clinicalComplaint: ref.clinical_complaint || '',
+        clinicalComplaint: stripEmailMetaFromComplaint(rawComplaint),
 
         doctorId: doctorId,
         clinicId: ref.clinic_id || doctor?.clinic_id || clinic?.id || null,
         doctorName: formattedDoctorName,
+        doctorAccountDeleted,
+        doctorAccountStatus: doctorAccountDeleted ? 'DELETED' : getAccountDeletionState(doctorLinkedUser || doctor),
         doctorSpecialty: docSpecialty,
         doctorClinicName: clinicName,
         doctorCity: ref.doctor_city || ref.doctorCity || doctor?.city || clinic?.location || '',
@@ -409,7 +666,7 @@ const populateReferralData = async (ref) => {
         // Backward compatibility
         referrerId: referrerId,
         referredUserId: referredId,
-        referralCode: ref.referral_code || ''
+        referralCode: ref.referral_code || displayReferralId
     };
 };
 
@@ -419,7 +676,11 @@ const populateReferralData = async (ref) => {
  */
 exports.createReferral = async (req, res) => {
     try {
-        const loggedInRawId = getUserIdFromReq(req) || req.body.referrerPatientId || req.body.referrerId || req.body.referrer_patient_id || req.body.referrer_id;
+        const caller = await resolveCallerIdentity(req);
+        const bodyReferrerId = String(
+            req.body.referrerPatientId || req.body.referrerId || req.body.referrer_patient_id || req.body.referrer_id || ''
+        ).trim();
+        const loggedInRawId = caller?.id || getUserIdFromReq(req) || bodyReferrerId;
         if (!loggedInRawId) {
             return res.status(401).json({
                 success: false,
@@ -427,29 +688,93 @@ exports.createReferral = async (req, res) => {
             });
         }
 
-        // Resolve canonical user ID if a dentist table ID was passed as referrer
+        // Resolve canonical user ID if a dentist or clinic table ID was passed as referrer
         let loggedInUserId = loggedInRawId;
+        let resolvedReferrerUser = null;
+        let resolvedReferrerDentist = null;
+        let resolvedReferrerClinic = null;
         try {
-            const directUser = await User.findById(loggedInRawId);
-            if (!directUser) {
-                const asDentist = await Dentist.findById(loggedInRawId);
-                if (asDentist?.user_id) {
-                    loggedInUserId = asDentist.user_id;
+            resolvedReferrerUser = await User.findById(loggedInRawId);
+            if (!resolvedReferrerUser) {
+                resolvedReferrerDentist = await Dentist.findById(loggedInRawId);
+                if (resolvedReferrerDentist?.user_id) {
+                    loggedInUserId = resolvedReferrerDentist.user_id;
+                    resolvedReferrerUser = await User.findById(loggedInUserId).catch(() => null);
+                }
+            }
+            if (!resolvedReferrerUser) {
+                resolvedReferrerClinic = await Clinic.findById(loggedInRawId).catch(() => null);
+                if (resolvedReferrerClinic?.user_id) {
+                    loggedInUserId = resolvedReferrerClinic.user_id;
+                    resolvedReferrerUser = await User.findById(loggedInUserId).catch(() => null);
                 }
             }
         } catch (_) { }
 
+        // Block deleted accounts from acting as a referral source (both soft-delete and permanent-delete)
+        const referrerIsSoftDeleted = Boolean(
+            (resolvedReferrerUser && isRecordDeleted(resolvedReferrerUser)) ||
+            (resolvedReferrerDentist && isRecordDeleted(resolvedReferrerDentist)) ||
+            (resolvedReferrerClinic && isRecordDeleted(resolvedReferrerClinic))
+        );
+        let referrerIsPermanentlyDeleted = false;
+        if (!resolvedReferrerUser && !resolvedReferrerClinic) {
+            const anyUsers = await User.find({}).catch(() => []);
+            if (Array.isArray(anyUsers) && anyUsers.length > 0) {
+                referrerIsPermanentlyDeleted = true;
+            }
+        }
+        if (referrerIsSoftDeleted || referrerIsPermanentlyDeleted) {
+            return res.status(403).json({
+                success: false,
+                code: 'REFERRER_ACCOUNT_DELETED',
+                message: 'Deleted accounts cannot submit referrals.'
+            });
+        }
+
+        const callerIsDoctor = Boolean(
+            (caller && isDoctorRoleString(caller.role)) ||
+            (resolvedReferrerUser && isDoctorRoleString(resolvedReferrerUser.role))
+        );
+
+        // Prevent a logged-in doctor from spoofing another referrer ID in the request payload
+        if (callerIsDoctor && caller?.id && bodyReferrerId) {
+            const { allIds: callerDocIds } = await resolveStrictDoctorIds(caller.id);
+            if (!callerDocIds.has(bodyReferrerId)) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DOCTOR_REFERRER_MISMATCH',
+                    message: 'Access Denied: You cannot submit referrals on behalf of another doctor.'
+                });
+            }
+        }
+
         const {
-            referredPatientName,
-            referredPatientMobile,
+            referredPatientId: rawReferredPatientId,
+            referred_patient_id: rawReferredPatientIdSnake,
+            patientId: rawPatientId,
+            referredPatientName: rawName,
+            friendName,
+            referredPatientMobile: rawMobile,
+            friendMobile,
+            referredPatientEmail: rawEmail,
+            friendEmail,
             referredPatientAge,
             referredPatientGender,
             referredPatientCity,
             referredPatientPincode,
             referredPatientLocation,
             requiredSpecialist,
-            clinicalComplaint,
+            clinicalComplaint: rawComplaint,
+            referralMessage,
+            isFriendReferral: isFriendFlag,
+            autoCreateReferredPatient,
+            source: referralSource,
             doctorId,
+            clinicId: rawClinicId,
+            clinic_id: rawClinicIdSnake,
+            clinicName: incomingExplicitClinicName,
+            clinicAddress: incomingExplicitClinicAddress,
             doctorName: incomingDocName,
             doctorClinicName: incomingClinicName,
             doctorLocation: incomingLocation,
@@ -458,41 +783,102 @@ exports.createReferral = async (req, res) => {
             doctorPhone: incomingPhone
         } = req.body;
 
+        const cleanExplicitClinicId = String(rawClinicId || rawClinicIdSnake || '').trim();
+        const effectiveIncomingClinicName = (incomingClinicName || incomingExplicitClinicName || '').toString().trim();
+        const effectiveIncomingLocation = (incomingLocation || incomingExplicitClinicAddress || '').toString().trim();
+
+        const referredPatientName = (rawName || friendName || '').toString().trim();
+        const referredPatientMobile = (rawMobile || friendMobile || '').toString().trim();
+        const referredPatientEmail = (rawEmail || friendEmail || '').toString().trim();
+        const isFriendReferral = isFriendFlag === true ||
+            String(referralSource || '').trim().toLowerCase() === 'favourite_doctor' ||
+            autoCreateReferredPatient === false;
+        const resolvedAge = String(referredPatientAge || (isFriendReferral ? 'Not specified' : '')).trim();
+        const resolvedGender = String(referredPatientGender || (isFriendReferral ? 'Not specified' : '')).trim();
+        const resolvedCity = String(referredPatientCity || (isFriendReferral ? (incomingCity || 'Not specified') : '')).trim();
+        const resolvedPincode = String(referredPatientPincode || (isFriendReferral ? (incomingPincode || '000000') : '')).trim();
+        const resolvedLocation = String(referredPatientLocation || (isFriendReferral ? (incomingLocation || incomingClinicName || resolvedCity || 'Not specified') : '')).trim();
+        const baseComplaint = String(rawComplaint || referralMessage || '').trim();
+        const resolvedComplaint = baseComplaint || (isFriendReferral
+            ? `Friend referral consultation${incomingDocName ? ' with ' + String(incomingDocName).trim() : ''}`
+            : '');
+
         // Mandatory Field Validation
-        if (!referredPatientName || !referredPatientName.trim()) {
-            return res.status(400).json({ success: false, message: 'Patient Name is required.' });
+        if (!referredPatientName || referredPatientName.length < 2) {
+            return res.status(400).json({ success: false, message: 'Friend / Patient full name is required (at least 2 characters).' });
         }
-        if (!referredPatientMobile || !referredPatientMobile.trim()) {
+        if (!referredPatientMobile) {
             return res.status(400).json({ success: false, message: 'Mobile Number is required.' });
         }
-        if (!referredPatientAge) {
-            return res.status(400).json({ success: false, message: 'Age is required.' });
+        const normalizedMobile10 = canonicalPhone10(referredPatientMobile);
+        if (!normalizedMobile10 || !/^[6-9]\d{9}$/.test(normalizedMobile10) && !/^\d{10}$/.test(normalizedMobile10)) {
+            return res.status(400).json({ success: false, message: 'Please enter a valid 10-digit mobile number.' });
         }
-        if (!referredPatientGender || !referredPatientGender.trim()) {
-            return res.status(400).json({ success: false, message: 'Gender is required.' });
+        if (referredPatientEmail && !isValidEmailFormat(referredPatientEmail)) {
+            return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
         }
-        if (!referredPatientCity || !referredPatientCity.trim()) {
-            return res.status(400).json({ success: false, message: 'City is required.' });
+        if (!isFriendReferral) {
+            if (!resolvedAge) {
+                return res.status(400).json({ success: false, message: 'Age is required.' });
+            }
+            if (!resolvedGender) {
+                return res.status(400).json({ success: false, message: 'Gender is required.' });
+            }
+            if (!resolvedCity) {
+                return res.status(400).json({ success: false, message: 'City is required.' });
+            }
+            if (!resolvedPincode) {
+                return res.status(400).json({ success: false, message: 'Pincode is required.' });
+            }
+            if (!resolvedLocation) {
+                return res.status(400).json({ success: false, message: 'Location is required.' });
+            }
+            if (!resolvedComplaint) {
+                return res.status(400).json({ success: false, message: 'Problem / Clinical Complaint is required.' });
+            }
         }
-        if (!referredPatientPincode || !referredPatientPincode.trim()) {
-            return res.status(400).json({ success: false, message: 'Pincode is required.' });
-        }
-        if (!referredPatientLocation || !referredPatientLocation.trim()) {
-            return res.status(400).json({ success: false, message: 'Location is required.' });
-        }
-        if (!requiredSpecialist || !requiredSpecialist.trim()) {
+        if (!requiredSpecialist || !String(requiredSpecialist).trim()) {
             return res.status(400).json({ success: false, message: 'Required Specialist / Category is required.' });
-        }
-        if (!clinicalComplaint || !clinicalComplaint.trim()) {
-            return res.status(400).json({ success: false, message: 'Problem / Clinical Complaint is required.' });
         }
 
         const cleanDoctorId = doctorId ? String(doctorId).trim() : '';
         if (cleanDoctorId) {
-            // Enforce Doctor Availability ON/OFF strictly on backend before creating a new referral
-            const targetReferralDoc = await Dentist.findById(cleanDoctorId).catch(() => null)
+            // Strictly reject deleted (soft or permanently deleted) doctor accounts before checking availability
+            let targetReferralDoc = await Dentist.findById(cleanDoctorId).catch(() => null)
                 || await Dentist.findOne({ user_id: cleanDoctorId }).catch(() => null);
-            if (targetReferralDoc && !isDoctorRecordAvailable(targetReferralDoc)) {
+            let targetDocUser = null;
+            if (!targetReferralDoc) {
+                const userFallback = await User.findById(cleanDoctorId).catch(() => null);
+                if (userFallback && isDoctorRoleString(userFallback.role)) {
+                    targetDocUser = userFallback;
+                    targetReferralDoc = userFallback;
+                }
+            } else if (targetReferralDoc.user_id) {
+                targetDocUser = await User.findById(targetReferralDoc.user_id).catch(() => null);
+            }
+
+            if (!targetReferralDoc) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'DOCTOR_ACCOUNT_DELETED',
+                    message: 'Selected doctor account has been deleted and cannot receive referrals.'
+                });
+            }
+
+            const hasUsersData = targetDocUser !== null || (await User.find({}).catch(() => [])).length > 0;
+            const docIsDeleted = isDoctorAccountDeleted(targetReferralDoc, targetDocUser, {
+                userLookupPerformed: Boolean(targetReferralDoc.user_id && hasUsersData)
+            });
+            if (docIsDeleted) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'DOCTOR_ACCOUNT_DELETED',
+                    message: 'Selected doctor account has been deleted and cannot receive referrals.'
+                });
+            }
+
+            // Enforce Doctor Availability ON/OFF strictly on backend before creating a new referral
+            if (!isDoctorRecordAvailable(targetReferralDoc)) {
                 return res.status(409).json({
                     success: false,
                     unavailable: true,
@@ -502,49 +888,155 @@ exports.createReferral = async (req, res) => {
             }
         }
 
-        const cleanMobile = referredPatientMobile.trim();
+        if (cleanExplicitClinicId) {
+            const targetClinic = await Clinic.findById(cleanExplicitClinicId).catch(() => null)
+                || await Clinic.findOne({ user_id: cleanExplicitClinicId }).catch(() => null);
+            if (!targetClinic) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'CLINIC_ACCOUNT_DELETED',
+                    message: 'Selected clinic account has been deleted and cannot receive referrals.'
+                });
+            }
+            const targetClinicUser = targetClinic.user_id
+                ? await User.findById(targetClinic.user_id).catch(() => null)
+                : null;
+            const hasUsersData = targetClinicUser !== null || (await User.find({}).catch(() => [])).length > 0;
+            if (isClinicAccountDeleted(targetClinic, targetClinicUser, {
+                userLookupPerformed: Boolean(targetClinic.user_id && hasUsersData)
+            })) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'CLINIC_ACCOUNT_DELETED',
+                    message: 'Selected clinic account has been deleted and cannot receive referrals.'
+                });
+            }
+        }
 
-        // 1. Duplicate Referral Prevention Check (Section 22)
-        const existingPending = await Referral.checkDuplicate(loggedInUserId, cleanMobile, cleanDoctorId || null);
+        const cleanMobile = normalizedMobile10 || referredPatientMobile;
+        const explicitReferredPatientId = String(rawReferredPatientId || rawReferredPatientIdSnake || rawPatientId || '').trim();
+
+        // STRICT DELETED PATIENT ACCOUNT VALIDATION (applies to ALL callers — Doctor, Clinic, Patient)
+        if (explicitReferredPatientId && !explicitReferredPatientId.startsWith('assoc_')) {
+            const explicitUser = await User.findById(explicitReferredPatientId).catch(() => null);
+            if (!explicitUser || isPatientAccountDeleted(explicitUser)) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'PATIENT_ACCOUNT_DELETED',
+                    message: 'Selected patient account has been deleted and cannot be referred.'
+                });
+            }
+        }
+        const phoneMatchedUser = await User.findOne({ phone: cleanMobile }).catch(() => null);
+        if (phoneMatchedUser && isPatientAccountDeleted(phoneMatchedUser)) {
+            return res.status(400).json({
+                success: false,
+                code: 'PATIENT_ACCOUNT_DELETED',
+                message: 'This patient account has been deleted and cannot be referred.'
+            });
+        }
+        if (referredPatientEmail) {
+            const emailMatchedUser = await User.findOne({ email: referredPatientEmail }).catch(() => null);
+            if (emailMatchedUser && isPatientAccountDeleted(emailMatchedUser)) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'PATIENT_ACCOUNT_DELETED',
+                    message: 'This patient account has been deleted and cannot be referred.'
+                });
+            }
+        }
+
+        // STRICT DOCTOR-TO-SPECIALIST PATIENT OWNERSHIP ENFORCEMENT:
+        // A logged-in doctor may ONLY refer patients who have a verified care relationship
+        // with that authenticated doctor (never another doctor's patients) and cannot refer to themselves.
+        let authorizedDoctorPatient = null;
+        if (callerIsDoctor) {
+            if (cleanDoctorId) {
+                const { allIds: selfDocIds } = await resolveStrictDoctorIds(loggedInUserId);
+                if (selfDocIds.has(cleanDoctorId)) {
+                    return res.status(400).json({
+                        success: false,
+                        code: 'SELF_REFERRAL_NOT_ALLOWED',
+                        message: 'You cannot refer a patient to yourself. Please select another specialist.'
+                    });
+                }
+            }
+            const ownershipCheck = await isPatientAuthorizedForDoctor(loggedInUserId, {
+                patientId: explicitReferredPatientId,
+                mobile: cleanMobile
+            });
+            if (ownershipCheck.deleted) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'PATIENT_ACCOUNT_DELETED',
+                    message: 'Selected patient account has been deleted and cannot be referred.'
+                });
+            }
+            if (!ownershipCheck.authorized) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DOCTOR_PATIENT_ACCESS_DENIED',
+                    message: 'Access Denied: You can only refer patients who are associated with your practice.'
+                });
+            }
+            authorizedDoctorPatient = ownershipCheck.patient || null;
+        }
+
+        // 1. Duplicate Referral Prevention Check (Section 22 — checks same doctor OR same clinic)
+        const existingPending = await Referral.checkDuplicate(
+            loggedInUserId,
+            cleanMobile,
+            cleanDoctorId || null,
+            cleanExplicitClinicId || null
+        );
         if (existingPending) {
+            const targetLabel = cleanDoctorId
+                ? 'this doctor'
+                : (cleanExplicitClinicId ? 'this clinic' : 'this specialist');
             return res.status(409).json({
                 success: false,
                 isDuplicate: true,
-                message: `A pending referral for ${referredPatientName} to this doctor already exists.`,
+                message: `A pending referral for ${referredPatientName} to ${targetLabel} already exists.`,
                 referral: await populateReferralData(existingPending)
             });
         }
 
-        // 2. Existing Patient Check / Auto-Create Referred Patient in Database (Section 5)
+        // 2. Existing Patient Check (only auto-create patient user when NOT a friend referral and NOT a doctor referral)
         let linkedPatientId = null;
-        const digitsOnly = cleanMobile.replace(/[^0-9]/g, '');
-        const raw10 = digitsOnly.length >= 10 ? digitsOnly.slice(-10) : digitsOnly;
-        const patientEmail = `user_${raw10}@dentaguru.internal`;
+        const raw10 = normalizedMobile10;
+        const patientEmail = referredPatientEmail || `user_${raw10}@dentaguru.internal`;
 
-        let existingPatientUser = await User.findOne({ phone: cleanMobile });
-        if (!existingPatientUser && raw10 !== cleanMobile) {
-            existingPatientUser = await User.findOne({ phone: raw10 });
-        }
+        let existingPatientUser = explicitReferredPatientId
+            ? await User.findById(explicitReferredPatientId).catch(() => null)
+            : null;
         if (!existingPatientUser) {
+            existingPatientUser = await User.findOne({ phone: cleanMobile });
+        }
+        if (!existingPatientUser && referredPatientMobile !== cleanMobile) {
+            existingPatientUser = await User.findOne({ phone: referredPatientMobile });
+        }
+        if (!existingPatientUser && !callerIsDoctor) {
             existingPatientUser = await User.findOne({ email: patientEmail });
         }
 
         if (existingPatientUser && existingPatientUser.id) {
             linkedPatientId = existingPatientUser.id;
-        } else {
-            // Automatically register and persist the referred patient into DB 'users' table!
+        } else if (callerIsDoctor && authorizedDoctorPatient?.id && !String(authorizedDoctorPatient.id).startsWith('assoc_')) {
+            linkedPatientId = authorizedDoctorPatient.id;
+        } else if (!callerIsDoctor && !isFriendReferral && autoCreateReferredPatient !== false) {
+            // Legacy clinical referral flow: register the referred patient into DB 'users' table
             try {
                 const newPatientUser = await User.create({
-                    name: referredPatientName.trim(),
+                    name: referredPatientName,
                     email: patientEmail,
                     password: `Referred_${raw10}_Secure!`,
                     phone: raw10,
                     role: 'Patient',
-                    city: referredPatientCity.trim(),
-                    pincode: referredPatientPincode.trim(),
-                    state: referredPatientLocation.trim(),
-                    age: String(referredPatientAge).trim(),
-                    gender: referredPatientGender.trim(),
+                    city: resolvedCity,
+                    pincode: resolvedPincode,
+                    state: resolvedLocation,
+                    age: resolvedAge,
+                    gender: resolvedGender,
                     emergency_contact: cleanMobile,
                 });
                 if (newPatientUser && newPatientUser.id) {
@@ -556,11 +1048,14 @@ exports.createReferral = async (req, res) => {
         }
 
         // 3. Fetch Referrer & Doctor Details
-        const referrerUser = await User.findById(loggedInUserId);
+        const referrerUser = resolvedReferrerUser || await User.findById(loggedInUserId);
         let referrerName = referrerUser?.name || 'Patient';
         if (referrerUser && isDoctorRoleString(referrerUser.role)) {
-            if (!referrerName.startsWith('Dr.') && !referrerName.startsWith('Dr ')) {
-                referrerName = `Dr. ${referrerName}`;
+            referrerName = formatDoctorDisplayName(referrerName);
+        } else if (referrerUser && isClinicRoleString(referrerUser.role)) {
+            const refClinic = await Clinic.findOne({ user_id: referrerUser.id }).catch(() => null);
+            if (refClinic?.clinic_name) {
+                referrerName = String(refClinic.clinic_name).trim();
             }
         }
 
@@ -594,10 +1089,14 @@ exports.createReferral = async (req, res) => {
         }
 
         let clinic = null;
-        if (doctor?.clinic_id) {
+        if (cleanExplicitClinicId) {
+            clinic = await Clinic.findById(cleanExplicitClinicId).catch(() => null)
+                || await Clinic.findOne({ user_id: cleanExplicitClinicId }).catch(() => null);
+        }
+        if (!clinic && doctor?.clinic_id) {
             clinic = await Clinic.findById(doctor.clinic_id).catch(() => null);
         }
-        const candidateClinicName = (incomingClinicName || clinic?.clinic_name || doctor?.clinics?.clinic_name || doctor?.clinic_name || '').toString().trim();
+        const candidateClinicName = (effectiveIncomingClinicName || clinic?.clinic_name || doctor?.clinics?.clinic_name || doctor?.clinic_name || '').toString().trim();
         const candidateClinicLower = candidateClinicName.toLowerCase();
         if (!clinic && candidateClinicName &&
             candidateClinicLower !== 'gs health partner clinic' &&
@@ -605,7 +1104,7 @@ exports.createReferral = async (req, res) => {
             candidateClinicLower !== 'independent practice') {
             clinic = await Clinic.findOne({ clinic_name: candidateClinicName }).catch(() => null);
         }
-        const resolvedClinicId = clinic?.id || doctor?.clinic_id || null;
+        const resolvedClinicId = clinic?.id || cleanExplicitClinicId || doctor?.clinic_id || null;
         let doctorName = incomingDocName || doctor?.users?.name || doctor?.name || '';
         if (!cleanDoctorId && (!doctorName || doctorName === 'Doctor' || doctorName === 'Specialist')) {
             doctorName = '';
@@ -618,34 +1117,38 @@ exports.createReferral = async (req, res) => {
             if (doctorName.startsWith('.')) doctorName = doctorName.substring(1).trim();
         }
         const formattedDoctorName = !doctorName.trim()
-            ? 'Any Available Specialist'
+            ? (candidateClinicName && resolvedClinicId ? candidateClinicName : 'Any Available Specialist')
             : ((doctorName.toLowerCase().startsWith('dr.') || doctorName.toLowerCase().startsWith('dr '))
                 ? doctorName
                 : `Dr. ${doctorName}`);
         const doctorClinic = candidateClinicName || '';
         const doctorSpecialty = doctor?.speciality || doctor?.specialty || requiredSpecialist;
-        const doctorLocation = incomingLocation || doctor?.clinic_address || doctor?.clinics?.location || clinic?.address || clinic?.location || '';
+        const doctorLocation = effectiveIncomingLocation || doctor?.clinic_address || doctor?.clinics?.location || clinic?.clinic_address || clinic?.address || clinic?.location || '';
         const doctorCity = incomingCity || doctor?.city || clinic?.city || '';
         const doctorPincode = incomingPincode || doctor?.pincode || clinic?.pincode || '';
-        const doctorPhone = incomingPhone || doctor?.users?.phone || doctor?.phone || '';
+        const doctorPhone = incomingPhone || doctor?.users?.phone || doctor?.phone || clinic?.phone || '';
 
         // 4. Create Referral Record (store canonical dentist.id & clinic.id so FK, clinic & doctor queries match)
         const canonicalDoctorId = doctor?.id || (cleanDoctorId || null);
         const referralTimestamp = new Date().toISOString();
+        const uniqueReferralCode = generateUniqueReferralCode();
+        const storedComplaint = referredPatientEmail
+            ? `${resolvedComplaint} | Friend Email: ${referredPatientEmail}`
+            : resolvedComplaint;
         const newReferralRecord = await Referral.create({
             referrer_patient_id: loggedInUserId,
             referred_patient_id: linkedPatientId,
             referred_user_id: linkedPatientId,
             referrer_id: loggedInUserId,
-            referred_patient_name: referredPatientName.trim(),
+            referred_patient_name: referredPatientName,
             referred_patient_mobile: cleanMobile,
-            referred_patient_age: String(referredPatientAge).trim(),
-            referred_patient_gender: referredPatientGender.trim(),
-            referred_patient_city: referredPatientCity.trim(),
-            referred_patient_pincode: referredPatientPincode.trim(),
-            referred_patient_location: referredPatientLocation.trim(),
-            required_specialist: requiredSpecialist.trim(),
-            clinical_complaint: clinicalComplaint.trim(),
+            referred_patient_age: resolvedAge,
+            referred_patient_gender: resolvedGender,
+            referred_patient_city: resolvedCity,
+            referred_patient_pincode: resolvedPincode,
+            referred_patient_location: resolvedLocation,
+            required_specialist: String(requiredSpecialist).trim(),
+            clinical_complaint: storedComplaint,
             doctor_id: canonicalDoctorId,
             assigned_doctor_id: canonicalDoctorId,
             clinic_id: resolvedClinicId,
@@ -655,64 +1158,94 @@ exports.createReferral = async (req, res) => {
             doctor_city: doctorCity,
             doctor_pincode: doctorPincode,
             doctor_phone: doctorPhone,
+            referral_code: uniqueReferralCode,
             status: 'Pending',
             whatsapp_status: 'NotSent',
             referral_date: referralTimestamp
         });
 
-        // 5. Create In-App Notifications for Receiving Doctor, Associated Clinic, Referred Patient & Admin
+        // 5. Create Deduplicated In-App Notifications for Receiving Doctor, Referring Patient, Clinic, Referred Patient & Admin
         const doctorRecipientId = doctor?.user_id || doctor?.id || canonicalDoctorId;
         const refDateOnly = referralTimestamp.split('T')[0];
         const hasNamedClinic = Boolean(resolvedClinicId) &&
             doctorClinic.toLowerCase() !== 'gs health partner clinic' &&
             doctorClinic.toLowerCase() !== 'gs health practice';
+        const notifiedKeys = new Set();
+        const createUniqueNotification = async (payload) => {
+            const key = `${payload.recipient_role}:${payload.recipient_id}:${payload.type}:${payload.referral_id}`;
+            if (!payload.recipient_id || notifiedKeys.has(key)) return false;
+            notifiedKeys.add(key);
+            await Notification.create(payload);
+            return true;
+        };
+
+        let inAppReferrerNotified = false;
+        let inAppDoctorNotified = false;
+        let inAppClinicNotified = false;
         try {
             if (doctorRecipientId) {
-                await Notification.create({
+                inAppDoctorNotified = await createUniqueNotification({
                     recipient_role: 'Dentist',
                     recipient_id: doctorRecipientId,
                     referral_id: newReferralRecord.id,
                     type: 'NEW_REFERRAL',
                     title: 'New Patient Referral',
-                    message: `You have received a new patient referral for ${referredPatientName.trim()} (${doctorSpecialty})${hasNamedClinic ? ' at ' + doctorClinic : ''} on ${refDateOnly}. Status: Pending.`
+                    message: `${referrerName} referred ${referredPatientName} (${doctorSpecialty}) — ID: ${uniqueReferralCode}${hasNamedClinic ? ' at ' + doctorClinic : ''} on ${refDateOnly}. Status: Pending.`
+                });
+            }
+            if (loggedInUserId) {
+                inAppReferrerNotified = await createUniqueNotification({
+                    recipient_role: 'Patient',
+                    recipient_id: loggedInUserId,
+                    referral_id: newReferralRecord.id,
+                    type: 'REFERRAL_SUBMITTED',
+                    title: 'Referral Submitted Successfully',
+                    message: `Your referral for ${referredPatientName} to ${formattedDoctorName} (${doctorSpecialty}) was submitted. Referral ID: ${uniqueReferralCode}.`
                 });
             }
             if (resolvedClinicId) {
-                await Notification.create({
+                inAppClinicNotified = await createUniqueNotification({
                     recipient_role: 'Clinic',
                     recipient_id: resolvedClinicId,
                     referral_id: newReferralRecord.id,
                     type: 'clinic_new_referral',
                     title: 'New Patient Referral',
-                    message: `A patient has referred ${formattedDoctorName}, ${doctorSpecialty} for ${referredPatientName.trim()} on ${refDateOnly}. Status: Pending.`
+                    message: `A patient has referred ${formattedDoctorName}, ${doctorSpecialty} for ${referredPatientName} (${uniqueReferralCode}) on ${refDateOnly}. Status: Pending.`
                 });
             }
-            if (linkedPatientId) {
-                await Notification.create({
+            if (linkedPatientId && String(linkedPatientId) !== String(loggedInUserId)) {
+                await createUniqueNotification({
                     recipient_role: 'Patient',
                     recipient_id: linkedPatientId,
                     referral_id: newReferralRecord.id,
                     type: 'NEW_REFERRAL',
                     title: 'Specialist Referral Received',
-                    message: `${referrerName} referred you for ${doctorSpecialty}${canonicalDoctorId ? ' with ' + formattedDoctorName : ''}.`
+                    message: `${referrerName} referred you for ${doctorSpecialty}${canonicalDoctorId ? ' with ' + formattedDoctorName : ''} (ID: ${uniqueReferralCode}).`
                 });
             }
-            await Notification.create({
+            await createUniqueNotification({
                 recipient_role: 'Admin',
                 recipient_id: 'ALL_ADMINS',
                 referral_id: newReferralRecord.id,
                 type: 'NEW_REFERRAL',
                 title: 'New Patient Referral Submitted',
-                message: `${referrerName} referred ${referredPatientName.trim()} (${doctorSpecialty})${canonicalDoctorId ? ' to ' + formattedDoctorName : ' (No specific doctor)'}.`
+                message: `${referrerName} referred ${referredPatientName} (${doctorSpecialty})${canonicalDoctorId ? ' to ' + formattedDoctorName : ' (No specific doctor)'} — ID: ${uniqueReferralCode}.`
             });
         } catch (_) { }
 
-        // Send Push & Registered Mobile Alerts to Concerned Doctor and Clinic (no simulated SMS/WhatsApp)
+        // Send Push & Registered Mobile Alerts to Concerned Doctor, Referring Patient, and Clinic (no simulated SMS/WhatsApp)
         if (doctor?.users?.device_token && typeof doctor.users.device_token === 'string' && !doctor.users.device_token.startsWith('{')) {
             sendPushNotification(
                 doctor.users.device_token,
                 'New Patient Referral',
-                `${referredPatientName.trim()} referred for ${doctorSpecialty}.`
+                `${referrerName} referred ${referredPatientName} for ${doctorSpecialty} (${uniqueReferralCode}).`
+            ).catch(() => { });
+        }
+        if (referrerUser?.device_token && typeof referrerUser.device_token === 'string' && !referrerUser.device_token.startsWith('{')) {
+            sendPushNotification(
+                referrerUser.device_token,
+                'Referral Submitted Successfully',
+                `Your referral for ${referredPatientName} to ${formattedDoctorName} (${uniqueReferralCode}) is pending review.`
             ).catch(() => { });
         }
         let doctorMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
@@ -721,10 +1254,10 @@ exports.createReferral = async (req, res) => {
             doctorMobileAlert = await sendDoctorReferralAlert({
                 doctorPhone,
                 doctorName: formattedDoctorName,
-                patientName: referredPatientName.trim(),
+                patientName: referredPatientName,
                 specialty: doctorSpecialty,
                 referralDate: refDateOnly,
-                referralId: String(newReferralRecord.id)
+                referralId: uniqueReferralCode
             }).catch(() => doctorMobileAlert);
         }
         if (resolvedClinicId) {
@@ -735,7 +1268,7 @@ exports.createReferral = async (req, res) => {
                     sendPushNotification(
                         clinicUser.device_token,
                         'New Patient Referral',
-                        `Patient ${referredPatientName.trim()} referred to ${formattedDoctorName} (${doctorSpecialty}).`
+                        `Patient ${referredPatientName} referred to ${formattedDoctorName} (${doctorSpecialty}).`
                     ).catch(() => { });
                 }
                 if (clinicPhone) {
@@ -744,9 +1277,9 @@ exports.createReferral = async (req, res) => {
                         clinicName: doctorClinic,
                         doctorName: formattedDoctorName,
                         specialty: doctorSpecialty,
-                        patientName: referredPatientName.trim(),
+                        patientName: referredPatientName,
                         referralDate: refDateOnly,
-                        referralId: String(newReferralRecord.id)
+                        referralId: uniqueReferralCode
                     }).catch(() => clinicMobileAlert);
                 }
             } catch (_) { }
@@ -758,7 +1291,7 @@ exports.createReferral = async (req, res) => {
         if (wantsWhatsApp) {
             try {
                 waResult = await sendNewReferralWhatsApp({
-                    referredPatientName: referredPatientName.trim(),
+                    referredPatientName: referredPatientName,
                     referredPatientMobile: cleanMobile,
                     doctorName: formattedDoctorName,
                     doctorSpecialty: doctorSpecialty,
@@ -768,7 +1301,7 @@ exports.createReferral = async (req, res) => {
                     doctorPincode: doctorPincode,
                     doctorPhone: doctorPhone,
                     referrerName: referrerName,
-                    clinicalComplaint: clinicalComplaint.trim()
+                    clinicalComplaint: resolvedComplaint
                 });
 
                 if (waResult && waResult.whatsappStatus) {
@@ -788,10 +1321,12 @@ exports.createReferral = async (req, res) => {
             success: true,
             message: 'Referral submitted successfully.',
             referral: populated,
+            referralId: populated.displayReferralId || populated.id,
             whatsappNotification: waResult,
             notificationStatus: {
-                inAppDoctorNotified: Boolean(doctorRecipientId),
-                inAppClinicNotified: Boolean(resolvedClinicId),
+                inAppDoctorNotified,
+                inAppReferrerNotified,
+                inAppClinicNotified,
                 externalSmsWhatsappConfigured: isWhatsAppProviderConfigured(),
                 doctorMobileAlert,
                 clinicMobileAlert
@@ -1359,13 +1894,66 @@ exports.updateReferralStatus = async (req, res) => {
  */
 exports.checkPatientExists = async (req, res) => {
     try {
+        const caller = await resolveCallerIdentity(req);
+        if (!caller || !caller.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to check patient details.'
+            });
+        }
+
         const phone = req.body.phone || req.body.mobile || req.query.phone || req.query.mobile;
         if (!phone) {
             return res.status(400).json({ success: false, message: 'Phone number is required.' });
         }
 
         const cleanDigits = String(phone).replace(/[^0-9]/g, '').slice(-10);
+
+        // Doctors may ONLY look up patients legitimately associated with their practice (prevent cross-doctor enumeration)
+        if (isDoctorRoleString(caller.role)) {
+            const ownershipCheck = await isPatientAuthorizedForDoctor(caller.id, { mobile: cleanDigits });
+            if (ownershipCheck.deleted) {
+                return res.status(400).json({
+                    success: false,
+                    exists: false,
+                    accountDeleted: true,
+                    code: 'PATIENT_ACCOUNT_DELETED',
+                    message: 'This patient account has been deleted and cannot be referred.'
+                });
+            }
+            if (!ownershipCheck.authorized || !ownershipCheck.patient) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DOCTOR_PATIENT_ACCESS_DENIED',
+                    message: 'Access Denied: You can only look up patients associated with your practice.'
+                });
+            }
+            const p = ownershipCheck.patient;
+            return res.status(200).json({
+                success: true,
+                exists: true,
+                patient: {
+                    id: p.id,
+                    name: p.name,
+                    phone: p.phone,
+                    email: p.email || '',
+                    city: p.city || '',
+                    pincode: p.pincode || ''
+                }
+            });
+        }
+
         const user = await User.findOne({ phone: cleanDigits });
+
+        if (user && isPatientAccountDeleted(user)) {
+            return res.status(200).json({
+                success: true,
+                exists: false,
+                accountDeleted: true,
+                code: 'PATIENT_ACCOUNT_DELETED',
+                message: 'This account has been deleted and cannot be referred.'
+            });
+        }
 
         if (user && user.id) {
             return res.status(200).json({

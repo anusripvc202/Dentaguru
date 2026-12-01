@@ -14,40 +14,55 @@ app.set('trust proxy', 1);
 // ─────────────────────────────────────────────
 function isLoopbackOrigin(origin) {
     if (!origin) return false;
-    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(origin).trim());
+    return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(String(origin).trim());
+}
+
+function isStagingEnvironment(env = process.env) {
+    const nodeEnv = (env.NODE_ENV || 'development').trim().toLowerCase();
+    const appEnv = (env.APP_ENV || '').trim().toLowerCase();
+    const renderHost = (env.RENDER_EXTERNAL_HOSTNAME || env.RENDER_EXTERNAL_URL || '').trim().toLowerCase();
+    const supabaseUrl = (env.SUPABASE_URL || '').trim().toLowerCase();
+    return nodeEnv === 'staging' ||
+        appEnv === 'staging' ||
+        renderHost.includes('dentaguru-backend-test') ||
+        supabaseUrl.includes('ojinzcdldwugpnxrnjcq');
 }
 
 function buildCorsOriginEvaluator(env = process.env) {
-    const rawOrigins = (env.CORS_ORIGIN || '').trim();
+    const rawOrigins = (env.CORS_ORIGIN || env.WEB_APP_ORIGIN || '').trim();
     const allowlist = rawOrigins
         .split(',')
         .map(o => o.trim().replace(/\/+$/, ''))
         .filter(o => o.length > 0 && o !== '*');
 
     const nodeEnv = (env.NODE_ENV || 'development').trim().toLowerCase();
-    const isStaging = nodeEnv === 'staging';
-    const isCloud = nodeEnv === 'production' || isStaging;
+    const isStaging = isStagingEnvironment(env);
+    const isProduction = nodeEnv === 'production' && !isStaging;
 
+    // Never return wildcard '*' alongside credentials: true (invalid in browsers & insecure).
     if (allowlist.length === 0) {
-        if (isCloud && rawOrigins !== '*') {
-            if (!isStaging) {
-                console.warn(`⚠️ [${nodeEnv}] CORS_ORIGIN is not set; browser cross-origin requests will be restricted to native mobile/non-origin clients.`);
-            }
+        if (isProduction) {
+            console.warn(`⚠️ [${nodeEnv}] CORS_ORIGIN is not set; browser cross-origin requests will be restricted to native mobile/non-origin clients.`);
             return (origin, callback) => {
                 if (!origin) return callback(null, true);
-                if (isStaging && isLoopbackOrigin(origin)) {
-                    return callback(null, true);
-                }
                 return callback(null, false);
             };
         }
-        return '*';
+        // Staging, development, and test: explicitly allow non-origin (mobile APK) and localhost/127.0.0.1 web dev origins (e.g. :5173, Chrome debug ports).
+        return (origin, callback) => {
+            if (!origin) return callback(null, true);
+            const normalized = origin.trim().replace(/\/+$/, '');
+            if (isLoopbackOrigin(normalized)) {
+                return callback(null, true);
+            }
+            return callback(null, false);
+        };
     }
 
     return (origin, callback) => {
         if (!origin) return callback(null, true);
         const normalized = origin.trim().replace(/\/+$/, '');
-        if (allowlist.includes(normalized) || (isStaging && isLoopbackOrigin(normalized))) {
+        if (allowlist.includes(normalized) || (!isProduction && isLoopbackOrigin(normalized))) {
             return callback(null, true);
         }
         return callback(null, false);
@@ -57,8 +72,22 @@ function buildCorsOriginEvaluator(env = process.env) {
 const corsOptions = {
     origin: buildCorsOriginEvaluator(process.env),
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With', 'x-user-id', 'X-User-Id', 'x-staging-otp-key', 'X-Staging-Otp-Key'],
-    credentials: true
+    allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'Accept',
+        'Origin',
+        'X-Requested-With',
+        'Cache-Control',
+        'Pragma',
+        'x-user-id',
+        'X-User-Id',
+        'x-staging-otp-key',
+        'X-Staging-Otp-Key'
+    ],
+    credentials: true,
+    optionsSuccessStatus: 204,
+    maxAge: 600
 };
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
@@ -174,5 +203,7 @@ app.use((err, req, res, next) => {
 });
 
 app.buildCorsOriginEvaluator = buildCorsOriginEvaluator;
+app.isStagingEnvironment = isStagingEnvironment;
+app.isLoopbackOrigin = isLoopbackOrigin;
 
 module.exports = app;

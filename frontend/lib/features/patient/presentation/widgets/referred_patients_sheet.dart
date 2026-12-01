@@ -323,6 +323,8 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
 
           if (_searchQuery.isEmpty) return true;
           final q = _searchQuery.toLowerCase();
+          final refId = ref.id.toLowerCase();
+          final displayRefId = ref.displayReferralId.toLowerCase();
           final patName = ref.referredPatientName.toLowerCase();
           final patMobile = ref.referredPatientMobile.toLowerCase();
           final docName = ref.doctorName.toLowerCase();
@@ -331,7 +333,9 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
           final city = ref.referredPatientCity.toLowerCase();
           final complaint = ref.clinicalComplaint.toLowerCase();
 
-          return patName.contains(q) ||
+          return refId.contains(q) ||
+              displayRefId.contains(q) ||
+              patName.contains(q) ||
               patMobile.contains(q) ||
               docName.contains(q) ||
               specialty.contains(q) ||
@@ -797,11 +801,31 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
+                          const SizedBox(height: 2),
+                          Text(
+                            () {
+                              const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                              final dt = ref.referralDate;
+                              final dateStr = '${dt.day} ${months[dt.month - 1]}, ${dt.year}';
+                              return 'ID: ${ref.displayReferralId} • $dateStr';
+                            }(),
+                            key: Key('patient_referral_id_date_${ref.id}'),
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.gsNavy,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                           Text(
                             [
                               '+91 ${ref.referredPatientMobile}',
-                              if (ref.referredPatientAge.isNotEmpty) '${ref.referredPatientAge} Yrs',
-                              if (ref.referredPatientGender.isNotEmpty) ref.referredPatientGender,
+                              if (ref.referredPatientEmail.isNotEmpty) ref.referredPatientEmail,
+                              if (ref.referredPatientAge.isNotEmpty && ref.referredPatientAge.toLowerCase() != 'not specified')
+                                '${ref.referredPatientAge} Yrs',
+                              if (ref.referredPatientGender.isNotEmpty && ref.referredPatientGender.toLowerCase() != 'not specified')
+                                ref.referredPatientGender,
                             ].join(' • '),
                             style: TextStyle(
                               fontSize: 11,
@@ -882,20 +906,170 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
           Divider(height: 1, thickness: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9)),
           const SizedBox(height: 8),
 
+          // Referred By Source Block (Doctor / Clinic / Patient / Other + Phone + Call)
+          Container(
+            key: Key('referred_sheet_referrer_section_${ref.id}'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            margin: const EdgeInsets.only(bottom: 8),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.person_pin_outlined, size: 14, color: Color(0xFF012A58)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Referred By: ${ref.displayReferrerName}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    if (ref.referrerAccountDeleted) ...[
+                      Container(
+                        key: Key('referred_sheet_referrer_deleted_badge_${ref.id}'),
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0x14FE3434),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: const Color(0x40FE3434)),
+                        ),
+                        child: const Text(
+                          'Account Deleted',
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFFFE3434),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF012A58).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        ref.normalizedReferrerType,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF012A58),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Icon(Icons.call_outlined, size: 13, color: isDark ? Colors.white54 : Colors.black54),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Referrer Phone: ${ref.displayReferrerPhone}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? Colors.white70 : const Color(0xFF475569),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (ref.hasCallableReferrerPhone)
+                      InkWell(
+                        key: Key('referred_sheet_call_referrer_${ref.id}'),
+                        onTap: () async {
+                          final digits = ref.referrerPatientPhone.replaceAll(RegExp(r'[^0-9+]'), '').trim();
+                          if (digits.isNotEmpty) {
+                            await launchUrl(Uri(scheme: 'tel', path: digits));
+                          }
+                        },
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFE3434).withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.call_rounded, size: 12, color: Color(0xFFFE3434)),
+                              SizedBox(width: 3),
+                              Text(
+                                'Call',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFFE3434),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
           Row(
             children: [
               const Icon(Icons.medical_services_outlined, size: 14, color: Color(0xFF012A58)),
               const SizedBox(width: 6),
               Expanded(
-                child: Text(
-                  '${ref.doctorName} • ${ref.requiredSpecialist}',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '${ref.doctorName} • ${ref.requiredSpecialist}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (ref.doctorAccountDeleted) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        key: Key('referred_sheet_doctor_deleted_badge_${ref.id}'),
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0x14FE3434),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: const Color(0x40FE3434)),
+                        ),
+                        child: const Text(
+                          'Account Deleted',
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFFFE3434),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],

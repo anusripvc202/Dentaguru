@@ -116,5 +116,28 @@ void main() {
     // Drain pending navigation timers cleanly
     await tester.pump(const Duration(seconds: 2));
   });
+
+  testWidgets('GsHealthLogo renders only the crisp centered logo image with no duplicate text', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              Center(child: GsHealthLogo(height: 48, darkBg: false)),
+              Center(child: GsHealthLogo(height: 52, darkBg: true)),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(GsHealthLogo), findsNWidgets(2));
+    expect(find.descendant(of: find.byType(GsHealthLogo), matching: find.byType(Image)), findsNWidgets(2));
+    expect(find.descendant(of: find.byType(GsHealthLogo), matching: find.byType(Text)), findsNothing);
+    final firstImage = tester.widget<Image>(find.descendant(of: find.byType(GsHealthLogo), matching: find.byType(Image)).first);
+    expect(firstImage.filterQuality, equals(FilterQuality.high));
+    expect(firstImage.height, greaterThanOrEqualTo(42.0));
+  });
 }
 

@@ -71,9 +71,13 @@ class GsHealthClinicHeader extends StatelessWidget {
                 ),
                 const SizedBox(width: 10),
               ],
-              const GsHealthLogo(
-                height: 28,
-                alignment: Alignment.centerLeft,
+              const Expanded(
+                child: Center(
+                  child: GsHealthLogo(
+                    height: 46,
+                    alignment: Alignment.center,
+                  ),
+                ),
               ),
             ],
           ),

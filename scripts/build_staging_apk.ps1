@@ -87,6 +87,7 @@ try {
     }
 
     $defines = [ordered]@{
+        APP_ENV                = 'staging'
         TEST_API_URL           = 'https://dentaguru-backend-test.onrender.com/api/v1'
         TEST_SUPABASE_URL      = $supabaseUrl
         TEST_SUPABASE_ANON_KEY = $supabaseAnonKey

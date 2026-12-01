@@ -21,16 +21,14 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
   bool _isSubmitting = false;
 
   List<String> get _specialtyOptions {
-    final list = <String>[
-      'All',
-      ...MedicalSpecialtyModel.coreInitialSpecialties,
-    ];
-    for (final s in _patientService.activeSpecialties) {
-      if (!list.any((item) => item.toLowerCase() == s.name.toLowerCase())) {
-        list.add(s.name);
-      }
-    }
-    return list;
+    return MedicalSpecialtyModel.sortSpecialtiesAlphabetically(
+      <String>[
+        'All',
+        ...MedicalSpecialtyModel.coreInitialSpecialties,
+        ..._patientService.activeSpecialties.map((s) => s.name),
+      ],
+      pinFirst: 'All',
+    );
   }
 
   @override

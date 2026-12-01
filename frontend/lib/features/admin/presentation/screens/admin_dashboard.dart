@@ -8167,16 +8167,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                       contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
                                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                                     ),
-                                    items: <String>{
-                                      ..._problemService.activeSpecialtyNames,
-                                      'General Dentistry',
-                                      'Orthodontics',
-                                      'Endodontics',
-                                      'Periodontics',
-                                      'Pediatric Dentistry',
-                                      'Oral & Maxillofacial Surgery',
-                                      'Cosmetic Dentistry',
-                                    }.map((s) => DropdownMenuItem(value: s, child: Text(s, style: const TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis))).toList(),
+                                    items: MedicalSpecialtyModel.buildCanonicalDoctorSpecialties(
+                                      activeSpecialtyNames: _problemService.activeSpecialtyNames,
+                                      extraSpecialties: [
+                                        'Cosmetic Dentistry',
+                                        if (selectedSpecialty.trim().isNotEmpty) selectedSpecialty.trim(),
+                                      ],
+                                    ).map((s) => DropdownMenuItem(value: s, child: Text(s, style: const TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis))).toList(),
                                     onChanged: (val) {
                                       if (val != null) {
                                         setModalState(() {
@@ -8758,9 +8755,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     final PatientConsultationRequest? pendingRequest =
         requests.where((r) => r.status == 'Pending Admin Review').firstOrNull ?? requests.firstOrNull;
     final activeSpecs = _problemService.activeSpecialties;
-    final filterOptions = <String>{
-      ...activeSpecs.map((s) => s.name),
-    }.toList();
+    final filterOptions = MedicalSpecialtyModel.sortSpecialtiesAlphabetically(
+      activeSpecs.map((s) => s.name),
+    );
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),

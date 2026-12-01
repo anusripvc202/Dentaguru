@@ -346,7 +346,11 @@ const getAuthorizedAdminPhone = async () => {
 exports.register = async (req, res) => {
     const { name, email, password, phone, role, fcmToken, specialty, licenseNumber, clinicName, clinicAddress, location, state, city, pincode, latitude, longitude, qualification, experienceYears, profilePhoto, age, gender, bloodGroup, emergencyContact, languages, languagesKnown, referralCode, ref } = req.body;
     try {
-        const { validateCoordinates, validateDoctorRegistrationClinicFields } = require('../utils/doctorClinicLocationHelper');
+        const {
+            validateCoordinates,
+            validateDoctorRegistrationClinicFields,
+            validateOptionalDoctorRegistrationFields
+        } = require('../utils/doctorClinicLocationHelper');
         const normalizedRole = (role || 'Patient').toString().trim();
         const rawPhone = (phone || '').toString().trim();
         const canonical10 = canonicalPhone10(rawPhone);
@@ -436,7 +440,48 @@ exports.register = async (req, res) => {
         let effectiveClinicName = (clinicName || preloadedTargetClinic?.clinic_name || (isClinicReg ? name : '') || '').toString().trim();
         let effectiveClinicAddress = normalizedClinicAddress;
 
-        if (isDoctorReg || isClinicReg) {
+        const rawSpecInput = (specialty || req.body.speciality || req.body.specialtyName || req.body.medicalSpecialty || '').toString().trim();
+        const rawQualificationInput = (qualification || req.body.qualifications || '').toString().trim();
+        const rawLanguages = languages || languagesKnown;
+        let cleanLanguages = [];
+        if (Array.isArray(rawLanguages)) {
+            cleanLanguages = rawLanguages.map(l => (l || '').toString().trim()).filter(Boolean);
+        } else if (typeof rawLanguages === 'string' && rawLanguages.trim().length > 0) {
+            cleanLanguages = rawLanguages.split(',').map(s => s.trim()).filter(Boolean);
+        }
+
+        let validatedDoctorName = (name || '').toString().trim();
+        let validatedDoctorSpecialty = rawSpecInput;
+        let validatedDoctorQualification = rawQualificationInput;
+        let validatedDoctorExperience = null;
+        if (isDoctorReg) {
+            const doctorCheck = validateOptionalDoctorRegistrationFields({
+                name: validatedDoctorName,
+                specialty: rawSpecInput,
+                qualification: rawQualificationInput,
+                languages: cleanLanguages,
+                clinicName: effectiveClinicName,
+                clinicAddress: effectiveClinicAddress,
+                city: normalizedCity,
+                state: normalizedState,
+                pincode: normalizedPincode,
+                latitude: effectiveLatitude,
+                longitude: effectiveLongitude,
+                experienceYears
+            });
+            if (!doctorCheck.ok) {
+                return res.status(400).json({ success: false, message: doctorCheck.message });
+            }
+            validatedDoctorName = doctorCheck.name;
+            validatedDoctorSpecialty = doctorCheck.specialty;
+            validatedDoctorQualification = doctorCheck.qualification;
+            cleanLanguages = doctorCheck.languages;
+            effectiveClinicName = doctorCheck.clinicName;
+            effectiveClinicAddress = doctorCheck.clinicAddress;
+            effectiveLatitude = doctorCheck.latitude;
+            effectiveLongitude = doctorCheck.longitude;
+            validatedDoctorExperience = doctorCheck.experienceYears;
+        } else if (isClinicReg) {
             const facilityCheck = validateDoctorRegistrationClinicFields({
                 clinicName: effectiveClinicName,
                 clinicAddress: effectiveClinicAddress,
@@ -471,13 +516,6 @@ exports.register = async (req, res) => {
                 return res.status(400).json({ success: false, message: 'Please enter a valid age between 1 and 120.' });
             }
         }
-        const rawLanguages = languages || languagesKnown;
-        let cleanLanguages = [];
-        if (Array.isArray(rawLanguages)) {
-            cleanLanguages = rawLanguages.map(l => (l || '').toString().trim()).filter(Boolean);
-        } else if (typeof rawLanguages === 'string' && rawLanguages.trim().length > 0) {
-            cleanLanguages = rawLanguages.split(',').map(s => s.trim()).filter(Boolean);
-        }
 
         const hasClinicContext = Boolean(requestedClinicId || effectiveClinicName.length > 0);
         if (!normalizedCity && !(isDoctorReg && hasClinicContext)) {
@@ -485,7 +523,7 @@ exports.register = async (req, res) => {
         }
 
         // Generate unique referral code for this user
-        const cleanNamePrefix = (name || 'PAT').replace(/[^a-zA-Z]/g, '').substring(0, 3).toUpperCase() || 'DEN';
+        const cleanNamePrefix = ((isDoctorReg ? validatedDoctorName : name) || 'PAT').replace(/[^a-zA-Z]/g, '').substring(0, 3).toUpperCase() || 'DEN';
         const userReferralCode = `DG-${cleanNamePrefix}${normalizedPhone ? normalizedPhone.slice(-4) : Math.floor(1000 + Math.random() * 9000)}`;
 
         // Passwordless support: if password omitted, generate secure internal hash
@@ -493,18 +531,23 @@ exports.register = async (req, res) => {
             ? password.trim()
             : (`OTP_SECURE_${require('crypto').randomBytes(12).toString('hex')}`);
 
-        const finalLanguages = cleanLanguages.length > 0 ? cleanLanguages : ['English'];
+        const finalLanguages = isDoctorReg
+            ? cleanLanguages
+            : (cleanLanguages.length > 0 ? cleanLanguages : ['English']);
 
         if (isDoctorReg) {
             effectiveAssignedRole = 'DOCTOR';
         }
-        const rawSpecInput = (specialty || req.body.speciality || req.body.specialtyName || req.body.medicalSpecialty || '').toString().trim();
         const specResolution = isDoctorReg
-            ? await resolveMedicalSpecialtyRecord(rawSpecInput || 'General Medicine', req.body.specialtyId || req.body.specialty_id || null)
+            ? await resolveMedicalSpecialtyRecord(validatedDoctorSpecialty, req.body.specialtyId || req.body.specialty_id || null)
             : { specialty: rawSpecInput || 'General Medicine', specialty_id: null, department: '' };
         const resolvedDocSpecialty = specResolution.specialty;
-        const resolvedDocQualification = qualification || req.body.qualifications || getDefaultQualificationForSpecialty(resolvedDocSpecialty);
-        const resolvedDocExp = experienceYears ? parseInt(experienceYears, 10) : 5;
+        const resolvedDocQualification = isDoctorReg
+            ? validatedDoctorQualification
+            : (rawQualificationInput || getDefaultQualificationForSpecialty(resolvedDocSpecialty));
+        const resolvedDocExp = isDoctorReg
+            ? (validatedDoctorExperience !== null ? validatedDoctorExperience : 0)
+            : (experienceYears ? parseInt(experienceYears, 10) : 0);
 
         const photoResolution = await resolveAndUploadProfilePhoto(profilePhoto, {
             roleFolder: isDoctorReg ? 'doctors' : 'patients'
@@ -572,7 +615,7 @@ exports.register = async (req, res) => {
 
         try {
             user = await User.create({
-                name: name || (isDoctorReg ? 'Dr. Specialist' : (effectiveAssignedRole === 'Sub-Admin' ? 'Sub-Admin' : 'Patient')),
+                name: isDoctorReg ? validatedDoctorName : (name || (effectiveAssignedRole === 'Sub-Admin' ? 'Sub-Admin' : 'Patient')),
                 email: effectiveEmail,
                 password: effectivePassword,
                 phone: normalizedPhone,
@@ -596,7 +639,7 @@ exports.register = async (req, res) => {
         } catch (createErr) {
             // Schema fallback: if DB table lacks age/gender/blood_group/languages/district_id columns
             user = await User.create({
-                name: name || (isDoctorReg ? 'Dr. Specialist' : (effectiveAssignedRole === 'Sub-Admin' ? 'Sub-Admin' : 'Patient')),
+                name: isDoctorReg ? validatedDoctorName : (name || (effectiveAssignedRole === 'Sub-Admin' ? 'Sub-Admin' : 'Patient')),
                 email: effectiveEmail,
                 password: effectivePassword,
                 phone: normalizedPhone,
@@ -1555,6 +1598,18 @@ exports.getPatientById = async (req, res) => {
             });
         }
 
+        if (callerCtx.roleLower === 'doctor' || callerCtx.roleLower === 'dentist') {
+            const { isPatientAuthorizedForDoctor } = require('../utils/doctorPatientAccessHelper');
+            const authCheck = await isPatientAuthorizedForDoctor(callerCtx.userId, { patientId: target.id });
+            if (!authCheck.authorized) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DOCTOR_PATIENT_ACCESS_DENIED',
+                    message: 'Access Denied: You can only view patient records associated with your practice.'
+                });
+            }
+        }
+
         if (callerCtx.isSubAdmin) {
             const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, target);
             if (!check.allowed) {
@@ -1577,6 +1632,142 @@ exports.getPatientById = async (req, res) => {
     } catch (err) {
         console.error('Get Patient By ID Error:', err.message);
         return res.status(500).json({ success: false, message: 'Failed to retrieve patient details.' });
+    }
+};
+
+// 9b-2. DOCTOR: GET ONLY PATIENTS ASSOCIATED WITH THE AUTHENTICATED DOCTOR
+exports.getDoctorPatients = async (req, res) => {
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to fetch your patients.'
+            });
+        }
+
+        const {
+            isDoctorRole,
+            resolveStrictDoctorIds,
+            getAuthorizedPatientsForDoctor
+        } = require('../utils/doctorPatientAccessHelper');
+
+        const roleLower = String(req.user.role || '').trim().toLowerCase();
+        const isMainAdmin = roleLower === 'admin' || roleLower === 'primaryadmin' || roleLower === 'superadmin' || roleLower === 'super_admin';
+        const isDoctor = isDoctorRole(roleLower);
+
+        if (!isDoctor && !isMainAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only authenticated doctors can access their associated patient list.'
+            });
+        }
+
+        const requestedDoctorId = String(req.query.doctorId || req.query.dentistId || '').trim();
+        let targetDoctorId = String(req.user.id).trim();
+
+        if (isDoctor) {
+            const { allIds } = await resolveStrictDoctorIds(req.user.id);
+            if (requestedDoctorId && !allIds.has(requestedDoctorId)) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DOCTOR_PATIENT_ACCESS_DENIED',
+                    message: 'Access Denied: You cannot view another doctor\'s patients.'
+                });
+            }
+        } else if (isMainAdmin) {
+            if (!requestedDoctorId) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'doctorId query parameter is required for admin lookup.'
+                });
+            }
+            targetDoctorId = requestedDoctorId;
+        }
+
+        const search = String(req.query.search || req.query.q || '').trim();
+        const patients = await getAuthorizedPatientsForDoctor(targetDoctorId, { search });
+
+        return res.json({
+            success: true,
+            count: patients.length,
+            patients
+        });
+    } catch (err) {
+        console.error('Get Doctor Patients Error:', err.message);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to fetch doctor associated patients.'
+        });
+    }
+};
+
+// 9b-3. DOCTOR: GET SINGLE ASSOCIATED PATIENT DETAILS BY ID (STRICT OWNERSHIP CHECK)
+exports.getDoctorPatientById = async (req, res) => {
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to fetch patient details.'
+            });
+        }
+
+        const {
+            isDoctorRole,
+            isPatientAuthorizedForDoctor
+        } = require('../utils/doctorPatientAccessHelper');
+
+        const roleLower = String(req.user.role || '').trim().toLowerCase();
+        const isMainAdmin = roleLower === 'admin' || roleLower === 'primaryadmin' || roleLower === 'superadmin' || roleLower === 'super_admin';
+        const isDoctor = isDoctorRole(roleLower);
+
+        if (!isDoctor && !isMainAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only authenticated doctors can access doctor-scoped patient details.'
+            });
+        }
+
+        const patientId = String(req.params.id || '').trim();
+        if (!patientId) {
+            return res.status(400).json({ success: false, message: 'Patient ID is required.' });
+        }
+
+        if (isDoctor) {
+            const authCheck = await isPatientAuthorizedForDoctor(req.user.id, { patientId });
+            if (authCheck.deleted) {
+                return res.status(404).json({
+                    success: false,
+                    code: 'PATIENT_ACCOUNT_DELETED',
+                    message: 'This patient account has been deleted and is no longer eligible for referrals.'
+                });
+            }
+            if (!authCheck.authorized || !authCheck.patient) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DOCTOR_PATIENT_ACCESS_DENIED',
+                    message: 'Access Denied: You are not authorized to view this patient record.'
+                });
+            }
+            return res.json({
+                success: true,
+                patient: authCheck.patient
+            });
+        }
+
+        const target = await User.findById(patientId);
+        if (!target || String(target.role || 'Patient').trim().toLowerCase() !== 'patient') {
+            return res.status(404).json({ success: false, message: 'Patient record not found.' });
+        }
+        return res.json({
+            success: true,
+            patient: buildEnrichedPatientRecord(target)
+        });
+    } catch (err) {
+        console.error('Get Doctor Patient By ID Error:', err.message);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to retrieve patient details.'
+        });
     }
 };
 

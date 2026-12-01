@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
@@ -191,7 +192,7 @@ class GsHealthRegistrationView extends StatelessWidget {
                         const Center(
                           child: GsHealthLogo(
                             key: Key('reg_gs_health_logo'),
-                            height: 52,
+                            height: 68,
                             alignment: Alignment.center,
                           ),
                         ),
@@ -570,10 +571,16 @@ class GsHealthRegistrationView extends StatelessWidget {
   }
 
   Widget _buildDentistFormSection() {
-    final String effectiveSpecialty = (selectedSpecialty != null &&
-            specialtyOptions.contains(selectedSpecialty))
-        ? selectedSpecialty!
-        : (specialtyOptions.isNotEmpty ? specialtyOptions.first : '');
+    final List<String> sortedSpecialtyOptions =
+        MedicalSpecialtyModel.sortSpecialtiesAlphabetically(
+      specialtyOptions,
+      sortKeyBuilder: gsSpecialtyDisplayLabel,
+    );
+    final String? effectiveSpecialty = (selectedSpecialty != null &&
+            selectedSpecialty!.trim().isNotEmpty &&
+            sortedSpecialtyOptions.contains(selectedSpecialty!.trim()))
+        ? selectedSpecialty!.trim()
+        : null;
 
     return Column(
       key: const ValueKey('dentist_form_section'),
@@ -585,8 +592,8 @@ class GsHealthRegistrationView extends StatelessWidget {
         _buildDoctorProfileImageSection(),
         const SizedBox(height: 18),
 
-        // 1. Full Name
-        _buildFieldLabel('FULL NAME'),
+        // 1. Doctor Name (Mandatory)
+        _buildFieldLabel('DOCTOR NAME', isRequired: true),
         const SizedBox(height: 8),
         TextFormField(
           key: const Key('reg_full_name_field'),
@@ -595,9 +602,10 @@ class GsHealthRegistrationView extends StatelessWidget {
           textInputAction: TextInputAction.next,
           scrollPadding: const EdgeInsets.only(bottom: 120),
           style: _fieldTextStyle(),
-          validator: (val) =>
-              (val == null || val.trim().isEmpty) ? 'Please enter your name' : null,
-          decoration: _fieldDecoration(hintText: 'e.g. Riya Sharma'),
+          validator: (val) => (val == null || val.trim().isEmpty)
+              ? 'Please enter doctor name'
+              : null,
+          decoration: _fieldDecoration(hintText: 'e.g. Dr. Riya Sharma'),
         ),
         const SizedBox(height: 18),
 
@@ -617,8 +625,8 @@ class GsHealthRegistrationView extends StatelessWidget {
         ),
         const SizedBox(height: 18),
 
-        // 3. Languages Known (Multi-Select Consultation Languages)
-        _buildFieldLabel('LANGUAGES YOU CONSULT IN'),
+        // 3. Languages You Consult In (Mandatory — at least one language)
+        _buildFieldLabel('LANGUAGES YOU CONSULT IN', isRequired: true),
         const SizedBox(height: 4),
         Wrap(
           spacing: 8,
@@ -634,7 +642,7 @@ class GsHealthRegistrationView extends StatelessWidget {
               ),
             ),
             Text(
-              '• Select multiple (${selectedLanguages.length} selected)',
+              '• Select at least one (${selectedLanguages.length} selected)',
               style: GoogleFonts.plusJakartaSans(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
@@ -644,34 +652,92 @@ class GsHealthRegistrationView extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 10),
-        _buildPreferredLanguagesWrap(),
-        const SizedBox(height: 20),
-
-        // 4. Speciality
-        _buildFieldLabel('SPECIALITY'),
-        const SizedBox(height: 10),
-        SingleChildScrollView(
-          key: const Key('reg_specialty_scroll'),
-          scrollDirection: Axis.horizontal,
-          physics: const BouncingScrollPhysics(),
-          child: Row(
-            children: [
-              for (int i = 0; i < specialtyOptions.length; i++) ...[
-                if (i > 0) const SizedBox(width: 8),
-                _buildSelectableChip(
-                  key: Key('reg_specialty_chip_${specialtyOptions[i]}'),
-                  label: gsSpecialtyDisplayLabel(specialtyOptions[i]),
-                  selected: specialtyOptions[i] == effectiveSpecialty,
-                  onTap: () => onSpecialtyChanged(specialtyOptions[i]),
-                ),
+        FormField<Set<String>>(
+          key: const Key('reg_languages_form_field'),
+          initialValue: selectedLanguages,
+          validator: (_) => selectedLanguages.isEmpty
+              ? 'Please select at least one language you consult in'
+              : null,
+          builder: (field) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildPreferredLanguagesWrap(),
+                if (field.hasError && field.errorText != null && selectedLanguages.isEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    field.errorText!,
+                    key: const Key('reg_languages_error'),
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.gsRed,
+                    ),
+                  ),
+                ],
               ],
-            ],
-          ),
+            );
+          },
         ),
         const SizedBox(height: 20),
 
-        // 5. Qualification
-        _buildFieldLabel('QUALIFICATION'),
+        // 4. Speciality (Mandatory)
+        _buildFieldLabel('SPECIALITY', isRequired: true),
+        const SizedBox(height: 10),
+        FormField<String>(
+          key: const Key('reg_specialty_form_field'),
+          initialValue: effectiveSpecialty,
+          validator: (_) =>
+              (effectiveSpecialty == null || effectiveSpecialty.isEmpty)
+                  ? 'Please select a speciality'
+                  : null,
+          builder: (field) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SingleChildScrollView(
+                  key: const Key('reg_specialty_scroll'),
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  child: Row(
+                    children: [
+                      for (int i = 0; i < sortedSpecialtyOptions.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        _buildSelectableChip(
+                          key: Key('reg_specialty_chip_${sortedSpecialtyOptions[i]}'),
+                          label: gsSpecialtyDisplayLabel(sortedSpecialtyOptions[i]),
+                          selected: sortedSpecialtyOptions[i] == effectiveSpecialty,
+                          onTap: () {
+                            onSpecialtyChanged(sortedSpecialtyOptions[i]);
+                            field.didChange(sortedSpecialtyOptions[i]);
+                          },
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (field.hasError &&
+                    field.errorText != null &&
+                    (effectiveSpecialty == null || effectiveSpecialty.isEmpty)) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    field.errorText!,
+                    key: const Key('reg_specialty_error'),
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.gsRed,
+                    ),
+                  ),
+                ],
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 20),
+
+        // 5. Qualification (Mandatory)
+        _buildFieldLabel('QUALIFICATION', isRequired: true),
         const SizedBox(height: 8),
         TextFormField(
           key: const Key('reg_qualification_field'),
@@ -680,12 +746,15 @@ class GsHealthRegistrationView extends StatelessWidget {
           textInputAction: TextInputAction.next,
           scrollPadding: const EdgeInsets.only(bottom: 120),
           style: _fieldTextStyle(),
+          validator: (val) => (val == null || val.trim().isEmpty)
+              ? 'Please enter qualification'
+              : null,
           decoration: _fieldDecoration(hintText: 'e.g. BDS, MDS'),
         ),
         const SizedBox(height: 18),
 
-        // 6. Years of Practice
-        _buildFieldLabel('YEARS OF PRACTICE'),
+        // 6. Years of Practice (Optional)
+        _buildFieldLabel('YEARS OF PRACTICE (OPTIONAL)'),
         const SizedBox(height: 8),
         TextFormField(
           key: const Key('reg_experience_field'),
@@ -717,8 +786,8 @@ class GsHealthRegistrationView extends StatelessWidget {
         _buildClinicSelector(),
         const SizedBox(height: 18),
 
-        // 8. Clinic Name (Required)
-        _buildFieldLabel('CLINIC NAME'),
+        // 8. Clinic Name (Optional)
+        _buildFieldLabel('CLINIC NAME (OPTIONAL)'),
         const SizedBox(height: 8),
         TextFormField(
           key: const Key('reg_dentist_clinic_name_field'),
@@ -727,15 +796,12 @@ class GsHealthRegistrationView extends StatelessWidget {
           textInputAction: TextInputAction.next,
           scrollPadding: const EdgeInsets.only(bottom: 120),
           style: _fieldTextStyle(),
-          validator: (val) => (val == null || val.trim().isEmpty)
-              ? 'Please enter clinic name'
-              : null,
           decoration: _fieldDecoration(hintText: 'e.g. Smile Studio Dental Care'),
         ),
         const SizedBox(height: 16),
 
-        // 9. Clinic Address (Manual Entry Always Available - Required)
-        _buildFieldLabel('CLINIC ADDRESS'),
+        // 9. Clinic Address (Optional)
+        _buildFieldLabel('CLINIC ADDRESS (OPTIONAL)'),
         const SizedBox(height: 8),
         TextFormField(
           key: const Key('reg_dentist_clinic_address_field'),
@@ -746,20 +812,17 @@ class GsHealthRegistrationView extends StatelessWidget {
           maxLines: 3,
           scrollPadding: const EdgeInsets.only(bottom: 120),
           style: _fieldTextStyle(),
-          validator: (val) => (val == null || val.trim().isEmpty)
-              ? 'Please enter clinic address'
-              : null,
           decoration: _fieldDecoration(hintText: 'Building, street, area, landmark'),
         ),
         const SizedBox(height: 16),
 
-        // 10. State & Pincode (Required, Responsive for narrow viewports)
+        // 10. State & Pincode (Optional, Responsive for narrow viewports)
         LayoutBuilder(
           builder: (context, box) {
             final stateField = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildFieldLabel('STATE'),
+                _buildFieldLabel('STATE (OPTIONAL)'),
                 const SizedBox(height: 8),
                 TextFormField(
                   key: const Key('reg_dentist_state_field'),
@@ -768,9 +831,6 @@ class GsHealthRegistrationView extends StatelessWidget {
                   textInputAction: TextInputAction.next,
                   scrollPadding: const EdgeInsets.only(bottom: 120),
                   style: _fieldTextStyle(),
-                  validator: (val) => (val == null || val.trim().isEmpty)
-                      ? 'Please enter state'
-                      : null,
                   decoration: _fieldDecoration(hintText: 'e.g. Maharashtra'),
                 ),
               ],
@@ -778,7 +838,7 @@ class GsHealthRegistrationView extends StatelessWidget {
             final pincodeField = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildFieldLabel('PINCODE'),
+                _buildFieldLabel('PINCODE (OPTIONAL)'),
                 const SizedBox(height: 8),
                 TextFormField(
                   key: const Key('reg_dentist_pincode_field'),
@@ -793,7 +853,7 @@ class GsHealthRegistrationView extends StatelessWidget {
                   style: _fieldTextStyle(),
                   validator: (val) {
                     final v = (val ?? '').trim();
-                    if (v.isEmpty) return 'Please enter pincode';
+                    if (v.isEmpty) return null;
                     if (!ClinicDirectionsHelper.isValidPincode(v)) {
                       return 'Enter 6-digit pincode';
                     }
@@ -826,10 +886,10 @@ class GsHealthRegistrationView extends StatelessWidget {
         ),
         const SizedBox(height: 18),
 
-        // 11. Clinic Location Map Picker (Required for Doctor Registration)
-        _buildFieldLabel('CLINIC LOCATION ON MAP'),
+        // 11. Clinic Location Map Picker (Optional for Doctor Registration)
+        _buildFieldLabel('CLINIC LOCATION ON MAP (OPTIONAL)'),
         const SizedBox(height: 8),
-        _buildMapLocationSection(isRequired: true),
+        _buildMapLocationSection(isRequired: false),
 
         if (!isOtpVerified) ...[
           const SizedBox(height: 20),
@@ -910,7 +970,7 @@ class GsHealthRegistrationView extends StatelessWidget {
                           Text(
                             isRequired
                                 ? 'Required — tap or drag marker on the map to save accurate clinic coordinates.'
-                                : 'Tap or drag marker on OpenStreetMap to save clinic coordinates.',
+                                : 'Optional — tap or drag marker on OpenStreetMap to save clinic coordinates.',
                             style: GoogleFonts.plusJakartaSans(
                               fontSize: 11.5,
                               color: const Color(0xFF64748B),
@@ -1479,14 +1539,29 @@ class GsHealthRegistrationView extends StatelessWidget {
     );
   }
 
-  Widget _buildFieldLabel(String text) {
-    return Text(
-      text,
-      style: GoogleFonts.plusJakartaSans(
-        fontSize: 12,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 0.7,
-        color: const Color(0xFF475569),
+  Widget _buildFieldLabel(String text, {bool isRequired = false}) {
+    final baseStyle = GoogleFonts.plusJakartaSans(
+      fontSize: 12,
+      fontWeight: FontWeight.w700,
+      letterSpacing: 0.7,
+      color: const Color(0xFF475569),
+    );
+    if (!isRequired) {
+      return Text(text, style: baseStyle);
+    }
+    return Text.rich(
+      TextSpan(
+        text: text,
+        style: baseStyle,
+        children: [
+          TextSpan(
+            text: ' *',
+            style: baseStyle.copyWith(
+              color: AppTheme.gsRed,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
       ),
     );
   }

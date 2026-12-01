@@ -108,30 +108,16 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
   Map<String, dynamic>? _backendDuplicateDoctor;
   bool _backendDuplicateAlreadyInClinic = false;
 
-  static const List<String> _kDoctorSpecialties = <String>[
-    'General Dentistry',
-    'Orthodontics',
-    'Endodontics',
-    'Periodontics',
-    'Prosthodontics',
-    'Oral & Maxillofacial Surgery',
-    'Pediatric Dentistry',
-    'General Medicine',
-    'Cardiology',
-    'Dermatology',
-    'Neurology',
-    'Orthopedics',
-    'Pediatrics',
-    'Gynecology',
-    'ENT',
-    'Ophthalmology',
-  ];
+  List<String> get _doctorSpecialties =>
+      MedicalSpecialtyModel.buildCanonicalDoctorSpecialties(
+        activeSpecialtyNames: PatientProblemService().activeSpecialtyNames,
+      );
 
   @override
   void initState() {
     super.initState();
     _isRegisterNewMode = widget.initialRegisterNew;
-    _newDocSpecialty = _kDoctorSpecialties.first;
+    _newDocSpecialty = _doctorSpecialties.first;
     _docQualificationController.text =
         MedicalSpecialtyModel.getDefaultQualificationForSpecialty(_newDocSpecialty);
     _docCityController.text = (widget.clinic?.city ?? '').trim();
@@ -1474,9 +1460,9 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
                   // 5. Specialization, Qualification & Experience (Years)
                   DropdownButtonFormField<String>(
                     key: const Key('clinic_reg_doc_specialty_field'),
-                    initialValue: _kDoctorSpecialties.contains(_newDocSpecialty)
+                    initialValue: _doctorSpecialties.contains(_newDocSpecialty)
                         ? _newDocSpecialty
-                        : _kDoctorSpecialties.first,
+                        : _doctorSpecialties.first,
                     isExpanded: true,
                     decoration: InputDecoration(
                       labelText: 'Specialization *',
@@ -1484,7 +1470,7 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
                       isDense: true,
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     ),
-                    items: _kDoctorSpecialties
+                    items: _doctorSpecialties
                         .map((sp) => DropdownMenuItem(
                               value: sp,
                               child: Text(sp, overflow: TextOverflow.ellipsis),

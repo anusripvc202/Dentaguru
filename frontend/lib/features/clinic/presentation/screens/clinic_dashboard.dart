@@ -2278,11 +2278,12 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
               }
             }
 
-            final activeSpecNames = <String>{
-              'General Medicine',
-              ..._problemService.activeSpecialtyNames,
-              ...MedicalSpecialtyModel.defaultSpecialties.map((s) => s.name),
-            }.toList();
+            final activeSpecNames = MedicalSpecialtyModel.buildCanonicalDoctorSpecialties(
+              activeSpecialtyNames: _problemService.activeSpecialtyNames,
+              extraSpecialties: [
+                if (selectedSpecialty.trim().isNotEmpty) selectedSpecialty.trim(),
+              ],
+            );
 
             return Dialog(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),

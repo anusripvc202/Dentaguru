@@ -13,6 +13,7 @@ import '../../../../core/services/session_service.dart';
 import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
+import '../../../patient/presentation/widgets/share_app_section.dart';
 import '../../../../core/models/specialty_clinical_config.dart';
 import '../../../../core/models/doctor_availability.dart';
 import '../../../../core/models/referral_model.dart';
@@ -73,7 +74,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   String _referPatientGender = 'Female';
   PatientProfile? _selectedReferPatient;
   String? _selectedReferPatientChipName;
+  final TextEditingController _referPatientSearchCtrl = TextEditingController();
   final TextEditingController _referSearchCtrl = TextEditingController();
+  Timer? _referSpecialistSearchDebounce;
+  List<DoctorModel> _searchedSpecialists = [];
+  bool _isSearchingSpecialists = false;
+  String? _specialistSearchError;
+  int _specialistSearchSeq = 0;
   DoctorModel? _selectedReferDoctor;
   ClinicModel? _selectedReferClinic;
   final TextEditingController _referNotesCtrl = TextEditingController();
@@ -97,6 +104,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     _patientService.syncAppointmentsFromApi();
     _patientService.syncDoctorReferralsFromApi();
     _patientService.syncReferralsFromApi();
+    _patientService.syncDoctorOwnedPatientsFromApi();
+    _patientService.syncDoctorFavouriteDoctorsFromApi();
     _patientService.syncNotificationsFromApi(role: 'Dentist');
 
     if (_patientService.pendingReferralPatient != null) {
@@ -350,6 +359,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     _referPatientNameCtrl.dispose();
     _referPatientMobileCtrl.dispose();
     _referPatientAgeCtrl.dispose();
+    _referPatientSearchCtrl.dispose();
+    _referSpecialistSearchDebounce?.cancel();
     _referSearchCtrl.dispose();
     _referNotesCtrl.dispose();
     if (_realtimeChannel != null) {
@@ -1028,7 +1039,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const GsHealthLogo(height: 36, alignment: Alignment.centerLeft),
+                const Center(
+                  child: GsHealthLogo(height: 48, alignment: Alignment.center),
+                ),
                 const SizedBox(height: 10),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
@@ -1525,6 +1538,99 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               ),
                               SizedBox(width: 2),
                               Icon(Icons.chevron_right_rounded, size: 16, color: Colors.white),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // 4d. Doctor Quick Action: Share GS Health App
+                InkWell(
+                  key: const Key('doctor_dashboard_share_app_button'),
+                  onTap: () => ShareAppSection.openDoctorShareApp(context),
+                  borderRadius: BorderRadius.circular(18),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.025),
+                          blurRadius: 8,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.share_rounded,
+                            color: AppTheme.gsNavy,
+                            size: 22,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Share App',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF0F172A),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Invite colleagues & patients to GS Health',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: Color(0xFF64748B),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: AppTheme.gsNavy,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.share_rounded, size: 14, color: Colors.white),
+                              SizedBox(width: 4),
+                              Text(
+                                'Share',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -3868,6 +3974,352 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     );
   }
 
+  Future<void> _launchPhoneCall(String rawPhone, {String label = 'Contact'}) async {
+    final digits = rawPhone.replaceAll(RegExp(r'[^0-9+]'), '').trim();
+    if (digits.isEmpty) return;
+    final uri = Uri(scheme: 'tel', path: digits);
+    try {
+      final launched = await launchUrl(uri);
+      if (!launched && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not open dialer for $label ($rawPhone).'),
+            backgroundColor: AppTheme.gsRed,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not open dialer for $label ($rawPhone).'),
+          backgroundColor: AppTheme.gsRed,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  String _formatReferralDateLabel(DateTime dt) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${dt.day} ${months[dt.month - 1]}, ${dt.year}';
+  }
+
+  void _showDoctorReferralDetailsSheet(PatientReferral ref) {
+    final dateStr = _formatReferralDateLabel(ref.referralDate);
+    final sourceType = ref.normalizedReferrerType;
+    final referrerName = ref.displayReferrerName;
+    final referrerPhone = ref.displayReferrerPhone;
+    final patientPhone = ref.displayPatientPhone;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+            child: SingleChildScrollView(
+              key: Key('doctor_referral_details_sheet_${ref.id}'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Referral Details',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: AppTheme.gsNavy.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          ref.status,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.gsNavy,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Referral ID: ${ref.displayReferralId} • $dateStr',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF64748B),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Patient Details
+                  const Text(
+                    'PATIENT DETAILS',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF64748B),
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          ref.referredPatientName,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Icon(Icons.phone_outlined, size: 15, color: AppTheme.gsNavy),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Phone: $patientPhone',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF334155),
+                                ),
+                              ),
+                            ),
+                            if (ref.hasCallablePatientPhone)
+                              TextButton.icon(
+                                key: Key('details_call_patient_btn_${ref.id}'),
+                                onPressed: () => _launchPhoneCall(ref.referredPatientMobile, label: ref.referredPatientName),
+                                icon: const Icon(Icons.call_rounded, size: 15),
+                                label: const Text('Call'),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: AppTheme.gsNavy,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  minimumSize: const Size(0, 30),
+                                ),
+                              ),
+                          ],
+                        ),
+                        if ([
+                          if (ref.referredPatientAge.isNotEmpty && ref.referredPatientAge.toLowerCase() != 'not specified')
+                            '${ref.referredPatientAge} yrs',
+                          if (ref.referredPatientGender.isNotEmpty && ref.referredPatientGender.toLowerCase() != 'not specified')
+                            ref.referredPatientGender,
+                          if (ref.referredPatientCity.isNotEmpty && ref.referredPatientCity.toLowerCase() != 'not specified')
+                            ref.referredPatientCity,
+                        ].isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            [
+                              if (ref.referredPatientAge.isNotEmpty && ref.referredPatientAge.toLowerCase() != 'not specified')
+                                '${ref.referredPatientAge} yrs',
+                              if (ref.referredPatientGender.isNotEmpty && ref.referredPatientGender.toLowerCase() != 'not specified')
+                                ref.referredPatientGender,
+                              if (ref.referredPatientCity.isNotEmpty && ref.referredPatientCity.toLowerCase() != 'not specified')
+                                ref.referredPatientCity,
+                            ].join(' • '),
+                            style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Referrer Source Details
+                  const Text(
+                    'REFERRED BY (REFERRAL SOURCE)',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF64748B),
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                referrerName,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF0F172A),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: AppTheme.gsNavy.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                sourceType,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.gsNavy,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Icon(Icons.call_outlined, size: 15, color: AppTheme.gsNavy),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Referrer Phone: $referrerPhone',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF334155),
+                                ),
+                              ),
+                            ),
+                            if (ref.hasCallableReferrerPhone)
+                              TextButton.icon(
+                                key: Key('details_call_referrer_btn_${ref.id}'),
+                                onPressed: () => _launchPhoneCall(ref.referrerPatientPhone, label: referrerName),
+                                icon: const Icon(Icons.call_rounded, size: 15),
+                                label: const Text('Call'),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: AppTheme.gsRed,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                  minimumSize: const Size(0, 30),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (ref.requiredSpecialist.isNotEmpty || ref.clinicalComplaint.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    const Text(
+                      'CLINICAL NOTES',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF64748B),
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (ref.requiredSpecialist.isNotEmpty)
+                            Text(
+                              'Speciality: ${ref.requiredSpecialist}',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.gsNavy,
+                              ),
+                            ),
+                          if (ref.clinicalComplaint.isNotEmpty) ...[
+                            if (ref.requiredSpecialist.isNotEmpty) const SizedBox(height: 6),
+                            Text(
+                              ref.clinicalComplaint,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: Color(0xFF334155),
+                                height: 1.4,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(sheetCtx).pop(),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.gsNavy,
+                        side: const BorderSide(color: Color(0xFFCBD5E1)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: const Text('Close', style: TextStyle(fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildDoctorReceivedReferralCard(
     PatientReferral ref, {
     String keyPrefix = 'today',
@@ -3881,6 +4333,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final Color badgeFg = isPending
         ? const Color(0xFFFE3434)
         : (isAccepted ? const Color(0xFF012A58) : const Color(0xFFFE3434));
+
+    final dateStr = _formatReferralDateLabel(ref.referralDate);
+    final sourceType = ref.normalizedReferrerType;
+    final referrerName = ref.displayReferrerName;
+    final referrerPhone = ref.displayReferrerPhone;
+    final patientPhone = ref.displayPatientPhone;
 
     return Container(
       key: Key('doctor_${keyPrefix}_received_referral_card_${ref.id}'),
@@ -3928,30 +4386,87 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            ref.referredPatientName,
+                            style: const TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF0F172A),
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (ref.referredPatientAccountDeleted) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            key: Key('doctor_${keyPrefix}_patient_deleted_badge_${ref.id}'),
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0x14FE3434),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: const Color(0x40FE3434)),
+                            ),
+                            child: const Text(
+                              'Account Deleted',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFFFE3434),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
                     Text(
-                      ref.referredPatientName,
+                      'Referral ID: ${ref.displayReferralId} • $dateStr',
+                      key: Key('doctor_${keyPrefix}_referral_id_date_${ref.id}'),
                       style: const TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF0F172A),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.gsNavy,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 2),
-                    Text(
-                      [
-                        if (ref.referredPatientMobile.isNotEmpty) ref.referredPatientMobile,
-                        if (ref.referredPatientAge.isNotEmpty) '${ref.referredPatientAge} yrs',
-                        if (ref.referredPatientGender.isNotEmpty) ref.referredPatientGender,
-                        if (ref.referredPatientCity.isNotEmpty) ref.referredPatientCity,
-                      ].join(' • '),
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: Color(0xFF64748B),
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            [
+                              'Patient Phone: $patientPhone',
+                              if (ref.referredPatientAge.isNotEmpty && ref.referredPatientAge.toLowerCase() != 'not specified')
+                                '${ref.referredPatientAge} yrs',
+                              if (ref.referredPatientGender.isNotEmpty && ref.referredPatientGender.toLowerCase() != 'not specified')
+                                ref.referredPatientGender,
+                              if (ref.referredPatientCity.isNotEmpty && ref.referredPatientCity.toLowerCase() != 'not specified')
+                                ref.referredPatientCity,
+                            ].join(' • '),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: Color(0xFF64748B),
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (ref.hasCallablePatientPhone)
+                          InkWell(
+                            key: Key('doctor_${keyPrefix}_call_patient_btn_${ref.id}'),
+                            onTap: () => _launchPhoneCall(ref.referredPatientMobile, label: ref.referredPatientName),
+                            borderRadius: BorderRadius.circular(16),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              child: Icon(Icons.call_rounded, size: 15, color: AppTheme.gsNavy),
+                            ),
+                          ),
+                      ],
                     ),
                   ],
                 ),
@@ -3975,7 +4490,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             ],
           ),
           const SizedBox(height: 12),
+
+          // Dedicated Referral Source Block (Referred By + Source Type + Referrer Phone + Call Action)
           Container(
+            key: Key('doctor_${keyPrefix}_referrer_section_${ref.id}'),
             width: double.infinity,
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -3986,44 +4504,159 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (ref.requiredSpecialist.isNotEmpty)
-                  Text(
-                    'Specialist: ${ref.requiredSpecialist}',
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.gsNavy,
+                Row(
+                  children: [
+                    const Icon(Icons.person_pin_outlined, size: 16, color: AppTheme.gsNavy),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Referred By: $referrerName',
+                        key: Key('doctor_${keyPrefix}_referrer_name_${ref.id}'),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF0F172A),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                if (ref.clinicalComplaint.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    ref.clinicalComplaint,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      color: Color(0xFF334155),
-                      height: 1.35,
+                    const SizedBox(width: 6),
+                    if (ref.referrerAccountDeleted) ...[
+                      Container(
+                        key: Key('doctor_${keyPrefix}_referrer_deleted_badge_${ref.id}'),
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0x14FE3434),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: const Color(0x40FE3434)),
+                        ),
+                        child: const Text(
+                          'Account Deleted',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFFFE3434),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Container(
+                      key: Key('doctor_${keyPrefix}_referrer_type_${ref.id}'),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: AppTheme.gsNavy.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        sourceType,
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.gsNavy,
+                        ),
+                      ),
                     ),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-                if (ref.referrerPatientName.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    'Referred by: ${ref.referrerPatientName}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF64748B),
-                      fontWeight: FontWeight.w500,
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Icon(Icons.call_outlined, size: 14, color: Color(0xFF64748B)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Referrer Phone: $referrerPhone',
+                        key: Key('doctor_${keyPrefix}_referrer_phone_${ref.id}'),
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF475569),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                    if (ref.hasCallableReferrerPhone)
+                      InkWell(
+                        key: Key('doctor_${keyPrefix}_call_referrer_btn_${ref.id}'),
+                        onTap: () => _launchPhoneCall(ref.referrerPatientPhone, label: referrerName),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: AppTheme.gsRed.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.call_rounded, size: 13, color: AppTheme.gsRed),
+                              SizedBox(width: 4),
+                              Text(
+                                'Call',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.gsRed,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                if (ref.requiredSpecialist.isNotEmpty || ref.clinicalComplaint.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                  const SizedBox(height: 8),
+                  if (ref.requiredSpecialist.isNotEmpty)
+                    Text(
+                      'Speciality: ${ref.requiredSpecialist}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.gsNavy,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  if (ref.clinicalComplaint.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      ref.clinicalComplaint,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFF334155),
+                        height: 1.35,
+                      ),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ],
               ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              key: Key('doctor_${keyPrefix}_view_referral_details_btn_${ref.id}'),
+              onPressed: () => _showDoctorReferralDetailsSheet(ref),
+              icon: const Icon(Icons.visibility_outlined, size: 16),
+              label: const Text(
+                'View Details',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              ),
+              style: TextButton.styleFrom(
+                foregroundColor: AppTheme.gsNavy,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: const Size(0, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
             ),
           ),
           if (isPending) ...[
@@ -4556,36 +5189,56 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   // ==========================================
   List<PatientProfile> _getDentistQuickSelectPatients() {
     final Map<String, PatientProfile> map = {};
-    if (_selectedReferPatient != null && _selectedReferPatient!.name.trim().isNotEmpty) {
-      map[_selectedReferPatient!.name.trim().toLowerCase()] = _selectedReferPatient!;
+
+    String keyFor(PatientProfile p) {
+      final digits = p.phone.replaceAll(RegExp(r'\D'), '');
+      final last10 = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
+      if (last10.isNotEmpty) return 'p:$last10';
+      if (p.id.trim().isNotEmpty) return 'id:${p.id.trim()}';
+      return 'n:${p.name.trim().toLowerCase()}';
     }
+
+    // Strictly ONLY patients associated with the currently logged-in doctor
+    // (NEVER read from _patientService.allPatients!)
     for (final p in _patientService.getDentistAssociatedPatients()) {
-      if (p.name.trim().isNotEmpty && !map.containsKey(p.name.trim().toLowerCase())) {
-        map[p.name.trim().toLowerCase()] = p;
-      }
-    }
-    for (final p in _patientService.allPatients) {
-      if (p.name.trim().isNotEmpty && !map.containsKey(p.name.trim().toLowerCase())) {
-        map[p.name.trim().toLowerCase()] = p;
-      }
+      if (p.name.trim().isEmpty && p.phone.trim().isEmpty) continue;
+      final k = keyFor(p);
+      map.putIfAbsent(k, () => p);
     }
     for (final req in _getDentistAssignedAndScheduledRequests()) {
-      final k = req.patientName.trim().toLowerCase();
-      if (k.isNotEmpty && !map.containsKey(k)) {
-        map[k] = PatientProfile(
-          id: req.id,
-          name: req.patientName.trim(),
-          phone: req.patientPhone.replaceAll(RegExp(r'\D'), ''),
-          age: '34',
-          gender: 'Female',
-          city: '',
-          address: '',
-          bloodGroup: 'O+',
-          emergencyContact: '',
-        );
+      if (req.patientName.trim().isEmpty) continue;
+      final cleanDigits = req.patientPhone.replaceAll(RegExp(r'\D'), '');
+      final last10 = cleanDigits.length >= 10
+          ? cleanDigits.substring(cleanDigits.length - 10)
+          : cleanDigits;
+      final candidate = PatientProfile(
+        id: (req.patientId?.isNotEmpty == true) ? req.patientId! : req.id,
+        name: req.patientName.trim(),
+        phone: last10.isNotEmpty ? last10 : cleanDigits,
+        age: '',
+        gender: '',
+        city: req.city,
+        pincode: req.pincode,
+        address: req.preferredLocation,
+        bloodGroup: '',
+        emergencyContact: '',
+      );
+      final k = keyFor(candidate);
+      map.putIfAbsent(k, () => candidate);
+    }
+
+    // Only keep _selectedReferPatient if it belongs to this doctor's authorized patients
+    if (_selectedReferPatient != null) {
+      final selKey = keyFor(_selectedReferPatient!);
+      if (!map.containsKey(selKey)) {
+        _selectedReferPatient = null;
+        _selectedReferPatientChipName = null;
       }
     }
-    return map.values.toList();
+
+    final list = map.values.toList()
+      ..sort((a, b) => a.name.trim().toLowerCase().compareTo(b.name.trim().toLowerCase()));
+    return list;
   }
 
   void _selectPatientForReferral(PatientProfile p) {
@@ -4617,27 +5270,103 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     });
   }
 
-  Widget _buildReferPatientTab() {
-    final currentDoc = _resolveCurrentDoctor();
-    final quickPatients = _getDentistQuickSelectPatients();
-    final searchQuery = _referSearchCtrl.text.trim().toLowerCase();
+  void _onReferSpecialistSearchChanged(String rawQuery, {bool immediate = false}) {
+    _referSpecialistSearchDebounce?.cancel();
+    final trimmed = rawQuery.trim();
+    if (_referToClinic) {
+      setState(() {});
+      return;
+    }
+    if (trimmed.isEmpty) {
+      _specialistSearchSeq++;
+      setState(() {
+        _searchedSpecialists = [];
+        _isSearchingSpecialists = false;
+        _specialistSearchError = null;
+      });
+      return;
+    }
 
-    final specialistDoctors = _patientService.allDoctors.where((d) {
-      if (currentDoc != null && d.id.isNotEmpty && (d.id == currentDoc.id || (currentDoc.userId.isNotEmpty && d.userId == currentDoc.userId))) {
-        return false;
+    final seq = ++_specialistSearchSeq;
+    setState(() {
+      _isSearchingSpecialists = true;
+      _specialistSearchError = null;
+    });
+
+    Future<void> executeSearch() async {
+      final res = await ApiService().searchDoctorSpecialists(query: trimmed);
+      if (!mounted || seq != _specialistSearchSeq) return;
+
+      final currentDoc = _resolveCurrentDoctor();
+      final ownIds = <String>{
+        if (currentDoc != null && currentDoc.id.trim().isNotEmpty) currentDoc.id.trim(),
+        if (currentDoc != null && currentDoc.userId.trim().isNotEmpty) currentDoc.userId.trim(),
+        if ((SessionService().currentSession?.userId ?? '').trim().isNotEmpty)
+          SessionService().currentSession!.userId.trim(),
+      };
+
+      if (res['success'] == true) {
+        final rawList = res['doctors'] is List ? res['doctors'] as List : const [];
+        final parsed = rawList
+            .whereType<Map>()
+            .map(_patientService.parseSpecialistMap)
+            .where((d) =>
+                d.id.isNotEmpty &&
+                !ownIds.contains(d.id) &&
+                (d.userId.isEmpty || !ownIds.contains(d.userId)))
+            .toList();
+        setState(() {
+          _searchedSpecialists = parsed;
+          _isSearchingSpecialists = false;
+          _specialistSearchError = null;
+        });
+      } else {
+        setState(() {
+          _searchedSpecialists = [];
+          _isSearchingSpecialists = false;
+          _specialistSearchError = (res['message'] ?? 'Unable to search specialist doctors.').toString();
+        });
       }
-      if (searchQuery.isEmpty) return true;
-      return d.name.toLowerCase().contains(searchQuery) ||
-          d.specialty.toLowerCase().contains(searchQuery) ||
-          d.clinicName.toLowerCase().contains(searchQuery) ||
-          d.city.toLowerCase().contains(searchQuery);
-    }).toList();
+    }
+
+    if (immediate) {
+      executeSearch();
+    } else {
+      _referSpecialistSearchDebounce = Timer(const Duration(milliseconds: 220), executeSearch);
+    }
+  }
+
+  Future<void> _handleToggleReferFavouriteSpecialist(DoctorModel doc) async {
+    final wasFav = _patientService.isDoctorFavouriteSpecialist(doc);
+    final ok = await _patientService.toggleDoctorFavouriteSpecialist(doc);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? (wasFav
+                  ? 'Removed ${doc.name} from Favourite Doctors.'
+                  : 'Added ${doc.name} to Favourite Doctors.')
+              : 'Could not update Favourite Doctors. Please try again.',
+        ),
+        backgroundColor: ok ? const Color(0xFF012A58) : AppTheme.gsRed,
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Widget _buildReferPatientTab() {
+    final quickPatients = _getDentistQuickSelectPatients();
+    final searchQuery = _referSearchCtrl.text.trim();
+    final searchQueryLower = searchQuery.toLowerCase();
+    final favouriteSpecialists = _patientService.doctorFavouriteDoctors;
 
     final clinics = _patientService.allClinics.where((c) {
-      if (searchQuery.isEmpty) return true;
-      return c.clinicName.toLowerCase().contains(searchQuery) ||
-          c.location.toLowerCase().contains(searchQuery) ||
-          c.services.any((s) => s.toLowerCase().contains(searchQuery));
+      if (searchQueryLower.isEmpty) return true;
+      return c.clinicName.toLowerCase().contains(searchQueryLower) ||
+          c.location.toLowerCase().contains(searchQueryLower) ||
+          c.services.any((s) => s.toLowerCase().contains(searchQueryLower));
     }).toList();
 
     return SingleChildScrollView(
@@ -4724,8 +5453,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       ],
                     ),
                   ),
-                  // Referral Type Toggle Pills: Specialist dentist | Clinic
-                  Row(
+                  // Referral Type Toggle Pills: Specialist doctor | Clinic
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
                     children: [
                       InkWell(
                         key: const Key('refer_type_specialist_pill'),
@@ -4750,7 +5481,6 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           ),
                         ),
                       ),
-                      const SizedBox(width: 10),
                       InkWell(
                         key: const Key('refer_type_clinic_pill'),
                         onTap: () => setState(() => _referToClinic = true),
@@ -4797,7 +5527,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   ),
                   const SizedBox(height: 4),
                   const Text(
-                    'Pick one of your patients or type details below',
+                    'Select one of your associated patients to refer to a specialist',
                     style: TextStyle(
                       fontSize: 13.5,
                       color: Color(0xFF64748B),
@@ -4805,38 +5535,105 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   ),
                   if (quickPatients.isNotEmpty) ...[
                     const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: quickPatients.map((p) {
-                        final isSelected = _selectedReferPatientChipName == p.name;
-                        return InkWell(
-                          key: Key('refer_patient_chip_${p.name}'),
-                          onTap: () => _selectPatientForReferral(p),
-                          borderRadius: BorderRadius.circular(22),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    TextField(
+                      key: const Key('dentist_refer_patient_search'),
+                      controller: _referPatientSearchCtrl,
+                      onChanged: (_) => setState(() {}),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: Color(0xFF0F172A),
+                      ),
+                      decoration: _buildGsReferInputDecoration('Search your patients by name or mobile...').copyWith(
+                        prefixIcon: const Icon(Icons.search_rounded, size: 19, color: Color(0xFF64748B)),
+                        suffixIcon: _referPatientSearchCtrl.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear_rounded, size: 18, color: Color(0xFF64748B)),
+                                onPressed: () => setState(() => _referPatientSearchCtrl.clear()),
+                              )
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Builder(
+                      builder: (context) {
+                        final pq = _referPatientSearchCtrl.text.trim().toLowerCase();
+                        final pqDigits = pq.replaceAll(RegExp(r'\D'), '');
+                        final filteredOwnPatients = pq.isEmpty
+                            ? quickPatients
+                            : quickPatients.where((p) {
+                                final pDigits = p.phone.replaceAll(RegExp(r'\D'), '');
+                                return p.name.toLowerCase().contains(pq) ||
+                                    p.phone.toLowerCase().contains(pq) ||
+                                    (pqDigits.length >= 3 && pDigits.contains(pqDigits)) ||
+                                    p.city.toLowerCase().contains(pq);
+                              }).toList();
+                        if (filteredOwnPatients.isEmpty) {
+                          return Container(
+                            key: const Key('dentist_refer_no_matching_patients'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                             decoration: BoxDecoration(
-                              color: isSelected
-                                  ? const Color(0xFF012A58)
-                                  : Colors.white,
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: const Text(
+                              'No matching patients found in your practice.',
+                              style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                            ),
+                          );
+                        }
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: filteredOwnPatients.map((p) {
+                            final isSelected = _selectedReferPatientChipName == p.name;
+                            return InkWell(
+                              key: Key('refer_patient_chip_${p.name}'),
+                              onTap: () => _selectPatientForReferral(p),
                               borderRadius: BorderRadius.circular(22),
-                              border: Border.all(
-                                color: isSelected ? const Color(0xFF012A58) : const Color(0xFFE2E8F0),
-                                width: isSelected ? 1.5 : 1.0,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? const Color(0xFF012A58)
+                                      : Colors.white,
+                                  borderRadius: BorderRadius.circular(22),
+                                  border: Border.all(
+                                    color: isSelected ? const Color(0xFF012A58) : const Color(0xFFE2E8F0),
+                                    width: isSelected ? 1.5 : 1.0,
+                                  ),
+                                ),
+                                child: Text(
+                                  p.name,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: isSelected ? Colors.white : const Color(0xFF0F172A),
+                                  ),
+                                ),
                               ),
-                            ),
-                            child: Text(
-                              p.name,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                                color: isSelected ? Colors.white : const Color(0xFF0F172A),
-                              ),
-                            ),
-                          ),
+                            );
+                          }).toList(),
                         );
-                      }).toList(),
+                      },
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      key: const Key('dentist_refer_empty_patients_notice'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: const Text(
+                        'No patients are associated with your practice yet. Only your own patients can be referred to a specialist.',
+                        style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                      ),
                     ),
                   ],
                   const SizedBox(height: 18),
@@ -4987,7 +5784,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   TextFormField(
                     key: const Key('dentist_refer_search_input'),
                     controller: _referSearchCtrl,
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (val) => _onReferSpecialistSearchChanged(val),
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w500,
@@ -4996,30 +5793,205 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     decoration: _buildGsReferInputDecoration(
                       _referToClinic
                           ? 'Search clinic by name, location...'
-                          : 'Search doctor by name, specialty...',
+                          : 'Search specialist by doctor name, speciality, or clinic',
+                    ).copyWith(
+                      prefixIcon: const Icon(Icons.search_rounded, size: 19, color: Color(0xFF64748B)),
+                      suffixIcon: searchQuery.isNotEmpty
+                          ? IconButton(
+                              key: const Key('dentist_refer_search_clear'),
+                              icon: const Icon(Icons.clear_rounded, size: 18, color: Color(0xFF64748B)),
+                              onPressed: () {
+                                _referSearchCtrl.clear();
+                                _onReferSpecialistSearchChanged('');
+                              },
+                            )
+                          : null,
                     ),
                   ),
                   const SizedBox(height: 12),
 
-                  // Selectable Specialist Dentist Cards OR Clinic Cards
+                  // Search-Based Specialist Doctor Results OR Clinic Cards
                   if (!_referToClinic) ...[
-                    if (specialistDoctors.isEmpty)
+                    if (searchQuery.isEmpty)
                       Container(
+                        key: const Key('dentist_refer_specialist_empty_search'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF8FAFC),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.person_search_rounded, size: 20, color: Color(0xFF64748B)),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Enter a doctor name, speciality, clinic name, or location above to find specialists.',
+                                style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (_isSearchingSpecialists)
+                      Container(
+                        key: const Key('dentist_refer_specialist_loading'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                        ),
+                        child: const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2.2, color: Color(0xFF012A58)),
+                            ),
+                            SizedBox(width: 10),
+                            Flexible(
+                              child: Text(
+                                'Searching specialist doctors...',
+                                style: TextStyle(fontSize: 13.5, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (_specialistSearchError != null)
+                      Container(
+                        key: const Key('dentist_refer_specialist_error'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0xFFFECACA)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline_rounded, size: 20, color: AppTheme.gsRed),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                _specialistSearchError!,
+                                style: const TextStyle(fontSize: 13, color: Color(0xFF991B1B), fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => _onReferSpecialistSearchChanged(searchQuery, immediate: true),
+                              child: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (_searchedSpecialists.isEmpty)
+                      Container(
+                        key: const Key('dentist_refer_specialist_no_results'),
                         width: double.infinity,
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
                           color: Colors.white,
-                          borderRadius: BorderRadius.circular(18),
+                          borderRadius: BorderRadius.circular(16),
                           border: Border.all(color: const Color(0xFFE2E8F0)),
                         ),
-                        child: const Text(
-                          'No matching doctors found.',
-                          style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+                        child: Text(
+                          'No matching specialist doctors found for "$searchQuery".',
+                          style: const TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
                           textAlign: TextAlign.center,
                         ),
                       )
                     else
-                      ...specialistDoctors.take(6).map((doc) => _buildReferDoctorCard(doc)),
+                      ..._searchedSpecialists.take(8).map((doc) => _buildReferDoctorCard(doc)),
+
+                    // Separate FAVOURITE DOCTORS section directly below the search bar
+                    const SizedBox(height: 18),
+                    Container(
+                      key: const Key('dentist_refer_favourites_section'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.favorite_rounded, size: 17, color: AppTheme.gsRed),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text(
+                                  'FAVOURITE DOCTORS',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    color: Color(0xFF0F172A),
+                                    letterSpacing: 0.7,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (favouriteSpecialists.isNotEmpty)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF012A58).withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    '${favouriteSpecialists.length}',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFF012A58),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Quick-select your saved specialists without searching',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                          ),
+                          const SizedBox(height: 10),
+                          if (_patientService.isLoadingDoctorFavourites && favouriteSpecialists.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 10),
+                              child: Center(
+                                child: SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF012A58)),
+                                ),
+                              ),
+                            )
+                          else if (favouriteSpecialists.isEmpty)
+                            const Text(
+                              'No favourite doctors saved yet. Search for a specialist above and tap the heart icon to add them.',
+                              key: Key('dentist_refer_favourites_empty'),
+                              style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+                            )
+                          else
+                            ...favouriteSpecialists.map(
+                              (doc) => _buildReferDoctorCard(
+                                doc,
+                                cardKeyPrefix: 'dentist_refer_fav_card_',
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ] else ...[
                     if (clinics.isEmpty)
                       Container(
@@ -5211,6 +6183,106 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   ],
                   const SizedBox(height: 22),
 
+                  // Referral Confirmation Summary Card (Patient + Specialist Details before Confirmation)
+                  if (_selectedReferPatient != null ||
+                      (!_referToClinic && _selectedReferDoctor != null) ||
+                      (_referToClinic && _selectedReferClinic != null)) ...[
+                    Container(
+                      key: const Key('dentist_refer_summary_card'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFFCBD5E1)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'REFERRAL SUMMARY',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF012A58),
+                              letterSpacing: 0.7,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          if (_selectedReferPatient != null)
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(Icons.person_outline_rounded, size: 17, color: Color(0xFF012A58)),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Patient: ${_selectedReferPatient!.name}'
+                                    '${_selectedReferPatient!.phone.isNotEmpty ? " · ${_selectedReferPatient!.phone}" : ""}',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF0F172A),
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          if (!_referToClinic && _selectedReferDoctor != null) ...[
+                            if (_selectedReferPatient != null) const SizedBox(height: 6),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(Icons.medical_services_outlined, size: 17, color: AppTheme.gsRed),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Specialist: ${_selectedReferDoctor!.name}'
+                                    ' (${_selectedReferDoctor!.specialty})'
+                                    '${_selectedReferDoctor!.qualification.isNotEmpty ? " · ${_selectedReferDoctor!.qualification}" : ""}'
+                                    '${_selectedReferDoctor!.clinicName.isNotEmpty ? " · ${_selectedReferDoctor!.clinicName}" : ""}',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF0F172A),
+                                    ),
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ] else if (_referToClinic && _selectedReferClinic != null) ...[
+                            if (_selectedReferPatient != null) const SizedBox(height: 6),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(Icons.local_hospital_outlined, size: 17, color: AppTheme.gsRed),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Clinic: ${_selectedReferClinic!.clinicName}'
+                                    '${_selectedReferClinic!.location.isNotEmpty ? " · ${_selectedReferClinic!.location}" : ""}',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF0F172A),
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+
                   // Send referral Button
                   SizedBox(
                     width: double.infinity,
@@ -5277,16 +6349,25 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     );
   }
 
-  Widget _buildReferDoctorCard(DoctorModel doc) {
+  Widget _buildReferDoctorCard(DoctorModel doc, {String cardKeyPrefix = 'dentist_refer_doctor_'}) {
     final isSelected = _selectedReferDoctor?.id == doc.id && _selectedReferDoctor?.name == doc.name;
-    final locationPart = doc.city.isNotEmpty
-        ? doc.city
-        : (doc.clinicName.isNotEmpty ? doc.clinicName : 'GS HEALTH Network');
+    final isFavourite = _patientService.isDoctorFavouriteSpecialist(doc);
+    final locationParts = <String>[
+      if (doc.clinicName.trim().isNotEmpty) doc.clinicName.trim(),
+      if (doc.clinicAddress.trim().isNotEmpty)
+        doc.clinicAddress.trim()
+      else if (doc.city.trim().isNotEmpty)
+        doc.city.trim(),
+    ];
+    final locationLine = locationParts.isNotEmpty ? locationParts.join(' · ') : '';
+    final specialtyLine = doc.qualification.trim().isNotEmpty
+        ? '${doc.specialty} · ${doc.qualification.trim()}'
+        : doc.specialty;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: InkWell(
-        key: Key('dentist_refer_doctor_${doc.id.isNotEmpty ? doc.id : doc.name}'),
+        key: Key('$cardKeyPrefix${doc.id.isNotEmpty ? doc.id : doc.name}'),
         onTap: () => setState(() => _selectedReferDoctor = doc),
         borderRadius: BorderRadius.circular(18),
         child: Container(
@@ -5349,7 +6430,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     Text(
                       doc.name,
                       style: const TextStyle(
-                        fontSize: 15.5,
+                        fontSize: 15,
                         fontWeight: FontWeight.w800,
                         color: Color(0xFF0F172A),
                       ),
@@ -5358,18 +6439,44 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${doc.specialty} · $locationPart',
+                      specialtyLine,
                       style: const TextStyle(
-                        fontSize: 13,
-                        color: Color(0xFF64748B),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF475569),
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
+                    if (locationLine.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        locationLine,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF64748B),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
+              IconButton(
+                key: Key('dentist_refer_fav_toggle_${doc.id.isNotEmpty ? doc.id : doc.name}'),
+                tooltip: isFavourite ? 'Remove from Favourite Doctors' : 'Add to Favourite Doctors',
+                onPressed: () => _handleToggleReferFavouriteSpecialist(doc),
+                icon: Icon(
+                  isFavourite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                  size: 20,
+                  color: isFavourite ? AppTheme.gsRed : const Color(0xFF94A3B8),
+                ),
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                padding: EdgeInsets.zero,
+              ),
+              const SizedBox(width: 4),
               Container(
                 width: 22,
                 height: 22,
@@ -5717,6 +6824,38 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       return;
     }
 
+    final ownPatients = _getDentistQuickSelectPatients();
+    final enteredPhoneDigits = _referPatientMobileCtrl.text.replaceAll(RegExp(r'\D'), '');
+    final enteredPhone10 = enteredPhoneDigits.length >= 10
+        ? enteredPhoneDigits.substring(enteredPhoneDigits.length - 10)
+        : enteredPhoneDigits;
+    PatientProfile? matchedOwnPatient;
+    for (final p in ownPatients) {
+      final pDigits = p.phone.replaceAll(RegExp(r'\D'), '');
+      final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
+      if (_selectedReferPatient != null &&
+          p.id.isNotEmpty &&
+          p.id == _selectedReferPatient!.id &&
+          (p10.isEmpty || p10 == enteredPhone10)) {
+        matchedOwnPatient = p;
+        break;
+      }
+      if (enteredPhone10.length == 10 && p10 == enteredPhone10) {
+        matchedOwnPatient = p;
+        break;
+      }
+    }
+
+    if (matchedOwnPatient == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('You can only refer patients associated with your practice. Please select one of your patients.'),
+          backgroundColor: AppTheme.gsRed,
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSubmittingReferral = true);
     try {
       final currentDoc = _resolveCurrentDoctor();
@@ -5726,13 +6865,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               ? SessionService().currentSession!.userId
               : null);
       final pName = _referPatientNameCtrl.text.trim();
-      final pPhone = _referPatientMobileCtrl.text.replaceAll(RegExp(r'\D'), '').trim();
+      final pPhone = enteredPhone10.isNotEmpty ? enteredPhone10 : enteredPhoneDigits;
       final pAge = _referPatientAgeCtrl.text.trim();
       final notes = _referNotesCtrl.text.trim();
       final gender = _referPatientGender.isNotEmpty ? _referPatientGender : '';
 
       final res = await _patientService.submitPatientReferral(
         referrerPatientId: referrerUserId,
+        referredPatientId: matchedOwnPatient.id,
         referredPatientName: pName,
         referredPatientMobile: pPhone,
         referredPatientAge: pAge,

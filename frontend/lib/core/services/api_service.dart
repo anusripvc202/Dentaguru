@@ -429,7 +429,7 @@ class ApiService {
               'speciality': effectiveSpec,
               if (resolvedSpecId != null) 'specialty_id': resolvedSpecId,
               'license_number': lic,
-              'experience_years': experienceYears ?? 5,
+              'experience_years': experienceYears ?? 0,
               'qualifications': effectiveQual,
               'availability_status': 'Available',
               if (consultationFee != null && consultationFee.trim().isNotEmpty) 'consultation_fee': consultationFee.trim(),
@@ -771,7 +771,11 @@ class ApiService {
     final client = SupabaseService.safeClient;
     final userRole = (u['role']?.toString() ?? requestedRole ?? 'Patient').trim();
     final userRoleLower = userRole.toLowerCase();
-    final isSubAdminUser = userRoleLower == 'sub-admin' || userRoleLower == 'subadmin' || userRoleLower == 'sub_admin';
+    final isSubAdminUser = userRoleLower == 'sub-admin' ||
+        userRoleLower == 'subadmin' ||
+        userRoleLower == 'sub_admin' ||
+        userRoleLower == 'coordinator' ||
+        userRoleLower == 'district_coordinator';
 
     Map<String, dynamic> tokenMeta = {};
     if (u['device_token'] != null && u['device_token'].toString().startsWith('{')) {
@@ -1071,7 +1075,9 @@ class ApiService {
         final isSubAdminAccount = isActiveAccount &&
             (roleLower == 'sub-admin' ||
                 roleLower == 'subadmin' ||
-                roleLower == 'sub_admin');
+                roleLower == 'sub_admin' ||
+                roleLower == 'coordinator' ||
+                roleLower == 'district_coordinator');
         final otpCode = (Random.secure().nextInt(900000) + 100000).toString();
         _localTestingOtpChallenges[normKey] = (
           code: otpCode,
@@ -1213,7 +1219,9 @@ class ApiService {
               roleLower == 'super_admin' ||
               roleLower == 'sub-admin' ||
               roleLower == 'subadmin' ||
-              roleLower == 'sub_admin';
+              roleLower == 'sub_admin' ||
+              roleLower == 'coordinator' ||
+              roleLower == 'district_coordinator';
 
           if (isAdminLoginFlow) {
             if (u == null) {
@@ -1232,7 +1240,9 @@ class ApiService {
                 dbRoleLower == 'super_admin';
             final isDbSubAdmin = dbRoleLower == 'sub-admin' ||
                 dbRoleLower == 'subadmin' ||
-                dbRoleLower == 'sub_admin';
+                dbRoleLower == 'sub_admin' ||
+                dbRoleLower == 'coordinator' ||
+                dbRoleLower == 'district_coordinator';
             if (!isDbMainAdmin && !isDbSubAdmin) {
               return {
                 'success': false,
@@ -1317,7 +1327,9 @@ class ApiService {
                 dbRoleLower == 'super_admin';
             final isDbSubAdmin = dbRoleLower == 'sub-admin' ||
                 dbRoleLower == 'subadmin' ||
-                dbRoleLower == 'sub_admin';
+                dbRoleLower == 'sub_admin' ||
+                dbRoleLower == 'coordinator' ||
+                dbRoleLower == 'district_coordinator';
             return {
               'success': true,
               'message': 'OTP verified successfully.',
@@ -1893,101 +1905,387 @@ class ApiService {
     }
   }
 
-  /// 4b. Fetch patient's saved "My Doctors" list
-  Future<List<String>> fetchMyDoctors({required String patientId}) async {
-    if (patientId.trim().isEmpty) return [];
-    final cleanPId = patientId.trim();
+  @visibleForTesting
+  static Future<List<String>?> Function({required String patientId})? debugFetchMyDoctorsOverride;
 
-    // 1. Direct Supabase Query (24/7 Resilience)
+  @visibleForTesting
+  static Future<bool> Function({required String patientId, required String doctorId})? debugAddMyDoctorOverride;
+
+  @visibleForTesting
+  static Future<bool> Function({required String patientId, required String doctorId})? debugRemoveMyDoctorOverride;
+
+  /// 4b. Fetch patient's saved "My Favourite Doctors" list (authoritative).
+  /// Returns:
+  /// - `List<String>` (including `[]`) when the authenticated Express backend or Supabase confirms the list.
+  /// - `null` ONLY when both Express API and Supabase Cloud fail/unreachable.
+  Future<List<String>?> fetchMyDoctorsAuthoritative({required String patientId}) async {
+    final cleanPId = patientId.trim();
+    if (cleanPId.isEmpty) return <String>[];
+
+    if (debugFetchMyDoctorsOverride != null) {
+      return debugFetchMyDoctorsOverride!(patientId: cleanPId);
+    }
+
+    // 1. Authenticated Express Backend API first (enforces JWT req.user.id ownership)
     try {
-      final res = await Supabase.instance.client
-          .from('patient_doctors')
-          .select('doctor_id')
-          .eq('patient_id', cleanPId);
-      if (res.isNotEmpty) {
-        return res.map((r) => r['doctor_id']?.toString() ?? '').where((id) => id.isNotEmpty).toList();
+      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors');
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final list = data is Map ? (data['doctorIds'] ?? []) : [];
+        if (list is List) {
+          return list
+              .map((id) => id.toString().trim())
+              .where((id) => id.isNotEmpty)
+              .toSet()
+              .toList();
+        }
+        return <String>[];
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        debugPrint('Fetch My Doctors rejected (${response.statusCode}): unauthorized patient scope');
+        return <String>[];
+      }
+    } catch (e) {
+      debugPrint('Fetch My Doctors API error (falling back to Supabase): $e');
+    }
+
+    // 2. Direct Supabase Query fallback (24/7 Resilience when Render is cold-starting)
+    try {
+      final client = SupabaseService.safeClient;
+      if (client != null) {
+        final res = await client
+            .from('patient_doctors')
+            .select('doctor_id')
+            .eq('patient_id', cleanPId);
+        return (res as List)
+            .map((r) => r['doctor_id']?.toString().trim() ?? '')
+            .where((id) => id.isNotEmpty)
+            .toSet()
+            .toList();
       }
     } catch (e) {
       debugPrint('Supabase direct fetchMyDoctors notice: $e');
     }
 
-    // 2. Express Backend API
-    try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors').replace(queryParameters: {'patientId': cleanPId});
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data['doctorIds'] ?? [];
-        if (list is List) {
-          return list.map((id) => id.toString()).toList();
-        }
-      }
-    } catch (e) {
-      debugPrint('Fetch My Doctors API error: $e');
-    }
-    return [];
+    return null;
   }
 
-  /// 4c. Add a doctor to patient's "My Doctors" list
+  /// Convenience wrapper returning non-null list for callers expecting `List<String>`.
+  Future<List<String>> fetchMyDoctors({required String patientId}) async {
+    return (await fetchMyDoctorsAuthoritative(patientId: patientId)) ?? <String>[];
+  }
+
+  /// 4c. Add a doctor to the authenticated patient's "My Favourite Doctors" list
   Future<bool> addDoctorToMyDoctors({required String patientId, required String doctorId}) async {
-    if (patientId.trim().isEmpty || doctorId.trim().isEmpty) return false;
     final cleanPId = patientId.trim();
     final cleanDId = doctorId.trim();
+    if (cleanPId.isEmpty || cleanDId.isEmpty) return false;
 
-    // 1. Direct Supabase Query
-    try {
-      await Supabase.instance.client
-          .from('patient_doctors')
-          .upsert({'patient_id': cleanPId, 'doctor_id': cleanDId});
-    } catch (e) {
-      debugPrint('Supabase direct addDoctorToMyDoctors notice: $e');
+    if (debugAddMyDoctorOverride != null) {
+      return debugAddMyDoctorOverride!(patientId: cleanPId, doctorId: cleanDId);
     }
 
-    // 2. Express Backend API
+    // 1. Authenticated Express Backend API first (enforces JWT req.user.id ownership)
     try {
       final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors');
       final response = await http.post(
         uri,
         headers: _headers,
-        body: jsonEncode({'patientId': cleanPId, 'doctorId': cleanDId}),
+        body: jsonEncode({'doctorId': cleanDId}),
       ).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200 || response.statusCode == 201) {
         return true;
       }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        return false;
+      }
     } catch (e) {
-      debugPrint('Add My Doctors API error: $e');
+      debugPrint('Add My Doctors API error (falling back to Supabase): $e');
     }
-    return true;
+
+    // 2. Direct Supabase fallback (24/7 Resilience when Render is sleeping)
+    try {
+      final client = SupabaseService.safeClient;
+      if (client != null) {
+        await client
+            .from('patient_doctors')
+            .upsert(
+              {'patient_id': cleanPId, 'doctor_id': cleanDId},
+              onConflict: 'patient_id,doctor_id',
+            );
+        return true;
+      }
+    } catch (e) {
+      debugPrint('Supabase direct addDoctorToMyDoctors notice: $e');
+    }
+    return false;
   }
 
-  /// 4d. Remove a doctor from patient's "My Doctors" list
+  /// 4d. Remove a doctor from the authenticated patient's "My Favourite Doctors" list
   Future<bool> removeDoctorFromMyDoctors({required String patientId, required String doctorId}) async {
-    if (patientId.trim().isEmpty || doctorId.trim().isEmpty) return false;
     final cleanPId = patientId.trim();
     final cleanDId = doctorId.trim();
+    if (cleanPId.isEmpty || cleanDId.isEmpty) return false;
 
-    // 1. Direct Supabase Query
-    try {
-      await Supabase.instance.client
-          .from('patient_doctors')
-          .delete()
-          .eq('patient_id', cleanPId)
-          .eq('doctor_id', cleanDId);
-    } catch (e) {
-      debugPrint('Supabase direct removeDoctorFromMyDoctors notice: $e');
+    if (debugRemoveMyDoctorOverride != null) {
+      return debugRemoveMyDoctorOverride!(patientId: cleanPId, doctorId: cleanDId);
     }
 
-    // 2. Express Backend API
+    // 1. Authenticated Express Backend API first (enforces JWT req.user.id ownership)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors/$cleanDId?patientId=$cleanPId');
+      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors/${Uri.encodeComponent(cleanDId)}');
       final response = await http.delete(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         return true;
       }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        return false;
+      }
     } catch (e) {
-      debugPrint('Remove My Doctors API error: $e');
+      debugPrint('Remove My Doctors API error (falling back to Supabase): $e');
     }
-    return true;
+
+    // 2. Direct Supabase fallback (24/7 Resilience when Render is sleeping)
+    try {
+      final client = SupabaseService.safeClient;
+      if (client != null) {
+        await client
+            .from('patient_doctors')
+            .delete()
+            .eq('patient_id', cleanPId)
+            .eq('doctor_id', cleanDId);
+        return true;
+      }
+    } catch (e) {
+      debugPrint('Supabase direct removeDoctorFromMyDoctors notice: $e');
+    }
+    return false;
+  }
+
+  @visibleForTesting
+  static Future<List<String>?> Function({required String patientId})? debugFetchMyClinicsOverride;
+
+  @visibleForTesting
+  static Future<bool> Function({required String patientId, required String clinicId})? debugAddMyClinicOverride;
+
+  @visibleForTesting
+  static Future<bool> Function({required String patientId, required String clinicId})? debugRemoveMyClinicOverride;
+
+  /// 4e. Fetch authenticated patient's saved "My Favourite Clinics" list (authoritative).
+  /// Returns `List<String>` (including `[]`) on success, or `null` only if both Express API and Supabase fail.
+  Future<List<String>?> fetchMyFavouriteClinicsAuthoritative({required String patientId}) async {
+    final cleanPId = patientId.trim();
+    if (cleanPId.isEmpty) return <String>[];
+
+    if (debugFetchMyClinicsOverride != null) {
+      return debugFetchMyClinicsOverride!(patientId: cleanPId);
+    }
+
+    // 1. Authenticated Express Backend API first (enforces JWT req.user.id ownership)
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-clinics');
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final list = data is Map ? (data['clinicIds'] ?? []) : [];
+        if (list is List) {
+          return list
+              .map((id) => id.toString().trim())
+              .where((id) => id.isNotEmpty)
+              .toSet()
+              .toList();
+        }
+        return <String>[];
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        debugPrint('Fetch My Favourite Clinics rejected (${response.statusCode}): unauthorized patient scope');
+        return <String>[];
+      }
+    } catch (e) {
+      debugPrint('Fetch My Favourite Clinics API error (falling back to Supabase): $e');
+    }
+
+    // 2. Direct Supabase fallback (patient_clinics table first, then per-patient users.device_token metadata)
+    try {
+      final client = SupabaseService.safeClient;
+      if (client != null) {
+        try {
+          final res = await client
+              .from('patient_clinics')
+              .select('clinic_id')
+              .eq('patient_id', cleanPId);
+          return (res as List)
+              .map((r) => r['clinic_id']?.toString().trim() ?? '')
+              .where((id) => id.isNotEmpty)
+              .toSet()
+              .toList();
+        } catch (_) {
+          final userRow = await client
+              .from('users')
+              .select('device_token')
+              .eq('id', cleanPId)
+              .maybeSingle();
+          if (userRow != null && userRow['device_token'] is String) {
+            final raw = (userRow['device_token'] as String).trim();
+            if (raw.startsWith('{')) {
+              final decoded = jsonDecode(raw);
+              if (decoded is Map && decoded['favouriteClinicIds'] is List) {
+                return (decoded['favouriteClinicIds'] as List)
+                    .map((id) => id.toString().trim())
+                    .where((id) => id.isNotEmpty)
+                    .toSet()
+                    .toList();
+              }
+            }
+            return <String>[];
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Supabase direct fetchMyFavouriteClinics notice: $e');
+    }
+
+    return null;
+  }
+
+  Future<List<String>> fetchMyFavouriteClinics({required String patientId}) async {
+    return (await fetchMyFavouriteClinicsAuthoritative(patientId: patientId)) ?? <String>[];
+  }
+
+  /// 4f. Add a clinic to the authenticated patient's "My Favourite Clinics" list
+  Future<bool> addClinicToMyFavourites({required String patientId, required String clinicId}) async {
+    final cleanPId = patientId.trim();
+    final cleanCId = clinicId.trim();
+    if (cleanPId.isEmpty || cleanCId.isEmpty) return false;
+
+    if (debugAddMyClinicOverride != null) {
+      return debugAddMyClinicOverride!(patientId: cleanPId, clinicId: cleanCId);
+    }
+
+    // 1. Authenticated Express Backend API first
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-clinics');
+      final response = await http.post(
+        uri,
+        headers: _headers,
+        body: jsonEncode({'clinicId': cleanCId}),
+      ).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return true;
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        return false;
+      }
+    } catch (e) {
+      debugPrint('Add My Favourite Clinic API error (falling back to Supabase): $e');
+    }
+
+    // 2. Direct Supabase fallback
+    try {
+      final client = SupabaseService.safeClient;
+      if (client != null) {
+        try {
+          await client.from('patient_clinics').upsert(
+            {'patient_id': cleanPId, 'clinic_id': cleanCId},
+            onConflict: 'patient_id,clinic_id',
+          );
+          return true;
+        } catch (_) {
+          final userRow = await client
+              .from('users')
+              .select('device_token')
+              .eq('id', cleanPId)
+              .maybeSingle();
+          if (userRow != null) {
+            Map<String, dynamic> meta = {};
+            final raw = (userRow['device_token'] ?? '').toString().trim();
+            if (raw.startsWith('{')) {
+              try {
+                final decoded = jsonDecode(raw);
+                if (decoded is Map) meta = Map<String, dynamic>.from(decoded);
+              } catch (_) {}
+            }
+            final current = meta['favouriteClinicIds'] is List
+                ? (meta['favouriteClinicIds'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toSet()
+                : <String>{};
+            current.add(cleanCId);
+            meta['favouriteClinicIds'] = current.toList();
+            await client.from('users').update({'device_token': jsonEncode(meta)}).eq('id', cleanPId);
+            return true;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Supabase direct addClinicToMyFavourites notice: $e');
+    }
+    return false;
+  }
+
+  /// 4g. Remove a clinic from the authenticated patient's "My Favourite Clinics" list (association only)
+  Future<bool> removeClinicFromMyFavourites({required String patientId, required String clinicId}) async {
+    final cleanPId = patientId.trim();
+    final cleanCId = clinicId.trim();
+    if (cleanPId.isEmpty || cleanCId.isEmpty) return false;
+
+    if (debugRemoveMyClinicOverride != null) {
+      return debugRemoveMyClinicOverride!(patientId: cleanPId, clinicId: cleanCId);
+    }
+
+    // 1. Authenticated Express Backend API first
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-clinics/${Uri.encodeComponent(cleanCId)}');
+      final response = await http.delete(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        return true;
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        return false;
+      }
+    } catch (e) {
+      debugPrint('Remove My Favourite Clinic API error (falling back to Supabase): $e');
+    }
+
+    // 2. Direct Supabase fallback
+    try {
+      final client = SupabaseService.safeClient;
+      if (client != null) {
+        try {
+          await client
+              .from('patient_clinics')
+              .delete()
+              .eq('patient_id', cleanPId)
+              .eq('clinic_id', cleanCId);
+          return true;
+        } catch (_) {
+          final userRow = await client
+              .from('users')
+              .select('device_token')
+              .eq('id', cleanPId)
+              .maybeSingle();
+          if (userRow != null) {
+            Map<String, dynamic> meta = {};
+            final raw = (userRow['device_token'] ?? '').toString().trim();
+            if (raw.startsWith('{')) {
+              try {
+                final decoded = jsonDecode(raw);
+                if (decoded is Map) meta = Map<String, dynamic>.from(decoded);
+              } catch (_) {}
+            }
+            final current = meta['favouriteClinicIds'] is List
+                ? (meta['favouriteClinicIds'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toSet()
+                : <String>{};
+            current.remove(cleanCId);
+            meta['favouriteClinicIds'] = current.toList();
+            await client.from('users').update({'device_token': jsonEncode(meta)}).eq('id', cleanPId);
+            return true;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Supabase direct removeClinicFromMyFavourites notice: $e');
+    }
+    return false;
   }
 
   /// Delete a doctor / dentist permanently from Supabase & Backend API
@@ -2933,10 +3231,14 @@ class ApiService {
   }
 
   static const List<String> _allowedRecordCategories = [
-    'Dental X-ray',
+    'Health Record',
     'Prescription',
-    'Dental Report',
+    'Medical Report',
     'Lab Report',
+    'X-Ray / Scan',
+    'Clinical Document',
+    'Dental X-ray',
+    'Dental Report',
     'Treatment Documents',
     'Other',
   ];
@@ -3026,7 +3328,11 @@ class ApiService {
       'description': description,
       'subtitle': description.isNotEmpty ? description : category,
       'doctorName': (parsedNotes['doctorName'] ?? parsedNotes['doctor_name'] ?? row['doctorName'] ?? '').toString(),
-      'clinicName': (parsedNotes['clinicName'] ?? parsedNotes['clinic_name'] ?? row['clinicName'] ?? '').toString(),
+      'clinicName': (parsedNotes['clinicName'] ?? parsedNotes['clinic_name'] ?? parsedNotes['hospitalOrLabName'] ?? row['clinicName'] ?? '').toString(),
+      'hospitalOrLabName': (parsedNotes['hospitalOrLabName'] ?? parsedNotes['clinicName'] ?? parsedNotes['clinic_name'] ?? row['hospitalOrLabName'] ?? '').toString(),
+      'recordDate': (parsedNotes['recordDate'] ?? row['recordDate'] ?? '').toString(),
+      'captureSource': (parsedNotes['captureSource'] ?? row['captureSource'] ?? (fileName.isNotEmpty ? 'file_upload' : 'doctor_issued')).toString(),
+      'pageCount': int.tryParse((parsedNotes['pageCount'] ?? row['pageCount'] ?? '1').toString()) ?? 1,
       'fileName': fileName,
       'fileType': fileType,
       'mimeType': mimeType,
@@ -3250,13 +3556,33 @@ class ApiService {
     return authorizedList;
   }
 
-  /// Patient: Upload a new Dental Health Record with file validation & secure storage reference
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String patientId,
+    required String title,
+    required String category,
+    required String fileName,
+    required String fileType,
+    required int fileSize,
+    String doctorName,
+    String hospitalOrLabName,
+    String recordDate,
+    String captureSource,
+    int pageCount,
+  })? debugUploadDentalRecordOverride;
+
+  /// Patient: Upload a new Health Record / Prescription / Medical Report with file validation & secure storage reference
   Future<Map<String, dynamic>> uploadPatientDentalRecord({
     required String patientId,
     required String patientName,
     required String title,
     required String category,
     String description = '',
+    String doctorName = '',
+    String hospitalOrLabName = '',
+    String recordDate = '',
+    String captureSource = 'file_upload',
+    int pageCount = 1,
     required String fileName,
     required String fileType,
     required String mimeType,
@@ -3264,6 +3590,26 @@ class ApiService {
     required Uint8List fileBytes,
     void Function(double progress)? onProgress,
   }) async {
+    final override = debugUploadDentalRecordOverride;
+    if (override != null) {
+      onProgress?.call(0.5);
+      final r = await override(
+        patientId: patientId,
+        title: title,
+        category: category,
+        fileName: fileName,
+        fileType: fileType,
+        fileSize: fileSize,
+        doctorName: doctorName,
+        hospitalOrLabName: hospitalOrLabName,
+        recordDate: recordDate,
+        captureSource: captureSource,
+        pageCount: pageCount,
+      );
+      onProgress?.call(1.0);
+      return r;
+    }
+
     final cleanTitle = title.trim();
     if (cleanTitle.isEmpty) {
       return {'success': false, 'message': 'Record Name is required.'};
@@ -3296,19 +3642,22 @@ class ApiService {
 
     final resolvedPatientId = (await _resolvePatientUuid(patientId)) ?? patientId.trim();
     final safeFileName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-    final folder = category == 'Dental X-ray' ? 'xrays' : 'documents';
+    final folder = (category == 'Dental X-ray' || category == 'X-Ray / Scan') ? 'xrays' : 'documents';
     String storageKey = '$folder/${DateTime.now().millisecondsSinceEpoch}_$safeFileName';
 
     // 1. Upload binary file to secure cloud storage (Supabase Storage or /api/v1/upload)
     bool uploadedToBucket = false;
-    try {
-      await Supabase.instance.client.storage.from('dentaguru-storage').uploadBinary(
-            storageKey,
-            fileBytes,
-            fileOptions: const FileOptions(upsert: true),
-          );
-      uploadedToBucket = true;
-    } catch (_) {}
+    final sbClient = SupabaseService.safeClient;
+    if (sbClient != null) {
+      try {
+        await sbClient.storage.from('dentaguru-storage').uploadBinary(
+              storageKey,
+              fileBytes,
+              fileOptions: const FileOptions(upsert: true),
+            );
+        uploadedToBucket = true;
+      } catch (_) {}
+    }
 
     if (!uploadedToBucket) {
       try {
@@ -3329,7 +3678,7 @@ class ApiService {
               ),
             ),
           );
-          final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
+          final streamedResponse = await request.send().timeout(const Duration(seconds: 35));
           final response = await http.Response.fromStream(streamedResponse);
           if (response.statusCode == 200 || response.statusCode == 201) {
             final uploadData = jsonDecode(response.body);
@@ -3349,15 +3698,28 @@ class ApiService {
     cacheRecordBytes(storageKey, fileBytes);
 
     final nowIso = DateTime.now().toIso8601String();
+    final String recordType = (category == 'Dental X-ray' || category == 'X-Ray / Scan')
+        ? 'xray'
+        : (category == 'Prescription'
+            ? 'prescription'
+            : (category == 'Medical Report' || category == 'Lab Report'
+                ? 'lab_report'
+                : 'clinical_document'));
     final notesMeta = <String, dynamic>{
       'recordSource': 'patient_upload',
-      'type': category == 'Dental X-ray' ? 'xray' : (category == 'Prescription' ? 'prescription' : 'document'),
+      'type': recordType,
       'title': cleanTitle,
       'category': category,
       'description': description.trim(),
       'subtitle': description.trim().isNotEmpty ? description.trim() : category,
       'patientId': resolvedPatientId,
       'patientName': patientName.trim().isNotEmpty ? patientName.trim() : 'Patient',
+      if (doctorName.trim().isNotEmpty) 'doctorName': doctorName.trim(),
+      if (hospitalOrLabName.trim().isNotEmpty) 'clinicName': hospitalOrLabName.trim(),
+      if (hospitalOrLabName.trim().isNotEmpty) 'hospitalOrLabName': hospitalOrLabName.trim(),
+      if (recordDate.trim().isNotEmpty) 'recordDate': recordDate.trim(),
+      'captureSource': captureSource.trim().isNotEmpty ? captureSource.trim() : 'file_upload',
+      'pageCount': pageCount < 1 ? 1 : pageCount,
       'fileName': fileName.trim(),
       'fileType': ext.toUpperCase(),
       'mimeType': mimeType.isNotEmpty
@@ -3371,7 +3733,7 @@ class ApiService {
       'sharedWith': <Map<String, dynamic>>[],
     };
 
-    final isXray = category == 'Dental X-ray';
+    final isXray = category == 'Dental X-ray' || category == 'X-Ray / Scan';
 
     // 2. Save metadata + storageKey directly to Supabase PostgreSQL public.medical_records
     final client = SupabaseService.safeClient;
@@ -3418,6 +3780,12 @@ class ApiService {
               'title': cleanTitle,
               'category': category,
               'description': description.trim(),
+              if (doctorName.trim().isNotEmpty) 'doctorName': doctorName.trim(),
+              if (hospitalOrLabName.trim().isNotEmpty) 'clinicName': hospitalOrLabName.trim(),
+              if (hospitalOrLabName.trim().isNotEmpty) 'hospitalOrLabName': hospitalOrLabName.trim(),
+              if (recordDate.trim().isNotEmpty) 'recordDate': recordDate.trim(),
+              'captureSource': notesMeta['captureSource'],
+              'pageCount': notesMeta['pageCount'],
               'fileName': fileName.trim(),
               'fileType': ext.toUpperCase(),
               'mimeType': notesMeta['mimeType'],
@@ -3425,7 +3793,7 @@ class ApiService {
               'storageKey': storageKey,
             }),
           )
-          .timeout(const Duration(seconds: 25));
+          .timeout(const Duration(seconds: 35));
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         final data = jsonDecode(response.body);
@@ -4572,9 +4940,13 @@ class ApiService {
       debugPrint('Fetch patients API notice: $e');
     }
 
-    // Never bypass backend district enforcement for Sub-Admin sessions
+    // Never bypass backend access control for non-Admin roles (Doctor, Patient, Clinic, Sub-Admin)
     final sessRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
-    if (sessRole.contains('sub-admin') || sessRole.contains('subadmin') || sessRole.contains('sub_admin')) {
+    final isMainAdminRole = sessRole == 'admin' ||
+        sessRole == 'primaryadmin' ||
+        sessRole == 'superadmin' ||
+        sessRole == 'super_admin';
+    if (!isMainAdminRole) {
       return [];
     }
 
@@ -4593,6 +4965,203 @@ class ApiService {
     }
 
     return [];
+  }
+
+  @visibleForTesting
+  static Future<List<dynamic>> Function({String? search})? debugFetchDoctorPatientsOverride;
+
+  /// Doctor: Fetch ONLY patients legitimately associated with the currently logged-in doctor
+  Future<List<dynamic>> fetchDoctorPatients({String? search}) async {
+    if (debugFetchDoctorPatientsOverride != null) {
+      return debugFetchDoctorPatientsOverride!(search: search);
+    }
+
+    try {
+      final qp = <String, String>{
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+      };
+      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/patients')
+          .replace(queryParameters: qp.isNotEmpty ? qp : null);
+      final response = await http.get(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final list = data['patients'] ?? [];
+        if (list is List) {
+          return List<dynamic>.from(list);
+        }
+      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        return [];
+      }
+    } catch (e) {
+      debugPrint('Fetch doctor patients API notice: $e');
+    }
+
+    return [];
+  }
+
+  /// Doctor: Fetch single associated patient details by ID (enforces backend ownership)
+  Future<Map<String, dynamic>> fetchDoctorPatientById(String patientId) async {
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/patients/${patientId.trim()}');
+      final response = await http.get(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic>) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message'] : null) ?? 'Access Denied.',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to verify patient access.',
+      };
+    }
+  }
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String query})?
+      debugSearchDoctorSpecialistsOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function()?
+      debugFetchDoctorFavouriteDoctorsOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String targetDoctorId})?
+      debugAddDoctorFavouriteDoctorOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String targetDoctorId})?
+      debugRemoveDoctorFavouriteDoctorOverride;
+
+  /// Doctor: Search specialist doctors (strictly search-based; returns empty list when query is empty)
+  Future<Map<String, dynamic>> searchDoctorSpecialists({required String query}) async {
+    final cleanQ = query.trim();
+    if (cleanQ.isEmpty) {
+      return {'success': true, 'query': '', 'count': 0, 'doctors': const <dynamic>[]};
+    }
+    if (debugSearchDoctorSpecialistsOverride != null) {
+      return debugSearchDoctorSpecialistsOverride!(query: cleanQ);
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/specialists/search')
+          .replace(queryParameters: {'q': cleanQ});
+      final response = await http.get(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'doctors': const <dynamic>[],
+        'message': (data is Map ? data['message'] : null) ?? 'Could not search specialists.',
+      };
+    } catch (e) {
+      debugPrint('Doctor specialist search API notice: $e');
+      return {
+        'success': false,
+        'doctors': const <dynamic>[],
+        'message': 'Unable to reach specialist directory. Please try again.',
+      };
+    }
+  }
+
+  /// Doctor: Fetch authenticated doctor's own Favourite Specialist Doctors
+  Future<Map<String, dynamic>> fetchDoctorFavouriteDoctors() async {
+    if (debugFetchDoctorFavouriteDoctorsOverride != null) {
+      return debugFetchDoctorFavouriteDoctorsOverride!();
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-doctors');
+      final response = await http.get(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'doctorIds': const <String>[],
+        'doctors': const <dynamic>[],
+        'message': (data is Map ? data['message'] : null) ?? 'Unable to load favourite doctors.',
+      };
+    } catch (e) {
+      debugPrint('Fetch doctor favourite doctors notice: $e');
+      return {
+        'success': false,
+        'doctorIds': const <String>[],
+        'doctors': const <dynamic>[],
+        'message': 'Unable to load favourite doctors.',
+      };
+    }
+  }
+
+  /// Doctor: Add a specialist to the authenticated doctor's Favourite Doctors list
+  Future<Map<String, dynamic>> addDoctorFavouriteDoctor({required String targetDoctorId}) async {
+    final cleanId = targetDoctorId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Specialist doctor ID is required.'};
+    }
+    if (debugAddDoctorFavouriteDoctorOverride != null) {
+      return debugAddDoctorFavouriteDoctorOverride!(targetDoctorId: cleanId);
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-doctors');
+      final response = await http
+          .post(
+            uri,
+            headers: _headersWithUser(),
+            body: jsonEncode({'doctorId': cleanId, 'targetDoctorId': cleanId}),
+          )
+          .timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message'] : null) ?? 'Could not add favourite doctor.',
+      };
+    } catch (e) {
+      debugPrint('Add doctor favourite doctor notice: $e');
+      return {'success': false, 'message': 'Unable to save favourite doctor.'};
+    }
+  }
+
+  /// Doctor: Remove a specialist from the authenticated doctor's Favourite Doctors list
+  Future<Map<String, dynamic>> removeDoctorFavouriteDoctor({required String targetDoctorId}) async {
+    final cleanId = targetDoctorId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Specialist doctor ID is required.'};
+    }
+    if (debugRemoveDoctorFavouriteDoctorOverride != null) {
+      return debugRemoveDoctorFavouriteDoctorOverride!(targetDoctorId: cleanId);
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-doctors/${Uri.encodeComponent(cleanId)}');
+      final response = await http.delete(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message'] : null) ?? 'Could not remove favourite doctor.',
+      };
+    } catch (e) {
+      debugPrint('Remove doctor favourite doctor notice: $e');
+      return {'success': false, 'message': 'Unable to remove favourite doctor.'};
+    }
   }
 
   /// Fetch a single patient profile by ID (enforces Sub-Admin district access on backend)
@@ -6914,6 +7483,56 @@ class ApiService {
   // COMPLETE "REFER A PATIENT" SYSTEM (PATIENT -> PATIENT -> DOCTOR)
   // ─────────────────────────────────────────────
 
+  /// Test-only hook to simulate unified doctor + clinic referral search.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String query,
+    String specialty,
+  })? debugSearchReferralTargetsOverride;
+
+  /// Unified backend search for Refer a Friend: searches doctors (name, speciality, clinic,
+  /// pincode, address) AND clinics (name, pincode, address, associated doctors).
+  Future<Map<String, dynamic>> searchReferralTargets({
+    required String query,
+    String specialty = '',
+  }) async {
+    final cleanQ = query.trim();
+    final cleanSpec = specialty.trim();
+    if (debugSearchReferralTargetsOverride != null) {
+      return debugSearchReferralTargetsOverride!(query: cleanQ, specialty: cleanSpec);
+    }
+
+    try {
+      final params = <String, String>{
+        if (cleanQ.isNotEmpty) 'q': cleanQ,
+        if (cleanSpec.isNotEmpty && cleanSpec.toLowerCase() != 'all') 'specialty': cleanSpec,
+      };
+      final uri = Uri.parse('${ApiConstants.baseUrl}/referrals/search').replace(
+        queryParameters: params.isEmpty ? null : params,
+      );
+      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          return decoded;
+        }
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      }
+      return {
+        'success': false,
+        'message': 'Search request returned status ${response.statusCode}.',
+      };
+    } catch (e) {
+      debugPrint('Unified referral search API notice: $e');
+      return {
+        'success': false,
+        'message': 'Unable to reach search service right now.',
+      };
+    }
+  }
+
   /// Test-only hook to simulate or stub referral creation without live HTTP.
   @visibleForTesting
   static Future<Map<String, dynamic>> Function({
@@ -6923,10 +7542,17 @@ class ApiService {
     String? referrerPatientId,
   })? debugCreatePatientReferralOverride;
 
-  /// Patient: Create a Referral for another patient to a doctor
+  /// Extended test-only hook capturing full payload including clinicId / doctorId.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)?
+      debugCreateReferralPayloadOverride;
+
+  /// Patient: Create a Referral for another patient to a doctor or clinic
   Future<Map<String, dynamic>> createPatientReferral({
     required String referredPatientName,
     required String referredPatientMobile,
+    String referredPatientEmail = '',
+    String? referredPatientId,
     required String referredPatientAge,
     required String referredPatientGender,
     required String referredPatientCity,
@@ -6935,6 +7561,7 @@ class ApiService {
     required String requiredSpecialist,
     required String clinicalComplaint,
     String doctorId = '',
+    String clinicId = '',
     String? referrerPatientId,
     String? doctorName,
     String? doctorClinicName,
@@ -6943,6 +7570,8 @@ class ApiService {
     String? doctorPincode,
     String? doctorPhone,
     bool sendWhatsApp = false,
+    bool isFriendReferral = false,
+    bool autoCreateReferredPatient = true,
   }) async {
     final override = debugCreatePatientReferralOverride;
     if (override != null) {
@@ -6963,8 +7592,11 @@ class ApiService {
     }
 
     final trimmedDoctorId = doctorId.trim();
+    final trimmedClinicId = clinicId.trim();
     final cleanDocName = trimmedDoctorId.isEmpty
-        ? 'Any available specialist'
+        ? ((trimmedClinicId.isNotEmpty && doctorClinicName != null && doctorClinicName.trim().isNotEmpty)
+            ? doctorClinicName.trim()
+            : 'Any available specialist')
         : ((doctorName != null && doctorName.trim().isNotEmpty)
             ? (doctorName.trim().startsWith('Dr.') ? doctorName.trim() : 'Dr. ${doctorName.trim()}')
             : 'Doctor');
@@ -6977,11 +7609,17 @@ class ApiService {
         ? referredPatientLocation.trim()
         : (cleanCity != 'Not specified' ? cleanCity : 'Not specified');
 
+    final cleanEmail = referredPatientEmail.trim();
+    final cleanReferredPatientId = (referredPatientId ?? '').trim();
     final payload = {
       'referrerPatientId': currentUserId,
       'referrer_patient_id': currentUserId,
+      if (cleanReferredPatientId.isNotEmpty) 'referredPatientId': cleanReferredPatientId,
+      if (cleanReferredPatientId.isNotEmpty) 'referred_patient_id': cleanReferredPatientId,
       'referredPatientName': referredPatientName.trim(),
       'referredPatientMobile': referredPatientMobile.trim(),
+      if (cleanEmail.isNotEmpty) 'referredPatientEmail': cleanEmail,
+      if (cleanEmail.isNotEmpty) 'friendEmail': cleanEmail,
       'referredPatientAge': cleanAge,
       'referredPatientGender': cleanGender,
       'referredPatientCity': cleanCity,
@@ -6990,15 +7628,26 @@ class ApiService {
       'requiredSpecialist': requiredSpecialist.trim(),
       'clinicalComplaint': clinicalComplaint.trim(),
       'sendWhatsApp': sendWhatsApp,
+      if (isFriendReferral) 'isFriendReferral': true,
+      if (isFriendReferral) 'source': 'favourite_doctor',
+      'autoCreateReferredPatient': autoCreateReferredPatient && !isFriendReferral,
       if (trimmedDoctorId.isNotEmpty) 'doctorId': trimmedDoctorId,
       if (trimmedDoctorId.isNotEmpty) 'doctor_id': trimmedDoctorId,
+      if (trimmedClinicId.isNotEmpty) 'clinicId': trimmedClinicId,
+      if (trimmedClinicId.isNotEmpty) 'clinic_id': trimmedClinicId,
       'doctorName': cleanDocName,
       if (doctorClinicName != null && doctorClinicName.isNotEmpty) 'doctorClinicName': doctorClinicName,
+      if (doctorClinicName != null && doctorClinicName.isNotEmpty) 'clinicName': doctorClinicName,
       if (doctorLocation != null && doctorLocation.isNotEmpty) 'doctorLocation': doctorLocation,
+      if (doctorLocation != null && doctorLocation.isNotEmpty) 'clinicAddress': doctorLocation,
       if (doctorCity != null && doctorCity.isNotEmpty) 'doctorCity': doctorCity,
       if (doctorPincode != null && doctorPincode.isNotEmpty) 'doctorPincode': doctorPincode,
       if (doctorPhone != null && doctorPhone.isNotEmpty) 'doctorPhone': doctorPhone,
     };
+
+    if (debugCreateReferralPayloadOverride != null) {
+      return debugCreateReferralPayloadOverride!(payload);
+    }
 
     String? expressFailureMessage;
 
@@ -7117,15 +7766,42 @@ class ApiService {
         } catch (_) {}
       }
 
-      // Check existing patient or create patient in users table
+      final cleanDigits = referredPatientMobile.replaceAll(RegExp(r'[^0-9]'), '');
+      final cleanPhone = cleanDigits.length >= 10 ? cleanDigits.substring(cleanDigits.length - 10) : cleanDigits;
+
+      // Duplicate Pending referral prevention (matches normalized 10-digit mobile + referrer + doctor)
+      if (resolvedReferrerId != null && cleanPhone.isNotEmpty) {
+        try {
+          var dupQuery = client
+              .from('referrals')
+              .select('id, referred_patient_mobile, doctor_id, assigned_doctor_id, status')
+              .eq('referrer_patient_id', resolvedReferrerId)
+              .eq('status', 'Pending');
+          final existingRows = await dupQuery.limit(50);
+          final targetDocId = resolvedDoctorId ?? trimmedDoctorId;
+          for (final row in existingRows) {
+            final rowDigits = (row['referred_patient_mobile'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
+            final row10 = rowDigits.length >= 10 ? rowDigits.substring(rowDigits.length - 10) : rowDigits;
+            final rowDoc = (row['doctor_id'] ?? row['assigned_doctor_id'] ?? '').toString().trim();
+            final sameDoc = targetDocId.isEmpty || rowDoc == targetDocId;
+            if (row10 == cleanPhone && sameDoc) {
+              return {
+                'success': false,
+                'isDuplicate': true,
+                'message': 'A pending referral for ${referredPatientName.trim()} to this doctor already exists.',
+              };
+            }
+          }
+        } catch (_) {}
+      }
+
+      // Check existing patient (only auto-create when NOT a friend referral and autoCreateReferredPatient is true)
       try {
-        final cleanDigits = referredPatientMobile.replaceAll(RegExp(r'[^0-9]'), '');
-        final cleanPhone = cleanDigits.length >= 10 ? cleanDigits.substring(cleanDigits.length - 10) : cleanDigits;
         final existUser = await client.from('users').select('id').or('phone.eq.$cleanPhone,phone.eq.${referredPatientMobile.trim()}').maybeSingle();
         if (existUser != null && existUser['id'] != null) {
           linkedPatientId = existUser['id'].toString();
-        } else {
-          // Auto-insert referred patient into Supabase DB 'users' table
+        } else if (!isFriendReferral && autoCreateReferredPatient) {
+          // Legacy clinical referral flow: auto-insert referred patient into Supabase DB 'users' table
           final userMeta = {
             'age': referredPatientAge.trim(),
             'gender': referredPatientGender.trim(),
@@ -7135,7 +7811,9 @@ class ApiService {
           final insertedUser = await client.from('users').insert({
             'name': referredPatientName.trim(),
             'phone': cleanPhone.isNotEmpty ? cleanPhone : referredPatientMobile.trim(),
-            'email': 'user_${cleanPhone.isNotEmpty ? cleanPhone : DateTime.now().millisecondsSinceEpoch}@dentaguru.internal',
+            'email': cleanEmail.isNotEmpty
+                ? cleanEmail
+                : 'user_${cleanPhone.isNotEmpty ? cleanPhone : DateTime.now().millisecondsSinceEpoch}@dentaguru.internal',
             'password': 'Password_${cleanPhone}_Secure!',
             'role': 'Patient',
             'city': referredPatientCity.trim(),
@@ -7152,8 +7830,16 @@ class ApiService {
         supaPayload['referrer_patient_id'] = resolvedReferrerId;
         supaPayload['referrer_id'] = resolvedReferrerId;
       } catch (err) {
-        debugPrint('⚠️ Error auto-creating referred patient in users table: $err');
+        debugPrint('⚠️ Error checking referred patient in users table: $err');
       }
+
+      final nowUtc = DateTime.now();
+      final ymd = '${nowUtc.year}${nowUtc.month.toString().padLeft(2, '0')}${nowUtc.day.toString().padLeft(2, '0')}';
+      final randHex = (Random.secure().nextInt(0xFFFFFF)).toRadixString(16).padLeft(6, '0').toUpperCase();
+      final uniqueRefCode = 'REF-$ymd-$randHex';
+      final storedComplaint = cleanEmail.isNotEmpty
+          ? '${clinicalComplaint.trim()} | Friend Email: $cleanEmail'
+          : clinicalComplaint.trim();
 
       // Insert ONLY valid columns of 'referrals' table
       final dbReferralRow = <String, dynamic>{
@@ -7162,62 +7848,87 @@ class ApiService {
         'referred_patient_id': linkedPatientId,
         'referred_user_id': linkedPatientId,
         'referred_patient_name': referredPatientName.trim(),
-        'referred_patient_mobile': referredPatientMobile.trim(),
-        'referred_patient_age': referredPatientAge.trim(),
-        'referred_patient_gender': referredPatientGender.trim(),
-        'referred_patient_city': referredPatientCity.trim(),
-        'referred_patient_pincode': referredPatientPincode.trim(),
-        'referred_patient_location': referredPatientLocation.trim(),
+        'referred_patient_mobile': cleanPhone.isNotEmpty ? cleanPhone : referredPatientMobile.trim(),
+        'referred_patient_age': cleanAge,
+        'referred_patient_gender': cleanGender,
+        'referred_patient_city': cleanCity,
+        'referred_patient_pincode': cleanPincode,
+        'referred_patient_location': cleanLocation,
         'required_specialist': requiredSpecialist.trim(),
-        'clinical_complaint': clinicalComplaint.trim(),
+        'clinical_complaint': storedComplaint,
+        'referral_code': uniqueRefCode,
         if (resolvedDoctorId != null) 'doctor_id': resolvedDoctorId,
         if (resolvedDoctorId != null) 'assigned_doctor_id': resolvedDoctorId,
         'status': 'Pending',
         'whatsapp_status': sendWhatsApp ? 'Pending' : 'NotSent',
-        'referral_date': DateTime.now().toIso8601String(),
+        'referral_date': nowUtc.toIso8601String(),
       };
 
       try {
         final res = await client.from('referrals').insert(dbReferralRow).select().single();
         final insertedId = res['id']?.toString() ?? '';
 
-        // Notifications for Receiving Doctor (if assigned), Referred Patient & Admin
+        // Deduplicated in-app notifications for Receiving Doctor, Referring Patient, Referred Patient & Admin
         try {
-          await client.from('notifications').insert([
-            if (resolvedDoctorId != null || trimmedDoctorId.isNotEmpty)
-              {
-                'recipient_role': 'Dentist',
-                'recipient_id': resolvedDoctorUserId ?? resolvedDoctorId ?? trimmedDoctorId,
-                if (insertedId.isNotEmpty) 'referral_id': insertedId,
-                'title': 'New Patient Referral',
-                'message': 'A new referral for ${referredPatientName.trim()} has been assigned to you.',
-                'type': 'NEW_REFERRAL',
-              },
-            if (linkedPatientId != null)
-              {
-                'recipient_role': 'Patient',
-                'recipient_id': linkedPatientId,
-                if (insertedId.isNotEmpty) 'referral_id': insertedId,
-                'title': 'Specialist Referral Received',
-                'message': 'You have been referred for ${requiredSpecialist.trim()}${trimmedDoctorId.isNotEmpty ? ' with $cleanDocName' : ''}.',
-                'type': 'NEW_REFERRAL',
-              },
-            {
-              'recipient_role': 'Admin',
-              'recipient_id': 'ALL_ADMINS',
+          final seenKeys = <String>{};
+          final notifRows = <Map<String, dynamic>>[];
+          void addUniqueNotif(Map<String, dynamic> row) {
+            final key = '${row['recipient_role']}:${row['recipient_id']}:${row['type']}:$insertedId';
+            if ((row['recipient_id'] ?? '').toString().isEmpty || !seenKeys.add(key)) return;
+            notifRows.add(row);
+          }
+
+          if (resolvedDoctorId != null || trimmedDoctorId.isNotEmpty) {
+            addUniqueNotif({
+              'recipient_role': 'Dentist',
+              'recipient_id': resolvedDoctorUserId ?? resolvedDoctorId ?? trimmedDoctorId,
               if (insertedId.isNotEmpty) 'referral_id': insertedId,
-              'title': 'New Patient Referral Submitted',
-              'message': '${referredPatientName.trim()} was referred for ${requiredSpecialist.trim()}${trimmedDoctorId.isNotEmpty ? ' ($cleanDocName)' : ''}.',
+              'title': 'New Patient Referral',
+              'message': 'A new referral for ${referredPatientName.trim()} (${requiredSpecialist.trim()}, ID: $uniqueRefCode) has been assigned to you.',
               'type': 'NEW_REFERRAL',
-            },
-          ]);
+            });
+          }
+          if (resolvedReferrerId != null && resolvedReferrerId.isNotEmpty) {
+            addUniqueNotif({
+              'recipient_role': 'Patient',
+              'recipient_id': resolvedReferrerId,
+              if (insertedId.isNotEmpty) 'referral_id': insertedId,
+              'title': 'Referral Submitted Successfully',
+              'message': 'Your referral for ${referredPatientName.trim()} to $cleanDocName (ID: $uniqueRefCode) was submitted successfully.',
+              'type': 'REFERRAL_SUBMITTED',
+            });
+          }
+          if (linkedPatientId != null && linkedPatientId != resolvedReferrerId) {
+            addUniqueNotif({
+              'recipient_role': 'Patient',
+              'recipient_id': linkedPatientId,
+              if (insertedId.isNotEmpty) 'referral_id': insertedId,
+              'title': 'Specialist Referral Received',
+              'message': 'You have been referred for ${requiredSpecialist.trim()}${trimmedDoctorId.isNotEmpty ? ' with $cleanDocName' : ''} (ID: $uniqueRefCode).',
+              'type': 'NEW_REFERRAL',
+            });
+          }
+          addUniqueNotif({
+            'recipient_role': 'Admin',
+            'recipient_id': 'ALL_ADMINS',
+            if (insertedId.isNotEmpty) 'referral_id': insertedId,
+            'title': 'New Patient Referral Submitted',
+            'message': '${referredPatientName.trim()} was referred for ${requiredSpecialist.trim()}${trimmedDoctorId.isNotEmpty ? ' ($cleanDocName)' : ''} — ID: $uniqueRefCode.',
+            'type': 'NEW_REFERRAL',
+          });
+          if (notifRows.isNotEmpty) {
+            await client.from('notifications').insert(notifRows);
+          }
         } catch (_) {}
 
         final enrichedRes = Map<String, dynamic>.from(res);
         enrichedRes['doctorName'] = cleanDocName;
         enrichedRes['doctorClinicName'] = doctorClinicName ?? '';
         enrichedRes['doctorSpecialty'] = requiredSpecialist.trim();
-        return {'success': true, 'referral': enrichedRes, 'message': 'Referral submitted successfully.'};
+        enrichedRes['referralCode'] = uniqueRefCode;
+        enrichedRes['displayReferralId'] = uniqueRefCode;
+        if (cleanEmail.isNotEmpty) enrichedRes['referredPatientEmail'] = cleanEmail;
+        return {'success': true, 'referral': enrichedRes, 'referralId': uniqueRefCode, 'message': 'Referral submitted successfully.'};
       } catch (referralTableErr) {
         debugPrint('⚠️ Referrals table insert error (trying problem requests fallback): $referralTableErr');
 
@@ -7404,7 +8115,7 @@ class ApiService {
           try {
             res = await client
                 .from('referrals')
-                .select('*, referrer:users!referrer_patient_id(id, name, email, phone)')
+                .select('*, referrer:users!referrer_patient_id(id, name, email, phone, role)')
                 .or(conds.join(','))
                 .order('created_at', ascending: false);
           } catch (_) {

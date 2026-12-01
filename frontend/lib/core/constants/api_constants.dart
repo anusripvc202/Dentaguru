@@ -39,11 +39,14 @@ class ApiConstants {
   static const String _testSupabaseUrl = String.fromEnvironment('TEST_SUPABASE_URL', defaultValue: '');
   static const String _testSupabaseAnonKey = String.fromEnvironment('TEST_SUPABASE_ANON_KEY', defaultValue: '');
 
-  /// Compile-time flavor identifier populated automatically by Flutter when building with `--flavor staging` / `--flavor production`.
+  /// Compile-time flavor/environment identifier populated by Android `--flavor staging`
+  /// OR Web/cross-platform `--dart-define=FLUTTER_APP_FLAVOR=staging` / `--dart-define=APP_ENV=staging`.
   static const String _appFlavor = String.fromEnvironment('FLUTTER_APP_FLAVOR', defaultValue: '');
+  static const String _appEnv = String.fromEnvironment('APP_ENV', defaultValue: '');
 
-  /// True ONLY when compiled using the dedicated `staging` flavor (`flutter build apk --flavor staging ...`).
-  static const bool isStagingFlavorBuild = _appFlavor == 'staging';
+  /// True when compiled for staging on either Android (`--flavor staging`) or Web (`--dart-define=APP_ENV=staging` / `FLUTTER_APP_FLAVOR=staging`).
+  static const bool isStagingFlavorBuild =
+      _appFlavor == 'staging' || _appEnv == 'staging';
 
   /// Staging-only OTP access key supplied via --dart-define=STAGING_OTP_ACCESS_KEY=... for internal staging QA builds ONLY.
   /// Never hardcoded in source code and never compiled/sent in public production release builds (`kReleaseMode && !isStagingFlavorBuild`).
@@ -384,6 +387,11 @@ class ApiConstants {
         );
       }
       return _adaptLocalhostForPlatform(configured, isAndroidNative: isAndroidNative);
+    }
+
+    // Web debug defaults directly to the staging Render backend (never localhost:5000 unless explicitly requested via LOCAL_API_URL).
+    if (isWeb) {
+      return stagingBackendUrl;
     }
 
     return isAndroidNative ? androidEmulatorLocalUrl : localBackendUrl;

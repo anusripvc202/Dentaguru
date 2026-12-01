@@ -1191,6 +1191,73 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               label: 'Clinic Name',
               value: doc.clinicName.trim(),
             ),
+          if (!widget.isAdminView && !widget.isClinicView)
+            Builder(
+              builder: (ctx) {
+                final matchedClinic = _patientService.findClinicForDoctor(doc);
+                final effectiveClinic = matchedClinic ??
+                    (doc.clinicId.trim().isNotEmpty
+                        ? ClinicModel(
+                            id: doc.clinicId.trim(),
+                            clinicName: doc.clinicName.trim().isNotEmpty ? doc.clinicName.trim() : 'Clinic',
+                            location: doc.clinicAddress.trim(),
+                            clinicAddress: doc.clinicAddress.trim(),
+                            city: doc.city.trim(),
+                            state: doc.state.trim(),
+                            pincode: doc.pincode.trim(),
+                            phone: doc.phone.trim(),
+                          )
+                        : null);
+                if (effectiveClinic == null) return const SizedBox.shrink();
+                final clinicKey = effectiveClinic.id.isNotEmpty ? effectiveClinic.id : effectiveClinic.userId;
+                final isFavClinic = _patientService.isClinicFavourite(clinicKey);
+                return Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: OutlinedButton.icon(
+                    key: const Key('doctor_profile_fav_clinic_btn'),
+                    onPressed: () async {
+                      if (isFavClinic) {
+                        await _patientService.removeClinicFromMyFavourites(effectiveClinic);
+                      } else {
+                        await _patientService.addClinicToMyFavourites(effectiveClinic);
+                      }
+                      if (!ctx.mounted) return;
+                      setState(() {});
+                      ScaffoldMessenger.of(ctx).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            isFavClinic
+                                ? '${effectiveClinic.clinicName} removed from Favourite Clinics.'
+                                : '${effectiveClinic.clinicName} added to Favourite Clinics.',
+                          ),
+                          backgroundColor: AppTheme.gsNavy,
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
+                    icon: Icon(
+                      isFavClinic ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                      size: 16,
+                      color: isFavClinic ? AppTheme.gsRed : AppTheme.gsNavy,
+                    ),
+                    label: Text(
+                      isFavClinic ? 'Saved in Favourite Clinics' : 'Add Clinic to Favourites',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: isFavClinic ? AppTheme.gsRed : AppTheme.gsNavy,
+                      side: BorderSide(
+                        color: isFavClinic
+                            ? AppTheme.gsRed.withValues(alpha: 0.35)
+                            : const Color(0xFFCBD5E1),
+                      ),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                );
+              },
+            ),
           if (doc.clinicAddress.trim().isNotEmpty) ...[
             const SizedBox(height: 10),
             _buildContactRow(

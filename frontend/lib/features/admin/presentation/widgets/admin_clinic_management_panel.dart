@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -746,12 +747,13 @@ class _AdminClinicDetailsDialogState extends State<_AdminClinicDetailsDialog> {
   }
 
   List<String> get _specialtyOptions {
-    final set = <String>{'All'};
-    for (final d in _allAssociatedDoctors) {
-      final sp = d.specialty.trim();
-      if (sp.isNotEmpty) set.add(sp);
-    }
-    return set.toList();
+    return MedicalSpecialtyModel.sortSpecialtiesAlphabetically(
+      <String>[
+        'All',
+        ..._allAssociatedDoctors.map((d) => d.specialty),
+      ],
+      pinFirst: 'All',
+    );
   }
 
   List<String> get _departmentOptions {

@@ -111,6 +111,99 @@ function validateDoctorRegistrationClinicFields({
     };
 }
 
+/**
+ * Validates Doctor Registration fields:
+ * - Mandatory: Doctor Name, Speciality, Languages You Consult In (>= 1), Qualification, and City.
+ * - Optional: Clinic Name, Clinic Address, State, Pincode, Years of Practice, and Clinic Map Coordinates.
+ * - Any optional field provided by the doctor is still validated properly.
+ * - Never injects default or hardcoded coordinates when map location is omitted.
+ */
+function validateOptionalDoctorRegistrationFields({
+    name,
+    specialty,
+    qualification,
+    languages,
+    clinicName,
+    clinicAddress,
+    city,
+    state,
+    pincode,
+    latitude,
+    longitude,
+    experienceYears
+}) {
+    const cleanName = (name || '').toString().trim();
+    const cleanSpecialty = (specialty || '').toString().trim();
+    const cleanQualification = (qualification || '').toString().trim();
+    const cleanClinicName = (clinicName || '').toString().trim();
+    const cleanClinicAddress = (clinicAddress || '').toString().trim();
+    const cleanCity = (city || '').toString().trim();
+    const cleanState = (state || '').toString().trim();
+    const cleanPincode = (pincode !== undefined && pincode !== null) ? String(pincode).trim() : '';
+
+    let cleanLanguages = [];
+    if (Array.isArray(languages)) {
+        cleanLanguages = languages.map((l) => (l || '').toString().trim()).filter(Boolean);
+    } else if (typeof languages === 'string' && languages.trim().length > 0) {
+        cleanLanguages = languages.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+
+    if (!cleanName) {
+        return { ok: false, message: 'Doctor name is required.' };
+    }
+    if (!cleanSpecialty) {
+        return { ok: false, message: 'Speciality is required.' };
+    }
+    if (cleanLanguages.length === 0) {
+        return { ok: false, message: 'Please select at least one language you consult in.' };
+    }
+    if (!cleanQualification) {
+        return { ok: false, message: 'Qualification is required.' };
+    }
+    if (!cleanCity) {
+        return { ok: false, message: 'City is required for doctor registration.' };
+    }
+    if (cleanPincode.length > 0 && !isValidIndianPincode(cleanPincode)) {
+        return { ok: false, message: 'Please enter a valid 6-digit pincode.' };
+    }
+
+    let parsedExperienceYears = null;
+    if (experienceYears !== undefined && experienceYears !== null && String(experienceYears).trim() !== '') {
+        const rawExp = String(experienceYears).trim();
+        if (!/^\d+$/.test(rawExp)) {
+            return { ok: false, message: 'Please enter valid years of practice (0-70).' };
+        }
+        const numExp = parseInt(rawExp, 10);
+        if (Number.isNaN(numExp) || numExp < 0 || numExp > 70) {
+            return { ok: false, message: 'Please enter valid years of practice (0-70).' };
+        }
+        parsedExperienceYears = numExp;
+    }
+
+    const coordCheck = validateCoordinates(latitude, longitude, false);
+    if (!coordCheck.ok) {
+        return coordCheck;
+    }
+    const resolvedLat = (coordCheck.hasUpdate && coordCheck.latitude !== undefined) ? coordCheck.latitude : null;
+    const resolvedLng = (coordCheck.hasUpdate && coordCheck.longitude !== undefined) ? coordCheck.longitude : null;
+
+    return {
+        ok: true,
+        name: cleanName,
+        specialty: cleanSpecialty,
+        qualification: cleanQualification,
+        languages: cleanLanguages,
+        clinicName: cleanClinicName,
+        clinicAddress: cleanClinicAddress,
+        city: cleanCity,
+        state: cleanState,
+        pincode: cleanPincode,
+        experienceYears: parsedExperienceYears,
+        latitude: resolvedLat,
+        longitude: resolvedLng
+    };
+}
+
 function parseUserDeviceMeta(rawDeviceToken) {
     if (!rawDeviceToken || typeof rawDeviceToken !== 'string') return {};
     const trimmed = rawDeviceToken.trim();
@@ -128,5 +221,6 @@ module.exports = {
     validateCoordinates,
     isValidIndianPincode,
     validateDoctorRegistrationClinicFields,
+    validateOptionalDoctorRegistrationFields,
     parseUserDeviceMeta
 };

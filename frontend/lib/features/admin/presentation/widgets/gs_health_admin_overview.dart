@@ -554,7 +554,9 @@ class GsHealthAdminHeader extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          const GsHealthLogo(height: 30, alignment: Alignment.centerLeft),
+          const Center(
+            child: GsHealthLogo(height: 48, alignment: Alignment.center),
+          ),
           const SizedBox(height: 8),
           Row(
             children: [

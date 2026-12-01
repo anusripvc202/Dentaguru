@@ -25,6 +25,39 @@ class PickedRecordFile {
   bool get isPdf => extension.toUpperCase() == 'PDF';
 
   String get formattedSize => RecordFileHelper.formatFileSize(sizeBytes);
+
+  PickedRecordFile copyWith({
+    String? name,
+    String? extension,
+    String? mimeType,
+    int? sizeBytes,
+    Uint8List? bytes,
+  }) {
+    final updatedBytes = bytes ?? this.bytes;
+    return PickedRecordFile(
+      name: name ?? this.name,
+      extension: extension ?? this.extension,
+      mimeType: mimeType ?? this.mimeType,
+      sizeBytes: sizeBytes ?? updatedBytes.length,
+      bytes: updatedBytes,
+    );
+  }
+}
+
+class CameraCaptureResult {
+  final PickedRecordFile? file;
+  final bool cancelled;
+  final bool permissionDenied;
+  final String? errorMessage;
+
+  const CameraCaptureResult({
+    this.file,
+    this.cancelled = false,
+    this.permissionDenied = false,
+    this.errorMessage,
+  });
+
+  bool get isSuccess => file != null && errorMessage == null;
 }
 
 class RecordFileHelper {
@@ -32,17 +65,23 @@ class RecordFileHelper {
 
   static const List<String> allowedExtensions = ['JPG', 'JPEG', 'PNG', 'PDF'];
   static const List<String> allowedCategories = [
-    'Dental X-ray',
+    'Health Record',
     'Prescription',
-    'Dental Report',
+    'Medical Report',
     'Lab Report',
+    'X-Ray / Scan',
+    'Clinical Document',
+    'Dental X-ray',
+    'Dental Report',
     'Treatment Documents',
     'Other',
   ];
   static const int maxFileSizeBytes = 20 * 1024 * 1024; // 20 MB
 
-  /// Optional override for deterministic widget/integration tests
+  /// Optional overrides for deterministic widget/integration tests
   static Future<PickedRecordFile?> Function()? testFilePickerOverride;
+  static Future<List<PickedRecordFile>> Function()? testMultiFilePickerOverride;
+  static Future<CameraCaptureResult> Function({bool useFrontCamera})? testCameraCaptureOverride;
 
   static String extractExtension(String fileName, {String? mimeType}) {
     final cleanName = fileName.trim();
@@ -100,27 +139,64 @@ class RecordFileHelper {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
   }
 
-  static Future<PickedRecordFile?> pickRecordFile() async {
-    if (testFilePickerOverride != null) {
-      return await testFilePickerOverride!();
-    }
-    final raw = await pickPlatformRecordFile();
-    if (raw == null) return null;
-
+  static PickedRecordFile _fromRawMap(Map<String, dynamic> raw) {
     final String name = (raw['name'] ?? '').toString();
     final String rawMime = (raw['mimeType'] ?? '').toString();
     final Uint8List bytes = raw['bytes'] is Uint8List ? raw['bytes'] as Uint8List : Uint8List(0);
     final int sizeBytes = raw['sizeBytes'] is int ? raw['sizeBytes'] as int : bytes.length;
     final String ext = extractExtension(name, mimeType: rawMime);
     final String mime = resolveMimeType(ext, rawMimeType: rawMime);
-
     return PickedRecordFile(
-      name: name,
-      extension: ext,
+      name: name.isNotEmpty ? name : 'document_${DateTime.now().millisecondsSinceEpoch}.${ext.toLowerCase().isEmpty ? "jpg" : ext.toLowerCase()}',
+      extension: ext.isNotEmpty ? ext : 'JPG',
       mimeType: mime,
       sizeBytes: sizeBytes,
       bytes: bytes,
     );
+  }
+
+  static Future<PickedRecordFile?> pickRecordFile() async {
+    if (testFilePickerOverride != null) {
+      return await testFilePickerOverride!();
+    }
+    final raw = await pickPlatformRecordFile();
+    if (raw == null) return null;
+    return _fromRawMap(raw);
+  }
+
+  static Future<List<PickedRecordFile>> pickMultipleRecordFiles() async {
+    if (testMultiFilePickerOverride != null) {
+      return await testMultiFilePickerOverride!();
+    }
+    if (testFilePickerOverride != null) {
+      final single = await testFilePickerOverride!();
+      return single == null ? const [] : [single];
+    }
+    final rawList = await pickPlatformMultipleRecordFiles();
+    return rawList.map(_fromRawMap).where((f) => f.bytes.isNotEmpty).toList();
+  }
+
+  static Future<CameraCaptureResult> capturePhotoFromCamera({
+    bool useFrontCamera = false,
+  }) async {
+    if (testCameraCaptureOverride != null) {
+      return await testCameraCaptureOverride!(useFrontCamera: useFrontCamera);
+    }
+    final raw = await capturePlatformCameraPhoto(useFrontCamera: useFrontCamera);
+    if (raw == null || raw['cancelled'] == true) {
+      return const CameraCaptureResult(cancelled: true);
+    }
+    if (raw['error'] != null) {
+      return CameraCaptureResult(
+        permissionDenied: raw['permissionDenied'] == true,
+        errorMessage: raw['error'].toString(),
+      );
+    }
+    final file = _fromRawMap(raw);
+    if (file.bytes.isEmpty) {
+      return const CameraCaptureResult(errorMessage: 'Captured photo was empty. Please retake.');
+    }
+    return CameraCaptureResult(file: file);
   }
 
   static Future<bool> downloadRecordFile({

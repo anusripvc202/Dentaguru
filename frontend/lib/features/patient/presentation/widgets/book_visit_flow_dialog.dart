@@ -140,6 +140,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
     }
     if (widget.preselectedDoctor != null && widget.preselectedDoctor!.isAvailable) {
       _selectedDoctor = widget.preselectedDoctor;
+      _syncConsultationModeForDoctor(widget.preselectedDoctor!);
       _selectedCategory = _categories.first;
       _currentStep = 2; // Jump directly to Date & Slot if doctor preselected
       _loadDoctorAvailability();
@@ -151,6 +152,16 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
     _setupLiveAvailabilitySync();
     // Refresh live doctors in background
     _patientService.syncDoctorsFromApi();
+  }
+
+  void _syncConsultationModeForDoctor(DoctorModel doc) {
+    final supportsInPerson = doc.inPersonConsultationEnabled;
+    final supportsOnline = doc.onlineConsultationEnabled;
+    if (_selectedConsultationMode == 'In-Person' && !supportsInPerson && supportsOnline) {
+      _selectedConsultationMode = 'Online';
+    } else if (_selectedConsultationMode == 'Online' && !supportsOnline && supportsInPerson) {
+      _selectedConsultationMode = 'In-Person';
+    }
   }
 
   void _setupLiveAvailabilitySync() {
@@ -810,6 +821,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                         onTap: () {
                           setState(() {
                             _selectedDoctor = doc;
+                            _syncConsultationModeForDoctor(doc);
                             _selectedCategory = _categories.first;
                             _selectedTimeSlot = null; // reset slot on doctor change
                           });
@@ -991,114 +1003,146 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
             const SizedBox(height: 16),
           ],
 
-          // Consultation Mode Selector (In-Person vs Online)
+          // Consultation Mode Selector (In-Person vs Online) — respects doctor's supported modes
           const Text(
             'Consultation Type',
             style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
           ),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: InkWell(
-                  key: const Key('booking_mode_in_person'),
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () {
-                    setState(() {
-                      _selectedConsultationMode = 'In-Person';
-                      _selectedTimeSlot = null;
-                    });
-                    _loadDoctorAvailability();
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: _selectedConsultationMode == 'In-Person'
-                          ? AppTheme.primaryBlue
-                          : const Color(0xFFF8FAFC),
+          Builder(
+            builder: (context) {
+              final bool supportsInPerson = _selectedDoctor?.inPersonConsultationEnabled ?? true;
+              final bool supportsOnline = _selectedDoctor?.onlineConsultationEnabled ?? true;
+              return Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      key: const Key('booking_mode_in_person'),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _selectedConsultationMode == 'In-Person'
-                            ? AppTheme.primaryBlue
-                            : const Color(0xFFCBD5E1),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.local_hospital_outlined,
-                          size: 16,
-                          color: _selectedConsultationMode == 'In-Person' ? Colors.white : AppTheme.primaryBlue,
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            'In-Person',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.bold,
-                              color: _selectedConsultationMode == 'In-Person' ? Colors.white : AppTheme.textDark,
+                      onTap: !supportsInPerson
+                          ? null
+                          : () {
+                              setState(() {
+                                _selectedConsultationMode = 'In-Person';
+                                _selectedTimeSlot = null;
+                              });
+                              _loadDoctorAvailability();
+                            },
+                      child: Opacity(
+                        opacity: supportsInPerson ? 1.0 : 0.45,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: !supportsInPerson
+                                ? const Color(0xFFF1F5F9)
+                                : (_selectedConsultationMode == 'In-Person'
+                                    ? AppTheme.primaryBlue
+                                    : const Color(0xFFF8FAFC)),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: !supportsInPerson
+                                  ? const Color(0xFFE2E8F0)
+                                  : (_selectedConsultationMode == 'In-Person'
+                                      ? AppTheme.primaryBlue
+                                      : const Color(0xFFCBD5E1)),
                             ),
-                            overflow: TextOverflow.ellipsis,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.local_hospital_outlined,
+                                size: 16,
+                                color: !supportsInPerson
+                                    ? const Color(0xFF94A3B8)
+                                    : (_selectedConsultationMode == 'In-Person' ? Colors.white : AppTheme.primaryBlue),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  supportsInPerson ? 'In-Person' : 'In-Person (Off)',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: !supportsInPerson
+                                        ? const Color(0xFF94A3B8)
+                                        : (_selectedConsultationMode == 'In-Person' ? Colors.white : AppTheme.textDark),
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: InkWell(
-                  key: const Key('booking_mode_online'),
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () {
-                    setState(() {
-                      _selectedConsultationMode = 'Online';
-                      _selectedTimeSlot = null;
-                    });
-                    _loadDoctorAvailability();
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: _selectedConsultationMode == 'Online'
-                          ? AppTheme.primaryBlue
-                          : const Color(0xFFF8FAFC),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: _selectedConsultationMode == 'Online'
-                            ? AppTheme.primaryBlue
-                            : const Color(0xFFCBD5E1),
                       ),
                     ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.videocam_outlined,
-                          size: 16,
-                          color: _selectedConsultationMode == 'Online' ? Colors.white : AppTheme.primaryBlue,
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            'Online Consultation',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.bold,
-                              color: _selectedConsultationMode == 'Online' ? Colors.white : AppTheme.textDark,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: InkWell(
+                      key: const Key('booking_mode_online'),
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: !supportsOnline
+                          ? null
+                          : () {
+                              setState(() {
+                                _selectedConsultationMode = 'Online';
+                                _selectedTimeSlot = null;
+                              });
+                              _loadDoctorAvailability();
+                            },
+                      child: Opacity(
+                        opacity: supportsOnline ? 1.0 : 0.45,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: !supportsOnline
+                                ? const Color(0xFFF1F5F9)
+                                : (_selectedConsultationMode == 'Online'
+                                    ? AppTheme.primaryBlue
+                                    : const Color(0xFFF8FAFC)),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: !supportsOnline
+                                  ? const Color(0xFFE2E8F0)
+                                  : (_selectedConsultationMode == 'Online'
+                                      ? AppTheme.primaryBlue
+                                      : const Color(0xFFCBD5E1)),
                             ),
-                            overflow: TextOverflow.ellipsis,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.videocam_outlined,
+                                size: 16,
+                                color: !supportsOnline
+                                    ? const Color(0xFF94A3B8)
+                                    : (_selectedConsultationMode == 'Online' ? Colors.white : AppTheme.primaryBlue),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  supportsOnline ? 'Online Consultation' : 'Online (Off)',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: !supportsOnline
+                                        ? const Color(0xFF94A3B8)
+                                        : (_selectedConsultationMode == 'Online' ? Colors.white : AppTheme.textDark),
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
-              ),
-            ],
+                ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           Container(

@@ -17,11 +17,16 @@ import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 import '../widgets/referred_patients_sheet.dart';
 import '../widgets/book_visit_flow_dialog.dart';
+import '../widgets/favourite_doctor_refer_dialog.dart';
+import '../widgets/health_locker_upload_sheet.dart';
+import '../widgets/share_app_section.dart';
 import '../widgets/book_consultation_fab.dart';
 import '../widgets/appointment_management_dialog.dart';
 import '../widgets/gs_health_patient_sponsored_banner.dart';
 import '../../../../core/widgets/need_help_card.dart';
+import 'doctor_profile_screen.dart';
 import 'find_doctors_screen.dart';
+import 'my_favourite_clinics_screen.dart';
 import 'refer_a_friend_screen.dart';
 import 'talk_to_dentist_now_screen.dart';
 import 'ai_triage_screen.dart';
@@ -61,11 +66,13 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   @override
   void initState() {
     super.initState();
-    _currentIndex = widget.initialTabIndex.clamp(0, 3);
+    _currentIndex = widget.initialTabIndex.clamp(0, 4);
     _patientService.addListener(_onServiceUpdate);
     _patientService.syncAllDataFromApi();
     _patientService.syncAppointmentsFromApi();
     _patientService.syncDoctorsFromApi(includeUnavailable: true);
+    _patientService.syncMyDoctorsFromApi();
+    _patientService.syncMyFavouriteClinicsFromApi();
     _patientService.syncReferralsFromApi();
     _patientService.syncNotificationsFromApi(role: 'Patient');
 
@@ -257,15 +264,39 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       context,
       serviceTitle: 'Book a Visit',
       onAllowed: () {
+        final String preferredMode = (preselectedDoctor != null &&
+                !preselectedDoctor.inPersonConsultationEnabled &&
+                preselectedDoctor.onlineConsultationEnabled)
+            ? 'Online'
+            : 'In-Person';
         BookVisitFlowDialog.show(
           context,
           preselectedDoctor: preselectedDoctor,
+          initialConsultationMode: preferredMode,
           onBookingSuccess: () {
             _patientService.syncAppointmentsFromApi();
             _patientService.syncNotificationsFromApi(role: 'Patient');
             setState(() {
               _currentIndex = 2; // Switch/stay on Visits (Appointments) tab
             });
+          },
+        );
+      },
+    );
+  }
+
+  void _openReferFriendForDoctor(BuildContext context, DoctorModel doctor) {
+    _guardServiceAccess(
+      context,
+      serviceTitle: 'Refer a Friend',
+      onAllowed: () {
+        FavouriteDoctorReferDialog.show(
+          context,
+          favouriteDoctor: doctor,
+          onReferralSubmitted: () {
+            _patientService.syncReferralsFromApi();
+            _patientService.syncNotificationsFromApi(role: 'Patient');
+            if (mounted) setState(() {});
           },
         );
       },
@@ -771,7 +802,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               _currentIndex == 4)
           ? null
           : PreferredSize(
-              preferredSize: Size.fromHeight(MediaQuery.of(context).padding.top + 96),
+              preferredSize: Size.fromHeight(MediaQuery.of(context).padding.top + 122),
               child: Container(
                 color: Colors.white,
                 padding: EdgeInsets.only(
@@ -780,42 +811,47 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   right: 18,
                   bottom: 4,
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const GsHealthLogo(
-                            height: 26,
-                            alignment: Alignment.centerLeft,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _getGreeting(),
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: AppTheme.textMedium,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          Text(
-                            formattedName,
-                            style: const TextStyle(
-                              fontSize: 21,
-                              fontWeight: FontWeight.bold,
-                              color: AppTheme.textDark,
-                              height: 1.15,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
+                    const Center(
+                      child: GsHealthLogo(
+                        height: 48,
+                        alignment: Alignment.center,
                       ),
                     ),
+                    const SizedBox(height: 6),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _getGreeting(),
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: AppTheme.textMedium,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              Text(
+                                formattedName,
+                                style: const TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppTheme.textDark,
+                                  height: 1.15,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
                     Builder(
                       builder: (context) {
                         final patientNotifs = _patientService.getNotificationsForRole('Patient');
@@ -902,6 +938,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                     ),
                         ),
                       ),
+                    ),
+                      ],
                     ),
                   ],
                 ),
@@ -1215,8 +1253,12 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               _buildSponsoredBanner(),
               const SizedBox(height: 20),
 
-              // 5. My Favourite Dentists Section
+              // 5. My Favourite Dentists Section (unchanged)
               _buildFavouriteDentistsSection(),
+              const SizedBox(height: 14),
+
+              // 5a. My Favourite Clinics Option (directly below My Favourite Doctors)
+              _buildFavouriteClinicsOptionSection(),
               const SizedBox(height: 16),
 
               // 5b. Recent Consultations Preview (Max 2 + View All)
@@ -1907,6 +1949,113 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     );
   }
 
+  Widget _buildFavouriteClinicsOptionSection() {
+    final favClinicsCount = _patientService.myFavouriteClinics.length;
+    final subtitleText = favClinicsCount > 0
+        ? '$favClinicsCount ${favClinicsCount == 1 ? 'clinic' : 'clinics'} saved in your favourites'
+        : 'View and manage your favourite clinics';
+
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        key: const Key('home_my_favourite_clinics_option'),
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => const MyFavouriteClinicsScreen(),
+            ),
+          );
+        },
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.02),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: const Icon(
+                  Icons.local_hospital_rounded,
+                  color: AppTheme.gsNavy,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'My Favourite Clinics',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.textDark,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleText,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: Color(0xFF64748B),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              if (favClinicsCount > 0) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppTheme.gsRed.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '$favClinicsCount',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.gsRed,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 6),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: Color(0xFF64748B),
+                size: 24,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildFavouriteDentistsSection() {
     final myDocs = _patientService.myDoctors;
 
@@ -2043,81 +2192,291 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             ),
           )
         else
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            child: Row(
-              children: myDocs.take(kDashboardRecentPreviewLimit).map((doc) {
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final previewDocs = myDocs.take(kDashboardRecentPreviewLimit).toList();
+              final bool singleCard = previewDocs.length == 1;
+              final double cardWidth = singleCard
+                  ? constraints.maxWidth
+                  : (constraints.maxWidth > 340 ? 310.0 : (constraints.maxWidth - 20).clamp(260.0, 310.0));
+
+              Widget buildFavCard(DoctorModel doc) {
+                final cleanRaw = doc.name.replaceAll('Dr.', '').replaceAll('Dr ', '').trim();
+                final initial = cleanRaw.isNotEmpty ? cleanRaw[0].toUpperCase() : 'D';
+                final displayName = doc.name.trim().isEmpty
+                    ? 'Doctor'
+                    : (doc.name.trim().toLowerCase().startsWith('dr.') || doc.name.trim().toLowerCase().startsWith('dr '))
+                        ? doc.name.trim()
+                        : 'Dr. ${doc.name.trim()}';
+                final specText = doc.specialty.trim().isNotEmpty ? doc.specialty.trim() : 'General Specialist';
+                final qualText = doc.qualification.trim();
+                final expText = doc.experienceYears > 0 ? '${doc.experienceYears} yrs exp' : '';
+                final clinicText = doc.clinicName.trim().isNotEmpty ? doc.clinicName.trim() : 'Independent Practice';
+                final locationParts = <String>[
+                  if (doc.clinicAddress.trim().isNotEmpty) doc.clinicAddress.trim(),
+                  if (doc.city.trim().isNotEmpty && !doc.clinicAddress.toLowerCase().contains(doc.city.trim().toLowerCase()))
+                    doc.city.trim(),
+                  if (doc.state.trim().isNotEmpty && !doc.clinicAddress.toLowerCase().contains(doc.state.trim().toLowerCase()))
+                    doc.state.trim(),
+                  if (doc.pincode.trim().isNotEmpty && !doc.clinicAddress.contains(doc.pincode.trim())) doc.pincode.trim(),
+                ];
+                final locationText = locationParts.isNotEmpty ? locationParts.join(', ') : 'Location not specified';
+
                 return Container(
-                  width: 220,
-                  margin: const EdgeInsets.only(right: 12),
+                  key: Key('fav_doctor_card_${doc.id}'),
+                  width: cardWidth,
+                  margin: singleCard ? EdgeInsets.zero : const EdgeInsets.only(right: 12),
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFFF1F5F9), width: 1.5),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: const Color(0xFFE2E8F0), width: 1.2),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.02),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
+                        color: Colors.black.withValues(alpha: 0.03),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3),
                       ),
                     ],
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
+                      // Header: Profile Image + Full Name + Specialization + Favourite Heart Icon
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          CircleAvatar(
-                            radius: 18,
-                            backgroundColor: AppTheme.gsNavy.withValues(alpha: 0.1),
-                            child: Text(
-                              doc.name.isNotEmpty ? doc.name[0].toUpperCase() : 'D',
-                              style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.gsNavy),
+                          GestureDetector(
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(builder: (_) => DoctorProfileScreen(doctor: doc)),
+                              );
+                            },
+                            child: Container(
+                              key: Key('fav_doctor_avatar_${doc.id}'),
+                              width: 48,
+                              height: 48,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: AppTheme.gsNavy.withValues(alpha: 0.1),
+                                border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.15)),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              alignment: Alignment.center,
+                              child: (doc.photoBytes != null && doc.photoBytes!.isNotEmpty)
+                                  ? Image.memory(doc.photoBytes!, width: 48, height: 48, fit: BoxFit.cover)
+                                  : (doc.profileImageUrl != null && doc.profileImageUrl!.trim().isNotEmpty)
+                                      ? Image.network(
+                                          doc.profileImageUrl!.trim(),
+                                          width: 48,
+                                          height: 48,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => Text(
+                                            initial,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w800,
+                                              fontSize: 17,
+                                              color: AppTheme.gsNavy,
+                                            ),
+                                          ),
+                                        )
+                                      : Text(
+                                          initial,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 17,
+                                            color: AppTheme.gsNavy,
+                                          ),
+                                        ),
                             ),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 12),
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  doc.name,
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                            child: GestureDetector(
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(builder: (_) => DoctorProfileScreen(doctor: doc)),
+                                );
+                              },
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    displayName,
+                                    key: Key('fav_doctor_name_${doc.id}'),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 14.5,
+                                      color: AppTheme.textDark,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    specText,
+                                    key: Key('fav_doctor_specialty_${doc.id}'),
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.primaryBlue,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  if (qualText.isNotEmpty || expText.isNotEmpty) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      [
+                                        if (qualText.isNotEmpty) qualText,
+                                        if (expText.isNotEmpty) expText,
+                                      ].join(' • '),
+                                      key: Key('fav_doctor_qual_exp_${doc.id}'),
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF475569),
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            key: Key('fav_doctor_heart_btn_${doc.id}'),
+                            tooltip: 'Remove from Favourites',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                            onPressed: () async {
+                              await _patientService.removeDoctorFromMyDoctors(doc);
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('$displayName removed from Favourite Doctors.'),
+                                  behavior: SnackBarBehavior.floating,
+                                  duration: const Duration(seconds: 2),
                                 ),
-                                Text(
-                                  doc.specialty,
-                                  style: const TextStyle(fontSize: 11, color: AppTheme.textMedium),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
+                              );
+                            },
+                            icon: const Icon(
+                              Icons.favorite_rounded,
+                              color: AppTheme.gsRed,
+                              size: 21,
                             ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          onPressed: () => _openBookVisitFlow(context, preselectedDoctor: doc),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.gsNavy,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      // Clinic Name & Location
+                      Row(
+                        children: [
+                          const Icon(Icons.local_hospital_outlined, size: 14, color: AppTheme.gsNavy),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              clinicText,
+                              key: Key('fav_doctor_clinic_${doc.id}'),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.textDark,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                          child: const Text('Book Visit', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                        ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          const Icon(Icons.location_on_outlined, size: 14, color: Color(0xFF64748B)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              locationText,
+                              key: Key('fav_doctor_location_${doc.id}'),
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppTheme.textMedium,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      // Two separate action buttons in two side-by-side columns: | Book Visit | Refer a Friend |
+                      Row(
+                        key: Key('fav_doctor_actions_row_${doc.id}'),
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              key: Key('fav_doctor_book_visit_btn_${doc.id}'),
+                              onPressed: doc.isAvailable
+                                  ? () => _openBookVisitFlow(context, preselectedDoctor: doc)
+                                  : null,
+                              icon: const Icon(Icons.calendar_month_rounded, size: 14),
+                              label: const Text(
+                                'Book Visit',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppTheme.gsNavy,
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              key: Key('fav_doctor_refer_friend_btn_${doc.id}'),
+                              onPressed: () => _openReferFriendForDoctor(context, doc),
+                              icon: const Icon(Icons.person_add_alt_1_rounded, size: 14),
+                              label: const Text(
+                                'Refer a Friend',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppTheme.gsNavy,
+                                side: const BorderSide(color: AppTheme.gsNavy, width: 1.3),
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 );
-              }).toList(),
-            ),
+              }
+
+              if (singleCard) {
+                return buildFavCard(previewDocs.first);
+              }
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: previewDocs.map(buildFavCard).toList(),
+                ),
+              );
+            },
           ),
       ],
     );
@@ -4177,7 +4536,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         cat.contains('x-ray') ||
         cat.contains('xray') ||
         cat.contains('pathology') ||
-        cat.contains('radiology');
+        cat.contains('radiology') ||
+        cat.contains('medical report') ||
+        cat.contains('report');
   }
 
   bool _isToothChartRecord(Map<String, dynamic> rec) {
@@ -4400,68 +4761,143 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     required List<Map<String, dynamic>> prescriptionRecords,
     required List<Map<String, dynamic>> allRecords,
   }) {
+    final headerBar = Row(
+      children: [
+        Expanded(
+          child: Text(
+            '${prescriptionRecords.length} ${prescriptionRecords.length == 1 ? 'Prescription' : 'Prescriptions'}',
+            style: const TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF64748B),
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        ElevatedButton.icon(
+          key: const Key('upload_prescription_button'),
+          onPressed: () => _guardServiceAccess(
+            context,
+            serviceTitle: 'Health Locker',
+            onAllowed: () => _showUploadOrEditRecordSheet(
+              context,
+              initialSection: HealthLockerUploadSection.prescriptions,
+            ),
+          ),
+          icon: const Icon(Icons.camera_alt_outlined, size: 16),
+          label: const Text(
+            '+ Upload Prescription',
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+          ),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppTheme.gsNavy,
+            foregroundColor: Colors.white,
+            elevation: 0,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+      ],
+    );
+
     if (prescriptionRecords.isEmpty) {
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: const Color(0xFFE2E8F0)),
-        ),
-        child: Column(
-          children: [
-            Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                color: AppTheme.gsNavy.withValues(alpha: 0.08),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.description_outlined,
-                color: AppTheme.gsNavy,
-                size: 26,
-              ),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          headerBar,
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
             ),
-            const SizedBox(height: 14),
-            const Text(
-              'No prescriptions yet',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                color: AppTheme.textDark,
-              ),
-              textAlign: TextAlign.center,
+            child: Column(
+              children: [
+                Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.description_outlined,
+                    color: AppTheme.gsNavy,
+                    size: 26,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'No prescriptions yet',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.textDark,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Take a photo of handwritten or printed prescriptions, upload PDFs, or view digital e-prescriptions issued by your doctor.',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: Color(0xFF64748B),
+                    height: 1.4,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 18),
+                ElevatedButton.icon(
+                  key: const Key('empty_upload_prescription_button'),
+                  onPressed: () => _guardServiceAccess(
+                    context,
+                    serviceTitle: 'Health Locker',
+                    onAllowed: () => _showUploadOrEditRecordSheet(
+                      context,
+                      initialSection: HealthLockerUploadSection.prescriptions,
+                    ),
+                  ),
+                  icon: const Icon(Icons.camera_alt_rounded, size: 17),
+                  label: const Text(
+                    'Capture or Upload Prescription',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.gsNavy,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 6),
-            const Text(
-              'Digital e-prescriptions issued by your doctor after a visit will appear here.',
-              style: TextStyle(
-                fontSize: 13.5,
-                color: Color(0xFF64748B),
-                height: 1.4,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 
     return Column(
-      children: prescriptionRecords.asMap().entries.map((entry) {
-        final index = entry.key;
-        final rec = entry.value;
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: _buildExpandablePrescriptionCard(
-            record: rec,
-            fallbackIndex: index,
-            allRecords: allRecords,
-          ),
-        );
-      }).toList(),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        headerBar,
+        const SizedBox(height: 14),
+        ...prescriptionRecords.asMap().entries.map((entry) {
+          final index = entry.key;
+          final rec = entry.value;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: _buildExpandablePrescriptionCard(
+              record: rec,
+              fallbackIndex: index,
+              allRecords: allRecords,
+            ),
+          );
+        }),
+      ],
     );
   }
 
@@ -4848,6 +5284,13 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           color: AppTheme.gsNavy,
                           onTap: () => _handleDownloadRecord(context, record),
                         ),
+                        if ((record['recordSource'] ?? '').toString() == 'patient_upload')
+                          _buildRecordActionButton(
+                            icon: Icons.delete_outline_rounded,
+                            label: 'Delete',
+                            color: AppTheme.gsRed,
+                            onTap: () => _confirmDeleteRecord(context, record),
+                          ),
                       ],
                     ),
                   ],
@@ -4864,58 +5307,130 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     required List<PatientConsultationRequest> consultations,
     required List<Map<String, dynamic>> allRecords,
   }) {
+    final headerBar = Row(
+      children: [
+        Expanded(
+          child: Text(
+            '${toothRecords.length} Health ${toothRecords.length == 1 ? 'Record' : 'Records'}',
+            style: const TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF64748B),
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        ElevatedButton.icon(
+          key: const Key('upload_health_record_button'),
+          onPressed: () => _guardServiceAccess(
+            context,
+            serviceTitle: 'Health Locker',
+            onAllowed: () => _showUploadOrEditRecordSheet(
+              context,
+              initialSection: HealthLockerUploadSection.healthRecords,
+            ),
+          ),
+          icon: const Icon(Icons.camera_alt_outlined, size: 16),
+          label: const Text(
+            '+ Add Record',
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+          ),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppTheme.gsNavy,
+            foregroundColor: Colors.white,
+            elevation: 0,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+      ],
+    );
+
     if (toothRecords.isEmpty && consultations.isEmpty) {
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: const Color(0xFFE2E8F0)),
-        ),
-        child: Column(
-          children: [
-            Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                color: AppTheme.gsNavy.withValues(alpha: 0.08),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.medical_information_outlined,
-                color: AppTheme.gsNavy,
-                size: 26,
-              ),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          headerBar,
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
             ),
-            const SizedBox(height: 14),
-            const Text(
-              'No health records yet',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                color: AppTheme.textDark,
-              ),
-              textAlign: TextAlign.center,
+            child: Column(
+              children: [
+                Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.medical_information_outlined,
+                    color: AppTheme.gsNavy,
+                    size: 26,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'No health records yet',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.textDark,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Capture documents with your camera or upload JPG, PNG, and PDF medical records to store them safely in your Health Locker.',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: Color(0xFF64748B),
+                    height: 1.4,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 18),
+                ElevatedButton.icon(
+                  key: const Key('empty_upload_health_record_button'),
+                  onPressed: () => _guardServiceAccess(
+                    context,
+                    serviceTitle: 'Health Locker',
+                    onAllowed: () => _showUploadOrEditRecordSheet(
+                      context,
+                      initialSection: HealthLockerUploadSection.healthRecords,
+                    ),
+                  ),
+                  icon: const Icon(Icons.camera_alt_rounded, size: 17),
+                  label: const Text(
+                    'Capture or Upload Record',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.gsNavy,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 6),
-            const Text(
-              'Clinical evaluations, medical history, consultations, and medical/treatment records from your visits will appear here.',
-              style: TextStyle(
-                fontSize: 13.5,
-                color: Color(0xFF64748B),
-                height: 1.4,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        headerBar,
+        const SizedBox(height: 14),
         ...toothRecords.map(
           (rec) => Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -5802,9 +6317,26 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   // ==========================================
-  // UPLOAD / EDIT DENTAL RECORD MODAL SHEET
+  // UPLOAD / EDIT HEALTH LOCKER DOCUMENT MODAL SHEET
   // ==========================================
   void _showUploadOrEditRecordSheet(
+    BuildContext context, {
+    Map<String, dynamic>? existingRecord,
+    HealthLockerUploadSection initialSection = HealthLockerUploadSection.medicalReports,
+  }) {
+    HealthLockerUploadSheet.show(
+      context,
+      initialSection: initialSection,
+      existingRecord: existingRecord,
+      onSuccess: () {
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
+  // Legacy helper kept for backward reference if needed
+  // ignore: unused_element
+  void _legacyShowUploadOrEditRecordSheetUnused(
     BuildContext context, {
     Map<String, dynamic>? existingRecord,
   }) {
@@ -7934,6 +8466,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     ],
                   ),
                 ),
+                const SizedBox(height: 14),
+
+                // 4b. Share App Section (immediately below Refer a Friend)
+                const ShareAppSection(),
                 const SizedBox(height: 14),
 
                 // 5. Need Help Card

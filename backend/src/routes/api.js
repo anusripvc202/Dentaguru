@@ -66,6 +66,13 @@ router.get('/admin/patients', optionalAuth, requirePermission('PATIENT_VIEW'), a
 router.get('/patients', optionalAuth, requirePermission('PATIENT_VIEW'), auth.getPatients);
 router.get('/admin/patients/:id', optionalAuth, requirePermission('PATIENT_VIEW'), auth.getPatientById);
 router.get('/patients/:id', optionalAuth, requirePermission('PATIENT_VIEW'), auth.getPatientById);
+
+// Doctor-Scoped Patient Visibility Endpoints (Strict Authenticated Ownership)
+router.get('/doctor/patients', authenticateJWT, auth.getDoctorPatients);
+router.get('/doctor/my-patients', authenticateJWT, auth.getDoctorPatients);
+router.get('/dentist/patients', authenticateJWT, auth.getDoctorPatients);
+router.get('/doctor/patients/:id', authenticateJWT, auth.getDoctorPatientById);
+router.get('/dentist/patients/:id', authenticateJWT, auth.getDoctorPatientById);
 router.put('/admin/patients/:id/district', optionalAuth, requireMainAdmin, auth.updatePatientDistrictByAdmin);
 router.patch('/admin/patients/:id/district', optionalAuth, requireMainAdmin, auth.updatePatientDistrictByAdmin);
 
@@ -182,6 +189,7 @@ router.get('/dentists', optionalAuth, clinics.getAllDentists);
 router.get('/doctors', optionalAuth, clinics.getAllDentists);
 router.get('/dentists/:id', optionalAuth, clinics.getDoctorById);
 router.get('/doctors/:id', optionalAuth, clinics.getDoctorById);
+router.get('/referrals/search', optionalAuth, clinics.searchDoctorsAndClinicsForReferral);
 router.patch('/dentists/:id/availability', optionalAuth, clinics.updateDoctorAvailability);
 router.put('/dentists/:id/availability', optionalAuth, clinics.updateDoctorAvailability);
 router.post('/dentists/:id/availability', optionalAuth, clinics.updateDoctorAvailability);
@@ -197,11 +205,27 @@ router.delete('/doctors/:id', optionalAuth, requireMainAdmin, clinics.deleteDent
 router.delete('/admin/dentists/:id', optionalAuth, requireMainAdmin, clinics.deleteDentist);
 router.delete('/admin/doctors/:id', optionalAuth, requireMainAdmin, clinics.deleteDentist);
 
-// Patient Saved Doctors (My Doctors) Endpoints
-router.get('/patient/my-doctors', optionalAuth, clinics.getPatientDoctors);
-router.post('/patient/my-doctors', optionalAuth, clinics.addPatientDoctor);
-router.delete('/patient/my-doctors/:doctorId', optionalAuth, clinics.removePatientDoctor);
-router.delete('/patient/my-doctors', optionalAuth, clinics.removePatientDoctor);
+// Patient Saved Doctors (My Favourite Doctors) Endpoints — Authenticated & Patient-Scoped
+router.get('/patient/my-doctors', authenticateJWT, clinics.getPatientDoctors);
+router.post('/patient/my-doctors', authenticateJWT, clinics.addPatientDoctor);
+router.delete('/patient/my-doctors/:doctorId', authenticateJWT, clinics.removePatientDoctor);
+router.delete('/patient/my-doctors', authenticateJWT, clinics.removePatientDoctor);
+
+// Patient Favourite Clinics (My Favourite Clinics) Endpoints — Authenticated & Patient-Scoped
+router.get('/patient/my-clinics', authenticateJWT, clinics.getPatientFavouriteClinics);
+router.post('/patient/my-clinics', authenticateJWT, clinics.addPatientFavouriteClinic);
+router.delete('/patient/my-clinics/:clinicId', authenticateJWT, clinics.removePatientFavouriteClinic);
+router.delete('/patient/my-clinics', authenticateJWT, clinics.removePatientFavouriteClinic);
+
+// Doctor Specialist Search & Per-Doctor Favourite Doctors Endpoints — Authenticated & Doctor-Scoped
+router.get('/doctor/specialists/search', authenticateJWT, clinics.searchSpecialistsForDoctor);
+router.get('/doctor/favourite-doctors', authenticateJWT, clinics.getDoctorFavouriteDoctors);
+router.post('/doctor/favourite-doctors', authenticateJWT, clinics.addDoctorFavouriteDoctor);
+router.delete('/doctor/favourite-doctors/:doctorId', authenticateJWT, clinics.removeDoctorFavouriteDoctor);
+router.delete('/doctor/favourite-doctors', authenticateJWT, clinics.removeDoctorFavouriteDoctor);
+router.get('/doctor/my-doctors', authenticateJWT, clinics.getDoctorFavouriteDoctors);
+router.post('/doctor/my-doctors', authenticateJWT, clinics.addDoctorFavouriteDoctor);
+router.delete('/doctor/my-doctors/:doctorId', authenticateJWT, clinics.removeDoctorFavouriteDoctor);
 
 // ─────────────────────────────────────────────
 // 6. SECURE CLOUD STORAGE ENDPOINTS (SUPABASE / AWS S3)

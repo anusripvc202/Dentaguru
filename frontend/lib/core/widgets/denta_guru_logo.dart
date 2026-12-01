@@ -26,11 +26,15 @@ Widget _buildGsFullLogoImage({
       height: height,
       fit: fit,
       alignment: alignment,
+      filterQuality: FilterQuality.high,
+      isAntiAlias: true,
       errorBuilder: (_, __, ___) => Image.asset(
         assetPath,
         height: height,
         fit: fit,
         alignment: alignment,
+        filterQuality: FilterQuality.high,
+        isAntiAlias: true,
       ),
     );
   } catch (_) {
@@ -39,13 +43,15 @@ Widget _buildGsFullLogoImage({
       height: height,
       fit: fit,
       alignment: alignment,
+      filterQuality: FilterQuality.high,
+      isAntiAlias: true,
     );
   }
 }
 
 /// Official GS HEALTH Brand Logo Widget
-/// Horizontally centered or custom aligned, maintaining exact original aspect ratio.
-/// Uses in-memory decoded Base64 with asset fallback for 100% zero-failure display.
+/// Displays ONLY the crisp, high-resolution transparent logo image centered cleanly
+/// on both light and dark surfaces (no duplicate adjacent text).
 class GsHealthLogo extends StatelessWidget {
   final double height;
   final BoxFit fit;
@@ -55,7 +61,7 @@ class GsHealthLogo extends StatelessWidget {
 
   const GsHealthLogo({
     super.key,
-    this.height = 42.0,
+    this.height = 52.0,
     this.fit = BoxFit.contain,
     this.alignment = Alignment.center,
     this.darkBg = false,
@@ -66,11 +72,18 @@ class GsHealthLogo extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool useDarkSurface =
         darkBg || Theme.of(context).brightness == Brightness.dark;
-    final logoImage = _buildGsFullLogoImage(
-      height: height,
-      fit: fit,
+    // Keep logo large enough so the "GS HEALTH" wording inside the emblem stays crisp & legible.
+    final double effectiveHeight = height < 42.0 ? 42.0 : height;
+
+    final logoImage = Align(
       alignment: alignment,
-      useDarkSurface: useDarkSurface,
+      widthFactor: 1.0,
+      child: _buildGsFullLogoImage(
+        height: effectiveHeight,
+        fit: fit,
+        alignment: Alignment.center,
+        useDarkSurface: useDarkSurface,
+      ),
     );
 
     if (onTap != null) {

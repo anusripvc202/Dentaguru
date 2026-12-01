@@ -48,6 +48,17 @@ class DoctorModel {
   final Map<String, String> procedureFees;
   final bool onlineConsultationEnabled;
   final bool inPersonConsultationEnabled;
+  final bool isDeleted;
+  final String accountStatus;
+
+  static const Set<String> _deletedStatuses = {
+    'DELETED',
+    'PERMANENTLY_DELETED',
+    'SOFT_DELETED',
+    'ACCOUNT_DELETED',
+    'REMOVED',
+    'PURGED',
+  };
 
   DoctorModel({
     required this.id,
@@ -81,8 +92,16 @@ class DoctorModel {
     this.longitude,
     this.onlineConsultationEnabled = false,
     this.inPersonConsultationEnabled = true,
+    this.isDeleted = false,
+    this.accountStatus = 'ACTIVE',
     Map<String, String>? procedureFees,
   }) : procedureFees = procedureFees ?? const {};
+
+  bool get isAccountDeleted =>
+      isDeleted ||
+      _deletedStatuses.contains(accountStatus.trim().toUpperCase()) ||
+      _deletedStatuses.contains(status.trim().toUpperCase()) ||
+      _deletedStatuses.contains(verificationStatus.trim().toUpperCase());
 
   static bool? _parseBoolFlag(dynamic val) {
     if (val is bool) return val;
@@ -268,6 +287,7 @@ class DoctorModel {
   /// Returns true when the doctor's schedule availability is ON and the account is not suspended.
   /// Distinguishes online presence ('Offline' presence while schedule is 'Available') from schedule OFF ('Unavailable').
   bool get isAvailable {
+    if (isAccountDeleted) return false;
     if (verificationStatus.trim().toUpperCase() == 'SUSPENDED') return false;
     final s = status.trim().toLowerCase();
     return s != 'offline' &&
@@ -629,6 +649,20 @@ class PatientProfile {
   List<String> languages;
   Uint8List? photoBytes;
   String? profileImageUrl;
+  bool isDeleted;
+  String accountStatus;
+
+  static const Set<String> _deletedStatuses = {
+    'DELETED',
+    'PERMANENTLY_DELETED',
+    'SOFT_DELETED',
+    'ACCOUNT_DELETED',
+    'REMOVED',
+    'PURGED',
+  };
+
+  bool get isAccountDeleted =>
+      isDeleted || _deletedStatuses.contains(accountStatus.trim().toUpperCase());
 
   PatientProfile({
     this.id = '',
@@ -649,6 +683,8 @@ class PatientProfile {
     this.languages = const ['English'],
     this.photoBytes,
     this.profileImageUrl,
+    this.isDeleted = false,
+    this.accountStatus = 'ACTIVE',
   });
 
   static String cleanString(dynamic value) {
@@ -1453,6 +1489,7 @@ class ClinicModel {
   final String location;
   final String clinicAddress;
   final String city;
+  final String district;
   final String state;
   final String pincode;
   final double? latitude;
@@ -1477,6 +1514,7 @@ class ClinicModel {
     required this.location,
     this.clinicAddress = '',
     this.city = '',
+    this.district = '',
     this.state = '',
     this.pincode = '',
     this.latitude,
@@ -1499,9 +1537,22 @@ class ClinicModel {
   String get displayAddress =>
       clinicAddress.trim().isNotEmpty ? clinicAddress.trim() : location.trim();
 
+  String get cityAndDistrict {
+    final parts = <String>[
+      if (city.trim().isNotEmpty) city.trim(),
+      if (district.trim().isNotEmpty &&
+          district.trim().toLowerCase() != city.trim().toLowerCase())
+        district.trim(),
+    ];
+    return parts.join(', ');
+  }
+
   String get cityStatePincode {
     final parts = <String>[
       if (city.trim().isNotEmpty) city.trim(),
+      if (district.trim().isNotEmpty &&
+          district.trim().toLowerCase() != city.trim().toLowerCase())
+        district.trim(),
       if (state.trim().isNotEmpty) state.trim(),
       if (pincode.trim().isNotEmpty) pincode.trim(),
     ];
@@ -1533,6 +1584,14 @@ class ClinicModel {
       location: (json['location'] ?? addr).toString(),
       clinicAddress: addr,
       city: (json['city'] ?? userObj['city'] ?? '').toString().trim(),
+      district: (json['district'] ??
+              json['district_name'] ??
+              json['districtName'] ??
+              userObj['district'] ??
+              userObj['district_name'] ??
+              '')
+          .toString()
+          .trim(),
       state: (json['state'] ?? userObj['state'] ?? '').toString().trim(),
       pincode: (json['pincode'] ?? userObj['pincode'] ?? '').toString().trim(),
       latitude: parsedLat,
@@ -1559,6 +1618,7 @@ class ClinicModel {
         'location': location,
         'clinicAddress': clinicAddress,
         'city': city,
+        'district': district,
         'state': state,
         'pincode': pincode,
         if (latitude != null) 'latitude': latitude,
@@ -1803,6 +1863,38 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   @visibleForTesting
+  void setDoctorsForTesting(List<DoctorModel> doctors, {List<DoctorModel> myDoctors = const []}) {
+    _allDoctors
+      ..clear()
+      ..addAll(doctors);
+    _myDoctorIds.clear();
+    _myDoctorsMutationEpoch++;
+    final activePId = _resolveActivePatientId();
+    _myDoctorsOwnerPatientId = activePId.isNotEmpty ? activePId : '__testing__';
+    for (final d in myDoctors) {
+      if (d.id.trim().isNotEmpty) _myDoctorIds.add(d.id.trim());
+      if (d.userId.trim().isNotEmpty) _myDoctorIds.add(d.userId.trim());
+    }
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setClinicsForTesting(List<ClinicModel> clinics, {List<ClinicModel> myFavouriteClinics = const []}) {
+    _allClinics
+      ..clear()
+      ..addAll(clinics);
+    _myClinicIds.clear();
+    _myClinicsMutationEpoch++;
+    final activePId = _resolveActivePatientId();
+    _myClinicsOwnerPatientId = activePId.isNotEmpty ? activePId : '__testing__';
+    for (final c in myFavouriteClinics) {
+      if (c.id.trim().isNotEmpty) _myClinicIds.add(c.id.trim());
+      if (c.userId.trim().isNotEmpty) _myClinicIds.add(c.userId.trim());
+    }
+    notifyListeners();
+  }
+
+  @visibleForTesting
   void addTestSubAdminForTesting(Map<String, dynamic> subAdmin) {
     _subAdmins.add(Map<String, dynamic>.from(subAdmin));
     notifyListeners();
@@ -1843,22 +1935,41 @@ class PatientProblemService extends ChangeNotifier {
     return SupabaseService.safeCurrentUser?.email?.trim().toLowerCase();
   }
 
-  // Scoped "My Doctors" saved by the currently logged-in patient
+  // Scoped "My Favourite Doctors" saved strictly for the currently logged-in patient
   final Set<String> _myDoctorIds = {};
+  String _myDoctorsOwnerPatientId = '';
+  int _myDoctorsMutationEpoch = 0;
 
-  Set<String> get myDoctorIds => Set.unmodifiable(_myDoctorIds);
+  String _resolveActivePatientId() {
+    final profileId = currentPatient.id.trim();
+    if (profileId.isNotEmpty) return profileId;
+    return (_safeAuthUserId ?? '').trim();
+  }
+
+  bool _isMyDoctorsCacheValidForActivePatient() {
+    if (_myDoctorsOwnerPatientId == '__testing__') return true;
+    final activePId = _resolveActivePatientId();
+    if (activePId.isEmpty) return false;
+    return _myDoctorsOwnerPatientId == activePId;
+  }
+
+  Set<String> get myDoctorIds {
+    if (!_isMyDoctorsCacheValidForActivePatient()) return const {};
+    return Set.unmodifiable(_myDoctorIds);
+  }
 
   List<DoctorModel> get myDoctors {
-    if (_myDoctorIds.isEmpty) return [];
+    if (!_isMyDoctorsCacheValidForActivePatient() || _myDoctorIds.isEmpty) return [];
     return _allDoctors.where((d) {
-      return _myDoctorIds.contains(d.id) ||
+      if (d.isAccountDeleted) return false;
+      return (d.id.isNotEmpty && _myDoctorIds.contains(d.id)) ||
              (d.userId.isNotEmpty && _myDoctorIds.contains(d.userId)) ||
-             (d.email.isNotEmpty && _myDoctorIds.contains(d.email.toLowerCase())) ||
-             (d.name.isNotEmpty && _myDoctorIds.contains(d.name.toLowerCase()));
+             (d.email.isNotEmpty && _myDoctorIds.contains(d.email.toLowerCase()));
     }).toList();
   }
 
   bool isDoctorAdded(String doctorId) {
+    if (!_isMyDoctorsCacheValidForActivePatient()) return false;
     if (doctorId.trim().isEmpty) return false;
     final cleanId = doctorId.trim();
     if (_myDoctorIds.contains(cleanId)) return true;
@@ -1889,48 +2000,101 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   Future<void> addDoctorToMyDoctors(DoctorModel doctor) async {
-    final pId = currentPatient.id.isNotEmpty ? currentPatient.id : (_safeAuthUserId ?? '');
-    final targetDocId = doctor.id.isNotEmpty ? doctor.id : (doctor.userId.isNotEmpty ? doctor.userId : doctor.email);
-    if (targetDocId.isEmpty) return;
+    final pId = _resolveActivePatientId();
+    final targetDocId = doctor.id.trim().isNotEmpty
+        ? doctor.id.trim()
+        : (doctor.userId.trim().isNotEmpty ? doctor.userId.trim() : doctor.email.trim().toLowerCase());
+    if (pId.isEmpty || targetDocId.isEmpty) return;
 
+    if (_myDoctorsOwnerPatientId != pId) {
+      _myDoctorIds.clear();
+      _myDoctorsOwnerPatientId = pId;
+    }
+
+    _myDoctorsMutationEpoch++;
     _myDoctorIds.add(targetDocId);
-    if (doctor.id.isNotEmpty) _myDoctorIds.add(doctor.id);
-    if (doctor.userId.isNotEmpty) _myDoctorIds.add(doctor.userId);
-    if (doctor.email.isNotEmpty) _myDoctorIds.add(doctor.email.toLowerCase());
+    if (doctor.id.trim().isNotEmpty) _myDoctorIds.add(doctor.id.trim());
+    if (doctor.userId.trim().isNotEmpty) _myDoctorIds.add(doctor.userId.trim());
 
-    _saveToStorage();
+    await _saveToStorage();
     notifyListeners();
 
-    if (pId.isNotEmpty) {
-      await ApiService().addDoctorToMyDoctors(patientId: pId, doctorId: targetDocId);
-    }
+    await ApiService().addDoctorToMyDoctors(patientId: pId, doctorId: targetDocId);
   }
 
   Future<void> removeDoctorFromMyDoctors(DoctorModel doctor) async {
-    final pId = currentPatient.id.isNotEmpty ? currentPatient.id : (_safeAuthUserId ?? '');
-    final targetDocId = doctor.id.isNotEmpty ? doctor.id : (doctor.userId.isNotEmpty ? doctor.userId : doctor.email);
+    final pId = _resolveActivePatientId();
+    if (pId.isEmpty) return;
+    final targetDocId = doctor.id.trim().isNotEmpty
+        ? doctor.id.trim()
+        : (doctor.userId.trim().isNotEmpty ? doctor.userId.trim() : doctor.email.trim().toLowerCase());
+    if (targetDocId.isEmpty) return;
 
+    if (_myDoctorsOwnerPatientId != pId) {
+      _myDoctorIds.clear();
+      _myDoctorsOwnerPatientId = pId;
+    }
+
+    _myDoctorsMutationEpoch++;
     _myDoctorIds.remove(targetDocId);
-    if (doctor.id.isNotEmpty) _myDoctorIds.remove(doctor.id);
-    if (doctor.userId.isNotEmpty) _myDoctorIds.remove(doctor.userId);
-    if (doctor.email.isNotEmpty) _myDoctorIds.remove(doctor.email.toLowerCase());
+    if (doctor.id.trim().isNotEmpty) _myDoctorIds.remove(doctor.id.trim());
+    if (doctor.userId.trim().isNotEmpty) _myDoctorIds.remove(doctor.userId.trim());
+    if (doctor.email.trim().isNotEmpty) _myDoctorIds.remove(doctor.email.trim().toLowerCase());
 
-    _saveToStorage();
+    await _saveToStorage();
     notifyListeners();
 
-    if (pId.isNotEmpty) {
-      await ApiService().removeDoctorFromMyDoctors(patientId: pId, doctorId: targetDocId);
+    await ApiService().removeDoctorFromMyDoctors(patientId: pId, doctorId: targetDocId);
+    // Clean up alternate doctor userId if stored under userId earlier (scoped strictly to pId)
+    if (doctor.userId.trim().isNotEmpty && doctor.userId.trim() != targetDocId) {
+      await ApiService().removeDoctorFromMyDoctors(patientId: pId, doctorId: doctor.userId.trim());
     }
   }
 
   Future<void> syncMyDoctorsFromApi() async {
-    final pId = currentPatient.id.isNotEmpty ? currentPatient.id : (_safeAuthUserId ?? '');
-    if (pId.isEmpty) return;
+    final requestPatientId = _resolveActivePatientId();
+    if (requestPatientId.isEmpty) {
+      if (_myDoctorsOwnerPatientId != '__testing__' &&
+          (_myDoctorIds.isNotEmpty || _myDoctorsOwnerPatientId.isNotEmpty)) {
+        _myDoctorIds.clear();
+        _myDoctorsOwnerPatientId = '';
+        _myDoctorsMutationEpoch++;
+        notifyListeners();
+      }
+      return;
+    }
+
+    // If active patient switched, immediately clear stale in-memory IDs and hydrate ONLY this patient's local cache
+    if (_myDoctorsOwnerPatientId != requestPatientId) {
+      _myDoctorIds.clear();
+      _myDoctorsOwnerPatientId = requestPatientId;
+      _myDoctorsMutationEpoch++;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('dentaguru_my_doctor_ids');
+        final scopedJson = prefs.getString('dentaguru_my_doctor_ids_$requestPatientId');
+        if (scopedJson != null && scopedJson.isNotEmpty && _resolveActivePatientId() == requestPatientId) {
+          final List list = jsonDecode(scopedJson);
+          _myDoctorIds.addAll(list.map((e) => e.toString().trim()).where((e) => e.isNotEmpty));
+        }
+      } catch (_) {}
+      notifyListeners();
+    }
+
+    final startEpoch = _myDoctorsMutationEpoch;
     try {
-      final docIds = await ApiService().fetchMyDoctors(patientId: pId);
-      if (docIds.isNotEmpty) {
-        _myDoctorIds.addAll(docIds);
-        _saveToStorage();
+      final docIds = await ApiService().fetchMyDoctorsAuthoritative(patientId: requestPatientId);
+      // Guard against stale async completion after logout, account switch, or newer add/remove mutation
+      if (_resolveActivePatientId() != requestPatientId || _myDoctorsMutationEpoch != startEpoch) {
+        return;
+      }
+
+      if (docIds != null) {
+        _myDoctorIds
+          ..clear()
+          ..addAll(docIds.map((e) => e.trim()).where((e) => e.isNotEmpty));
+        _myDoctorsOwnerPatientId = requestPatientId;
+        await _saveToStorage();
         notifyListeners();
       }
     } catch (e) {
@@ -1942,6 +2106,156 @@ class PatientProblemService extends ChangeNotifier {
   final List<ClinicModel> _allClinics = [];
 
   List<ClinicModel> get allClinics => List.unmodifiable(_allClinics);
+
+  // Scoped "My Favourite Clinics" saved strictly for the currently logged-in patient
+  final Set<String> _myClinicIds = {};
+  String _myClinicsOwnerPatientId = '';
+  int _myClinicsMutationEpoch = 0;
+
+  bool _isMyClinicsCacheValidForActivePatient() {
+    if (_myClinicsOwnerPatientId == '__testing__') return true;
+    final activePId = _resolveActivePatientId();
+    if (activePId.isEmpty) return false;
+    return _myClinicsOwnerPatientId == activePId;
+  }
+
+  Set<String> get myFavouriteClinicIds {
+    if (!_isMyClinicsCacheValidForActivePatient()) return const {};
+    return Set.unmodifiable(_myClinicIds);
+  }
+
+  List<ClinicModel> get myFavouriteClinics {
+    if (!_isMyClinicsCacheValidForActivePatient() || _myClinicIds.isEmpty) return [];
+    return _allClinics.where((c) {
+      return (c.id.isNotEmpty && _myClinicIds.contains(c.id)) ||
+          (c.userId.isNotEmpty && _myClinicIds.contains(c.userId));
+    }).toList();
+  }
+
+  /// Resolves clinic model matching a doctor's clinicId or clinicName (if registered in directory).
+  ClinicModel? findClinicForDoctor(DoctorModel doctor) {
+    final docClinicId = doctor.clinicId.trim();
+    final docClinicName = doctor.clinicName.trim().toLowerCase();
+    for (final c in _allClinics) {
+      if (docClinicId.isNotEmpty && (c.id.trim() == docClinicId || c.userId.trim() == docClinicId)) {
+        return c;
+      }
+      if (docClinicName.isNotEmpty && c.clinicName.trim().toLowerCase() == docClinicName) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  bool isClinicFavourite(String clinicId) {
+    if (!_isMyClinicsCacheValidForActivePatient()) return false;
+    final cleanId = clinicId.trim();
+    if (cleanId.isEmpty) return false;
+    if (_myClinicIds.contains(cleanId)) return true;
+
+    for (final c in _allClinics) {
+      if (c.id.trim() == cleanId || c.userId.trim() == cleanId) {
+        if (c.id.trim().isNotEmpty && _myClinicIds.contains(c.id.trim())) return true;
+        if (c.userId.trim().isNotEmpty && _myClinicIds.contains(c.userId.trim())) return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> addClinicToMyFavourites(ClinicModel clinic) async {
+    final pId = _resolveActivePatientId();
+    final targetClinicId = clinic.id.trim().isNotEmpty ? clinic.id.trim() : clinic.userId.trim();
+    if (pId.isEmpty || targetClinicId.isEmpty) return;
+
+    if (_myClinicsOwnerPatientId != pId) {
+      _myClinicIds.clear();
+      _myClinicsOwnerPatientId = pId;
+    }
+
+    _myClinicsMutationEpoch++;
+    _myClinicIds.add(targetClinicId);
+    if (clinic.id.trim().isNotEmpty) _myClinicIds.add(clinic.id.trim());
+    if (clinic.userId.trim().isNotEmpty) _myClinicIds.add(clinic.userId.trim());
+
+    await _saveToStorage();
+    notifyListeners();
+
+    await ApiService().addClinicToMyFavourites(patientId: pId, clinicId: targetClinicId);
+  }
+
+  Future<void> removeClinicFromMyFavourites(ClinicModel clinic) async {
+    final pId = _resolveActivePatientId();
+    if (pId.isEmpty) return;
+    final targetClinicId = clinic.id.trim().isNotEmpty ? clinic.id.trim() : clinic.userId.trim();
+    if (targetClinicId.isEmpty) return;
+
+    if (_myClinicsOwnerPatientId != pId) {
+      _myClinicIds.clear();
+      _myClinicsOwnerPatientId = pId;
+    }
+
+    _myClinicsMutationEpoch++;
+    _myClinicIds.remove(targetClinicId);
+    if (clinic.id.trim().isNotEmpty) _myClinicIds.remove(clinic.id.trim());
+    if (clinic.userId.trim().isNotEmpty) _myClinicIds.remove(clinic.userId.trim());
+
+    await _saveToStorage();
+    notifyListeners();
+
+    await ApiService().removeClinicFromMyFavourites(patientId: pId, clinicId: targetClinicId);
+    if (clinic.userId.trim().isNotEmpty && clinic.userId.trim() != targetClinicId) {
+      await ApiService().removeClinicFromMyFavourites(patientId: pId, clinicId: clinic.userId.trim());
+    }
+  }
+
+  Future<void> syncMyFavouriteClinicsFromApi() async {
+    final requestPatientId = _resolveActivePatientId();
+    if (requestPatientId.isEmpty) {
+      if (_myClinicsOwnerPatientId != '__testing__' &&
+          (_myClinicIds.isNotEmpty || _myClinicsOwnerPatientId.isNotEmpty)) {
+        _myClinicIds.clear();
+        _myClinicsOwnerPatientId = '';
+        _myClinicsMutationEpoch++;
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (_myClinicsOwnerPatientId != requestPatientId) {
+      _myClinicIds.clear();
+      _myClinicsOwnerPatientId = requestPatientId;
+      _myClinicsMutationEpoch++;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('dentaguru_my_clinic_ids');
+        final scopedJson = prefs.getString('dentaguru_my_clinic_ids_$requestPatientId');
+        if (scopedJson != null && scopedJson.isNotEmpty && _resolveActivePatientId() == requestPatientId) {
+          final List list = jsonDecode(scopedJson);
+          _myClinicIds.addAll(list.map((e) => e.toString().trim()).where((e) => e.isNotEmpty));
+        }
+      } catch (_) {}
+      notifyListeners();
+    }
+
+    final startEpoch = _myClinicsMutationEpoch;
+    try {
+      final clinicIds = await ApiService().fetchMyFavouriteClinicsAuthoritative(patientId: requestPatientId);
+      if (_resolveActivePatientId() != requestPatientId || _myClinicsMutationEpoch != startEpoch) {
+        return;
+      }
+
+      if (clinicIds != null) {
+        _myClinicIds
+          ..clear()
+          ..addAll(clinicIds.map((e) => e.trim()).where((e) => e.isNotEmpty));
+        _myClinicsOwnerPatientId = requestPatientId;
+        await _saveToStorage();
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('Sync my favourite clinics error: $e');
+    }
+  }
 
   // List of Consultation Requests
   final List<PatientConsultationRequest> _requests = [];
@@ -2021,6 +2335,11 @@ class PatientProblemService extends ChangeNotifier {
     required String recordName,
     required String category,
     String description = '',
+    String doctorName = '',
+    String hospitalOrLabName = '',
+    String recordDate = '',
+    String captureSource = 'file_upload',
+    int pageCount = 1,
     required Uint8List fileBytes,
     required String fileName,
     String? fileType,
@@ -2047,6 +2366,11 @@ class PatientProblemService extends ChangeNotifier {
       title: recordName,
       category: category,
       description: description,
+      doctorName: doctorName,
+      hospitalOrLabName: hospitalOrLabName,
+      recordDate: recordDate,
+      captureSource: captureSource,
+      pageCount: pageCount,
       fileName: fileName,
       fileType: ext,
       mimeType: resolvedMime,
@@ -2353,19 +2677,29 @@ class PatientProblemService extends ChangeNotifier {
         } catch (_) {}
       }
 
-      // 5c. Load My Doctors for Current Patient
-      final pId = currentPatient.id.isNotEmpty ? currentPatient.id : (_safeAuthUserId ?? '');
-      String? myDocStr;
+      // 5c. Load My Favourite Doctors & Clinics strictly scoped to the active Patient ID (never use a global key)
+      await prefs.remove('dentaguru_my_doctor_ids');
+      await prefs.remove('dentaguru_my_clinic_ids');
+      final pId = _resolveActivePatientId();
+      _myDoctorIds.clear();
+      _myDoctorsOwnerPatientId = pId;
+      _myClinicIds.clear();
+      _myClinicsOwnerPatientId = pId;
       if (pId.isNotEmpty) {
-        myDocStr = prefs.getString('dentaguru_my_doctor_ids_$pId');
-      }
-      myDocStr ??= prefs.getString('dentaguru_my_doctor_ids');
-      if (myDocStr != null && myDocStr.isNotEmpty) {
-        try {
-          final List list = jsonDecode(myDocStr);
-          _myDoctorIds.clear();
-          _myDoctorIds.addAll(list.map((e) => e.toString()));
-        } catch (_) {}
+        final myDocStr = prefs.getString('dentaguru_my_doctor_ids_$pId');
+        if (myDocStr != null && myDocStr.isNotEmpty) {
+          try {
+            final List list = jsonDecode(myDocStr);
+            _myDoctorIds.addAll(list.map((e) => e.toString().trim()).where((e) => e.isNotEmpty));
+          } catch (_) {}
+        }
+        final myClinicStr = prefs.getString('dentaguru_my_clinic_ids_$pId');
+        if (myClinicStr != null && myClinicStr.isNotEmpty) {
+          try {
+            final List list = jsonDecode(myClinicStr);
+            _myClinicIds.addAll(list.map((e) => e.toString().trim()).where((e) => e.isNotEmpty));
+          } catch (_) {}
+        }
       }
 
       // 6. Sync live patients, appointments, clinics, doctors, records, specialties, and requests directly from Supabase DB API
@@ -3149,13 +3483,17 @@ class PatientProblemService extends ChangeNotifier {
         syncSubAdminsFromApi(),
         syncDistrictsFromApi(),
         syncMyDoctorsFromApi(),
+        syncMyFavouriteClinicsFromApi(),
       ]);
       final sessRoleLower = (SessionService().currentSession?.role ?? '').toLowerCase();
       final isAdminOrSubAdmin = _isAdminMode || _isSubAdminMode || sessRoleLower.contains('admin');
+      final isDoctorSession = _isDentistMode || sessRoleLower == 'doctor' || sessRoleLower == 'dentist';
       await Future.wait([
         syncAppointmentsFromApi(),
         syncProblemRequestsFromApi(),
         syncDentistAssignedRequestsFromApi(),
+        if (isDoctorSession) syncDoctorOwnedPatientsFromApi(),
+        if (isDoctorSession) syncDoctorFavouriteDoctorsFromApi(),
         syncReferralsFromApi(),
         syncDoctorReferralsFromApi(),
         if (isAdminOrSubAdmin) syncAdminReferralsFromApi(),
@@ -3559,12 +3897,23 @@ class PatientProblemService extends ChangeNotifier {
     _medicalRecords.clear();
     _doctorSharedRecords.clear();
     _allPatients.clear();
+    _doctorOwnedPatients.clear();
+    _doctorOwnedPatientsOwnerId = '';
+    _doctorFavouriteDoctors.clear();
+    _doctorFavouriteDoctorIds.clear();
+    _doctorFavouriteDoctorsOwnerId = '';
     _myCreatedPatientReferrals.clear();
     _doctorReceivedPatientReferrals.clear();
     _receivedForMePatientReferrals.clear();
     _clinicPatientReferrals.clear();
     _adminPatientReferrals.clear();
     _allDoctors.clear();
+    _myDoctorIds.clear();
+    _myDoctorsOwnerPatientId = '';
+    _myDoctorsMutationEpoch++;
+    _myClinicIds.clear();
+    _myClinicsOwnerPatientId = '';
+    _myClinicsMutationEpoch++;
     _allClinics.clear();
     _appNotifications.clear();
     _districts.clear();
@@ -5934,12 +6283,16 @@ class PatientProblemService extends ChangeNotifier {
       await prefs.setString('dentaguru_medical_specialties', jsonEncode(_specialties.map((s) => s.toJson()).toList()));
       await prefs.setString('dentaguru_clinic_departments', jsonEncode(_clinicDepartments));
 
-      // Persist My Doctors isolated per Patient
-      final pId = currentPatient.id.isNotEmpty ? currentPatient.id : (_safeAuthUserId ?? '');
-      if (pId.isNotEmpty) {
+      // Persist My Favourite Doctors & Clinics strictly isolated per Patient ID (never write shared global keys)
+      final pId = _resolveActivePatientId();
+      if (pId.isNotEmpty && _myDoctorsOwnerPatientId == pId) {
         await prefs.setString('dentaguru_my_doctor_ids_$pId', jsonEncode(_myDoctorIds.toList()));
       }
-      await prefs.setString('dentaguru_my_doctor_ids', jsonEncode(_myDoctorIds.toList()));
+      if (pId.isNotEmpty && _myClinicsOwnerPatientId == pId) {
+        await prefs.setString('dentaguru_my_clinic_ids_$pId', jsonEncode(_myClinicIds.toList()));
+      }
+      await prefs.remove('dentaguru_my_doctor_ids');
+      await prefs.remove('dentaguru_my_clinic_ids');
 
       if (_isSubAdminMode) {
         await prefs.setString('dentaguru_sub_admin_session', jsonEncode({
@@ -6005,10 +6358,21 @@ class PatientProblemService extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.clear();
       currentPatient = PatientProfile();
+      _myDoctorIds.clear();
+      _myDoctorsOwnerPatientId = '';
+      _myDoctorsMutationEpoch++;
+      _myClinicIds.clear();
+      _myClinicsOwnerPatientId = '';
+      _myClinicsMutationEpoch++;
       currentDoctor = null;
       _isDentistMode = false;
       _allDoctors.clear();
       _allPatients.clear();
+      _doctorOwnedPatients.clear();
+      _doctorOwnedPatientsOwnerId = '';
+      _doctorFavouriteDoctors.clear();
+      _doctorFavouriteDoctorIds.clear();
+      _doctorFavouriteDoctorsOwnerId = '';
       _allClinics.clear();
       _requests.clear();
       _dentistAssignedRequests.clear();
@@ -6078,11 +6442,22 @@ class PatientProblemService extends ChangeNotifier {
     final effectiveLanguages = (languages != null && languages.isNotEmpty)
         ? List<String>.from(languages)
         : (currentPatient.languages.isNotEmpty ? List<String>.from(currentPatient.languages) : <String>['English']);
-    final effectiveId = id.trim().isNotEmpty ? id.trim() : currentPatient.id;
+    final previousPatientId = currentPatient.id.trim();
+    final effectiveId = id.trim().isNotEmpty ? id.trim() : previousPatientId;
+    final bool patientSwitched = effectiveId.isNotEmpty && effectiveId != previousPatientId;
     final effectiveState = state.trim().isNotEmpty ? state.trim() : currentPatient.state;
     final cleanGender = gender.trim().toLowerCase() == 'null' ? '' : gender.trim();
     final cleanAge = age.trim().toLowerCase() == 'null' ? '' : age.trim();
     final cleanPincode = pincode.trim().toLowerCase() == 'null' ? '' : pincode.trim();
+
+    if (patientSwitched) {
+      _myDoctorIds.clear();
+      _myDoctorsOwnerPatientId = '';
+      _myDoctorsMutationEpoch++;
+      _myClinicIds.clear();
+      _myClinicsOwnerPatientId = '';
+      _myClinicsMutationEpoch++;
+    }
 
     currentPatient = PatientProfile(
       id: effectiveId,
@@ -6102,6 +6477,10 @@ class PatientProblemService extends ChangeNotifier {
       profileImageUrl: effectiveImageUrl,
     );
     _saveToStorage();
+    if (patientSwitched) {
+      syncMyDoctorsFromApi();
+      syncMyFavouriteClinicsFromApi();
+    }
 
     if (syncRemote && (email.trim().isNotEmpty || phone.trim().isNotEmpty || effectiveId.isNotEmpty)) {
       try {
@@ -6279,13 +6658,21 @@ class PatientProblemService extends ChangeNotifier {
     return {'success': true, 'message': 'Profile completed successfully.'};
   }
 
-  /// Clears only cached active patient profile fields on logout or user switch.
+  /// Clears cached active patient profile and per-patient Favourite Doctors/Clinics on logout or user switch.
   Future<void> clearPatientSessionCache() async {
     currentPatient = PatientProfile();
+    _myDoctorIds.clear();
+    _myDoctorsOwnerPatientId = '';
+    _myDoctorsMutationEpoch++;
+    _myClinicIds.clear();
+    _myClinicsOwnerPatientId = '';
+    _myClinicsMutationEpoch++;
     _userPhotoCache.clear();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('dentaguru_patient_profile');
+      await prefs.remove('dentaguru_my_doctor_ids');
+      await prefs.remove('dentaguru_my_clinic_ids');
     } catch (_) {}
     notifyListeners();
   }
@@ -7210,6 +7597,11 @@ class PatientProblemService extends ChangeNotifier {
           (newDoctor.email.isNotEmpty && currentDoctor?.email.toLowerCase() != newDoctor.email.toLowerCase())) {
         _dentistAssignedRequests.clear();
         _doctorReceivedPatientReferrals.clear();
+        _doctorOwnedPatients.clear();
+        _doctorOwnedPatientsOwnerId = '';
+        _doctorFavouriteDoctors.clear();
+        _doctorFavouriteDoctorIds.clear();
+        _doctorFavouriteDoctorsOwnerId = '';
         _doctorSharedRecords.clear();
         _adminPatientReferrals.clear();
       }
@@ -7405,6 +7797,12 @@ class PatientProblemService extends ChangeNotifier {
       await prefs.remove('dentaguru_medical_records');
 
       currentPatient = PatientProfile();
+      _myDoctorIds.clear();
+      _myDoctorsOwnerPatientId = '';
+      _myDoctorsMutationEpoch++;
+      _myClinicIds.clear();
+      _myClinicsOwnerPatientId = '';
+      _myClinicsMutationEpoch++;
       currentDoctor = null;
       _requests.clear();
       _allDoctors.clear();
@@ -7700,18 +8098,345 @@ class PatientProblemService extends ChangeNotifier {
     }
   }
 
-  /// Get patients associated with the currently logged-in dentist (excluding unrelated patients)
+  final List<PatientProfile> _doctorOwnedPatients = [];
+  String _doctorOwnedPatientsOwnerId = '';
+
+  final List<DoctorModel> _doctorFavouriteDoctors = [];
+  final Set<String> _doctorFavouriteDoctorIds = {};
+  String _doctorFavouriteDoctorsOwnerId = '';
+  bool _isLoadingDoctorFavourites = false;
+
+  List<PatientProfile> get doctorOwnedPatients => List.unmodifiable(_doctorOwnedPatients);
+  bool get isLoadingDoctorFavourites => _isLoadingDoctorFavourites;
+
+  Set<String> _currentDoctorOwnIdentitySet() {
+    final doc = currentDoctor;
+    final sess = SessionService().currentSession;
+    final authUser = SupabaseService.safeCurrentUser;
+    return <String>{
+      if (doc != null && doc.id.trim().isNotEmpty) doc.id.trim(),
+      if (doc != null && doc.userId.trim().isNotEmpty) doc.userId.trim(),
+      if (sess != null && sess.userId.trim().isNotEmpty) sess.userId.trim(),
+      if (authUser != null && authUser.id.trim().isNotEmpty) authUser.id.trim(),
+    };
+  }
+
+  /// Authenticated doctor's own Favourite Specialist Doctors (strictly isolated per doctor account, excluding deleted accounts)
+  List<DoctorModel> get doctorFavouriteDoctors {
+    final ownIds = _currentDoctorOwnIdentitySet();
+    if (ownIds.isEmpty) return const [];
+    if (_doctorFavouriteDoctorsOwnerId.isNotEmpty && !ownIds.contains(_doctorFavouriteDoctorsOwnerId)) {
+      return const [];
+    }
+    return List.unmodifiable(
+      _doctorFavouriteDoctors.where(
+        (d) =>
+            !d.isAccountDeleted &&
+            !ownIds.contains(d.id.trim()) &&
+            (d.userId.trim().isEmpty || !ownIds.contains(d.userId.trim())),
+      ),
+    );
+  }
+
+  bool isDoctorFavouriteSpecialist(DoctorModel specialist) {
+    final ownIds = _currentDoctorOwnIdentitySet();
+    if (ownIds.isEmpty) return false;
+    if (_doctorFavouriteDoctorsOwnerId.isNotEmpty && !ownIds.contains(_doctorFavouriteDoctorsOwnerId)) {
+      return false;
+    }
+    final dId = specialist.id.trim();
+    final dUserId = specialist.userId.trim();
+    return (dId.isNotEmpty && _doctorFavouriteDoctorIds.contains(dId)) ||
+        (dUserId.isNotEmpty && _doctorFavouriteDoctorIds.contains(dUserId));
+  }
+
+  DoctorModel parseSpecialistMap(Map<dynamic, dynamic> raw) {
+    final m = Map<String, dynamic>.from(raw);
+    return DoctorModel(
+      id: (m['id'] ?? m['userId'] ?? '').toString().trim(),
+      userId: (m['userId'] ?? m['user_id'] ?? '').toString().trim(),
+      clinicId: (m['clinicId'] ?? m['clinic_id'] ?? '').toString().trim(),
+      name: (m['name'] ?? '').toString().trim(),
+      specialty: (m['specialty'] ?? m['speciality'] ?? 'General Medicine').toString().trim(),
+      qualification: (m['qualification'] ?? m['qualifications'] ?? '').toString().trim(),
+      experienceYears: int.tryParse((m['experienceYears'] ?? m['experience_years'] ?? '0').toString()) ?? 0,
+      rating: double.tryParse((m['rating'] ?? '0').toString()) ?? 0.0,
+      reviewCount: int.tryParse((m['reviewCount'] ?? m['reviews_count'] ?? '0').toString()) ?? 0,
+      clinicName: (m['clinicName'] ?? m['clinic_name'] ?? '').toString().trim(),
+      clinicAddress: (m['clinicAddress'] ?? m['clinic_address'] ?? m['location'] ?? '').toString().trim(),
+      city: (m['city'] ?? '').toString().trim(),
+      state: (m['state'] ?? '').toString().trim(),
+      pincode: (m['pincode'] ?? '').toString().trim(),
+      phone: (m['phone'] ?? '').toString().trim(),
+      email: (m['email'] ?? '').toString().trim(),
+      status: (m['status'] ?? 'Available').toString().trim(),
+      nextAvailableSlots: const [],
+      consultationFee: (m['consultationFee'] ?? m['consultation_fee'] ?? '').toString().trim(),
+      profileImageUrl: (m['profileImageUrl'] ?? m['profile_photo'])?.toString(),
+      isDeleted: m['isDeleted'] == true ||
+          m['is_deleted'] == true ||
+          (m['deleted_at'] ?? m['deletedAt']) != null &&
+              (m['deleted_at'] ?? m['deletedAt']).toString().trim().isNotEmpty,
+      accountStatus: (m['accountStatus'] ?? m['account_status'] ?? 'ACTIVE').toString().trim(),
+    );
+  }
+
+  @visibleForTesting
+  void setDoctorFavouriteDoctorsForTesting(List<DoctorModel> doctors, {String? ownerDoctorId}) {
+    final resolvedOwner = (ownerDoctorId ??
+            currentDoctor?.userId ??
+            currentDoctor?.id ??
+            SessionService().currentSession?.userId ??
+            '')
+        .trim();
+    _doctorFavouriteDoctors
+      ..clear()
+      ..addAll(doctors);
+    _doctorFavouriteDoctorIds
+      ..clear()
+      ..addAll(doctors.map((d) => d.id.trim()).where((id) => id.isNotEmpty));
+    _doctorFavouriteDoctorsOwnerId = resolvedOwner;
+    notifyListeners();
+  }
+
+  /// Sync ONLY the authenticated doctor's own Favourite Specialist Doctors from backend API
+  Future<void> syncDoctorFavouriteDoctorsFromApi() async {
+    final ownIds = _currentDoctorOwnIdentitySet();
+    final sessRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
+    final isDoctorSession = _isDentistMode || sessRole == 'doctor' || sessRole == 'dentist' || currentDoctor != null;
+    if (!isDoctorSession || ownIds.isEmpty) return;
+
+    final ownerKey = (currentDoctor?.userId.trim().isNotEmpty == true)
+        ? currentDoctor!.userId.trim()
+        : ((currentDoctor?.id.trim().isNotEmpty == true)
+            ? currentDoctor!.id.trim()
+            : (SessionService().currentSession?.userId ?? '').trim());
+    if (ownerKey.isEmpty) return;
+
+    _isLoadingDoctorFavourites = true;
+    notifyListeners();
+    try {
+      final res = await ApiService().fetchDoctorFavouriteDoctors();
+      if (res['success'] == true) {
+        final rawDocs = res['doctors'] is List ? res['doctors'] as List : const [];
+        final rawIds = res['doctorIds'] is List ? res['doctorIds'] as List : const [];
+        final parsedDocs = <DoctorModel>[];
+        final parsedIds = <String>{};
+
+        for (final id in rawIds) {
+          final clean = id.toString().trim();
+          if (clean.isNotEmpty && !ownIds.contains(clean)) {
+            parsedIds.add(clean);
+          }
+        }
+        for (final item in rawDocs) {
+          if (item is! Map) continue;
+          final doc = parseSpecialistMap(item);
+          if (doc.id.isEmpty || ownIds.contains(doc.id)) continue;
+          if (!parsedDocs.any((existing) => existing.id == doc.id)) {
+            parsedDocs.add(doc);
+          }
+          parsedIds.add(doc.id);
+        }
+
+        // Resolve any IDs not returned as full objects against _allDoctors
+        for (final fid in parsedIds) {
+          if (!parsedDocs.any((d) => d.id == fid || d.userId == fid)) {
+            final match = _allDoctors
+                .where((d) => (d.id == fid || d.userId == fid) && !ownIds.contains(d.id))
+                .firstOrNull;
+            if (match != null) parsedDocs.add(match);
+          }
+        }
+
+        _doctorFavouriteDoctors
+          ..clear()
+          ..addAll(parsedDocs);
+        _doctorFavouriteDoctorIds
+          ..clear()
+          ..addAll(parsedIds);
+        _doctorFavouriteDoctorsOwnerId = ownerKey;
+      }
+    } catch (e) {
+      debugPrint('Error syncing doctor favourite doctors: $e');
+    } finally {
+      _isLoadingDoctorFavourites = false;
+      notifyListeners();
+    }
+  }
+
+  /// Toggle a specialist doctor in the authenticated doctor's own Favourite Doctors list
+  Future<bool> toggleDoctorFavouriteSpecialist(DoctorModel specialist) async {
+    final ownIds = _currentDoctorOwnIdentitySet();
+    final targetId = specialist.id.trim();
+    if (targetId.isEmpty || ownIds.isEmpty || ownIds.contains(targetId)) {
+      return false;
+    }
+
+    final ownerKey = (currentDoctor?.userId.trim().isNotEmpty == true)
+        ? currentDoctor!.userId.trim()
+        : ((currentDoctor?.id.trim().isNotEmpty == true)
+            ? currentDoctor!.id.trim()
+            : (SessionService().currentSession?.userId ?? '').trim());
+    if (ownerKey.isEmpty) return false;
+
+    // Reset cache if owner changed
+    if (_doctorFavouriteDoctorsOwnerId.isNotEmpty && _doctorFavouriteDoctorsOwnerId != ownerKey) {
+      _doctorFavouriteDoctors.clear();
+      _doctorFavouriteDoctorIds.clear();
+    }
+    _doctorFavouriteDoctorsOwnerId = ownerKey;
+
+    final wasFav = isDoctorFavouriteSpecialist(specialist);
+    final prevDocs = List<DoctorModel>.from(_doctorFavouriteDoctors);
+    final prevIds = Set<String>.from(_doctorFavouriteDoctorIds);
+
+    if (wasFav) {
+      _doctorFavouriteDoctorIds.remove(targetId);
+      if (specialist.userId.trim().isNotEmpty) {
+        _doctorFavouriteDoctorIds.remove(specialist.userId.trim());
+      }
+      _doctorFavouriteDoctors.removeWhere(
+        (d) => d.id == targetId || (specialist.userId.trim().isNotEmpty && d.userId == specialist.userId.trim()),
+      );
+    } else {
+      _doctorFavouriteDoctorIds.add(targetId);
+      if (!_doctorFavouriteDoctors.any((d) => d.id == targetId)) {
+        _doctorFavouriteDoctors.insert(0, specialist);
+      }
+    }
+    notifyListeners();
+
+    final res = wasFav
+        ? await ApiService().removeDoctorFavouriteDoctor(targetDoctorId: targetId)
+        : await ApiService().addDoctorFavouriteDoctor(targetDoctorId: targetId);
+
+    if (res['success'] == true) {
+      if (res['doctors'] is List) {
+        final serverDocs = (res['doctors'] as List)
+            .whereType<Map>()
+            .map(parseSpecialistMap)
+            .where((d) => d.id.isNotEmpty && !ownIds.contains(d.id))
+            .toList();
+        _doctorFavouriteDoctors
+          ..clear()
+          ..addAll(serverDocs);
+      }
+      if (res['doctorIds'] is List) {
+        _doctorFavouriteDoctorIds
+          ..clear()
+          ..addAll((res['doctorIds'] as List).map((e) => e.toString().trim()).where((id) => id.isNotEmpty));
+      }
+      notifyListeners();
+      return true;
+    }
+
+    // Roll back on server error
+    _doctorFavouriteDoctors
+      ..clear()
+      ..addAll(prevDocs);
+    _doctorFavouriteDoctorIds
+      ..clear()
+      ..addAll(prevIds);
+    notifyListeners();
+    return false;
+  }
+
+  @visibleForTesting
+  void setPatientsForTesting(List<PatientProfile> patients) {
+    _allPatients
+      ..clear()
+      ..addAll(patients);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setDoctorOwnedPatientsForTesting(List<PatientProfile> patients, {String? ownerDoctorId}) {
+    final resolvedOwner = (ownerDoctorId ?? currentDoctor?.id ?? currentDoctor?.userId ?? SessionService().currentSession?.userId ?? '').trim();
+    _doctorOwnedPatients
+      ..clear()
+      ..addAll(patients);
+    _doctorOwnedPatientsOwnerId = resolvedOwner;
+    notifyListeners();
+  }
+
+  /// Sync ONLY patients legitimately associated with the currently logged-in doctor from backend API.
+  Future<void> syncDoctorOwnedPatientsFromApi({String? search}) async {
+    final doc = currentDoctor;
+    final sess = SessionService().currentSession;
+    final sessRole = (sess?.role ?? '').trim().toLowerCase();
+    final isDoctorSession = _isDentistMode || sessRole == 'doctor' || sessRole == 'dentist' || doc != null;
+    if (!isDoctorSession) return;
+
+    final ownerKey = (doc?.id.isNotEmpty == true)
+        ? doc!.id.trim()
+        : ((doc?.userId.isNotEmpty == true)
+            ? doc!.userId.trim()
+            : (sess?.userId ?? '').trim());
+    if (ownerKey.isEmpty) return;
+
+    try {
+      final rows = await ApiService().fetchDoctorPatients(search: search);
+      final parsed = <PatientProfile>[];
+      final seenKeys = <String>{};
+
+      for (final item in rows) {
+        if (item is! Map) continue;
+        final id = (item['id'] ?? '').toString().trim();
+        final name = (item['name'] ?? '').toString().trim();
+        final phone = (item['phone'] ?? '').toString().trim();
+        final cleanDigits = phone.replaceAll(RegExp(r'\D'), '');
+        final raw10 = cleanDigits.length >= 10
+            ? cleanDigits.substring(cleanDigits.length - 10)
+            : cleanDigits;
+        if (name.isEmpty && raw10.isEmpty) continue;
+        final key = raw10.isNotEmpty ? 'p:$raw10' : (id.isNotEmpty ? 'id:$id' : 'n:${name.toLowerCase()}');
+        if (!seenKeys.add(key)) continue;
+
+        parsed.add(PatientProfile(
+          id: id,
+          name: name,
+          phone: raw10.isNotEmpty ? raw10 : phone,
+          email: (item['email'] ?? '').toString().trim(),
+          age: (item['age'] ?? '').toString().trim(),
+          gender: (item['gender'] ?? '').toString().trim(),
+          bloodGroup: (item['bloodGroup'] ?? item['blood_group'] ?? '').toString().trim(),
+          city: (item['city'] ?? '').toString().trim(),
+          state: (item['state'] ?? '').toString().trim(),
+          district: (item['district'] ?? '').toString().trim(),
+          districtId: (item['districtId'] ?? item['district_id'])?.toString(),
+          pincode: (item['pincode'] ?? '').toString().trim(),
+          address: (item['address'] ?? '').toString().trim(),
+          emergencyContact: (item['emergencyContact'] ?? item['emergency_contact'] ?? '').toString().trim(),
+        ));
+      }
+
+      if (search == null || search.trim().isEmpty) {
+        _doctorOwnedPatients
+          ..clear()
+          ..addAll(parsed);
+        _doctorOwnedPatientsOwnerId = ownerKey;
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('Error in syncDoctorOwnedPatientsFromApi: $e');
+    }
+  }
+
+  /// Get patients associated strictly with the currently logged-in doctor (never other doctors' patients)
   List<PatientProfile> getDentistAssociatedPatients() {
     var doc = currentDoctor;
     final authUser = SupabaseService.safeCurrentUser;
-    final authEmail = authUser?.email?.trim().toLowerCase();
-    final authName = (authUser?.userMetadata?['name'] ?? '').toString().toLowerCase();
+    final sess = SessionService().currentSession;
+    final authEmail = (authUser?.email ?? sess?.email ?? '').trim().toLowerCase();
+    final authName = (authUser?.userMetadata?['name'] ?? sess?.name ?? '').toString().toLowerCase();
+    final sessUserId = (sess?.userId ?? '').trim();
 
-    if (doc == null && authEmail != null && authEmail.isNotEmpty) {
+    if (doc == null && (authEmail.isNotEmpty || sessUserId.isNotEmpty)) {
       final match = allDoctors.where((d) =>
-        d.email.toLowerCase() == authEmail ||
-        (d.id.isNotEmpty && d.id == authUser?.id) ||
-        (d.userId.isNotEmpty && d.userId == authUser?.id) ||
+        (authEmail.isNotEmpty && d.email.toLowerCase() == authEmail) ||
+        (d.id.isNotEmpty && (d.id == authUser?.id || d.id == sessUserId)) ||
+        (d.userId.isNotEmpty && (d.userId == authUser?.id || d.userId == sessUserId)) ||
         (authName.isNotEmpty && d.name.toLowerCase().contains(authName))
       ).firstOrNull;
       if (match != null) {
@@ -7719,7 +8444,7 @@ class PatientProblemService extends ChangeNotifier {
       }
     }
 
-    final docNameClean = (doc?.name ?? '').replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().toLowerCase();
+    final docNameClean = (doc?.name ?? '').replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
     final docId = (doc?.id ?? '').trim();
     final docUserId = (doc?.userId ?? '').trim();
     final docEmail = (doc?.email ?? '').trim().toLowerCase();
@@ -7728,9 +8453,10 @@ class PatientProblemService extends ChangeNotifier {
     final myDoctorIds = <String>{
       if (docId.isNotEmpty) docId,
       if (docUserId.isNotEmpty) docUserId,
+      if (sessUserId.isNotEmpty) sessUserId,
       if (authUserId.isNotEmpty) authUserId,
       if (docEmail.isNotEmpty) docEmail,
-      if (authEmail != null && authEmail.isNotEmpty) authEmail,
+      if (authEmail.isNotEmpty) authEmail,
     };
 
     for (final d in allDoctors) {
@@ -7741,8 +8467,11 @@ class PatientProblemService extends ChangeNotifier {
       }
     }
 
+    if (myDoctorIds.isEmpty && docNameClean.isEmpty) {
+      return [];
+    }
+
     bool isAssignedToMe(PatientConsultationRequest r) {
-      if (myDoctorIds.isEmpty && docNameClean.isEmpty) return false;
       final aId = r.assignedDoctorId?.trim();
       if (aId != null && aId.isNotEmpty) {
         return myDoctorIds.contains(aId);
@@ -7756,6 +8485,36 @@ class PatientProblemService extends ChangeNotifier {
 
     final Map<String, PatientProfile> associatedMap = {};
 
+    String patientDedupeKey({required String id, required String phone, required String name}) {
+      final cleanPhone = phone.replaceAll(RegExp(r'[^0-9]'), '');
+      final raw10 = cleanPhone.length >= 10 ? cleanPhone.substring(cleanPhone.length - 10) : cleanPhone;
+      if (raw10.isNotEmpty) return 'phone:$raw10';
+      if (id.trim().isNotEmpty) return 'id:${id.trim()}';
+      return 'name:${name.trim().toLowerCase()}';
+    }
+
+    final Set<String> knownDeletedPatientIds = {};
+    final Set<String> knownDeletedPatientPhones = {};
+    for (final p in [..._doctorOwnedPatients, ..._allPatients]) {
+      if (p.isAccountDeleted) {
+        if (p.id.trim().isNotEmpty) knownDeletedPatientIds.add(p.id.trim());
+        final pDigits = p.phone.replaceAll(RegExp(r'[^0-9]'), '');
+        final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
+        if (p10.isNotEmpty) knownDeletedPatientPhones.add(p10);
+      }
+    }
+
+    // 0. Authoritative backend-scoped doctor patients (strictly bound to current doctor ID, excluding deleted accounts)
+    if (_doctorOwnedPatients.isNotEmpty &&
+        (_doctorOwnedPatientsOwnerId.isEmpty || myDoctorIds.contains(_doctorOwnedPatientsOwnerId))) {
+      for (final p in _doctorOwnedPatients) {
+        if (p.isAccountDeleted) continue;
+        if (p.name.trim().isEmpty && p.phone.trim().isEmpty) continue;
+        final key = patientDedupeKey(id: p.id, phone: p.phone, name: p.name);
+        associatedMap[key] = p;
+      }
+    }
+
     // 1. From dentist assigned requests & timeline requests (strictly assigned to this doctor)
     final allPool = [
       ..._dentistAssignedRequests.where((r) => isAssignedToMe(r)),
@@ -7764,60 +8523,78 @@ class PatientProblemService extends ChangeNotifier {
 
     for (final req in allPool) {
       if (req.patientName.trim().isEmpty) continue;
+      final reqPid = (req.patientId ?? '').trim();
       final cleanPhone = req.patientPhone.replaceAll(RegExp(r'[^0-9]'), '');
       final raw10 = cleanPhone.length >= 10 ? cleanPhone.substring(cleanPhone.length - 10) : cleanPhone;
-      final key = raw10.isNotEmpty ? raw10 : req.patientName.trim().toLowerCase();
+      if ((reqPid.isNotEmpty && knownDeletedPatientIds.contains(reqPid)) ||
+          (raw10.isNotEmpty && knownDeletedPatientPhones.contains(raw10))) {
+        continue;
+      }
+      final key = patientDedupeKey(id: reqPid, phone: raw10, name: req.patientName);
 
-      PatientProfile? matchedProfile = _allPatients.where((p) {
-        final pPhone = p.phone.replaceAll(RegExp(r'[^0-9]'), '');
-        return (raw10.isNotEmpty && pPhone.contains(raw10)) ||
-            p.name.trim().toLowerCase() == req.patientName.trim().toLowerCase();
-      }).firstOrNull;
-
-      associatedMap[key] = PatientProfile(
-        id: matchedProfile?.id.isNotEmpty == true ? matchedProfile!.id : (req.patientId?.isNotEmpty == true ? req.patientId! : req.id),
-        name: req.patientName.trim(),
-        phone: raw10.isNotEmpty ? raw10 : (matchedProfile?.phone.isNotEmpty == true ? matchedProfile!.phone : req.patientPhone),
-        email: matchedProfile?.email.isNotEmpty == true ? matchedProfile!.email : '',
-        age: matchedProfile?.age ?? '',
-        gender: matchedProfile?.gender ?? '',
-        city: req.city.isNotEmpty ? req.city : (matchedProfile?.city ?? ''),
-        pincode: req.pincode.isNotEmpty ? req.pincode : (matchedProfile?.pincode ?? ''),
-        address: req.preferredLocation.isNotEmpty ? req.preferredLocation : (matchedProfile?.address.isNotEmpty == true ? matchedProfile!.address : req.state),
-        emergencyContact: req.problemDescription.isNotEmpty ? req.problemDescription : (matchedProfile?.emergencyContact ?? ''),
-      );
+      if (!associatedMap.containsKey(key)) {
+        associatedMap[key] = PatientProfile(
+          id: (req.patientId?.isNotEmpty == true) ? req.patientId! : req.id,
+          name: req.patientName.trim(),
+          phone: raw10.isNotEmpty ? raw10 : req.patientPhone,
+          email: '',
+          age: '',
+          gender: '',
+          city: req.city,
+          pincode: req.pincode,
+          address: req.preferredLocation.isNotEmpty ? req.preferredLocation : req.state,
+          emergencyContact: req.problemDescription,
+        );
+      }
     }
 
-    // 2. From doctor received referrals
+    // 2. From doctor received referrals (strictly belonging to this doctor, excluding deleted patients)
     for (final ref in _doctorReceivedPatientReferrals) {
+      if (ref.referredPatientAccountDeleted) continue;
+      if (ref.doctorId.trim().isNotEmpty && !myDoctorIds.contains(ref.doctorId.trim())) {
+        continue;
+      }
       if (ref.referredPatientName.trim().isEmpty) continue;
+      final refPid = (ref.referredPatientId ?? '').trim();
       final cleanPhone = ref.referredPatientMobile.replaceAll(RegExp(r'[^0-9]'), '');
       final raw10 = cleanPhone.length >= 10 ? cleanPhone.substring(cleanPhone.length - 10) : cleanPhone;
-      final key = raw10.isNotEmpty ? raw10 : ref.referredPatientName.trim().toLowerCase();
+      if ((refPid.isNotEmpty && knownDeletedPatientIds.contains(refPid)) ||
+          (raw10.isNotEmpty && knownDeletedPatientPhones.contains(raw10))) {
+        continue;
+      }
+      final key = patientDedupeKey(
+        id: refPid,
+        phone: raw10,
+        name: ref.referredPatientName,
+      );
 
       if (!associatedMap.containsKey(key)) {
         associatedMap[key] = PatientProfile(
           id: ref.referredPatientId ?? 'ref_pat_${ref.id}',
           name: ref.referredPatientName.trim(),
           phone: raw10.isNotEmpty ? raw10 : ref.referredPatientMobile,
-          email: raw10.isNotEmpty ? 'user_$raw10@dentaguru.internal' : '',
-          age: ref.referredPatientAge.isNotEmpty ? ref.referredPatientAge : '28',
-          gender: ref.referredPatientGender.isNotEmpty ? ref.referredPatientGender : 'Female',
-          city: ref.referredPatientCity.isNotEmpty ? ref.referredPatientCity : 'Hyderabad',
-          pincode: ref.referredPatientPincode.isNotEmpty ? ref.referredPatientPincode : '',
-          address: ref.referredPatientLocation.isNotEmpty ? ref.referredPatientLocation : '',
+          email: '',
+          age: ref.referredPatientAge,
+          gender: ref.referredPatientGender,
+          city: ref.referredPatientCity,
+          pincode: ref.referredPatientPincode,
+          address: ref.referredPatientLocation,
           emergencyContact: ref.clinicalComplaint,
         );
       }
     }
 
-    return associatedMap.values.toList();
+    final result = associatedMap.values.toList()
+      ..sort((a, b) => a.name.trim().toLowerCase().compareTo(b.name.trim().toLowerCase()));
+    return result;
   }
 
   /// Submit a new Patient Referral (supports Patient Referrer and Dentist Referrer)
   Future<Map<String, dynamic>> submitPatientReferral({
     required String referredPatientName,
     required String referredPatientMobile,
+    String referredPatientEmail = '',
+    String? referredPatientId,
     required String referredPatientAge,
     required String referredPatientGender,
     required String referredPatientCity,
@@ -7826,6 +8603,7 @@ class PatientProblemService extends ChangeNotifier {
     required String requiredSpecialist,
     required String clinicalComplaint,
     String doctorId = '',
+    String clinicId = '',
     String? referrerPatientId,
     String? doctorName,
     String? doctorClinicName,
@@ -7834,8 +8612,46 @@ class PatientProblemService extends ChangeNotifier {
     String? doctorPincode,
     String? doctorPhone,
     bool sendWhatsApp = false,
+    bool isFriendReferral = false,
+    bool autoCreateReferredPatient = true,
   }) async {
     try {
+      // Client-side guard: block submitting referrals involving known deleted doctor or patient accounts
+      final cleanTargetDocId = doctorId.trim();
+      if (cleanTargetDocId.isNotEmpty) {
+        final matchedDeletedDoc = [..._allDoctors, ..._doctorFavouriteDoctors].any(
+          (d) =>
+              d.isAccountDeleted &&
+              (d.id.trim() == cleanTargetDocId || (d.userId.trim().isNotEmpty && d.userId.trim() == cleanTargetDocId)),
+        );
+        if (matchedDeletedDoc) {
+          return {
+            'success': false,
+            'code': 'DOCTOR_ACCOUNT_DELETED',
+            'message': 'Selected doctor account has been deleted and cannot receive referrals.',
+          };
+        }
+      }
+      final cleanTargetPatientId = (referredPatientId ?? '').trim();
+      final cleanTargetDigits = referredPatientMobile.replaceAll(RegExp(r'[^0-9]'), '');
+      final cleanTargetPhone10 = cleanTargetDigits.length >= 10
+          ? cleanTargetDigits.substring(cleanTargetDigits.length - 10)
+          : cleanTargetDigits;
+      final matchedDeletedPatient = [..._doctorOwnedPatients, ..._allPatients].any((p) {
+        if (!p.isAccountDeleted) return false;
+        if (cleanTargetPatientId.isNotEmpty && p.id.trim() == cleanTargetPatientId) return true;
+        final pDigits = p.phone.replaceAll(RegExp(r'[^0-9]'), '');
+        final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
+        return cleanTargetPhone10.length >= 10 && p10 == cleanTargetPhone10;
+      });
+      if (matchedDeletedPatient) {
+        return {
+          'success': false,
+          'code': 'PATIENT_ACCOUNT_DELETED',
+          'message': 'Selected patient account has been deleted and cannot be referred.',
+        };
+      }
+
       final authUser = SupabaseService.safeCurrentUser;
       final sess = SessionService().currentSession;
       final doc = currentDoctor;
@@ -7852,6 +8668,8 @@ class PatientProblemService extends ChangeNotifier {
       final res = await ApiService().createPatientReferral(
         referredPatientName: referredPatientName,
         referredPatientMobile: referredPatientMobile,
+        referredPatientEmail: referredPatientEmail,
+        referredPatientId: referredPatientId,
         referredPatientAge: referredPatientAge,
         referredPatientGender: referredPatientGender,
         referredPatientCity: referredPatientCity,
@@ -7860,6 +8678,7 @@ class PatientProblemService extends ChangeNotifier {
         requiredSpecialist: requiredSpecialist,
         clinicalComplaint: clinicalComplaint,
         doctorId: doctorId,
+        clinicId: clinicId,
         referrerPatientId: referrerId,
         doctorName: doctorName,
         doctorClinicName: doctorClinicName,
@@ -7868,6 +8687,8 @@ class PatientProblemService extends ChangeNotifier {
         doctorPincode: doctorPincode,
         doctorPhone: doctorPhone,
         sendWhatsApp: sendWhatsApp,
+        isFriendReferral: isFriendReferral,
+        autoCreateReferredPatient: autoCreateReferredPatient,
       );
 
       if (res['success'] == true && res['referral'] != null) {
@@ -7882,27 +8703,32 @@ class PatientProblemService extends ChangeNotifier {
             _doctorReceivedPatientReferrals.insert(0, newRef);
           }
 
-          // Add referred patient to _allPatients if not present
-          final cleanPhone = referredPatientMobile.replaceAll(RegExp(r'[^0-9]'), '');
-          final raw10 = cleanPhone.length >= 10 ? cleanPhone.substring(cleanPhone.length - 10) : cleanPhone;
-          final alreadyInList = _allPatients.any((p) => (p.phone.isNotEmpty && p.phone.contains(raw10)) || (p.name.toLowerCase() == referredPatientName.trim().toLowerCase()));
-          if (!alreadyInList) {
-            _allPatients.insert(
-              0,
-              PatientProfile(
-                id: newRef.referredPatientId ?? 'pat_${DateTime.now().millisecondsSinceEpoch}',
-                name: referredPatientName.trim(),
-                phone: raw10,
-                email: 'user_$raw10@dentaguru.internal',
-                age: referredPatientAge.trim(),
-                gender: referredPatientGender.trim(),
-                city: referredPatientCity.trim(),
-                pincode: referredPatientPincode.trim(),
-                address: referredPatientLocation.trim(),
-              ),
-            );
+          // Only add referred patient to _allPatients when legacy clinical auto-creation is enabled
+          if (!isFriendReferral && autoCreateReferredPatient) {
+            final cleanPhone = referredPatientMobile.replaceAll(RegExp(r'[^0-9]'), '');
+            final raw10 = cleanPhone.length >= 10 ? cleanPhone.substring(cleanPhone.length - 10) : cleanPhone;
+            final alreadyInList = _allPatients.any((p) => (p.phone.isNotEmpty && p.phone.contains(raw10)) || (p.name.toLowerCase() == referredPatientName.trim().toLowerCase()));
+            if (!alreadyInList) {
+              _allPatients.insert(
+                0,
+                PatientProfile(
+                  id: newRef.referredPatientId ?? 'pat_${DateTime.now().millisecondsSinceEpoch}',
+                  name: referredPatientName.trim(),
+                  phone: raw10,
+                  email: referredPatientEmail.trim().isNotEmpty
+                      ? referredPatientEmail.trim()
+                      : 'user_$raw10@dentaguru.internal',
+                  age: referredPatientAge.trim(),
+                  gender: referredPatientGender.trim(),
+                  city: referredPatientCity.trim(),
+                  pincode: referredPatientPincode.trim(),
+                  address: referredPatientLocation.trim(),
+                ),
+              );
+            }
           }
           notifyListeners();
+          syncNotificationsFromApi(role: 'Patient');
         } catch (_) {}
       }
 
@@ -7938,6 +8764,7 @@ class PatientProblemService extends ChangeNotifier {
             referredPatientId: old.referredPatientId,
             referredPatientName: old.referredPatientName,
             referredPatientMobile: old.referredPatientMobile,
+            referredPatientEmail: old.referredPatientEmail,
             referredPatientAge: old.referredPatientAge,
             referredPatientGender: old.referredPatientGender,
             referredPatientCity: old.referredPatientCity,
@@ -7957,6 +8784,7 @@ class PatientProblemService extends ChangeNotifier {
             status: status,
             rejectionReason: status == 'Rejected' ? rejectionReason : null,
             whatsappStatus: old.whatsappStatus,
+            referralCode: old.referralCode,
             referralDate: old.referralDate,
             createdAt: old.createdAt,
             updatedAt: DateTime.now(),
@@ -9255,7 +10083,7 @@ class PatientProblemService extends ChangeNotifier {
             byCode[key] = item;
           }
           final merged = byCode.values.toList()
-            ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+            ..sort((a, b) => MedicalSpecialtyModel.compareAlphabetical(a.name, b.name));
           _specialties = merged;
           _saveToStorage();
           notifyListeners();
@@ -9310,6 +10138,7 @@ class PatientProblemService extends ChangeNotifier {
     } else {
       _specialties.add(newSpec);
     }
+    _specialties.sort((a, b) => MedicalSpecialtyModel.compareAlphabetical(a.name, b.name));
     _saveToStorage();
     notifyListeners();
 

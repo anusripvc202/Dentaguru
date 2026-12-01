@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
@@ -85,18 +86,15 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
   String? _submissionErrorMessage;
   PatientReferral? _createdReferral;
 
-  final List<String> _specialtyOptions = const [
-    'General Dentistry',
-    'Orthodontics',
-    'Endodontics',
-    'Periodontics',
-    'Prosthodontics',
-    'Oral & Maxillofacial Surgery',
-    'Pediatric Dentistry',
-    'Cosmetic Dentistry',
-    'Dental Implants',
-    'Oral Medicine & Radiology',
-  ];
+  List<String> get _specialtyOptions =>
+      MedicalSpecialtyModel.buildCanonicalDoctorSpecialties(
+        activeSpecialtyNames: _patientService.activeSpecialtyNames,
+        extraSpecialties: const [
+          'Cosmetic Dentistry',
+          'Dental Implants',
+          'Oral Medicine & Radiology',
+        ],
+      );
 
   final List<String> _genderOptions = const ['Female', 'Male', 'Other'];
 
@@ -106,6 +104,12 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
     _patientService.syncAllDataFromApi();
     if (widget.isDentistMode) {
       _loadDentistAssociatedPatients();
+      _patientService.syncDoctorOwnedPatientsFromApi().then((_) {
+        if (!mounted) return;
+        setState(() {
+          _associatedPatients = _patientService.getDentistAssociatedPatients();
+        });
+      });
     }
   }
 
@@ -197,7 +201,16 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             : null)
         : null;
 
+    if (widget.isDentistMode && _selectedPatient == null) {
+      setState(() {
+        _isSubmitting = false;
+        _submissionErrorMessage = 'Please select one of your associated patients to refer.';
+      });
+      return;
+    }
+
     final res = await _patientService.submitPatientReferral(
+      referredPatientId: _selectedPatient?.id,
       referredPatientName: _nameController.text.trim(),
       referredPatientMobile: _mobileController.text.trim(),
       referredPatientAge: _ageController.text.trim(),
@@ -672,13 +685,14 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             ),
           ),
 
-          // Associated Patients List & "+ Enter New Patient Details" Card
+          // Associated Patients List (Doctors may ONLY select their own associated patients)
           Expanded(
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               children: [
-                // "+ Enter New Patient Details" Card
-                Container(
+                // "+ Enter New Patient Details" Card — only for non-doctor (Patient) flows
+                if (!widget.isDentistMode)
+                  Container(
                   margin: const EdgeInsets.only(bottom: 12),
                   decoration: BoxDecoration(
                     color: isDark ? const Color(0xFF1E293B) : const Color(0x14012A58),
@@ -768,7 +782,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Tap "+ Enter New Patient Details" above to refer any patient directly.',
+                          widget.isDentistMode
+                              ? 'Only patients associated with your practice can be referred to a specialist.'
+                              : 'Tap "+ Enter New Patient Details" above to refer any patient directly.',
                           style: TextStyle(fontSize: 11, color: isDark ? Colors.white38 : Colors.black45),
                           textAlign: TextAlign.center,
                         ),
@@ -1083,7 +1099,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
                 cursorColor: primaryColor,
                 decoration: InputDecoration(
-                  hintText: 'Search doctor, contact number, specialty, clinic, city or pincode...',
+                  hintText: widget.isDentistMode
+                      ? 'Search specialist by doctor name, speciality, or clinic'
+                      : 'Search doctor, contact number, specialty, clinic, city or pincode...',
                   hintStyle: TextStyle(fontSize: 13, color: isDark ? Colors.white38 : Colors.black38),
                   prefixIcon: Icon(Icons.search_rounded, size: 20, color: primaryColor),
                   suffixIcon: _doctorSearchQuery.isNotEmpty

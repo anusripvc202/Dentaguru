@@ -50,7 +50,9 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
       }
       if (_searchQuery.trim().isNotEmpty) {
         final q = _searchQuery.toLowerCase().trim();
-        final matchId = r.id.toLowerCase().contains(q);
+        final matchId = r.id.toLowerCase().contains(q) ||
+            r.displayReferralId.toLowerCase().contains(q) ||
+            r.referralCode.toLowerCase().contains(q);
         final matchPatient = r.referredPatientName.toLowerCase().contains(q) ||
             r.referredPatientMobile.contains(q) ||
             r.referredPatientCity.toLowerCase().contains(q);
@@ -169,13 +171,16 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
                 ),
                 const SizedBox(height: 16),
                 // Patient Info
-                _detailTile('Referred Patient', ref.referredPatientName),
+                _detailTile('Referral ID', ref.displayReferralId),
+                _detailTile('Referred Patient / Friend', ref.referredPatientName),
                 if (ref.referredPatientMobile.isNotEmpty)
-                  _detailTile('Patient Mobile', ref.referredPatientMobile),
-                if (ref.referredPatientCity.isNotEmpty)
+                  _detailTile('Mobile Number', ref.referredPatientMobile),
+                if (ref.referredPatientEmail.isNotEmpty)
+                  _detailTile('Email Address', ref.referredPatientEmail),
+                if (ref.referredPatientCity.isNotEmpty && ref.referredPatientCity.toLowerCase() != 'not specified')
                   _detailTile('City / Location', ref.referredPatientCity),
                 if (ref.doctorName.isNotEmpty)
-                  _detailTile('Assigned Doctor', '${ref.doctorName} (${ref.doctorSpecialty})'),
+                  _detailTile('Referred Doctor', '${ref.doctorName} (${ref.doctorSpecialty.isNotEmpty ? ref.doctorSpecialty : ref.requiredSpecialist})'),
                 if (ref.doctorClinicName.isNotEmpty)
                   _detailTile('Clinic Facility', ref.doctorClinicName),
                 if (ref.clinicalComplaint.isNotEmpty)
@@ -513,7 +518,7 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
     final statusBg = _getStatusBg(ref.status);
     final referringDoc = ref.referrerPatientName.trim().isNotEmpty
         ? ref.referrerPatientName.trim()
-        : 'Referring Doctor';
+        : 'Referring Patient';
     final referredDoc = ref.doctorName.trim().isNotEmpty
         ? ref.doctorName.trim()
         : (ref.requiredSpecialist.trim().isNotEmpty ? ref.requiredSpecialist.trim() : 'Specialist');
@@ -551,19 +556,21 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          'Referral ID: ${ref.id}',
+                          'Referral ID: ${ref.displayReferralId}',
                           style: const TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
                             color: AppTheme.gsNavy,
                           ),
                         ),
-                        if (ref.referredPatientMobile.isNotEmpty || ref.referredPatientCity.isNotEmpty) ...[
+                        if (ref.referredPatientMobile.isNotEmpty || ref.referredPatientEmail.isNotEmpty || ref.referredPatientCity.isNotEmpty) ...[
                           const SizedBox(height: 3),
                           Text(
                             [
                               if (ref.referredPatientMobile.isNotEmpty) ref.referredPatientMobile,
-                              if (ref.referredPatientCity.isNotEmpty) ref.referredPatientCity,
+                              if (ref.referredPatientEmail.isNotEmpty) ref.referredPatientEmail,
+                              if (ref.referredPatientCity.isNotEmpty && ref.referredPatientCity.toLowerCase() != 'not specified')
+                                ref.referredPatientCity,
                             ].join(' · '),
                             style: const TextStyle(fontSize: 13, color: Color(0xFF64748B)),
                           ),

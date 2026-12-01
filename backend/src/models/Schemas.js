@@ -1658,6 +1658,7 @@ function getDefaultQualificationForSpecialty(spec) {
     if (lower.includes('psych')) return 'MBBS, MD (Psychiatry)';
     if (lower.includes('gastro')) return 'MBBS, MD, DM (Gastroenterology)';
     if (lower.includes('pulmo') || lower.includes('respir')) return 'MBBS, MD (Pulmonology)';
+    if (lower.includes('physio') || lower.includes('physical therapy')) return 'BPT, MPT (Physiotherapy)';
     if (lower.includes('endocrin') || lower.includes('diabet')) return 'MBBS, MD, DM (Endocrinology)';
     if (lower.includes('general medicine') || lower.includes('internal medicine') || lower.includes('physician')) return 'MBBS, MD (General Medicine)';
     return 'MBBS, MD';
@@ -1928,6 +1929,7 @@ const CANONICAL_SPECIALTY_GROUPS = {
     PSYCH: ['psychiatry', 'psychiatrist', 'adult psychiatry', 'child & adolescent psychiatry'],
     GASTRO: ['gastroenterology', 'gastroenterologist', 'hepatology', 'therapeutic endoscopy'],
     PULMO: ['pulmonology', 'pulmonologist', 'pulmonary medicine', 'respiratory medicine', 'interventional pulmonology', 'sleep medicine'],
+    PHYSIO: ['physiotherapist', 'physiotherapy', 'physical therapy', 'sports physiotherapy', 'neuro rehabilitation', 'rehabilitation'],
     ENDO: ['endocrinology', 'endocrinologist', 'diabetology', 'thyroid & metabolic medicine'],
 };
 
@@ -2411,7 +2413,7 @@ const Dentist = {
             specialty_id: specResolution.specialty_id || null,
             department: dentistData.department || specResolution.department || '',
             license_number: candidateLic,
-            experience_years: dentistData.experience_years || dentistData.experienceYears || 5,
+            experience_years: dentistData.experience_years ?? dentistData.experienceYears ?? 0,
             qualifications: resolvedQual,
             availability_status: dentistData.availability_status || dentistData.availabilityStatus || 'Available',
             verification_status: dentistData.verification_status || 'VERIFIED',
@@ -4820,27 +4822,51 @@ const Referral = {
         return { id };
     },
 
-    async checkDuplicate(referrerPatientId, referredPatientMobile, doctorId) {
+    async checkDuplicate(referrerPatientId, referredPatientMobile, doctorId, clinicId = null) {
         if (!referrerPatientId || !referredPatientMobile) return null;
+        const targetMobile10 = canonicalPhone10(referredPatientMobile) || String(referredPatientMobile).trim();
+        const cleanDocId = doctorId ? String(doctorId).trim() : '';
+        const cleanClinicId = clinicId ? String(clinicId).trim() : '';
+        const matchesMobile = (raw) => {
+            const c = canonicalPhone10(raw) || String(raw || '').trim();
+            return Boolean(c) && c === targetMobile10;
+        };
+        const matchesTarget = (r) => {
+            if (cleanDocId) {
+                return String(r.doctor_id || '').trim() === cleanDocId ||
+                    String(r.assigned_doctor_id || '').trim() === cleanDocId;
+            }
+            if (cleanClinicId) {
+                const rowDocId = String(r.doctor_id || r.assigned_doctor_id || '').trim();
+                const rowClinicId = String(r.clinic_id || '').trim();
+                return !rowDocId && rowClinicId === cleanClinicId;
+            }
+            return true;
+        };
+
         try {
             let q = supabaseAdmin
                 .from('referrals')
                 .select('*')
-                .eq('referrer_patient_id', referrerPatientId)
-                .eq('referred_patient_mobile', referredPatientMobile)
+                .or(`referrer_patient_id.eq.${referrerPatientId},referrer_id.eq.${referrerPatientId}`)
                 .eq('status', 'Pending');
-            if (doctorId) {
-                q = q.eq('doctor_id', doctorId);
+            if (cleanDocId) {
+                q = q.or(`doctor_id.eq.${cleanDocId},assigned_doctor_id.eq.${cleanDocId}`);
+            } else if (cleanClinicId) {
+                q = q.eq('clinic_id', cleanClinicId);
             }
-            const { data } = await q.limit(1);
-            if (data && data.length > 0) return data[0];
+            const { data } = await q.limit(50);
+            if (Array.isArray(data)) {
+                const dup = data.find(r => matchesMobile(r.referred_patient_mobile) && matchesTarget(r));
+                if (dup) return dup;
+            }
         } catch (_) { }
 
         return _inMemoryReferrals.find(r =>
             (r.referrer_patient_id === referrerPatientId || r.referrer_id === referrerPatientId) &&
-            r.referred_patient_mobile === referredPatientMobile &&
-            (!doctorId || r.doctor_id === doctorId || r.assigned_doctor_id === doctorId) &&
-            r.status === 'Pending'
+            matchesMobile(r.referred_patient_mobile) &&
+            matchesTarget(r) &&
+            String(r.status || '').trim().toLowerCase() === 'pending'
         ) || null;
     },
 
@@ -4879,25 +4905,31 @@ const PatientDoctor = {
     async getDoctorsForPatient(patientId) {
         if (!patientId) return [];
         const cleanPId = patientId.toString().trim();
+        if (!cleanPId) return [];
         try {
             const { data, error } = await supabaseAdmin
                 .from('patient_doctors')
                 .select('doctor_id, created_at')
-                .eq('patient_id', cleanPId);
-            if (!error && data) {
-                return data.map(d => d.doctor_id);
+                .eq('patient_id', cleanPId)
+                .order('created_at', { ascending: false });
+            if (!error && Array.isArray(data)) {
+                return [...new Set(data.map(d => (d.doctor_id || '').toString().trim()).filter(Boolean))];
             }
         } catch (_) { }
 
-        return _inMemoryPatientDoctors
-            .filter(r => r.patient_id === cleanPId)
-            .map(r => r.doctor_id);
+        return [...new Set(
+            _inMemoryPatientDoctors
+                .filter(r => r.patient_id === cleanPId)
+                .map(r => (r.doctor_id || '').toString().trim())
+                .filter(Boolean)
+        )];
     },
 
     async addDoctorForPatient(patientId, doctorId) {
         if (!patientId || !doctorId) return { success: false, message: 'Missing patientId or doctorId' };
         const cleanPId = patientId.toString().trim();
         const cleanDId = doctorId.toString().trim();
+        if (!cleanPId || !cleanDId) return { success: false, message: 'Missing patientId or doctorId' };
 
         try {
             const { data, error } = await supabaseAdmin
@@ -4905,7 +4937,7 @@ const PatientDoctor = {
                 .upsert({ patient_id: cleanPId, doctor_id: cleanDId }, { onConflict: 'patient_id,doctor_id' })
                 .select();
             if (!error) {
-                return { success: true, data: data?.[0] };
+                return { success: true, data: data?.[0] || { patient_id: cleanPId, doctor_id: cleanDId } };
             }
         } catch (e) {
             console.warn('⚠️ Supabase patient_doctors insert warning:', e.message);
@@ -4920,20 +4952,38 @@ const PatientDoctor = {
                 created_at: new Date().toISOString()
             });
         }
-        return { success: true };
+        return { success: true, data: existing || { patient_id: cleanPId, doctor_id: cleanDId } };
     },
 
     async removeDoctorForPatient(patientId, doctorId) {
         if (!patientId || !doctorId) return { success: false, message: 'Missing patientId or doctorId' };
         const cleanPId = patientId.toString().trim();
         const cleanDId = doctorId.toString().trim();
+        if (!cleanPId || !cleanDId) return { success: false, message: 'Missing patientId or doctorId' };
+
+        // Resolve alternate doctor identifier (dentists.id <-> dentists.user_id) so removing
+        // cleans up this patient's row regardless of which ID was stored — strictly scoped to cleanPId.
+        const candidateDoctorIds = new Set([cleanDId]);
+        try {
+            const { data: dentistRow } = await supabaseAdmin
+                .from('dentists')
+                .select('id, user_id')
+                .or(`id.eq.${cleanDId},user_id.eq.${cleanDId}`)
+                .maybeSingle();
+            if (dentistRow) {
+                if (dentistRow.id) candidateDoctorIds.add(dentistRow.id.toString().trim());
+                if (dentistRow.user_id) candidateDoctorIds.add(dentistRow.user_id.toString().trim());
+            }
+        } catch (_) { }
+
+        const idsToDelete = [...candidateDoctorIds].filter(Boolean);
 
         try {
             const { error } = await supabaseAdmin
                 .from('patient_doctors')
                 .delete()
                 .eq('patient_id', cleanPId)
-                .eq('doctor_id', cleanDId);
+                .in('doctor_id', idsToDelete);
             if (!error) {
                 return { success: true };
             }
@@ -4941,9 +4991,395 @@ const PatientDoctor = {
             console.warn('⚠️ Supabase patient_doctors delete warning:', e.message);
         }
 
-        const idx = _inMemoryPatientDoctors.findIndex(r => r.patient_id === cleanPId && r.doctor_id === cleanDId);
-        if (idx !== -1) {
-            _inMemoryPatientDoctors.splice(idx, 1);
+        for (let i = _inMemoryPatientDoctors.length - 1; i >= 0; i--) {
+            const row = _inMemoryPatientDoctors[i];
+            if (row.patient_id === cleanPId && idsToDelete.includes(row.doctor_id)) {
+                _inMemoryPatientDoctors.splice(i, 1);
+            }
+        }
+        return { success: true };
+    }
+};
+
+// 12b. PATIENT FAVOURITE CLINICS MODEL (Supabase `patient_clinics` Primary + User JSON Fallback + In-Memory Fallback)
+const _inMemoryPatientClinics = [];
+
+function _parseUserMetaJson(raw) {
+    if (!raw || typeof raw !== 'string') return {};
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{')) return {};
+    try {
+        const parsed = JSON.parse(trimmed);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_) {
+        return {};
+    }
+}
+
+const PatientClinic = {
+    async _getFromUserMeta(cleanPId) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', cleanPId)
+                .maybeSingle();
+            if (!error && data) {
+                const meta = _parseUserMetaJson(data.device_token);
+                if (Array.isArray(meta.favouriteClinicIds)) {
+                    return [...new Set(meta.favouriteClinicIds.map(v => String(v || '').trim()).filter(Boolean))];
+                }
+                return [];
+            }
+        } catch (_) { }
+        return null;
+    },
+
+    async _saveToUserMeta(cleanPId, clinicIds) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', cleanPId)
+                .maybeSingle();
+            if (error || !data) return false;
+            const meta = _parseUserMetaJson(data.device_token);
+            meta.favouriteClinicIds = [...new Set(clinicIds.map(v => String(v || '').trim()).filter(Boolean))];
+            const { error: updateErr } = await supabaseAdmin
+                .from('users')
+                .update({ device_token: JSON.stringify(meta) })
+                .eq('id', cleanPId);
+            return !updateErr;
+        } catch (_) {
+            return false;
+        }
+    },
+
+    async getClinicsForPatient(patientId) {
+        if (!patientId) return [];
+        const cleanPId = patientId.toString().trim();
+        if (!cleanPId) return [];
+
+        // 1. Primary: dedicated patient_clinics junction table
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('patient_clinics')
+                .select('clinic_id, created_at')
+                .eq('patient_id', cleanPId)
+                .order('created_at', { ascending: false });
+            if (!error && Array.isArray(data)) {
+                return [...new Set(data.map(c => (c.clinic_id || '').toString().trim()).filter(Boolean))];
+            }
+        } catch (_) { }
+
+        // 2. Fallback: per-patient users.device_token JSON metadata (persists across restarts before migration runs)
+        const fromMeta = await this._getFromUserMeta(cleanPId);
+        if (fromMeta !== null) {
+            return fromMeta;
+        }
+
+        // 3. Last-resort in-memory store strictly scoped to cleanPId
+        return [...new Set(
+            _inMemoryPatientClinics
+                .filter(r => r.patient_id === cleanPId)
+                .map(r => (r.clinic_id || '').toString().trim())
+                .filter(Boolean)
+        )];
+    },
+
+    async addClinicForPatient(patientId, clinicId) {
+        if (!patientId || !clinicId) return { success: false, message: 'Missing patientId or clinicId' };
+        const cleanPId = patientId.toString().trim();
+        const cleanCId = clinicId.toString().trim();
+        if (!cleanPId || !cleanCId) return { success: false, message: 'Missing patientId or clinicId' };
+
+        // 1. Primary: dedicated patient_clinics junction table (UNIQUE(patient_id, clinic_id) prevents duplicates)
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('patient_clinics')
+                .upsert({ patient_id: cleanPId, clinic_id: cleanCId }, { onConflict: 'patient_id,clinic_id' })
+                .select();
+            if (!error) {
+                return { success: true, data: data?.[0] || { patient_id: cleanPId, clinic_id: cleanCId } };
+            }
+        } catch (e) {
+            console.warn('⚠️ Supabase patient_clinics insert notice:', e.message);
+        }
+
+        // 2. Fallback: per-patient users.device_token JSON metadata
+        const existingMeta = await this._getFromUserMeta(cleanPId);
+        if (existingMeta !== null) {
+            const nextList = [...new Set([cleanCId, ...existingMeta])];
+            const saved = await this._saveToUserMeta(cleanPId, nextList);
+            if (saved) {
+                return { success: true, data: { patient_id: cleanPId, clinic_id: cleanCId } };
+            }
+        }
+
+        // 3. In-memory fallback (deduplicated per patient_id + clinic_id)
+        const existing = _inMemoryPatientClinics.find(r => r.patient_id === cleanPId && r.clinic_id === cleanCId);
+        if (!existing) {
+            _inMemoryPatientClinics.push({
+                id: `pc_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+                patient_id: cleanPId,
+                clinic_id: cleanCId,
+                created_at: new Date().toISOString()
+            });
+        }
+        return { success: true, data: existing || { patient_id: cleanPId, clinic_id: cleanCId } };
+    },
+
+    async removeClinicForPatient(patientId, clinicId) {
+        if (!patientId || !clinicId) return { success: false, message: 'Missing patientId or clinicId' };
+        const cleanPId = patientId.toString().trim();
+        const cleanCId = clinicId.toString().trim();
+        if (!cleanPId || !cleanCId) return { success: false, message: 'Missing patientId or clinicId' };
+
+        // Resolve alternate clinic identifier (clinics.id <-> clinics.user_id) strictly scoped to cleanPId
+        const candidateClinicIds = new Set([cleanCId]);
+        try {
+            const { data: clinicRow } = await supabaseAdmin
+                .from('clinics')
+                .select('id, user_id')
+                .or(`id.eq.${cleanCId},user_id.eq.${cleanCId}`)
+                .maybeSingle();
+            if (clinicRow) {
+                if (clinicRow.id) candidateClinicIds.add(clinicRow.id.toString().trim());
+                if (clinicRow.user_id) candidateClinicIds.add(clinicRow.user_id.toString().trim());
+            }
+        } catch (_) { }
+
+        const idsToDelete = [...candidateClinicIds].filter(Boolean);
+
+        // 1. Primary: delete association ONLY for this patient from patient_clinics
+        try {
+            const { error } = await supabaseAdmin
+                .from('patient_clinics')
+                .delete()
+                .eq('patient_id', cleanPId)
+                .in('clinic_id', idsToDelete);
+            if (!error) {
+                return { success: true };
+            }
+        } catch (e) {
+            console.warn('⚠️ Supabase patient_clinics delete notice:', e.message);
+        }
+
+        // 2. Fallback: remove ONLY from this patient's users.device_token JSON metadata
+        const existingMeta = await this._getFromUserMeta(cleanPId);
+        if (existingMeta !== null) {
+            const nextList = existingMeta.filter(id => !idsToDelete.includes(id));
+            const saved = await this._saveToUserMeta(cleanPId, nextList);
+            if (saved) {
+                return { success: true };
+            }
+        }
+
+        // 3. In-memory fallback strictly scoped to cleanPId
+        for (let i = _inMemoryPatientClinics.length - 1; i >= 0; i--) {
+            const row = _inMemoryPatientClinics[i];
+            if (row.patient_id === cleanPId && idsToDelete.includes(row.clinic_id)) {
+                _inMemoryPatientClinics.splice(i, 1);
+            }
+        }
+        return { success: true };
+    }
+};
+
+// 12c. DOCTOR FAVOURITE SPECIALIST DOCTORS MODEL
+// (Supabase `doctor_favourite_doctors` Primary + Per-Doctor User JSON Metadata Fallback + In-Memory Fallback)
+const _inMemoryDoctorFavouriteDoctors = [];
+
+const DoctorFavouriteDoctor = {
+    async _getFromUserMeta(doctorUserId) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', doctorUserId)
+                .maybeSingle();
+            if (!error && data) {
+                const meta = _parseUserMetaJson(data.device_token);
+                if (Array.isArray(meta.doctorFavouriteDoctorIds)) {
+                    return [...new Set(meta.doctorFavouriteDoctorIds.map(x => String(x || '').trim()).filter(Boolean))];
+                }
+                return [];
+            }
+        } catch (_) { }
+        return null;
+    },
+
+    async _saveToUserMeta(doctorUserId, doctorIds) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', doctorUserId)
+                .maybeSingle();
+            if (error || !data) return false;
+            const meta = _parseUserMetaJson(data.device_token);
+            const cleanIds = [...new Set((doctorIds || []).map(x => String(x || '').trim()).filter(Boolean))];
+            const nextToken = JSON.stringify({
+                ...meta,
+                doctorFavouriteDoctorIds: cleanIds
+            });
+            const { error: updErr } = await supabaseAdmin
+                .from('users')
+                .update({ device_token: nextToken })
+                .eq('id', doctorUserId);
+            return !updErr;
+        } catch (_) {
+            return false;
+        }
+    },
+
+    async getFavouriteDoctorsForDoctor(doctorUserId) {
+        if (!doctorUserId) return [];
+        const cleanOwnerId = doctorUserId.toString().trim();
+        if (!cleanOwnerId) return [];
+
+        // 1. Primary: dedicated doctor_favourite_doctors table
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('doctor_favourite_doctors')
+                .select('favourite_doctor_id, created_at')
+                .eq('owner_doctor_user_id', cleanOwnerId)
+                .order('created_at', { ascending: false });
+            if (!error && Array.isArray(data)) {
+                return [...new Set(data.map(r => String(r.favourite_doctor_id || '').trim()).filter(Boolean))];
+            }
+        } catch (_) { }
+
+        // 2. Fallback: per-doctor users.device_token JSON metadata (persists across restarts before migration)
+        const metaIds = await this._getFromUserMeta(cleanOwnerId);
+        if (Array.isArray(metaIds)) {
+            return metaIds;
+        }
+
+        // 3. In-memory fallback strictly scoped to cleanOwnerId
+        return [...new Set(
+            _inMemoryDoctorFavouriteDoctors
+                .filter(r => r.owner_doctor_user_id === cleanOwnerId)
+                .map(r => String(r.favourite_doctor_id || '').trim())
+                .filter(Boolean)
+        )];
+    },
+
+    async addFavouriteDoctorForDoctor(doctorUserId, targetDoctorId) {
+        if (!doctorUserId || !targetDoctorId) {
+            return { success: false, message: 'Missing doctorUserId or targetDoctorId' };
+        }
+        const cleanOwnerId = doctorUserId.toString().trim();
+        const cleanTargetId = targetDoctorId.toString().trim();
+        if (!cleanOwnerId || !cleanTargetId) {
+            return { success: false, message: 'Missing doctorUserId or targetDoctorId' };
+        }
+
+        // 1. Primary: dedicated doctor_favourite_doctors table (deduplicated via upsert)
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('doctor_favourite_doctors')
+                .upsert(
+                    { owner_doctor_user_id: cleanOwnerId, favourite_doctor_id: cleanTargetId },
+                    { onConflict: 'owner_doctor_user_id,favourite_doctor_id' }
+                )
+                .select();
+            if (!error) {
+                return {
+                    success: true,
+                    data: data?.[0] || { owner_doctor_user_id: cleanOwnerId, favourite_doctor_id: cleanTargetId }
+                };
+            }
+        } catch (e) {
+            console.warn('⚠️ Supabase doctor_favourite_doctors insert notice:', e.message);
+        }
+
+        // 2. Fallback: per-doctor users.device_token JSON metadata
+        const existingMeta = await this._getFromUserMeta(cleanOwnerId);
+        if (existingMeta !== null) {
+            const nextList = [...new Set([cleanTargetId, ...existingMeta])];
+            const saved = await this._saveToUserMeta(cleanOwnerId, nextList);
+            if (saved) {
+                return {
+                    success: true,
+                    data: { owner_doctor_user_id: cleanOwnerId, favourite_doctor_id: cleanTargetId }
+                };
+            }
+        }
+
+        // 3. In-memory fallback (deduplicated per owner + target)
+        const existing = _inMemoryDoctorFavouriteDoctors.find(
+            r => r.owner_doctor_user_id === cleanOwnerId && r.favourite_doctor_id === cleanTargetId
+        );
+        if (!existing) {
+            _inMemoryDoctorFavouriteDoctors.push({
+                id: `dfd_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+                owner_doctor_user_id: cleanOwnerId,
+                favourite_doctor_id: cleanTargetId,
+                created_at: new Date().toISOString()
+            });
+        }
+        return {
+            success: true,
+            data: existing || { owner_doctor_user_id: cleanOwnerId, favourite_doctor_id: cleanTargetId }
+        };
+    },
+
+    async removeFavouriteDoctorForDoctor(doctorUserId, targetDoctorId) {
+        if (!doctorUserId || !targetDoctorId) {
+            return { success: false, message: 'Missing doctorUserId or targetDoctorId' };
+        }
+        const cleanOwnerId = doctorUserId.toString().trim();
+        const cleanTargetId = targetDoctorId.toString().trim();
+        if (!cleanOwnerId || !cleanTargetId) {
+            return { success: false, message: 'Missing doctorUserId or targetDoctorId' };
+        }
+
+        const candidateTargetIds = new Set([cleanTargetId]);
+        try {
+            const { data: dentistRow } = await supabaseAdmin
+                .from('dentists')
+                .select('id, user_id')
+                .or(`id.eq.${cleanTargetId},user_id.eq.${cleanTargetId}`)
+                .maybeSingle();
+            if (dentistRow) {
+                if (dentistRow.id) candidateTargetIds.add(dentistRow.id.toString().trim());
+                if (dentistRow.user_id) candidateTargetIds.add(dentistRow.user_id.toString().trim());
+            }
+        } catch (_) { }
+
+        const idsToDelete = [...candidateTargetIds].filter(Boolean);
+
+        // 1. Primary: delete ONLY this doctor's association
+        try {
+            const { error } = await supabaseAdmin
+                .from('doctor_favourite_doctors')
+                .delete()
+                .eq('owner_doctor_user_id', cleanOwnerId)
+                .in('favourite_doctor_id', idsToDelete);
+            if (!error) {
+                return { success: true };
+            }
+        } catch (e) {
+            console.warn('⚠️ Supabase doctor_favourite_doctors delete notice:', e.message);
+        }
+
+        // 2. Fallback: remove ONLY from this doctor's users.device_token JSON metadata
+        const existingMeta = await this._getFromUserMeta(cleanOwnerId);
+        if (existingMeta !== null) {
+            const nextList = existingMeta.filter(id => !idsToDelete.includes(id));
+            const saved = await this._saveToUserMeta(cleanOwnerId, nextList);
+            if (saved) {
+                return { success: true };
+            }
+        }
+
+        // 3. In-memory fallback strictly scoped to cleanOwnerId
+        for (let i = _inMemoryDoctorFavouriteDoctors.length - 1; i >= 0; i--) {
+            const row = _inMemoryDoctorFavouriteDoctors[i];
+            if (row.owner_doctor_user_id === cleanOwnerId && idsToDelete.includes(row.favourite_doctor_id)) {
+                _inMemoryDoctorFavouriteDoctors.splice(i, 1);
+            }
         }
         return { success: true };
     }
@@ -6346,8 +6782,37 @@ const DEFAULT_MEDICAL_SPECIALTIES = [
         sub_specialties: ['General Dentistry', 'Orthodontics', 'Endodontics', 'Periodontics', 'Prosthodontics', 'Pediatric Dentistry', 'Cosmetic Dentistry', 'Oral & Maxillofacial Surgery', 'Oral Surgery'],
         is_active: true,
         display_order: 16
+    },
+    {
+        id: 'spec-physiotherapist',
+        code: 'PHYSIO',
+        name: 'Physiotherapist',
+        department: 'Department of Physiotherapy & Rehabilitation',
+        description: 'Physical therapy, musculoskeletal rehabilitation, sports injury recovery, posture correction, and mobility restoration.',
+        icon: 'DirectionsRun',
+        default_qualifications: 'BPT, MPT (Physiotherapy)',
+        consultation_types: ['General Consultation', 'Musculoskeletal & Joint Rehab', 'Back, Neck & Spine Physiotherapy', 'Post-Surgical Rehabilitation', 'Sports Injury & Mobility Recovery'],
+        sub_specialties: ['Physiotherapy', 'Physical Therapy', 'Sports Physiotherapy', 'Neuro Rehabilitation'],
+        is_active: true,
+        display_order: 17
     }
-];
+].sort((a, b) => String(a.name || '').trim().toLowerCase().localeCompare(String(b.name || '').trim().toLowerCase()));
+
+function sortMedicalSpecialtiesAlphabetically(list) {
+    const seenNames = new Set();
+    const deduped = [];
+    for (const item of (Array.isArray(list) ? list : [])) {
+        if (!item || !item.name) continue;
+        const key = String(item.name).trim().toLowerCase();
+        if (!key || seenNames.has(key)) continue;
+        seenNames.add(key);
+        deduped.push(item);
+    }
+    deduped.sort((a, b) =>
+        String(a.name || '').trim().toLowerCase().localeCompare(String(b.name || '').trim().toLowerCase())
+    );
+    return deduped;
+}
 
 const _inMemorySpecialties = DEFAULT_MEDICAL_SPECIALTIES.map(s => ({
     ...s,
@@ -6360,15 +6825,32 @@ const MedicalSpecialty = {
         const onlyActive = query.is_active === true || query.activeOnly === true;
         try {
             let req = supabaseAdmin.from('medical_specialties').select('*');
-            if (onlyActive) {
-                req = req.eq('is_active', true);
-            }
-            const { data, error } = await req.order('display_order', { ascending: true });
+            const { data, error } = await req.order('name', { ascending: true });
             if (!error && data && data.length > 0) {
-                // Sync in-memory cache with DB rows
+                // Merge DB records over master defaults so newly introduced masterdata specialties
+                // (e.g. Physiotherapist) remain available immediately without duplicating or altering DB rows.
+                const byCode = new Map();
+                const byName = new Map();
+                for (const def of DEFAULT_MEDICAL_SPECIALTIES) {
+                    const cKey = String(def.code || '').trim().toUpperCase();
+                    const nKey = String(def.name || '').trim().toLowerCase();
+                    if (cKey) byCode.set(cKey, { ...def });
+                    if (nKey) byName.set(nKey, { ...def });
+                }
+                const mergedRows = [];
+                const seenKeys = new Set();
                 for (const row of data) {
+                    const cKey = String(row.code || '').trim().toUpperCase();
+                    const nKey = String(row.name || '').trim().toLowerCase();
+                    if (cKey) byCode.delete(cKey);
+                    if (nKey) byName.delete(nKey);
+                    if (nKey && !seenKeys.has(nKey)) {
+                        seenKeys.add(nKey);
+                        mergedRows.push(row);
+                    }
+                    // Sync in-memory cache with DB rows
                     const idx = _inMemorySpecialties.findIndex(
-                        m => m.code === row.code || m.name.toLowerCase() === (row.name || '').toLowerCase() || m.id === row.id
+                        m => m.code === row.code || m.name.toLowerCase() === nKey || m.id === row.id
                     );
                     if (idx !== -1) {
                         _inMemorySpecialties[idx] = { ..._inMemorySpecialties[idx], ...row };
@@ -6376,7 +6858,17 @@ const MedicalSpecialty = {
                         _inMemorySpecialties.push(row);
                     }
                 }
-                return data;
+                for (const remaining of byCode.values()) {
+                    const nKey = String(remaining.name || '').trim().toLowerCase();
+                    if (nKey && !seenKeys.has(nKey)) {
+                        seenKeys.add(nKey);
+                        mergedRows.push(remaining);
+                    }
+                }
+                const filtered = onlyActive
+                    ? mergedRows.filter(s => s.is_active !== false)
+                    : mergedRows;
+                return sortMedicalSpecialtiesAlphabetically(filtered);
             }
         } catch (_) { }
 
@@ -6384,8 +6876,7 @@ const MedicalSpecialty = {
         if (onlyActive) {
             list = list.filter(s => s.is_active !== false);
         }
-        list.sort((a, b) => (a.display_order || 100) - (b.display_order || 100));
-        return list;
+        return sortMedicalSpecialtiesAlphabetically(list);
     },
 
     async findById(idOrCodeOrName) {
@@ -6571,6 +7062,10 @@ function isDoctorAvailableStatus(status) {
 
 function isDoctorRecordAvailable(doctor) {
     if (!doctor) return false;
+    const { isRecordDeleted } = require('../utils/accountStatusHelper');
+    if (isRecordDeleted(doctor) || (doctor.users && isRecordDeleted(doctor.users))) {
+        return false;
+    }
     const verStatus = String(doctor.verification_status || doctor.verificationStatus || '').trim().toUpperCase();
     if (verStatus === 'SUSPENDED') return false;
     const rawStatus = doctor.availability_status !== undefined
@@ -6616,6 +7111,8 @@ module.exports = {
     AuditLog,
     Referral,
     PatientDoctor,
+    PatientClinic,
+    DoctorFavouriteDoctor,
     DoctorAvailability,
     DoctorSchedulingSettings,
     ClinicDoctor,

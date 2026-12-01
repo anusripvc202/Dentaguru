@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -9,12 +10,15 @@ import '../../../../core/utils/record_file_helper.dart';
 import '../widgets/referred_patients_sheet.dart';
 
 /// Refer a Friend Screen designed to match the GS HEALTH reference UI.
+/// Supports unified search and referral selection for both Doctors and Clinics.
 class ReferAFriendScreen extends StatefulWidget {
   final DoctorModel? preselectedDoctor;
+  final ClinicModel? preselectedClinic;
 
   const ReferAFriendScreen({
     super.key,
     this.preselectedDoctor,
+    this.preselectedClinic,
   });
 
   @override
@@ -22,6 +26,9 @@ class ReferAFriendScreen extends StatefulWidget {
 }
 
 class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
+  static const String searchPlaceholderText =
+      'Search doctor by name, speciality, clinic by pincode and address';
+
   final PatientProblemService _patientService = PatientProblemService();
   final _formKey = GlobalKey<FormState>();
 
@@ -37,10 +44,20 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   final _searchFocus = FocusNode();
   final _noteFocus = FocusNode();
 
-  // Doctor & Specialty Selection State
+  // Doctor, Clinic & Specialty Selection State
   DoctorModel? _selectedDoctor;
+  ClinicModel? _selectedClinic;
   String _selectedSpecialty = 'All';
   String _searchQuery = '';
+
+  // Unified Backend Search State
+  Timer? _searchDebounce;
+  bool _isSearchingBackend = false;
+  String? _searchErrorMessage;
+  int _searchRequestEpoch = 0;
+  List<DoctorModel> _remoteSearchDoctors = const [];
+  List<ClinicModel> _remoteSearchClinics = const [];
+  final Map<String, List<String>> _remoteClinicDoctorNames = {};
 
   // Attachments State (max 5)
   final List<PickedRecordFile> _attachments = [];
@@ -55,25 +72,139 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     super.initState();
     _patientService.addListener(_onServiceChanged);
     _patientService.syncDoctorsFromApi();
+    _patientService.syncClinicsFromApi();
     _patientService.syncMyDoctorsFromApi();
+    _patientService.syncMyFavouriteClinicsFromApi();
 
     if (widget.preselectedDoctor != null && widget.preselectedDoctor!.isAvailable) {
       _selectedDoctor = widget.preselectedDoctor;
+      _selectedClinic = null;
+    } else if (widget.preselectedClinic != null) {
+      _selectedClinic = widget.preselectedClinic;
+      _selectedDoctor = null;
     } else {
       _selectedDoctor = null;
+      _selectedClinic = null;
     }
 
-    _searchController.addListener(() {
-      setState(() {
-        _searchQuery = _searchController.text.trim().toLowerCase();
-      });
+    _searchController.addListener(_onSearchChanged);
+  }
+
+  void _onSearchChanged() {
+    final nextQuery = _searchController.text.trim().toLowerCase();
+    if (nextQuery == _searchQuery) return;
+    setState(() {
+      _searchQuery = nextQuery;
+      _searchErrorMessage = null;
+      if (nextQuery.isEmpty) {
+        _isSearchingBackend = false;
+        _remoteSearchDoctors = const [];
+        _remoteSearchClinics = const [];
+        _remoteClinicDoctorNames.clear();
+      }
     });
+
+    _searchDebounce?.cancel();
+    if (nextQuery.isNotEmpty) {
+      _searchDebounce = Timer(const Duration(milliseconds: 220), () {
+        _performBackendSearch(nextQuery);
+      });
+    }
+  }
+
+  Future<void> _performBackendSearch(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    final reqEpoch = ++_searchRequestEpoch;
+    if (mounted) {
+      setState(() {
+        _isSearchingBackend = true;
+        _searchErrorMessage = null;
+      });
+    }
+
+    try {
+      final res = await ApiService().searchReferralTargets(
+        query: trimmed,
+        specialty: _selectedSpecialty == 'All' ? '' : _selectedSpecialty,
+      );
+      if (!mounted || reqEpoch != _searchRequestEpoch) return;
+
+      if (res['success'] == true) {
+        final rawDocs = res['doctors'] is List ? res['doctors'] as List : const [];
+        final rawClinics = res['clinics'] is List ? res['clinics'] as List : const [];
+
+        final parsedDocs = <DoctorModel>[];
+        for (final item in rawDocs) {
+          if (item is Map) {
+            try {
+              parsedDocs.add(DoctorModel.fromJson(Map<String, dynamic>.from(item)));
+            } catch (_) {}
+          }
+        }
+
+        final parsedClinics = <ClinicModel>[];
+        final assocNames = <String, List<String>>{};
+        for (final item in rawClinics) {
+          if (item is Map) {
+            try {
+              final map = Map<String, dynamic>.from(item);
+              final clinic = ClinicModel.fromJson(map);
+              parsedClinics.add(clinic);
+              if (map['associatedDoctors'] is List) {
+                final names = (map['associatedDoctors'] as List)
+                    .whereType<Map>()
+                    .map((d) {
+                      final n = (d['name'] ?? '').toString().trim();
+                      final s = (d['specialty'] ?? '').toString().trim();
+                      return n.isEmpty ? '' : (s.isNotEmpty ? '$n ($s)' : n);
+                    })
+                    .where((s) => s.isNotEmpty)
+                    .toList();
+                if (names.isNotEmpty && clinic.id.isNotEmpty) {
+                  assocNames[clinic.id] = names;
+                }
+              }
+            } catch (_) {}
+          }
+        }
+
+        setState(() {
+          _isSearchingBackend = false;
+          _searchErrorMessage = null;
+          _remoteSearchDoctors = parsedDocs;
+          _remoteSearchClinics = parsedClinics;
+          _remoteClinicDoctorNames
+            ..clear()
+            ..addAll(assocNames);
+        });
+      } else {
+        setState(() {
+          _isSearchingBackend = false;
+          // Only show an error banner if local directory also has zero matches
+          final localHasMatches = _getLocalFilteredDoctors().isNotEmpty || _getLocalFilteredClinics().isNotEmpty;
+          _searchErrorMessage = localHasMatches
+              ? null
+              : (res['message']?.toString() ?? 'Could not complete live search. Please retry.');
+        });
+      }
+    } catch (_) {
+      if (!mounted || reqEpoch != _searchRequestEpoch) return;
+      final localHasMatches = _getLocalFilteredDoctors().isNotEmpty || _getLocalFilteredClinics().isNotEmpty;
+      setState(() {
+        _isSearchingBackend = false;
+        _searchErrorMessage = localHasMatches
+            ? null
+            : 'Unable to reach search service. Please check your connection and try again.';
+      });
+    }
   }
 
   void _onServiceChanged() {
     if (!mounted) return;
     setState(() {
       if (_selectedDoctor == null &&
+          _selectedClinic == null &&
           widget.preselectedDoctor != null &&
           widget.preselectedDoctor!.isAvailable) {
         _selectedDoctor = widget.preselectedDoctor;
@@ -83,6 +214,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _patientService.removeListener(_onServiceChanged);
     _nameController.dispose();
     _mobileController.dispose();
@@ -95,11 +227,10 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     super.dispose();
   }
 
-  List<DoctorModel> _getFilteredDoctors() {
+  List<DoctorModel> _getLocalFilteredDoctors() {
     final allDocs = _patientService.availableDoctors;
     final favDocs = _patientService.myDoctors.where((d) => d.isAvailable).toList();
 
-    // Prioritize favourite doctors first, then rest
     final orderedDocs = <DoctorModel>[];
     if (widget.preselectedDoctor != null && widget.preselectedDoctor!.isAvailable) {
       orderedDocs.add(widget.preselectedDoctor!);
@@ -130,30 +261,124 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     }
 
     return specialtyFiltered.where((doc) {
-      final name = doc.name.toLowerCase();
-      final specialty = doc.specialty.toLowerCase();
-      final clinic = doc.clinicName.toLowerCase();
-      final city = doc.city.toLowerCase();
-      return name.contains(_searchQuery) ||
-          specialty.contains(_searchQuery) ||
-          clinic.contains(_searchQuery) ||
-          city.contains(_searchQuery);
+      final haystack = [
+        doc.name,
+        doc.specialty,
+        doc.qualification,
+        doc.clinicName,
+        doc.clinicAddress,
+        doc.city,
+        doc.state,
+        doc.pincode,
+      ].join(' ').toLowerCase();
+      return haystack.contains(_searchQuery);
     }).toList();
   }
 
-  List<String> _availableSpecialtyFilters() {
-    final seen = <String>{'All'};
-    final list = <String>['All'];
-    for (final core in MedicalSpecialtyModel.coreInitialSpecialties) {
-      if (seen.add(core)) list.add(core);
-    }
-    for (final s in _patientService.specialties) {
-      final name = s.name.trim();
-      if (name.isNotEmpty && seen.add(name)) {
-        list.add(name);
+  List<DoctorModel> _getFilteredDoctors() {
+    final merged = List<DoctorModel>.from(_getLocalFilteredDoctors());
+    if (_searchQuery.isNotEmpty && _remoteSearchDoctors.isNotEmpty) {
+      for (final rDoc in _remoteSearchDoctors) {
+        if (!rDoc.isAvailable) continue;
+        final alreadyIn = merged.any(
+          (d) => (rDoc.id.isNotEmpty && d.id == rDoc.id) ||
+              (d.name.toLowerCase() == rDoc.name.toLowerCase() &&
+                  d.clinicName.toLowerCase() == rDoc.clinicName.toLowerCase()),
+        );
+        if (!alreadyIn) {
+          merged.add(rDoc);
+        }
       }
     }
-    return list;
+    return merged;
+  }
+
+  List<ClinicModel> _getLocalFilteredClinics() {
+    final favClinics = _patientService.myFavouriteClinics;
+    final allClinics = _patientService.allClinics;
+
+    final ordered = <ClinicModel>[];
+    if (widget.preselectedClinic != null) {
+      ordered.add(widget.preselectedClinic!);
+    }
+    for (final c in favClinics) {
+      if (!ordered.any((x) => x.id == c.id)) ordered.add(c);
+    }
+    for (final c in allClinics) {
+      if (!ordered.any((x) => x.id == c.id)) ordered.add(c);
+    }
+
+    final specialtyFiltered = _selectedSpecialty == 'All'
+        ? ordered
+        : ordered.where((clinic) {
+            final docs = _patientService.getDoctorsForClinic(clinic);
+            final matchesDocSpec = docs.any((d) => MedicalSpecialtyModel.matchesSpecialtyFilter(
+                  d.specialty,
+                  _selectedSpecialty,
+                  specialties: _patientService.specialties,
+                ));
+            final matchesService = clinic.services.any(
+              (s) => s.toLowerCase().contains(_selectedSpecialty.toLowerCase()),
+            );
+            return matchesDocSpec || matchesService;
+          }).toList();
+
+    if (_searchQuery.isEmpty) {
+      return specialtyFiltered;
+    }
+
+    return specialtyFiltered.where((clinic) {
+      final docs = _patientService.getDoctorsForClinic(clinic);
+      final haystack = [
+        clinic.clinicName,
+        clinic.clinicAddress,
+        clinic.location,
+        clinic.city,
+        clinic.district,
+        clinic.state,
+        clinic.pincode,
+        ...clinic.services,
+        ...docs.map((d) => '${d.name} ${d.specialty}'),
+      ].join(' ').toLowerCase();
+      return haystack.contains(_searchQuery);
+    }).toList();
+  }
+
+  List<ClinicModel> _getFilteredClinics() {
+    final merged = List<ClinicModel>.from(_getLocalFilteredClinics());
+    if (_searchQuery.isNotEmpty && _remoteSearchClinics.isNotEmpty) {
+      for (final rClinic in _remoteSearchClinics) {
+        final alreadyIn = merged.any(
+          (c) => (rClinic.id.isNotEmpty && c.id == rClinic.id) ||
+              c.clinicName.toLowerCase() == rClinic.clinicName.toLowerCase(),
+        );
+        if (!alreadyIn) {
+          merged.add(rClinic);
+        }
+      }
+    }
+    return merged;
+  }
+
+  List<String> _associatedDoctorLabelsForClinic(ClinicModel clinic) {
+    final localDocs = _patientService.getDoctorsForClinic(clinic);
+    if (localDocs.isNotEmpty) {
+      return localDocs
+          .map((d) => d.specialty.trim().isNotEmpty ? '${d.name} (${d.specialty})' : d.name)
+          .toList();
+    }
+    return _remoteClinicDoctorNames[clinic.id] ?? const [];
+  }
+
+  List<String> _availableSpecialtyFilters() {
+    return MedicalSpecialtyModel.sortSpecialtiesAlphabetically(
+      <String>[
+        'All',
+        ...MedicalSpecialtyModel.coreInitialSpecialties,
+        ..._patientService.specialties.map((s) => s.name),
+      ],
+      pinFirst: 'All',
+    );
   }
 
   bool _isDoctorFavourite(DoctorModel doc) {
@@ -293,24 +518,31 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     final friendMobile = _mobileController.text.trim();
     final note = _noteController.text.trim();
     final selectedDoc = _selectedDoctor;
+    final selectedClinic = _selectedClinic;
     final resolvedSpecialty = _selectedSpecialty != 'All'
         ? _selectedSpecialty
         : (selectedDoc != null && selectedDoc.specialty.trim().isNotEmpty
             ? selectedDoc.specialty.trim()
             : 'General Physician / MBBS');
 
-    if (selectedDoc == null && _selectedSpecialty == 'All') {
+    if (selectedDoc == null && selectedClinic == null && _selectedSpecialty == 'All') {
       setState(() {
-        _errorMessage = 'Please select a specialty or choose a doctor to refer your friend.';
+        _errorMessage = 'Please select a doctor, a clinic, or a specialty to refer your friend.';
       });
       return;
     }
+
+    final String targetSummaryLabel = selectedDoc != null
+        ? 'Doctor: ${selectedDoc.name}'
+        : (selectedClinic != null
+            ? 'Clinic: ${selectedClinic.clinicName}'
+            : 'Doctor: No specific doctor (Match by specialty)');
 
     final confirmedResult = await _showReferralConfirmationDialog(
       friendName: friendName,
       friendMobile: friendMobile,
       specialty: resolvedSpecialty,
-      doctorName: selectedDoc?.name ?? 'No specific doctor (Match by specialty)',
+      targetSummaryLabel: targetSummaryLabel,
       note: note,
     );
     if (confirmedResult == null || !mounted) return;
@@ -324,19 +556,37 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     try {
       final resolvedCity = (selectedDoc?.city ?? '').trim().isNotEmpty
           ? selectedDoc!.city.trim()
-          : (_patientService.currentPatient.city.trim().isNotEmpty
-              ? _patientService.currentPatient.city.trim()
-              : 'Not specified');
+          : ((selectedClinic?.city ?? '').trim().isNotEmpty
+              ? selectedClinic!.city.trim()
+              : (_patientService.currentPatient.city.trim().isNotEmpty
+                  ? _patientService.currentPatient.city.trim()
+                  : 'Not specified'));
       final resolvedPincode = (selectedDoc?.pincode ?? '').trim().isNotEmpty
           ? selectedDoc!.pincode.trim()
-          : (_patientService.currentPatient.pincode.trim().isNotEmpty
-              ? _patientService.currentPatient.pincode.trim()
-              : '000000');
+          : ((selectedClinic?.pincode ?? '').trim().isNotEmpty
+              ? selectedClinic!.pincode.trim()
+              : (_patientService.currentPatient.pincode.trim().isNotEmpty
+                  ? _patientService.currentPatient.pincode.trim()
+                  : '000000'));
       final resolvedLocation = (selectedDoc?.clinicAddress ?? '').trim().isNotEmpty
           ? selectedDoc!.clinicAddress.trim()
-          : ((selectedDoc?.clinicName ?? '').trim().isNotEmpty
-              ? selectedDoc!.clinicName.trim()
-              : resolvedCity);
+          : ((selectedClinic?.displayAddress ?? '').trim().isNotEmpty
+              ? selectedClinic!.displayAddress.trim()
+              : ((selectedDoc?.clinicName ?? '').trim().isNotEmpty
+                  ? selectedDoc!.clinicName.trim()
+                  : ((selectedClinic?.clinicName ?? '').trim().isNotEmpty
+                      ? selectedClinic!.clinicName.trim()
+                      : resolvedCity)));
+
+      final resolvedClinicId = selectedClinic != null
+          ? (selectedClinic.id.isNotEmpty ? selectedClinic.id : selectedClinic.userId)
+          : (selectedDoc?.clinicId ?? '');
+      final resolvedClinicName = selectedClinic != null
+          ? selectedClinic.clinicName
+          : selectedDoc?.clinicName;
+      final resolvedTargetPhone = selectedClinic != null
+          ? selectedClinic.phone
+          : selectedDoc?.phone;
 
       // 1. Submit referral to backend API and Supabase
       final res = await _patientService.submitPatientReferral(
@@ -352,15 +602,19 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             ? note
             : (selectedDoc != null
                 ? 'Referral consultation with ${selectedDoc.name}'
-                : '$resolvedSpecialty referral request'),
+                : (selectedClinic != null
+                    ? 'Clinic referral to ${selectedClinic.clinicName}'
+                    : '$resolvedSpecialty referral request')),
         doctorId: selectedDoc == null
             ? ''
             : (selectedDoc.id.isNotEmpty ? selectedDoc.id : selectedDoc.userId),
+        clinicId: resolvedClinicId,
         doctorName: selectedDoc?.name,
-        doctorClinicName: selectedDoc?.clinicName,
-        doctorCity: selectedDoc?.city,
-        doctorPincode: selectedDoc?.pincode,
-        doctorPhone: selectedDoc?.phone,
+        doctorClinicName: resolvedClinicName,
+        doctorLocation: resolvedLocation,
+        doctorCity: resolvedCity,
+        doctorPincode: resolvedPincode,
+        doctorPhone: resolvedTargetPhone,
         sendWhatsApp: sendWhatsApp,
       );
 
@@ -374,7 +628,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
               patientName: friendName,
               title: 'Referral Document: ${att.name}',
               category: att.isPdf ? 'Medical Report' : 'Medical X-ray',
-              description: 'Attachment for referral (${selectedDoc?.name ?? resolvedSpecialty}). Note: $note',
+              description: 'Attachment for referral (${selectedDoc?.name ?? selectedClinic?.clinicName ?? resolvedSpecialty}). Note: $note',
               fileName: att.name,
               fileType: att.extension,
               fileSize: att.sizeBytes,
@@ -393,7 +647,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       if (res['success'] == true) {
         _showSuccessDialog(
           friendName,
-          selectedDoc?.name ?? '$resolvedSpecialty specialist',
+          selectedDoc?.name ?? selectedClinic?.clinicName ?? '$resolvedSpecialty specialist',
         );
       } else {
         final message = res['message']?.toString() ?? 'Failed to send referral. Please try again.';
@@ -416,7 +670,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     required String friendName,
     required String friendMobile,
     required String specialty,
-    required String doctorName,
+    required String targetSummaryLabel,
     required String note,
   }) async {
     bool sendWhatsApp = false;
@@ -439,7 +693,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                 const SizedBox(height: 6),
                 Text('Specialty: $specialty', style: const TextStyle(fontSize: 13.5)),
                 const SizedBox(height: 6),
-                Text('Doctor: $doctorName', style: const TextStyle(fontSize: 13.5)),
+                Text(targetSummaryLabel, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
                 if (note.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Text('Note: $note', style: const TextStyle(fontSize: 13, color: Color(0xFF475569))),
@@ -574,35 +828,39 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   @override
   Widget build(BuildContext context) {
     final filteredDoctors = _getFilteredDoctors();
+    final filteredClinics = _getFilteredClinics();
 
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
-        child: Column(
-          children: [
-            // Top App Bar / Header
-            _buildHeader(context),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 780),
+            child: Column(
+              children: [
+                // Top App Bar / Header
+                _buildHeader(context),
 
-            // Scrollable Referral Form
-            Expanded(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Subtitle Description
-                      const Text(
-                        'Share a doctor you trust. We\'ll keep track of the referral for you.',
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: Color(0xFF64748B),
-                          height: 1.4,
-                          fontWeight: FontWeight.w400,
-                        ),
-                      ),
+                // Scrollable Referral Form
+                Expanded(
+                  child: SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Subtitle Description
+                          const Text(
+                            'Share a doctor or clinic you trust. We\'ll keep track of the referral for you.',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: Color(0xFF64748B),
+                              height: 1.4,
+                              fontWeight: FontWeight.w400,
+                            ),
+                          ),
                       const SizedBox(height: 22),
 
                       // 1. Friend's Name
@@ -694,13 +952,21 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       ),
                       const SizedBox(height: 16),
 
-                      _buildSectionLabel('REFER TO (OPTIONAL DOCTOR)'),
+                      _buildSectionLabel('REFER TO (DOCTOR OR CLINIC)'),
                       const SizedBox(height: 8),
+
+                      // Auto-populated Selected Doctor or Clinic Summary Card
+                      if (_selectedDoctor != null || _selectedClinic != null) ...[
+                        _buildSelectedTargetSummaryCard(),
+                        const SizedBox(height: 12),
+                      ],
+
                       InkWell(
                         key: const Key('referral_no_specific_doctor_option'),
                         onTap: () {
                           setState(() {
                             _selectedDoctor = null;
+                            _selectedClinic = null;
                             if (_selectedSpecialty == 'All') {
                               _selectedSpecialty = 'General Physician / MBBS';
                             }
@@ -712,13 +978,15 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                           width: double.infinity,
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                           decoration: BoxDecoration(
-                            color: _selectedDoctor == null
+                            color: (_selectedDoctor == null && _selectedClinic == null)
                                 ? AppTheme.gsNavy.withValues(alpha: 0.05)
                                 : const Color(0xFFF8FAFC),
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
-                              color: _selectedDoctor == null ? AppTheme.gsNavy : const Color(0xFFE2E8F0),
-                              width: _selectedDoctor == null ? 1.6 : 1,
+                              color: (_selectedDoctor == null && _selectedClinic == null)
+                                  ? AppTheme.gsNavy
+                                  : const Color(0xFFE2E8F0),
+                              width: (_selectedDoctor == null && _selectedClinic == null) ? 1.6 : 1,
                             ),
                           ),
                           child: Row(
@@ -727,14 +995,18 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                               const SizedBox(width: 10),
                               const Expanded(
                                 child: Text(
-                                  'No specific doctor — match by specialty',
+                                  'No specific doctor or clinic — match by specialty',
                                   style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                               Icon(
-                                _selectedDoctor == null ? Icons.radio_button_checked : Icons.radio_button_off,
-                                color: _selectedDoctor == null ? AppTheme.gsNavy : const Color(0xFF94A3B8),
+                                (_selectedDoctor == null && _selectedClinic == null)
+                                    ? Icons.radio_button_checked
+                                    : Icons.radio_button_off,
+                                color: (_selectedDoctor == null && _selectedClinic == null)
+                                    ? AppTheme.gsNavy
+                                    : const Color(0xFF94A3B8),
                                 size: 20,
                               ),
                             ],
@@ -752,7 +1024,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                           color: Color(0xFF0F172A),
                         ),
                         decoration: _inputDecoration(
-                          hintText: 'Search doctor by name, specialty...',
+                          hintText: searchPlaceholderText,
                           prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFF94A3B8), size: 20),
                           suffixIcon: _searchController.text.isNotEmpty
                               ? IconButton(
@@ -764,18 +1036,84 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'Showing your favourite and visited doctors. Search to find others.',
+                        'Search by doctor name, speciality, clinic name, pincode, or address to select a doctor or clinic.',
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 12.5,
                           color: Color(0xFF64748B),
                           height: 1.35,
                         ),
                       ),
                       const SizedBox(height: 12),
 
-                      // Doctor Selection Cards
-                      if (filteredDoctors.isEmpty)
+                      // Loading State
+                      if (_isSearchingBackend) ...[
                         Container(
+                          key: const Key('referral_search_loading'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.gsNavy),
+                              ),
+                              SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  'Searching doctors and clinics...',
+                                  style: TextStyle(fontSize: 13, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+
+                      // Error State
+                      if (_searchErrorMessage != null) ...[
+                        Container(
+                          key: const Key('referral_search_error'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          decoration: BoxDecoration(
+                            color: const Color(0x14FE3434),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0x40FE3434)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.wifi_off_rounded, color: AppTheme.gsRed, size: 18),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _searchErrorMessage!,
+                                  style: const TextStyle(color: Color(0xFFB91C1C), fontSize: 12.5),
+                                ),
+                              ),
+                              TextButton(
+                                key: const Key('referral_search_retry_btn'),
+                                onPressed: () => _performBackendSearch(_searchQuery),
+                                child: const Text('Retry', style: TextStyle(fontWeight: FontWeight.bold)),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+
+                      // Unified Doctor + Clinic Results
+                      if (filteredDoctors.isEmpty && filteredClinics.isEmpty && !_isSearchingBackend)
+                        Container(
+                          key: const Key('referral_search_no_results'),
                           width: double.infinity,
                           padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
                           decoration: BoxDecoration(
@@ -783,30 +1121,69 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                             borderRadius: BorderRadius.circular(16),
                             border: Border.all(color: const Color(0xFFE2E8F0)),
                           ),
-                          child: const Center(
-                            child: Text(
-                              'No doctors found matching your search.',
-                              style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
-                            ),
+                          child: const Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.search_off_rounded, color: Color(0xFF94A3B8), size: 28),
+                              SizedBox(height: 8),
+                              Text(
+                                'No doctors or clinics found matching your search.',
+                                style: TextStyle(color: Color(0xFF64748B), fontSize: 13, fontWeight: FontWeight.w600),
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
                           ),
                         )
-                      else
-                        ListView.separated(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          itemCount: filteredDoctors.length > 5 && _searchQuery.isEmpty ? 4 : filteredDoctors.length,
-                          separatorBuilder: (_, __) => const SizedBox(height: 10),
-                          itemBuilder: (context, index) {
-                            final doc = filteredDoctors[index];
-                            final isSelected = _selectedDoctor?.id == doc.id ||
-                                (_selectedDoctor != null &&
-                                    _selectedDoctor!.name == doc.name &&
-                                    _selectedDoctor!.clinicName == doc.clinicName);
-                            final isFav = _isDoctorFavourite(doc);
+                      else ...[
+                        if (filteredDoctors.isNotEmpty) ...[
+                          _buildResultGroupHeader(
+                            icon: Icons.medical_services_rounded,
+                            title: 'Doctors (${filteredDoctors.length})',
+                            accentColor: AppTheme.gsRed,
+                          ),
+                          const SizedBox(height: 8),
+                          ListView.separated(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: filteredDoctors.length > 5 && _searchQuery.isEmpty ? 4 : filteredDoctors.length,
+                            separatorBuilder: (_, __) => const SizedBox(height: 10),
+                            itemBuilder: (context, index) {
+                              final doc = filteredDoctors[index];
+                              final isSelected = _selectedDoctor != null &&
+                                  (_selectedDoctor!.id == doc.id ||
+                                      (_selectedDoctor!.name == doc.name &&
+                                          _selectedDoctor!.clinicName == doc.clinicName));
+                              final isFav = _isDoctorFavourite(doc);
 
-                            return _buildDoctorCard(doc, isSelected, isFav);
-                          },
-                        ),
+                              return _buildDoctorCard(doc, isSelected, isFav);
+                            },
+                          ),
+                        ],
+                        if (filteredClinics.isNotEmpty &&
+                            (_searchQuery.isNotEmpty || _selectedClinic != null || filteredClinics.isNotEmpty)) ...[
+                          if (filteredDoctors.isNotEmpty) const SizedBox(height: 14),
+                          _buildResultGroupHeader(
+                            icon: Icons.local_hospital_rounded,
+                            title: 'Clinics (${filteredClinics.length})',
+                            accentColor: AppTheme.gsNavy,
+                          ),
+                          const SizedBox(height: 8),
+                          ListView.separated(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: filteredClinics.length > 4 && _searchQuery.isEmpty ? 3 : filteredClinics.length,
+                            separatorBuilder: (_, __) => const SizedBox(height: 10),
+                            itemBuilder: (context, index) {
+                              final clinic = filteredClinics[index];
+                              final isSelected = _selectedClinic != null &&
+                                  (_selectedClinic!.id == clinic.id ||
+                                      _selectedClinic!.clinicName.toLowerCase() ==
+                                          clinic.clinicName.toLowerCase());
+                              return _buildClinicCard(clinic, isSelected);
+                            },
+                          ),
+                        ],
+                      ],
                       const SizedBox(height: 20),
 
                       // 4. Note (Optional)
@@ -917,6 +1294,8 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             _buildBottomActionBar(),
           ],
         ),
+          ),
+        ),
       ),
     );
   }
@@ -1019,11 +1398,342 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     );
   }
 
-  Widget _buildDoctorCard(DoctorModel doc, bool isSelected, bool isFav) {
+  Widget _buildResultGroupHeader({
+    required IconData icon,
+    required String title,
+    required Color accentColor,
+  }) {
+    return Row(
+      children: [
+        Icon(icon, size: 15, color: accentColor),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              color: accentColor,
+              letterSpacing: 0.3,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSelectedTargetSummaryCard() {
+    final isDoctor = _selectedDoctor != null;
+    final doc = _selectedDoctor;
+    final clinic = _selectedClinic;
+    final badgeLabel = isDoctor ? 'SELECTED DOCTOR' : 'SELECTED CLINIC';
+    final title = isDoctor ? doc!.name : clinic!.clinicName;
+    final subtitle = isDoctor
+        ? '${doc!.specialty}${doc.clinicName.isNotEmpty ? ' · ${doc.clinicName}' : ''}'
+        : [
+            if (clinic!.displayAddress.isNotEmpty) clinic.displayAddress,
+            if (clinic.pincode.trim().isNotEmpty) 'PIN ${clinic.pincode.trim()}',
+          ].join(' · ');
+    final locationLine = isDoctor
+        ? [
+            if (doc!.clinicAddress.trim().isNotEmpty) doc.clinicAddress.trim(),
+            if (doc.city.trim().isNotEmpty) doc.city.trim(),
+            if (doc.pincode.trim().isNotEmpty) doc.pincode.trim(),
+          ].join(', ')
+        : _associatedDoctorLabelsForClinic(clinic!).take(2).join(', ');
+
+    return Container(
+      key: const Key('referral_selected_summary_card'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppTheme.gsNavy.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.gsNavy, width: 1.5),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: isDoctor ? AppTheme.gsRed : AppTheme.gsNavy,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              isDoctor ? Icons.medical_services_rounded : Icons.local_hospital_rounded,
+              color: Colors.white,
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  badgeLabel,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                    color: isDoctor ? AppTheme.gsRed : AppTheme.gsNavy,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF0F172A),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+                if (locationLine.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    isDoctor ? locationLine : 'Doctors: $locationLine',
+                    style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          IconButton(
+            key: const Key('referral_clear_selected_target_btn'),
+            tooltip: 'Clear selection',
+            onPressed: () {
+              setState(() {
+                _selectedDoctor = null;
+                _selectedClinic = null;
+              });
+            },
+            icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildClinicCard(ClinicModel clinic, bool isSelected) {
+    final addressParts = <String>[
+      if (clinic.displayAddress.isNotEmpty) clinic.displayAddress,
+      if (clinic.city.trim().isNotEmpty &&
+          !clinic.displayAddress.toLowerCase().contains(clinic.city.trim().toLowerCase()))
+        clinic.city.trim(),
+      if (clinic.pincode.trim().isNotEmpty) 'PIN ${clinic.pincode.trim()}',
+    ];
+    final associatedDoctors = _associatedDoctorLabelsForClinic(clinic);
+
     return InkWell(
+      key: Key('referral_clinic_result_${clinic.id}'),
+      onTap: () {
+        setState(() {
+          _selectedClinic = clinic;
+          _selectedDoctor = null;
+          _errorMessage = null;
+        });
+      },
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isSelected ? AppTheme.gsNavy.withValues(alpha: 0.04) : Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: isSelected ? AppTheme.gsNavy : const Color(0xFFE2E8F0),
+            width: isSelected ? 1.8 : 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.02),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: AppTheme.gsNavy,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Center(
+                child: Icon(Icons.local_hospital_rounded, color: Colors.white, size: 22),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppTheme.gsNavy.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          'CLINIC',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.gsNavy,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          clinic.clinicName,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF0F172A),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (addressParts.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.location_on_outlined, size: 13.5, color: Color(0xFF64748B)),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            addressParts.join(' · '),
+                            style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (associatedDoctors.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        ...associatedDoctors.take(2).map((docLabel) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF1F5F9),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                docLabel,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF334155),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            )),
+                        if (associatedDoctors.length > 2)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                            decoration: BoxDecoration(
+                              color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '+${associatedDoctors.length - 2} doctors',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.gsNavy,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Container(
+              width: 22,
+              height: 22,
+              margin: const EdgeInsets.only(top: 4),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: isSelected ? AppTheme.gsNavy : const Color(0xFFCBD5E1),
+                  width: 2,
+                ),
+              ),
+              child: isSelected
+                  ? Center(
+                      child: Container(
+                        width: 10,
+                        height: 10,
+                        decoration: const BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: AppTheme.gsNavy,
+                        ),
+                      ),
+                    )
+                  : null,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDoctorCard(DoctorModel doc, bool isSelected, bool isFav) {
+    final locationParts = <String>[
+      if (doc.clinicAddress.trim().isNotEmpty) doc.clinicAddress.trim(),
+      if (doc.city.trim().isNotEmpty &&
+          !doc.clinicAddress.toLowerCase().contains(doc.city.trim().toLowerCase()))
+        doc.city.trim(),
+      if (doc.pincode.trim().isNotEmpty) 'PIN ${doc.pincode.trim()}',
+    ];
+
+    return InkWell(
+      key: Key('referral_doctor_result_${doc.id}'),
       onTap: () {
         setState(() {
           _selectedDoctor = doc;
+          _selectedClinic = null;
+          if (doc.specialty.trim().isNotEmpty && _selectedSpecialty == 'All') {
+            _selectedSpecialty = doc.specialty.trim();
+          }
           _errorMessage = null;
         });
       },
@@ -1082,20 +1792,43 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             ),
             const SizedBox(width: 12),
 
-            // Doctor Info (Name, Specialty, Clinic)
+            // Doctor Info (Badge, Name, Specialty, Clinic, Location)
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    doc.name,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF0F172A),
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppTheme.gsRed.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          'DOCTOR',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.gsRed,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          doc.name,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF0F172A),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 3),
                   Row(
@@ -1110,10 +1843,11 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       ],
                       Expanded(
                         child: Text(
-                          '${doc.specialty} · ${doc.clinicName.isNotEmpty ? doc.clinicName : 'Clinic'}',
+                          '${doc.specialty}${doc.clinicName.isNotEmpty ? ' · ${doc.clinicName}' : ''}',
                           style: const TextStyle(
                             fontSize: 12.5,
-                            color: Color(0xFF64748B),
+                            color: Color(0xFF475569),
+                            fontWeight: FontWeight.w500,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1121,6 +1855,18 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       ),
                     ],
                   ),
+                  if (locationParts.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      locationParts.join(' · '),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: Color(0xFF64748B),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ],
               ),
             ),

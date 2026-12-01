@@ -130,7 +130,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   void _toggleLanguage(String language) {
     setState(() {
       if (_selectedLanguages.contains(language)) {
-        if (_selectedLanguages.length > 1) {
+        if (_selectedRole == UserRole.dentist || _selectedLanguages.length > 1) {
           _selectedLanguages.remove(language);
         }
       } else {
@@ -1175,17 +1175,17 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     }
 
     final bool isFormValid = _registerFormKey.currentState!.validate();
-    final bool isDentistMissingMap = _selectedRole == UserRole.dentist &&
+    final bool isClinicMissingMap = _selectedRole == UserRole.clinic &&
         !ClinicDirectionsHelper.hasValidCoordinates(_selectedLatitude, _selectedLongitude);
-    if (isDentistMissingMap) {
+    if (isClinicMissingMap) {
       setState(() {
         _mapLocationError = 'Please select your clinic location on the map.';
       });
     } else if (_mapLocationError != null) {
       setState(() => _mapLocationError = null);
     }
-    if (!isFormValid || isDentistMissingMap) {
-      if (isDentistMissingMap) {
+    if (!isFormValid || isClinicMissingMap) {
+      if (isClinicMissingMap) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('⚠️ Please select your clinic location on the map before continuing.'),
@@ -1265,7 +1265,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       return;
     }
 
-    if (_selectedRole == UserRole.dentist || _selectedRole == UserRole.clinic) {
+    if (_selectedRole == UserRole.clinic) {
       if (_clinicNameController.text.trim().isEmpty ||
           clinicAddress.isEmpty ||
           stateValue.isEmpty ||
@@ -1292,13 +1292,54 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       }
     }
 
+    if (_selectedRole == UserRole.dentist) {
+      final doctorQualification = _qualificationController.text.trim();
+      final doctorSpecialty = (_selectedSpecialty ?? '').trim();
+      if (name.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ Please enter doctor name.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
+      if (_selectedLanguages.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ Please select at least one language you consult in.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
+      if (doctorSpecialty.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ Please select a speciality.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
+      if (doctorQualification.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ Please enter qualification.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
+    }
+
     setState(() => _isRegistering = true);
 
     final List<String> selectedLangs = <String>[
       ...kGsHealthLanguages.where(_selectedLanguages.contains),
       ..._selectedLanguages.where((l) => l.trim().isNotEmpty && !kGsHealthLanguages.contains(l)),
     ];
-    if (selectedLangs.isEmpty) {
+    if (_selectedRole != UserRole.dentist && selectedLangs.isEmpty) {
       selectedLangs.add('English');
     }
 
@@ -1316,6 +1357,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     final double? submittedLongitude =
         _selectedRole == UserRole.patient ? null : _selectedLongitude;
 
+    final String rawExpDigits = _experienceController.text.replaceAll(RegExp(r'[^0-9]'), '');
+    final int? parsedExperienceYears = _selectedRole == UserRole.dentist && rawExpDigits.isNotEmpty
+        ? int.tryParse(rawExpDigits)
+        : null;
+
     try {
       final res = await ApiService().registerUser(
         name: name,
@@ -1326,15 +1372,9 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         gender: _selectedGender,
         bloodGroup: _selectedBloodGroup,
         emergencyContact: _emergencyContactController.text.trim(),
-        specialty: _selectedRole == UserRole.dentist ? (_selectedSpecialty ?? 'General Medicine') : null,
-        qualification: _selectedRole == UserRole.dentist
-            ? (_qualificationController.text.trim().isNotEmpty
-                ? _qualificationController.text.trim()
-                : MedicalSpecialtyModel.getDefaultQualificationForSpecialty(_selectedSpecialty ?? 'General Medicine'))
-            : null,
-        experienceYears: _selectedRole == UserRole.dentist
-            ? (int.tryParse(_experienceController.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 5)
-            : null,
+        specialty: _selectedRole == UserRole.dentist ? _selectedSpecialty!.trim() : null,
+        qualification: _selectedRole == UserRole.dentist ? _qualificationController.text.trim() : null,
+        experienceYears: parsedExperienceYears,
         licenseNumber: _selectedRole == UserRole.dentist ? _licenseNoController.text.trim() : null,
         clinicId: _selectedRole == UserRole.dentist ? _selectedClinicId : null,
         clinicName: submittedClinicName,
@@ -1435,7 +1475,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         } else if (_selectedRole == UserRole.dentist) {
           // Wipe any cached visits/requests/patients from prior sessions before onboarding new doctor
           await PatientProblemService().clearAllDataAndStorage();
-          final exp = int.tryParse(_experienceController.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 5;
+          final exp = parsedExperienceYears ?? 0;
           final effectiveSpec = _selectedSpecialty ?? 'General Medicine';
           final effectiveQual = _qualificationController.text.trim().isNotEmpty
               ? _qualificationController.text.trim()
@@ -2309,7 +2349,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           // Centered Official GS HEALTH Logo
           const Center(
             child: GsHealthLogo(
-              height: 42,
+              height: 68,
               alignment: Alignment.center,
             ),
           ),
@@ -2736,18 +2776,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   }
 
   Widget _buildRegistrationView(PatientProblemService service) {
-    // Dental specialties first (matches reference chip order), followed by every
-    // other active specialty already supported by the platform.
-    final specialtyOptions = <String>{
-      'General Dentistry',
-      'Orthodontics',
-      'Endodontics',
-      'Periodontics',
-      'Pediatric Dentistry',
-      'Oral & Maxillofacial Surgery',
-      'Prosthodontics',
-      ...service.activeSpecialtyNames,
-    }.toList();
+    // Unified masterdata + dental sub-specialties sorted case-insensitively A–Z.
+    final specialtyOptions = MedicalSpecialtyModel.buildCanonicalDoctorSpecialties(
+      activeSpecialtyNames: service.activeSpecialtyNames,
+      sortKeyBuilder: gsSpecialtyDisplayLabel,
+    );
 
     return GsHealthRegistrationView(
       formKey: _registerFormKey,
