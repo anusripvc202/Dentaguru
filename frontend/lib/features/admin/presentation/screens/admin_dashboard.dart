@@ -1958,13 +1958,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       children: [
         const SizedBox(height: 18),
         const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: DentaGuruLogo(height: 36),
+          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Center(
+            child: DentaGuruLogo(height: 60),
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 16),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -10833,17 +10832,35 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                       ),
                       const SizedBox(height: 8),
 
-                      // Action button
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: () => _showAdminReferralDetailsModal(context, ref),
-                          icon: const Icon(Icons.visibility_rounded, size: 14, color: AppTheme.primaryBlue),
-                          label: const Text(
-                            'View Referral Details',
-                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
+                      // Action buttons
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          Flexible(
+                            child: TextButton.icon(
+                              key: Key('admin_preview_delete_referral_btn_${ref.id}'),
+                              onPressed: () => _confirmDeleteAdminReferral(context, ref),
+                              icon: const Icon(Icons.delete_outline_rounded, size: 15, color: AppTheme.gsRed),
+                              label: const Text(
+                                'Delete',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: AppTheme.gsRed),
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: TextButton.icon(
+                              onPressed: () => _showAdminReferralDetailsModal(context, ref),
+                              icon: const Icon(Icons.visibility_rounded, size: 14, color: AppTheme.primaryBlue),
+                              label: const Text(
+                                'View Referral Details',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -11807,10 +11824,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
                         // 9. Actions
                         DataCell(
-                          IconButton(
-                            icon: const Icon(Icons.visibility_outlined, size: 18, color: AppTheme.primaryBlue),
-                            tooltip: 'View Referral Details',
-                            onPressed: () => _showAdminReferralDetailsModal(context, ref),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.visibility_outlined, size: 18, color: AppTheme.primaryBlue),
+                                tooltip: 'View Referral Details',
+                                onPressed: () => _showAdminReferralDetailsModal(context, ref),
+                              ),
+                              IconButton(
+                                key: Key('admin_table_delete_referral_btn_${ref.id}'),
+                                icon: const Icon(Icons.delete_outline_rounded, size: 18, color: AppTheme.gsRed),
+                                tooltip: 'Delete Referral',
+                                onPressed: () => _confirmDeleteAdminReferral(context, ref),
+                              ),
+                            ],
                           ),
                         ),
                       ],
@@ -11893,6 +11921,54 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           });
         }
       },
+    );
+  }
+
+  Future<void> _confirmDeleteAdminReferral(BuildContext context, PatientReferral ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          'Delete Referral?',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+        ),
+        content: Text(
+          'Permanently delete the referral for ${ref.referredPatientName}? This action cannot be undone.',
+          style: const TextStyle(fontSize: 13.5, color: Color(0xFF475569), height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
+          ),
+          ElevatedButton(
+            key: Key('confirm_delete_admin_referral_${ref.id}'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.gsRed,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final ok = await _problemService.deletePatientReferral(ref.id);
+    if (!mounted || !context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Referral for ${ref.referredPatientName} permanently deleted.'
+              : 'Could not delete referral.',
+        ),
+        backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 

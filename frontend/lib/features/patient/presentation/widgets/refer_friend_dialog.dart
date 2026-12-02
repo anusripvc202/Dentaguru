@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/models/referral_model.dart';
@@ -17,7 +18,7 @@ class ReferFriendDialog extends StatefulWidget {
     return showDialog(
       context: context,
       barrierDismissible: true,
-      builder: (ctx) => ReferFriendDialog(patientService: service),
+      builder: (ctx) => PatientLocaleScope(child: ReferFriendDialog(patientService: service)),
     );
   }
 
@@ -145,17 +146,15 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                   child: const Icon(Icons.group_add_rounded, color: Colors.white, size: 22),
                 ),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Refer a Friend & Grow',
+                      Text(PatientLocaleService().t('refer_friend_grow'),
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppTheme.textDark),
                         overflow: TextOverflow.ellipsis,
                       ),
-                      Text(
-                        'Invite friends to access verified medical specialists',
+                      Text(PatientLocaleService().t('refer_friend_subtitle'),
                         style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -205,8 +204,7 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                const Text(
-                                  'YOUR UNIQUE REFERRAL CODE',
+                                Text(PatientLocaleService().t('your_referral_code'),
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.bold,
@@ -225,18 +223,22 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(
-                                        referralCode,
-                                        style: const TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.w900,
-                                          letterSpacing: 2,
-                                          color: Color(0xFFFE3434),
+                                      Flexible(
+                                        child: Text(
+                                          referralCode,
+                                          style: const TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w900,
+                                            letterSpacing: 2,
+                                            color: Color(0xFFFE3434),
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                       ),
                                       const SizedBox(width: 8),
                                       InkWell(
-                                        onTap: () => _copyToClipboard(referralCode, 'Referral code copied to clipboard!'),
+                                        onTap: () => _copyToClipboard(referralCode, PatientLocaleService().t('link_copied')),
                                         child: const Icon(Icons.copy_rounded, size: 16, color: Color(0xFFFE3434)),
                                       ),
                                     ],
@@ -280,10 +282,10 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                               // Copy Link
                               Expanded(
                                 child: _buildShareButton(
-                                  label: 'Copy Link',
+                                  label: PatientLocaleService().t('copy_link'),
                                   icon: Icons.link_rounded,
                                   color: const Color(0xFFFE3434),
-                                  onTap: () => _copyToClipboard(referralLink, 'Referral link copied to clipboard!'),
+                                  onTap: () => _copyToClipboard(referralLink, PatientLocaleService().t('link_copied')),
                                 ),
                               ),
                             ],
@@ -291,13 +293,16 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                           const SizedBox(height: 18),
 
                           // ── 3. REFERRAL METRICS SUMMARY (3 KPI CARDS) ──
-                          const Row(
+                          Row(
                             children: [
-                              Icon(Icons.analytics_rounded, size: 16, color: AppTheme.primaryBlue),
-                              SizedBox(width: 6),
-                              Text(
-                                'My Referrals Summary',
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark),
+                              const Icon(Icons.analytics_rounded, size: 16, color: AppTheme.primaryBlue),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(PatientLocaleService().t('my_referrals_summary'),
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                             ],
                           ),
@@ -306,7 +311,7 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                             children: [
                               Expanded(
                                 child: _buildStatCard(
-                                  title: 'Total Referred',
+                                  title: PatientLocaleService().t('total_referred'),
                                   count: stats.totalReferred,
                                   color: const Color(0xFFFE3434),
                                   icon: Icons.group_rounded,
@@ -315,7 +320,7 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: _buildStatCard(
-                                  title: 'Registered Users',
+                                  title: PatientLocaleService().t('registered_users'),
                                   count: stats.registered + stats.consultationBooked + stats.consultationsCompleted,
                                   color: const Color(0xFFFE3434),
                                   icon: Icons.how_to_reg_rounded,
@@ -324,7 +329,7 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: _buildStatCard(
-                                  title: 'Consultations',
+                                  title: PatientLocaleService().t('consultations'),
                                   count: stats.consultationsCompleted + stats.consultationBooked,
                                   color: const Color(0xFF012A58),
                                   icon: Icons.task_alt_rounded,
@@ -339,13 +344,17 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                             children: [
                               const Icon(Icons.people_alt_rounded, size: 16, color: AppTheme.primaryBlue),
                               const SizedBox(width: 6),
-                              const Text(
-                                'Referred Friends Activity',
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark),
+                              Expanded(
+                                child: Text(
+                                  PatientLocaleService().t('my_referrals'),
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
-                              const Spacer(),
+                              const SizedBox(width: 8),
                               Text(
-                                '${referralsList.length} total',
+                                '${referralsList.length}',
                                 style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
                               ),
                             ],
@@ -360,12 +369,11 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                                 borderRadius: BorderRadius.circular(14),
                                 border: Border.all(color: const Color(0xFFE2E8F0)),
                               ),
-                              child: const Column(
+                              child: Column(
                                 children: [
                                   Icon(Icons.diversity_3_rounded, color: AppTheme.textMuted, size: 36),
                                   SizedBox(height: 8),
-                                  Text(
-                                    'No Friends Referred Yet',
+                                  Text(PatientLocaleService().t('no_referrals_yet'),
                                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark),
                                   ),
                                   SizedBox(height: 2),

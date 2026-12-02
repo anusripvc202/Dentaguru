@@ -137,7 +137,128 @@ void main() {
     expect(find.descendant(of: find.byType(GsHealthLogo), matching: find.byType(Text)), findsNothing);
     final firstImage = tester.widget<Image>(find.descendant(of: find.byType(GsHealthLogo), matching: find.byType(Image)).first);
     expect(firstImage.filterQuality, equals(FilterQuality.high));
-    expect(firstImage.height, greaterThanOrEqualTo(42.0));
+    expect(firstImage.height, greaterThanOrEqualTo(52.0));
+  });
+
+  test('GS Health logo & app icon PNGs have cleanly separated G and S letters (zero collision) and exact horizontal centering', () async {
+    final lightLogo = await decodeBase64Png(kGsHealthLogoBase64);
+    final bd = await lightLogo.toByteData(format: ui.ImageByteFormat.rawRgba);
+    expect(bd, isNotNull);
+    final bytes = bd!.buffer.asUint8List();
+
+    int gMaxX = -1;
+    int sMinX = 99999;
+    int allMinX = 99999;
+    int allMaxX = -1;
+
+    for (int y = 0; y < lightLogo.height; y++) {
+      for (int x = 0; x < lightLogo.width; x++) {
+        final idx = (y * lightLogo.width + x) * 4;
+        final r = bytes[idx];
+        final b = bytes[idx + 2];
+        final a = bytes[idx + 3];
+        if (a > 20) {
+          if (x < allMinX) allMinX = x;
+          if (x > allMaxX) allMaxX = x;
+          if (y < 375) {
+            // Navy G letter
+            if (b - r > 20 && x > gMaxX) gMaxX = x;
+            // Red S + leaf (to the right of x=480, excluding bottom arc)
+            if (r - b > 40 && x >= 480 && x < sMinX) sMinX = x;
+          }
+        }
+      }
+    }
+
+    final gsGap = sMinX - gMaxX;
+    expect(gsGap, greaterThanOrEqualTo(50),
+        reason: 'G and S must be clearly separated without overlapping (actual gap: $gsGap px)');
+
+    final artworkCenterX = (allMinX + allMaxX) / 2.0;
+    expect((artworkCenterX - 512.0).abs(), lessThanOrEqualTo(2.0),
+        reason: 'Logo artwork must be horizontally centered inside the 1024px canvas (actual center: $artworkCenterX)');
+
+    // Also verify square app_icon.png has clearly separated G and S (no interlocking collision)
+    final lightIcon = await decodeBase64Png(kGsHealthAppIconBase64);
+    final iconBd = await lightIcon.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final iconBytes = iconBd!.buffer.asUint8List();
+    int iconGMaxX = -1;
+    int iconSMinX = 99999;
+    for (int y = 0; y < 310; y++) {
+      for (int x = 0; x < lightIcon.width; x++) {
+        final idx = (y * lightIcon.width + x) * 4;
+        final r = iconBytes[idx];
+        final b = iconBytes[idx + 2];
+        final a = iconBytes[idx + 3];
+        if (a > 20) {
+          if (b - r > 20 && x > iconGMaxX) iconGMaxX = x;
+          if (r - b > 40 && x >= 230 && x < iconSMinX) iconSMinX = x;
+        }
+      }
+    }
+    expect(iconSMinX - iconGMaxX, greaterThanOrEqualTo(20),
+        reason: 'App icon G and S must be clearly separated without collision');
+  });
+
+  testWidgets('GsHealthLogo scales responsively and stays exactly horizontally centered with true aspect ratio across mobile, tablet, and desktop', (WidgetTester tester) async {
+    final viewports = <String, Size>{
+      'mobile': const Size(390, 844),
+      'tablet': const Size(768, 1024),
+      'desktop': const Size(1440, 900),
+    };
+    final recordedHeights = <String, double>{};
+
+    for (final entry in viewports.entries) {
+      tester.view.physicalSize = entry.value;
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                SizedBox(height: 16),
+                Center(
+                  child: GsHealthLogo(
+                    key: Key('responsive_gs_logo'),
+                    height: 64,
+                    alignment: Alignment.center,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final rect = tester.getRect(find.byKey(const Key('responsive_gs_logo')));
+      final centerX = (rect.left + rect.right) / 2.0;
+      final expectedCenterX = entry.value.width / 2.0;
+
+      // Exact horizontal center check
+      expect((centerX - expectedCenterX).abs(), lessThanOrEqualTo(1.0),
+          reason: '${entry.key}: logo centerX ($centerX) should equal viewport center ($expectedCenterX)');
+
+      // True aspect ratio (1024 / 682 ~= 1.5015) with zero stretching/distortion
+      final ratio = rect.width / rect.height;
+      expect((ratio - (1024.0 / 682.0)).abs(), lessThanOrEqualTo(0.05),
+          reason: '${entry.key}: logo aspect ratio ($ratio) must match original 1024:682');
+
+      // No horizontal clipping
+      expect(rect.left, greaterThan(0));
+      expect(rect.right, lessThan(entry.value.width));
+
+      recordedHeights[entry.key] = rect.height;
+    }
+
+    // Responsive scaling increases cleanly across mobile < tablet < desktop
+    expect(recordedHeights['mobile']!, greaterThanOrEqualTo(64.0));
+    expect(recordedHeights['tablet']!, greaterThan(recordedHeights['mobile']!));
+    expect(recordedHeights['desktop']!, greaterThan(recordedHeights['tablet']!));
+
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
   });
 }
 

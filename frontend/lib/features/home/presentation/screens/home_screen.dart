@@ -72,15 +72,16 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       backgroundColor: AppTheme.softBlueBg,
       // Fixed Mobile App Top Header with DentaGuru Logo (dissolves 100% into navbar color)
       appBar: AppBar(
+        toolbarHeight: 72,
+        centerTitle: true,
         backgroundColor: Colors.white,
         elevation: 1,
         shadowColor: Colors.black.withValues(alpha: 0.05),
         automaticallyImplyLeading: false,
-        titleSpacing: 10,
         title: const FittedBox(
           fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: DentaGuruLogo(height: 32),
+          alignment: Alignment.center,
+          child: DentaGuruLogo(height: 54),
         ),
         actions: [
           Padding(
@@ -1051,8 +1052,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       ),
       child: Column(
         children: [
-          const DentaGuruLogo(height: 46, darkBg: true),
-          const SizedBox(height: 16),
+          const Center(
+            child: DentaGuruLogo(height: 68, darkBg: true),
+          ),
+          const SizedBox(height: 18),
           const Text(
             'Ready to Experience GS HEALTH?',
             style: TextStyle(

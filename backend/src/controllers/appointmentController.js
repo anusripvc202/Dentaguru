@@ -2683,12 +2683,11 @@ exports.getDoctorVisitsCalendar = async (req, res) => {
                 return { ...enriched, asiaKolkataDate: apptYmd };
             });
 
-        // Filter strictly to referrals assigned to this doctor and deduplicate by referral ID
+        // Filter strictly to referrals assigned to this receiving specialist doctor and deduplicate by referral ID
         const seenReferralIds = new Set();
         const doctorReferralsRaw = (allReferrals || []).filter(r => {
-            const rDocId = String(r?.doctor_id || '').trim();
-            const rAssignedId = String(r?.assigned_doctor_id || '').trim();
-            const isMine = (rDocId && doctorIdSet.has(rDocId)) || (rAssignedId && doctorIdSet.has(rAssignedId));
+            const receivingDocId = String(r?.assigned_doctor_id || r?.doctor_id || '').trim();
+            const isMine = Boolean(receivingDocId && doctorIdSet.has(receivingDocId));
             if (!isMine) return false;
             const refIdKey = String(r?.id || '').trim();
             if (refIdKey && seenReferralIds.has(refIdKey)) return false;

@@ -1436,7 +1436,7 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
               // ── 6. GS HEALTH Footer Logo ──
               const Center(
                 child: GsHealthLogo(
-                  height: 32,
+                  height: 58,
                   alignment: Alignment.center,
                 ),
               ),

@@ -314,7 +314,8 @@ void main() {
     expect(find.text('Dr. Kavya Rao'), findsOneWidget);
     expect(find.textContaining('DCI-2026-881'), findsOneWidget);
     expect(find.text('Dr. Legacy Account'), findsOneWidget);
-    expect(find.textContaining('Requires Admin Review'), findsOneWidget);
+    expect(find.textContaining('Existing account without uploaded'), findsOneWidget);
+    expect(find.byKey(const Key('admin_request_cert_doctor_doc-legacy-1')), findsOneWidget);
 
     // View Certificate opens secure preview modal
     await tester.tap(find.byKey(const Key('admin_view_cert_doctor_doc-v-1')));
@@ -347,7 +348,17 @@ void main() {
     expect(find.textContaining('Jubilee Hills Road 36'), findsOneWidget);
     expect(find.textContaining('dmho_cert.png'), findsOneWidget);
 
+    // Clicking Approve before inspecting prompts Admin to inspect the uploaded DM&HO certificate first
     await tester.tap(find.byKey(const Key('admin_approve_clinic_clinic-v-1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('admin_inspect_before_approve_dialog')), findsOneWidget);
+
+    // Open certificate from prompt and approve directly inside viewer after inspecting
+    await tester.tap(find.byKey(const Key('admin_inspect_before_approve_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('admin_cert_viewer_dialog')), findsOneWidget);
+    expect(find.byKey(const Key('admin_cert_image_viewer_surface')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('admin_cert_viewer_approve_btn')));
     await tester.pumpAndSettle();
 
     expect(reviewCalls.length, 2);

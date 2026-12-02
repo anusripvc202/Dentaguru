@@ -681,8 +681,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
         builder: (ctx, setDialogState) => AlertDialog(
           key: const Key('referral_confirmation_dialog'),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: const Text(
-            'Confirm Referral Details',
+          title: Text(PatientLocaleService().t('confirm_referral_details'),
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
           ),
           content: SingleChildScrollView(
@@ -705,8 +704,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                   value: sendWhatsApp,
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
-                  title: const Text(
-                    'Also notify friend via WhatsApp (optional)',
+                  title: Text(PatientLocaleService().t('notify_friend_whatsapp'),
                     style: TextStyle(fontSize: 13),
                   ),
                   onChanged: (val) => setDialogState(() => sendWhatsApp = val ?? false),
@@ -718,7 +716,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             TextButton(
               key: const Key('referral_confirm_cancel_button'),
               onPressed: () => Navigator.of(ctx).pop(null),
-              child: const Text('Cancel'),
+              child: Text(PatientLocaleService().t('cancel')),
             ),
             ElevatedButton(
               key: const Key('referral_confirm_submit_button'),
@@ -727,7 +725,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                 backgroundColor: AppTheme.gsNavy,
                 foregroundColor: Colors.white,
               ),
-              child: const Text('Confirm & Send'),
+              child: Text(PatientLocaleService().t('confirm_and_send')),
             ),
           ],
         ),
@@ -762,8 +760,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                 ),
               ),
               const SizedBox(height: 18),
-              const Text(
-                'Referral Sent!',
+              Text(PatientLocaleService().t('referral_sent_title'),
                 style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
@@ -797,7 +794,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
-                      child: const Text('My referrals', style: TextStyle(fontWeight: FontWeight.bold)),
+                      child: Text(PatientLocaleService().t('my_referrals'), style: TextStyle(fontWeight: FontWeight.bold)),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -814,7 +811,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         elevation: 0,
                       ),
-                      child: const Text('Done', style: TextStyle(fontWeight: FontWeight.bold)),
+                      child: Text(PatientLocaleService().t('done'), style: TextStyle(fontWeight: FontWeight.bold)),
                     ),
                   ),
                 ],
@@ -1062,7 +1059,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(color: const Color(0xFFE2E8F0)),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               SizedBox(
@@ -1072,8 +1069,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                               ),
                               SizedBox(width: 10),
                               Flexible(
-                                child: Text(
-                                  'Searching doctors and clinics...',
+                                child: Text(PatientLocaleService().t('searching_doctors_clinics'),
                                   style: TextStyle(fontSize: 13, color: Color(0xFF475569), fontWeight: FontWeight.w600),
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -1108,7 +1104,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                               TextButton(
                                 key: const Key('referral_search_retry_btn'),
                                 onPressed: () => _performBackendSearch(_searchQuery),
-                                child: const Text('Retry', style: TextStyle(fontWeight: FontWeight.bold)),
+                                child: Text(PatientLocaleService().t('retry'), style: TextStyle(fontWeight: FontWeight.bold)),
                               ),
                             ],
                           ),
@@ -1126,13 +1122,12 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                             borderRadius: BorderRadius.circular(16),
                             border: Border.all(color: const Color(0xFFE2E8F0)),
                           ),
-                          child: const Column(
+                          child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.search_off_rounded, color: Color(0xFF94A3B8), size: 28),
                               SizedBox(height: 8),
-                              Text(
-                                'No doctors or clinics found matching your search.',
+                              Text(PatientLocaleService().t('no_doctors_clinics_found'),
                                 style: TextStyle(color: Color(0xFF64748B), fontSize: 13, fontWeight: FontWeight.w600),
                                 textAlign: TextAlign.center,
                               ),
@@ -1527,7 +1522,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
           ),
           IconButton(
             key: const Key('referral_clear_selected_target_btn'),
-            tooltip: 'Clear selection',
+            tooltip: PatientLocaleService().t('clear_selection'),
             onPressed: () {
               setState(() {
                 _selectedDoctor = null;
@@ -1607,8 +1602,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                           color: AppTheme.gsNavy.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(6),
                         ),
-                        child: const Text(
-                          'CLINIC',
+                        child: Text(PatientLocaleService().t('clinic_label'),
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w800,
@@ -1815,8 +1809,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                           color: AppTheme.gsRed.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(6),
                         ),
-                        child: const Text(
-                          'DOCTOR',
+                        child: Text(PatientLocaleService().t('doctor_label'),
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w800,

@@ -549,15 +549,18 @@ class GsHealthAdminHeader extends StatelessWidget {
         color: Colors.white,
         border: Border(bottom: BorderSide(color: _kBorder)),
       ),
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Center(
-            child: GsHealthLogo(height: 48, alignment: Alignment.center),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 4),
+            child: Center(
+              child: GsHealthLogo(height: 64, alignment: Alignment.center),
+            ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Row(
             children: [
               Expanded(

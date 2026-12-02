@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -259,8 +260,21 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
     }
   }
 
+  bool get _isPatientMode => !widget.isDentistMode;
+  String _tr(String key, String fallback) =>
+      _isPatientMode ? PatientLocaleService().t(key) : fallback;
+
   @override
   Widget build(BuildContext context) {
+    if (_isPatientMode) {
+      return PatientLocaleScope(
+        child: Builder(builder: (ctx) => _buildContent(ctx)),
+      );
+    }
+    return _buildContent(context);
+  }
+
+  Widget _buildContent(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     const primaryColor = Color(0xFFFE3434);
@@ -1432,7 +1446,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                             ),
-                            child: const Text('Back'),
+                            child: Text(_tr('back_btn', 'Back')),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
@@ -1529,7 +1543,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogCtx).pop(),
-              child: const Text('Cancel'),
+              child: Text(_tr('cancel', 'Cancel')),
             ),
             ElevatedButton.icon(
               icon: const Icon(Icons.delete_forever_rounded, size: 16),
@@ -1609,8 +1623,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Referred Patient Details',
+                    Text(_tr('referred_patient_details', 'Referred Patient Details'),
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -1800,7 +1813,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                   ),
-                  child: const Text('Back'),
+                  child: Text(_tr('back_btn', 'Back')),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -1818,8 +1831,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
-                        children: const [
-                          Text('Review & Confirm', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                        children: [
+                          Text(_tr('review_and_confirm', 'Review & Confirm'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
                           SizedBox(width: 8),
                           Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
                         ],
@@ -1897,8 +1910,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Confirm Referral',
+                    Text(_tr('confirm_referral', 'Confirm Referral'),
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -2018,7 +2030,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                   ),
-                  child: const Text('Back'),
+                  child: Text(_tr('back_btn', 'Back')),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -2038,10 +2050,10 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                             )
                           : Row(
                               mainAxisAlignment: MainAxisAlignment.center,
-                              children: const [
+                              children: [
                                 Icon(Icons.check_circle_outline_rounded, size: 18, color: Colors.white),
                                 SizedBox(width: 8),
-                                Text('Submit Referral', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                                Text(_tr('submit_referral', 'Submit Referral'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
                               ],
                             ),
                     ),
@@ -2254,7 +2266,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                   ),
-                  child: const Text('Back'),
+                  child: Text(_tr('back_btn', 'Back')),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -2274,10 +2286,10 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                             )
                           : Row(
                               mainAxisAlignment: MainAxisAlignment.center,
-                              children: const [
+                              children: [
                                 Icon(Icons.check_circle_outline_rounded, size: 18, color: Colors.white),
                                 SizedBox(width: 8),
-                                Text('Send Referral', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                                Text(_tr('send_referral', 'Send Referral'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
                               ],
                             ),
                     ),
@@ -2389,8 +2401,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           ),
           const SizedBox(height: 14),
 
-          Text(
-            'Referral Submitted Successfully!',
+          Text(_tr('referral_sent_success', 'Referral Submitted Successfully!'),
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.bold,
@@ -2604,7 +2615,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 backgroundColor: primaryColor,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              child: const Text('View My Referrals', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
+              child: Text(_tr('my_referrals', 'View My Referrals'), style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
             ),
           ),
           const SizedBox(height: 8),
@@ -2613,8 +2624,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             height: 40,
             child: TextButton(
               onPressed: () => Navigator.pop(context),
-              child: Text(
-                'Back to Dashboard',
+              child: Text(_tr('back_to_dashboard', 'Back to Dashboard'),
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : Colors.black54),
               ),
             ),

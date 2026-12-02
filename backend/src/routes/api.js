@@ -39,6 +39,8 @@ router.post('/auth/realtime-token', authenticateJWT, auth.getRealtimeToken);
 router.post('/auth/supabase-sync', auth.supabaseAuthSync);
 router.post('/auth/biometric', authenticateJWT, auth.saveBiometric);
 router.put('/auth/fcm-token', authenticateJWT, auth.updateFcmToken);
+router.delete('/auth/delete-account', authenticateJWT, auth.deleteMyAccount);
+router.post('/auth/delete-account', authenticateJWT, auth.deleteMyAccount);
 router.post('/auth/reset-db', authenticateJWT, requireMainAdmin, auth.resetDatabase);
 
 // ─────────────────────────────────────────────
@@ -75,6 +77,7 @@ router.get('/doctor/patients/:id', authenticateJWT, auth.getDoctorPatientById);
 router.get('/dentist/patients/:id', authenticateJWT, auth.getDoctorPatientById);
 router.put('/admin/patients/:id/district', optionalAuth, requireMainAdmin, auth.updatePatientDistrictByAdmin);
 router.patch('/admin/patients/:id/district', optionalAuth, requireMainAdmin, auth.updatePatientDistrictByAdmin);
+router.delete('/admin/patients/:id', optionalAuth, requireMainAdmin, auth.deletePatientAccount);
 
 // Sub-Admin Management Routes (Strictly Primary Main Admin Only)
 router.post('/admin/sub-admins', optionalAuth, requireMainAdmin, auth.createSubAdmin);
@@ -119,6 +122,7 @@ router.get('/admin/clinics/verification', authenticateJWT, verification.getClini
 router.patch('/admin/clinics/:id/verify', authenticateJWT, verification.verifyClinic);
 router.get('/admin/verification/certificate/:entityType/:id', authenticateJWT, verification.viewOrDownloadCertificate);
 router.get('/admin/verification/audit-history/:entityType/:id', authenticateJWT, verification.getVerificationAuditHistory);
+router.post('/admin/verification/request-upload/:entityType/:id', authenticateJWT, verification.requestCertificateUpload);
 
 router.get('/verification/my-status', authenticateJWT, verification.getMyVerificationStatus);
 router.post('/verification/doctors/:id/certificate', authenticateJWT, verification.uploadDoctorCertificate);
@@ -187,7 +191,7 @@ router.put('/clinics/:id', optionalAuth, clinics.updateClinicDepartments);
 router.post('/clinics/:id/cover-photo', authenticateJWT, clinics.uploadClinicCoverPhoto);
 router.delete('/clinics/:id/cover-photo', authenticateJWT, clinics.removeClinicCoverPhoto);
 router.patch('/clinics/:id/departments', optionalAuth, clinics.updateClinicDepartments);
-router.delete('/clinics/:id', optionalAuth, requireMainAdmin, clinics.deleteClinic);
+router.delete('/clinics/:id', authenticateJWT, clinics.deleteClinic);
 router.get('/clinics/:clinicId/dentists', optionalAuth, clinics.getClinicDentists);
 router.get('/clinics/:clinicId/doctors', optionalAuth, clinics.getClinicDentists);
 router.post('/clinics/:clinicId/doctors', optionalAuth, clinics.addClinicDoctor);
@@ -211,8 +215,8 @@ router.put('/dentists/:id/profile', optionalAuth, clinics.updateDoctorProfile);
 router.patch('/dentists/:id/profile', optionalAuth, clinics.updateDoctorProfile);
 router.put('/doctors/:id/profile', optionalAuth, clinics.updateDoctorProfile);
 router.patch('/doctors/:id/profile', optionalAuth, clinics.updateDoctorProfile);
-router.delete('/dentists/:id', optionalAuth, requireMainAdmin, clinics.deleteDentist);
-router.delete('/doctors/:id', optionalAuth, requireMainAdmin, clinics.deleteDentist);
+router.delete('/dentists/:id', authenticateJWT, clinics.deleteDentist);
+router.delete('/doctors/:id', authenticateJWT, clinics.deleteDentist);
 router.delete('/admin/dentists/:id', optionalAuth, requireMainAdmin, clinics.deleteDentist);
 router.delete('/admin/doctors/:id', optionalAuth, requireMainAdmin, clinics.deleteDentist);
 

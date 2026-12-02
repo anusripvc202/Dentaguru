@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/record_file_helper.dart';
+import 'certificate_document_viewer_dialog.dart';
 
 /// Dedicated Admin Dashboard panel for:
 /// 1. Doctor Certificate Verification (Medical / Dental Council Registration Certificate)
@@ -38,6 +40,9 @@ class _AdminCertificateVerificationPanelState
   Map<String, dynamic> _clinicSummary = {};
   String? _errorMessage;
   String? _busyItemId;
+  final Set<String> _inspectedCertKeys = <String>{};
+
+  String _certKey(String entityType, String entityId) => '$entityType:$entityId';
 
   @override
   void initState() {
@@ -128,8 +133,50 @@ class _AdminCertificateVerificationPanelState
     }).toList();
   }
 
+  Future<void> _showCertificateErrorDialog({
+    required String title,
+    required String message,
+  }) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        key: const Key('admin_cert_viewer_error'),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            const Icon(Icons.error_outline_rounded, color: AppTheme.gsRed, size: 22),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          message,
+          style: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _handleViewCertificate(String entityType, Map<String, dynamic> item) async {
     final entityId = (item['id'] ?? '').toString();
+    final entityLabel = entityType == 'clinic'
+        ? (item['clinicName'] ?? 'Clinic').toString()
+        : (item['name'] ?? 'Doctor').toString();
+    final status = (item['verificationStatus'] ?? 'PENDING_VERIFICATION').toString().toUpperCase();
+
     setState(() => _busyItemId = entityId);
     final res = await ApiService().adminFetchVerificationCertificate(
       entityType: entityType,
@@ -139,116 +186,49 @@ class _AdminCertificateVerificationPanelState
     setState(() => _busyItemId = null);
 
     if (res['success'] != true || (res['base64'] ?? '').toString().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text((res['message'] ?? 'Unable to load certificate document.').toString()),
-          backgroundColor: AppTheme.gsRed,
-        ),
+      await _showCertificateErrorDialog(
+        title: 'Certificate Unavailable',
+        message: (res['message'] ?? 'The uploaded certificate document is missing or cannot be opened.').toString(),
       );
       return;
     }
 
     final fileName = (res['fileName'] ?? item['certificateFileName'] ?? 'certificate').toString();
     final mimeType = (res['mimeType'] ?? item['certificateMimeType'] ?? 'application/pdf').toString().toLowerCase();
-    final bytes = base64Decode(res['base64'].toString());
-    final isImage = mimeType.startsWith('image/');
 
-    await showDialog<void>(
+    Uint8List bytes;
+    try {
+      bytes = base64Decode(res['base64'].toString());
+    } catch (_) {
+      await _showCertificateErrorDialog(
+        title: 'Corrupted Certificate File',
+        message: 'Unable to decode the uploaded certificate document ($fileName). Please ask the applicant to re-upload a valid PDF, JPG, JPEG, or PNG.',
+      );
+      return;
+    }
+
+    if (!mounted) return;
+    final inspected = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Row(
-            children: [
-              Icon(
-                isImage ? Icons.image_outlined : Icons.picture_as_pdf_rounded,
-                color: isImage ? AppTheme.gsNavy : AppTheme.gsRed,
-                size: 22,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  fileName,
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 540, maxHeight: 480),
-            child: SingleChildScrollView(
-              child: isImage
-                  ? ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.memory(
-                        bytes,
-                        fit: BoxFit.contain,
-                        errorBuilder: (_, __, ___) => const Padding(
-                          padding: EdgeInsets.all(24),
-                          child: Text('Unable to render image preview. Use Download Certificate to open.'),
-                        ),
-                      ),
-                    )
-                  : Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.picture_as_pdf_rounded, size: 52, color: AppTheme.gsRed),
-                          const SizedBox(height: 10),
-                          Text(
-                            fileName,
-                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Private PDF Document · ${RecordFileHelper.formatFileSize(bytes.length)}',
-                            style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
-                          ),
-                          const SizedBox(height: 12),
-                          const Text(
-                            'Secured via Admin-only authenticated stream. Click Download Certificate to open locally.',
-                            style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
-                    ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(),
-              child: const Text('Close'),
-            ),
-            ElevatedButton.icon(
-              key: const Key('admin_cert_preview_download_btn'),
-              onPressed: () async {
-                await RecordFileHelper.downloadOrOpenFile(
-                  bytes: bytes,
-                  fileName: fileName,
-                  mimeType: mimeType,
-                );
-              },
-              icon: const Icon(Icons.download_rounded, size: 16),
-              label: const Text('Download Certificate'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.gsNavy,
-                foregroundColor: Colors.white,
-              ),
-            ),
-          ],
-        );
-      },
+      builder: (_) => CertificateDocumentViewerDialog(
+        fileName: fileName,
+        mimeType: mimeType,
+        bytes: bytes,
+        entityLabel: entityLabel,
+        canApprove: status != 'APPROVED',
+        onApprove: () async {
+          if (mounted) {
+            setState(() => _inspectedCertKeys.add(_certKey(entityType, entityId)));
+          }
+          await _executeApprove(entityType, item);
+        },
+        onReject: () => _handleReject(entityType, item),
+      ),
     );
+
+    if (inspected == true && mounted) {
+      setState(() => _inspectedCertKeys.add(_certKey(entityType, entityId)));
+    }
   }
 
   Future<void> _handleDownloadCertificate(String entityType, Map<String, dynamic> item) async {
@@ -273,7 +253,19 @@ class _AdminCertificateVerificationPanelState
 
     final fileName = (res['fileName'] ?? item['certificateFileName'] ?? 'certificate.pdf').toString();
     final mimeType = (res['mimeType'] ?? item['certificateMimeType'] ?? 'application/pdf').toString();
-    final bytes = base64Decode(res['base64'].toString());
+    Uint8List bytes;
+    try {
+      bytes = base64Decode(res['base64'].toString());
+    } catch (_) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to decode certificate file for download.'),
+          backgroundColor: AppTheme.gsRed,
+        ),
+      );
+      return;
+    }
+
     await RecordFileHelper.downloadOrOpenFile(
       bytes: bytes,
       fileName: fileName,
@@ -289,6 +281,68 @@ class _AdminCertificateVerificationPanelState
   }
 
   Future<void> _handleApprove(String entityType, Map<String, dynamic> item) async {
+    final entityId = (item['id'] ?? '').toString();
+    final hasCert = item['hasCertificate'] == true;
+    if (!hasCert) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cannot approve without an uploaded certificate. Use Request Certificate Upload first.'),
+          backgroundColor: AppTheme.gsRed,
+        ),
+      );
+      return;
+    }
+
+    if (!_inspectedCertKeys.contains(_certKey(entityType, entityId))) {
+      final shouldView = await showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          key: const Key('admin_inspect_before_approve_dialog'),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Row(
+            children: [
+              Icon(Icons.fact_check_outlined, color: AppTheme.gsNavy, size: 22),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Inspect Certificate Before Approving',
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+                ),
+              ),
+            ],
+          ),
+          content: const Text(
+            'Please open and inspect the uploaded registration certificate before approving this account. You can approve directly inside the certificate viewer after inspecting it.',
+            style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton.icon(
+              key: const Key('admin_inspect_before_approve_btn'),
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              icon: const Icon(Icons.visibility_outlined, size: 16),
+              label: const Text('View Certificate'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.gsNavy,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      );
+      if (shouldView == true && mounted) {
+        await _handleViewCertificate(entityType, item);
+      }
+      return;
+    }
+
+    await _executeApprove(entityType, item);
+  }
+
+  Future<void> _executeApprove(String entityType, Map<String, dynamic> item) async {
     final entityId = (item['id'] ?? '').toString();
     setState(() => _busyItemId = entityId);
     final res = await ApiService().adminReviewVerification(
@@ -312,6 +366,97 @@ class _AdminCertificateVerificationPanelState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text((res['message'] ?? 'Failed to approve certificate.').toString()),
+          backgroundColor: AppTheme.gsRed,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleRequestCertificateUpload(String entityType, Map<String, dynamic> item) async {
+    final entityId = (item['id'] ?? '').toString();
+    final entityName = entityType == 'clinic'
+        ? (item['clinicName'] ?? 'Clinic').toString()
+        : (item['name'] ?? 'Doctor').toString();
+    final certLabel = entityType == 'clinic'
+        ? 'DM&HO Registration Certificate'
+        : 'Medical / Dental Council Registration Certificate';
+    String noteText = '';
+
+    final String? confirmedNote = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        key: const Key('admin_request_upload_dialog'),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          'Request Certificate Upload',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Notify $entityName to upload their $certLabel. This account will remain Pending Verification until the document is uploaded and approved.',
+              style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('admin_request_upload_note_field'),
+              onChanged: (v) => noteText = v,
+              maxLines: 2,
+              decoration: InputDecoration(
+                labelText: 'Optional Message to Applicant',
+                hintText: 'e.g. Please upload a clear PDF or image of your registration certificate.',
+                filled: true,
+                fillColor: const Color(0xFFF8FAFC),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            key: const Key('admin_confirm_request_upload_btn'),
+            onPressed: () => Navigator.of(dialogCtx).pop(noteText.trim()),
+            icon: const Icon(Icons.upload_file_rounded, size: 16),
+            label: const Text('Send Upload Request'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.gsNavy,
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmedNote == null || !mounted) return;
+
+    setState(() => _busyItemId = entityId);
+    final res = await ApiService().adminRequestCertificateUpload(
+      entityType: entityType,
+      entityId: entityId,
+      note: confirmedNote.isEmpty ? null : confirmedNote,
+    );
+    if (!mounted) return;
+    setState(() => _busyItemId = null);
+
+    if (res['success'] == true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text((res['message'] ?? 'Certificate upload request sent. Account remains pending verification.').toString()),
+          backgroundColor: AppTheme.gsNavy,
+        ),
+      );
+      widget.onVerificationChanged?.call();
+      await _loadAll();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text((res['message'] ?? 'Failed to request certificate upload.').toString()),
           backgroundColor: AppTheme.gsRed,
         ),
       );
@@ -419,18 +564,42 @@ class _AdminCertificateVerificationPanelState
     }
   }
 
-  void _showAuditHistoryDialog(Map<String, dynamic> item) {
-    final history = (item['auditHistory'] is List)
-        ? (item['auditHistory'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
-        : const <Map<String, dynamic>>[];
+  Future<void> _showAuditHistoryDialog(String entityType, Map<String, dynamic> item) async {
+    final entityId = (item['id'] ?? '').toString();
+    final fallbackHistory = (item['auditHistory'] is List)
+        ? (item['auditHistory'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : <Map<String, dynamic>>[];
 
-    showDialog<void>(
+    List<Map<String, dynamic>> history = fallbackHistory;
+    if (entityId.isNotEmpty) {
+      final res = await ApiService().adminFetchVerificationAuditHistory(
+        entityType: entityType,
+        entityId: entityId,
+      );
+      final rawHistory = res['auditHistory'] ?? res['history'];
+      if (res['success'] == true && rawHistory is List) {
+        final fetched = rawHistory
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        if (fetched.isNotEmpty) {
+          history = fetched;
+        }
+      }
+    }
+    if (!mounted) return;
+
+    await showDialog<void>(
       context: context,
       builder: (dialogCtx) => AlertDialog(
+        key: const Key('admin_audit_history_dialog'),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: const Text('Verification Audit History', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
         content: SizedBox(
-          width: 440,
+          width: 460,
           child: history.isEmpty
               ? const Text('No verification audit entries recorded yet.')
               : ListView.separated(
@@ -439,10 +608,13 @@ class _AdminCertificateVerificationPanelState
                   separatorBuilder: (_, __) => const Divider(height: 16),
                   itemBuilder: (_, idx) {
                     final entry = history[idx];
-                    final action = (entry['action'] ?? entry['newStatus'] ?? '').toString();
+                    final action = (entry['action'] ?? entry['newStatus'] ?? entry['new_status'] ?? '').toString();
+                    final statusText = (entry['newStatus'] ?? entry['new_status'] ?? '').toString();
                     final reviewer = (entry['reviewerName'] ?? entry['reviewer_name'] ?? 'Admin').toString();
+                    final reviewerId = (entry['reviewerId'] ?? entry['reviewer_id'] ?? entry['reviewedBy'] ?? '').toString();
                     final reason = (entry['rejectionReason'] ?? entry['rejection_reason'] ?? '').toString();
-                    final ts = (entry['createdAt'] ?? entry['created_at'] ?? '').toString();
+                    final ts = (entry['createdAt'] ?? entry['created_at'] ?? entry['reviewedAt'] ?? '').toString();
+                    final formattedDate = ts.length >= 16 ? ts.substring(0, 16).replaceAll('T', ' ') : ts;
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -451,24 +623,35 @@ class _AdminCertificateVerificationPanelState
                           children: [
                             Flexible(
                               child: Text(
-                                action,
+                                action.isNotEmpty ? action : statusText,
                                 style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: AppTheme.gsNavy),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                            const SizedBox(width: 8),
                             Text(
-                              ts.length >= 10 ? ts.substring(0, 10) : ts,
+                              formattedDate,
                               style: const TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 2),
-                        Text('By: $reviewer', style: const TextStyle(fontSize: 12, color: Color(0xFF475569))),
+                        const SizedBox(height: 3),
+                        if (statusText.isNotEmpty && statusText != action)
+                          Text(
+                            'Status: $statusText',
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF334155), fontWeight: FontWeight.w600),
+                          ),
+                        Text(
+                          reviewerId.isNotEmpty
+                              ? 'Reviewer: $reviewer (ID: $reviewerId)'
+                              : 'Reviewer: $reviewer',
+                          style: const TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                        ),
                         if (reason.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 3),
                             child: Text(
-                              'Reason: $reason',
+                              'Rejection Reason: $reason',
                               style: const TextStyle(fontSize: 12, color: AppTheme.gsRed, fontWeight: FontWeight.w600),
                             ),
                           ),
@@ -741,7 +924,7 @@ class _AdminCertificateVerificationPanelState
     final name = (doc['name'] ?? 'Doctor').toString();
     final specialty = (doc['specialty'] ?? '').toString();
     final qualification = (doc['qualification'] ?? '').toString();
-    final license = (doc['licenseNumber'] ?? '').toString();
+    final license = (doc['licenseNumber'] ?? doc['license_number'] ?? doc['councilRegistrationNumber'] ?? '').toString();
     final phone = (doc['phone'] ?? '').toString();
     final status = (doc['verificationStatus'] ?? 'PENDING_VERIFICATION').toString();
     final statusLabel = (doc['statusLabel'] ?? 'Pending Verification').toString();
@@ -964,8 +1147,8 @@ class _AdminCertificateVerificationPanelState
               hasCert
                   ? '$fallbackLabel: ${fileName.isNotEmpty ? fileName : "Uploaded"}'
                   : (isLegacy
-                      ? 'Existing account without uploaded $fallbackLabel (Requires Admin Review)'
-                      : 'No $fallbackLabel uploaded yet'),
+                      ? 'Existing account without uploaded $fallbackLabel — upload required before approval'
+                      : 'No $fallbackLabel uploaded yet — upload required before approval'),
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -987,6 +1170,10 @@ class _AdminCertificateVerificationPanelState
     required bool isBusy,
   }) {
     final id = (item['id'] ?? '').toString();
+    final status = (item['verificationStatus'] ?? 'PENDING_VERIFICATION').toString().toUpperCase();
+    final isApproved = status == 'APPROVED';
+    final isInspected = _inspectedCertKeys.contains(_certKey(entityType, id));
+
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -995,8 +1182,14 @@ class _AdminCertificateVerificationPanelState
           OutlinedButton.icon(
             key: Key('admin_view_cert_${entityType}_$id'),
             onPressed: isBusy ? null : () => _handleViewCertificate(entityType, item),
-            icon: const Icon(Icons.visibility_outlined, size: 15),
-            label: const Text('View Certificate', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+            icon: Icon(
+              isInspected ? Icons.verified_outlined : Icons.visibility_outlined,
+              size: 15,
+            ),
+            label: Text(
+              isInspected ? 'View Certificate (Inspected)' : 'View Certificate',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
             style: OutlinedButton.styleFrom(
               foregroundColor: AppTheme.gsNavy,
               side: const BorderSide(color: AppTheme.gsNavy),
@@ -1013,15 +1206,39 @@ class _AdminCertificateVerificationPanelState
               side: const BorderSide(color: Color(0xFFCBD5E1)),
             ),
           ),
-        ElevatedButton.icon(
-          key: Key('admin_approve_${entityType}_$id'),
-          onPressed: isBusy ? null : () => _handleApprove(entityType, item),
-          icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
-          label: const Text('Approve', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF047857),
-            foregroundColor: Colors.white,
-            elevation: 0,
+        if (!hasCert)
+          OutlinedButton.icon(
+            key: Key('admin_request_cert_${entityType}_$id'),
+            onPressed: isBusy ? null : () => _handleRequestCertificateUpload(entityType, item),
+            icon: const Icon(Icons.upload_file_rounded, size: 15),
+            label: const Text('Request Certificate Upload', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFB45309),
+              side: const BorderSide(color: Color(0xFFD97706)),
+            ),
+          ),
+        Tooltip(
+          message: !hasCert
+              ? 'Cannot approve without an uploaded certificate'
+              : (isApproved
+                  ? 'Already approved'
+                  : (isInspected
+                      ? 'Approve verified certificate'
+                      : 'Click to inspect certificate before approving')),
+          child: ElevatedButton.icon(
+            key: Key('admin_approve_${entityType}_$id'),
+            onPressed: (isBusy || !hasCert || isApproved)
+                ? null
+                : () => _handleApprove(entityType, item),
+            icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
+            label: const Text('Approve', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF047857),
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: const Color(0xFFCBD5E1),
+              disabledForegroundColor: const Color(0xFF64748B),
+              elevation: 0,
+            ),
           ),
         ),
         ElevatedButton.icon(
@@ -1037,7 +1254,7 @@ class _AdminCertificateVerificationPanelState
         ),
         TextButton.icon(
           key: Key('admin_audit_${entityType}_$id'),
-          onPressed: () => _showAuditHistoryDialog(item),
+          onPressed: () => _showAuditHistoryDialog(entityType, item),
           icon: const Icon(Icons.history_rounded, size: 15),
           label: const Text('Audit Log', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
         ),

@@ -578,6 +578,7 @@ exports.getClinics = async (req, res) => {
 
         let formatted = (rawClinics || [])
             .filter((c) => {
+                if (!c || isRecordDeleted(c) || (c.users && isRecordDeleted(c.users))) return false;
                 if (isAdminCaller) return true;
                 if (isClinicPubliclyApproved(c)) return true;
                 // Allow a logged-in clinic owner to fetch ONLY their own clinic for dashboard/re-upload UI
@@ -2162,37 +2163,49 @@ exports.removeDoctorFavouriteDoctor = async (req, res) => {
 exports.deleteDentist = async (req, res) => {
     const { id } = req.params;
     try {
-        if (!id) {
+        if (!id || !String(id).trim()) {
             return res.status(400).json({ success: false, message: 'Doctor ID is required.' });
+        }
+        const cleanId = String(id).trim();
+        const callerId = String(req.user?.id || '').trim();
+        const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+        const isMainAdminCaller = callerRoleLower === 'admin' || callerRoleLower === 'primaryadmin' || callerRoleLower === 'superadmin' || callerRoleLower === 'super_admin';
+
+        if (!callerId) {
+            return res.status(401).json({ success: false, message: 'Authentication required to delete a doctor account.' });
         }
 
         const { supabaseAdmin } = require('../config/supabase');
+        const { purgeAccountCompletely } = require('../utils/accountPurgeHelper');
 
-        // 1. Delete from patient_doctors junction if any
+        // Verify authorization: either Main Admin OR the authenticated doctor deleting their own account
+        let matchedDentist = null;
         try {
-            await supabaseAdmin.from('patient_doctors').delete().or(`doctor_id.eq.${id},patient_id.eq.${id}`);
+            const { data: dData } = await supabaseAdmin
+                .from('dentists')
+                .select('id, user_id')
+                .or(`id.eq.${cleanId},user_id.eq.${cleanId}`)
+                .maybeSingle();
+            matchedDentist = dData || null;
         } catch (_) { }
 
-        // 2. Check dentists table and delete
-        let userId = null;
-        try {
-            const { data: dData } = await supabaseAdmin.from('dentists').select('id, user_id').or(`id.eq.${id},user_id.eq.${id}`).maybeSingle();
-            if (dData) {
-                userId = dData.user_id;
-                await supabaseAdmin.from('dentists').delete().or(`id.eq.${dData.id},id.eq.${id},user_id.eq.${id}`);
-            } else {
-                await supabaseAdmin.from('dentists').delete().or(`id.eq.${id},user_id.eq.${id}`);
-            }
-        } catch (_) { }
+        const isSelfDoctor = callerId === cleanId ||
+            (matchedDentist && (callerId === String(matchedDentist.user_id || '').trim() || callerId === String(matchedDentist.id || '').trim()));
 
-        // 3. Delete from users table if applicable
-        const targetUserId = userId || id;
-        try {
-            await supabaseAdmin.from('users').delete().eq('id', targetUserId);
-            await supabaseAdmin.auth.admin.deleteUser(targetUserId);
-        } catch (_) { }
+        if (!isMainAdminCaller && !isSelfDoctor) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only the Primary Admin or the doctor account owner can delete this account.'
+            });
+        }
 
-        res.json({ success: true, message: 'Doctor deleted successfully.' });
+        await purgeAccountCompletely(supabaseAdmin, {
+            dentistId: matchedDentist?.id || cleanId,
+            userId: matchedDentist?.user_id || (isSelfDoctor ? callerId : cleanId),
+            roleHint: 'Doctor'
+        });
+
+        res.json({ success: true, deleted: true, message: 'Doctor account and all associated records permanently deleted.' });
     } catch (err) {
         console.error('Delete Dentist Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to delete doctor.' });
@@ -3511,17 +3524,51 @@ exports.removeDoctorFromClinic = async (req, res) => {
 exports.deleteClinic = async (req, res) => {
     const { id } = req.params;
     try {
-        if (!id) {
+        if (!id || !String(id).trim()) {
             return res.status(400).json({ success: false, message: 'Clinic ID is required.' });
         }
+        const cleanId = String(id).trim();
+        const callerId = String(req.user?.id || '').trim();
+        const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+        const isMainAdminCaller = callerRoleLower === 'admin' || callerRoleLower === 'primaryadmin' || callerRoleLower === 'superadmin' || callerRoleLower === 'super_admin';
 
-        if (supabaseAdmin) {
-            await supabaseAdmin.from('clinics').delete().eq('id', id);
+        if (!callerId) {
+            return res.status(401).json({ success: false, message: 'Authentication required to delete a clinic account.' });
         }
+
+        let matchedClinic = null;
+        if (supabaseAdmin) {
+            try {
+                const { data: cData } = await supabaseAdmin
+                    .from('clinics')
+                    .select('id, user_id')
+                    .or(`id.eq.${cleanId},user_id.eq.${cleanId}`)
+                    .maybeSingle();
+                matchedClinic = cData || null;
+            } catch (_) { }
+        }
+
+        const isSelfClinic = callerId === cleanId ||
+            (matchedClinic && (callerId === String(matchedClinic.user_id || '').trim() || callerId === String(matchedClinic.id || '').trim()));
+
+        if (!isMainAdminCaller && !isSelfClinic) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only the Primary Admin or the clinic account owner can delete this clinic.'
+            });
+        }
+
+        const { purgeAccountCompletely } = require('../utils/accountPurgeHelper');
+        await purgeAccountCompletely(supabaseAdmin, {
+            clinicId: matchedClinic?.id || cleanId,
+            userId: matchedClinic?.user_id || (isSelfClinic ? callerId : null),
+            roleHint: 'Clinic'
+        });
 
         return res.json({
             success: true,
-            message: 'Clinic facility and records permanently deleted.'
+            deleted: true,
+            message: 'Clinic facility and all associated records permanently deleted.'
         });
     } catch (err) {
         console.error('Delete Clinic Error:', err.message);

@@ -590,21 +590,23 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                 ),
                 child: Column(
                   children: [
-                    // Avatar with SK initials
+                    // Avatar with Admin initials (e.g. GS) in Orange
                     Container(
+                      key: const Key('admin_profile_avatar'),
                       width: 86,
                       height: 86,
                       decoration: const BoxDecoration(
-                        color: Color(0x14012A58),
+                        color: Color(0x1FF97316),
                         shape: BoxShape.circle,
                       ),
                       child: Center(
                         child: Text(
                           initials,
+                          key: const Key('admin_profile_initials_text'),
                           style: const TextStyle(
                             fontSize: 26,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFF012A58),
+                            color: Color(0xFFEA580C),
                             letterSpacing: 0.5,
                           ),
                         ),
@@ -863,7 +865,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
               // ── 5. GS HEALTH Footer Logo ──
               const Center(
                 child: GsHealthLogo(
-                  height: 32,
+                  height: 58,
                   alignment: Alignment.center,
                 ),
               ),

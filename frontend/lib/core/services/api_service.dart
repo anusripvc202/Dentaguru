@@ -1440,6 +1440,7 @@ class ApiService {
     String? bloodGroup,
     String? emergencyContact,
     List<String>? languages,
+    String? preferredLanguage,
     bool completeProfile = true,
     http.Client? client,
   }) async {
@@ -1467,6 +1468,8 @@ class ApiService {
       if (bloodGroup != null) 'bloodGroup': bloodGroup.trim(),
       if (emergencyContact != null) 'emergencyContact': emergencyContact.trim(),
       if (languages != null) 'languages': languages,
+      if (preferredLanguage != null && preferredLanguage.trim().isNotEmpty)
+        'preferredLanguage': preferredLanguage.trim(),
       'completeProfile': completeProfile,
     };
 
@@ -1523,6 +1526,9 @@ class ApiService {
       if (bloodGroup != null) meta['bloodGroup'] = bloodGroup.trim();
       if (emergencyContact != null) meta['emergencyContact'] = emergencyContact.trim();
       if (languages != null && languages.isNotEmpty) meta['languages'] = languages;
+      if (preferredLanguage != null && preferredLanguage.trim().isNotEmpty) {
+        meta['preferredLanguage'] = preferredLanguage.trim();
+      }
       if (profilePhoto != null && profilePhoto.trim().isNotEmpty) {
         meta['profilePhoto'] = profilePhoto.trim();
       }
@@ -2311,12 +2317,49 @@ class ApiService {
     return false;
   }
 
+  /// Permanently delete the currently authenticated user's own account (Patient, Doctor, or Clinic)
+  /// and cascade-purge all linked referrals, appointments, notifications, and profile rows.
+  Future<Map<String, dynamic>> deleteMyAccount() async {
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/auth/delete-account');
+      final response = await http.delete(
+        url,
+        headers: _headersWithUser(),
+      ).timeout(const Duration(seconds: 35));
+      Map<String, dynamic> data = <String, dynamic>{};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map) data = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+      if (response.statusCode == 200 || response.statusCode == 204) {
+        return {'success': true, ...data};
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': data['message']?.toString() ?? 'Failed to delete account.',
+      };
+    } catch (e) {
+      debugPrint('deleteMyAccount API error: $e');
+      return {'success': false, 'message': e.toString()};
+    }
+  }
+
   /// Delete a doctor / dentist permanently from Supabase & Backend API
   Future<bool> deleteDoctor(String doctorId) async {
     if (doctorId.trim().isEmpty) return false;
     final cleanId = doctorId.trim();
 
-    // 1. Direct Supabase Delete (handles both dentists table and users table)
+    // 1. Primary Express Backend API (runs full FK-safe cascade purge + Auth deletion)
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/dentists/$cleanId');
+      final response = await http.delete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200 || response.statusCode == 204) return true;
+    } catch (e) {
+      debugPrint('deleteDoctor API error: $e');
+    }
+
+    // 2. Direct Supabase Fallback
     try {
       final docRes = await Supabase.instance.client
           .from('dentists')
@@ -2327,6 +2370,9 @@ class ApiService {
       final dTableId = docRes?['id']?.toString() ?? cleanId;
       final uId = docRes?['user_id']?.toString();
 
+      try {
+        await Supabase.instance.client.from('referrals').delete().or('doctor_id.eq.$dTableId,assigned_doctor_id.eq.$dTableId,doctor_id.eq.$cleanId');
+      } catch (_) {}
       await Supabase.instance.client.from('patient_doctors').delete().or('doctor_id.eq.$dTableId,doctor_id.eq.$cleanId');
       await Supabase.instance.client.from('dentists').delete().or('id.eq.$dTableId,user_id.eq.$cleanId,id.eq.$cleanId');
 
@@ -2338,15 +2384,6 @@ class ApiService {
     } catch (sErr) {
       debugPrint('Supabase direct delete doctor notice: $sErr');
     }
-
-    // 2. Express Backend API
-    try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/dentists/$cleanId');
-      final response = await http.delete(url, headers: _headers).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) return true;
-    } catch (e) {
-      debugPrint('deleteDoctor API error: $e');
-    }
     return true;
   }
 
@@ -2355,20 +2392,20 @@ class ApiService {
     if (clinicId.trim().isEmpty) return false;
     final cleanId = clinicId.trim();
 
-    // 1. Direct Supabase Delete
+    // 1. Primary Express Backend API (runs full FK-safe cascade purge + Auth deletion)
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId');
+      final response = await http.delete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200 || response.statusCode == 204) return true;
+    } catch (e) {
+      debugPrint('deleteClinic API error: $e');
+    }
+
+    // 2. Direct Supabase Fallback
     try {
       await Supabase.instance.client.from('clinics').delete().eq('id', cleanId);
     } catch (sErr) {
       debugPrint('Supabase direct delete clinic notice: $sErr');
-    }
-
-    // 2. Express Backend API
-    try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId');
-      final response = await http.delete(url, headers: _headers).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200 || response.statusCode == 204) return true;
-    } catch (e) {
-      debugPrint('deleteClinic API error: $e');
     }
     return true;
   }
@@ -8074,35 +8111,69 @@ class ApiService {
   @visibleForTesting
   static Future<List<dynamic>> Function({String? doctorId})? debugFetchDoctorReferralsOverride;
 
-  /// Doctor: Fetch Referrals assigned strictly to this Doctor
-  Future<List<dynamic>> fetchDoctorPatientReferrals({String? doctorId}) async {
-    final res = await fetchDoctorPatientReferralsWithStatus(doctorId: doctorId);
+  /// Doctor: Fetch Referrals assigned strictly to the authenticated receiving specialist Doctor
+  Future<List<dynamic>> fetchDoctorPatientReferrals({
+    String? doctorId,
+    String? search,
+    String? status,
+  }) async {
+    final res = await fetchDoctorPatientReferralsWithStatus(
+      doctorId: doctorId,
+      search: search,
+      status: status,
+    );
     return res.referrals;
   }
 
-  /// Doctor: Fetch Referrals with completion status so callers distinguish empty result from offline error
-  Future<({bool succeeded, List<dynamic> referrals})> fetchDoctorPatientReferralsWithStatus({String? doctorId}) async {
+  /// Doctor: Fetch Referrals with completion status so callers distinguish empty result from offline error.
+  /// Relies strictly on the authenticated session token/identity on backend — does NOT send arbitrary doctorId overrides for doctors.
+  Future<({bool succeeded, List<dynamic> referrals})> fetchDoctorPatientReferralsWithStatus({
+    String? doctorId,
+    String? search,
+    String? status,
+  }) async {
     final override = debugFetchDoctorReferralsOverride;
     if (override != null) {
       final list = await override(doctorId: doctorId);
       return (succeeded: true, referrals: List<dynamic>.from(list));
     }
 
-    final effectiveDocId = (doctorId != null && doctorId.isNotEmpty)
-        ? doctorId
-        : (SessionService().currentSession?.metadata['dentistId']?.toString() ??
-            SessionService().currentSession?.userId ??
-            SupabaseService.safeCurrentUser?.id ??
-            '');
+    final sess = SessionService().currentSession;
+    final sessRoleLower = (sess?.role ?? '').trim().toLowerCase();
+    final isAdminSession = sessRoleLower == 'admin' || sessRoleLower.contains('admin');
+    final authUserId = (sess?.userId ?? '').trim().isNotEmpty
+        ? sess!.userId.trim()
+        : ((doctorId ?? '').trim().isNotEmpty
+            ? doctorId!.trim()
+            : (SupabaseService.safeCurrentUser?.id ?? '').trim());
+    final effectiveDocId = isAdminSession && (doctorId != null && doctorId.trim().isNotEmpty)
+        ? doctorId.trim()
+        : ((sess?.metadata['dentistId']?.toString().trim().isNotEmpty == true)
+            ? sess!.metadata['dentistId'].toString().trim()
+            : authUserId);
 
-    // 1. Primary Express Backend Call
+    // 1. Primary Express Backend Call (backend derives logged-in doctor strictly from authenticated token/session)
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/doctor').replace(queryParameters: {
-        if (effectiveDocId.isNotEmpty) 'doctorId': effectiveDocId,
-      });
+      final qp = <String, String>{};
+      if (isAdminSession && effectiveDocId.isNotEmpty) {
+        qp['doctorId'] = effectiveDocId;
+      }
+      if (search != null && search.trim().isNotEmpty) {
+        qp['search'] = search.trim();
+      }
+      if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all') {
+        qp['status'] = status.trim();
+      }
+      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/doctor').replace(
+        queryParameters: qp.isEmpty ? null : qp,
+      );
       final response = await http.get(
         url,
-        headers: _headersWithUser(effectiveDocId),
+        headers: {
+          ..._headersWithUser(authUserId),
+          'Cache-Control': 'no-cache',
+          'Pragma': 'no-cache',
+        },
       ).timeout(const Duration(seconds: 35));
 
       if (response.statusCode == 401 || response.statusCode == 403) {
@@ -8119,7 +8190,11 @@ class ApiService {
       debugPrint('⚠️ Express fetch doctor referrals notice: $e');
     }
 
-    // 2. Direct Supabase Cloud Fallback
+    // 2. Direct Supabase Cloud Fallback (strictly scoped to the authenticated doctor's own dentist.id / user_id ONLY)
+    final isDoctorSession = sessRoleLower == 'dentist' || sessRoleLower == 'doctor';
+    if (sess == null || (!isDoctorSession && !isAdminSession)) {
+      return (succeeded: false, referrals: const <dynamic>[]);
+    }
     final client = SupabaseService.safeClient;
     if (client == null) return (succeeded: false, referrals: const <dynamic>[]);
     try {
@@ -8134,6 +8209,10 @@ class ApiService {
             }
           } catch (_) {}
 
+          final allowedDocIds = <String>{
+            effectiveDocId,
+            if (altDocId != null && altDocId.trim().isNotEmpty) altDocId.trim(),
+          };
           final conds = ['doctor_id.eq.$effectiveDocId', 'assigned_doctor_id.eq.$effectiveDocId'];
           if (altDocId != null && altDocId.isNotEmpty) {
             conds.add('doctor_id.eq.$altDocId');
@@ -8155,40 +8234,53 @@ class ApiService {
                 .order('created_at', ascending: false);
           }
           if (res is List) {
-            return (succeeded: true, referrals: List<dynamic>.from(res));
+            // Authoritative receiving-doctor post-filter: assigned_doctor_id || doctor_id MUST belong to this doctor
+            final strictRows = res.where((row) {
+              if (row is! Map) return false;
+              final assignedId = (row['assigned_doctor_id'] ?? '').toString().trim();
+              final docId = (row['doctor_id'] ?? '').toString().trim();
+              final authoritativeReceivingId = assignedId.isNotEmpty ? assignedId : docId;
+              return authoritativeReceivingId.isNotEmpty && allowedDocIds.contains(authoritativeReceivingId);
+            }).toList();
+            return (succeeded: true, referrals: strictRows);
           }
-        } catch (_) {}
-
-        // Fallback: Check patient_problem_requests for this doctor
-        try {
-          final pprRes = await client
-              .from('patient_problem_requests')
-              .select('*')
-              .or('suggested_dentist_id.eq.$effectiveDocId')
-              .ilike('admin_notes', '%REFERRAL_PAYLOAD:%')
-              .order('created_at', ascending: false);
-
-          final results = <dynamic>[];
-          for (final row in pprRes) {
-            final notes = row['admin_notes']?.toString() ?? '';
-            if (notes.contains('REFERRAL_PAYLOAD:')) {
-              try {
-                final jsonStr = notes.split('REFERRAL_PAYLOAD:').last;
-                final map = jsonDecode(jsonStr);
-                map['id'] = row['id'];
-                if (row['status'] == 'CONFIRMED' || row['status'] == 'ACCEPTED') map['status'] = 'Accepted';
-                if (row['status'] == 'REJECTED') map['status'] = 'Rejected';
-                results.add(map);
-              } catch (_) {}
-            }
-          }
-          return (succeeded: true, referrals: results);
         } catch (_) {}
       }
     } catch (supaErr) {
       debugPrint('Supabase direct fetch doctor referrals notice: $supaErr');
     }
     return (succeeded: false, referrals: const <dynamic>[]);
+  }
+
+  /// Fetch an individual referral by ID with backend authorization enforcement.
+  Future<Map<String, dynamic>> fetchReferralById(String referralId, {String? scope}) async {
+    final cleanId = referralId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'statusCode': 400, 'message': 'Referral ID is required.'};
+    }
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$cleanId').replace(
+        queryParameters: (scope != null && scope.trim().isNotEmpty) ? {'scope': scope.trim()} : null,
+      );
+      final response = await http.get(
+        url,
+        headers: {
+          ..._headersWithUser(),
+          'Cache-Control': 'no-cache',
+          'Pragma': 'no-cache',
+        },
+      ).timeout(const Duration(seconds: 35));
+      final body = jsonDecode(response.body);
+      if (body is Map) {
+        return {
+          ...Map<String, dynamic>.from(body),
+          'statusCode': response.statusCode,
+        };
+      }
+      return {'success': response.statusCode == 200, 'statusCode': response.statusCode};
+    } catch (e) {
+      return {'success': false, 'offline': true, 'message': e.toString()};
+    }
   }
 
   @visibleForTesting
@@ -8454,6 +8546,65 @@ class ApiService {
   static Future<Map<String, dynamic>> Function(String referralId, {String? rejectionReason})?
       debugRejectPatientReferralOverride;
 
+  /// Strict receiving-doctor ownership guard for Supabase direct fallback mutations.
+  /// Returns null when authorized (Admin/Clinic or matching receiving Doctor); returns an error map (403) otherwise.
+  Future<Map<String, dynamic>?> _verifyDoctorOwnsReferralForFallback(dynamic client, String referralId) async {
+    final sess = SessionService().currentSession;
+    final roleLower = (sess?.role ?? '').trim().toLowerCase();
+    if (roleLower == 'patient' || roleLower.isEmpty) {
+      return {
+        'success': false,
+        'statusCode': 403,
+        'message': 'Access Denied: Only the assigned receiving doctor or authorized clinic can update this referral.',
+      };
+    }
+    if (roleLower == 'dentist' || roleLower == 'doctor') {
+      final callerIds = <String>{
+        if ((sess?.userId ?? '').trim().isNotEmpty) sess!.userId.trim(),
+        if ((sess?.metadata['dentistId'] ?? '').toString().trim().isNotEmpty)
+          sess!.metadata['dentistId'].toString().trim(),
+      };
+      if (callerIds.isEmpty) {
+        return {'success': false, 'statusCode': 401, 'message': 'Authentication required.'};
+      }
+      try {
+        final d = await client
+            .from('dentists')
+            .select('id, user_id')
+            .or('id.eq.${callerIds.first},user_id.eq.${callerIds.first}')
+            .maybeSingle();
+        if (d != null) {
+          if ((d['id'] ?? '').toString().trim().isNotEmpty) callerIds.add(d['id'].toString().trim());
+          if ((d['user_id'] ?? '').toString().trim().isNotEmpty) callerIds.add(d['user_id'].toString().trim());
+        }
+        final refRow = await client
+            .from('referrals')
+            .select('id, doctor_id, assigned_doctor_id')
+            .eq('id', referralId)
+            .maybeSingle();
+        if (refRow != null) {
+          final assignedId = (refRow['assigned_doctor_id'] ?? '').toString().trim();
+          final docId = (refRow['doctor_id'] ?? '').toString().trim();
+          final receivingId = assignedId.isNotEmpty ? assignedId : docId;
+          if (receivingId.isEmpty || !callerIds.contains(receivingId)) {
+            return {
+              'success': false,
+              'statusCode': 403,
+              'message': 'Access Denied: Only the assigned receiving doctor can accept or decline this referral.',
+            };
+          }
+        }
+      } catch (_) {
+        return {
+          'success': false,
+          'statusCode': 403,
+          'message': 'Access Denied: Could not verify receiving doctor authorization.',
+        };
+      }
+    }
+    return null;
+  }
+
   /// Doctor: Accept a patient referral
   Future<Map<String, dynamic>> acceptPatientReferral(String referralId, {String? confirmedTimeSlot}) async {
     final override = debugAcceptPatientReferralOverride;
@@ -8499,6 +8650,8 @@ class ApiService {
     if (client == null) {
       return {'success': false, 'message': 'Unable to accept referral right now. Server unreachable.'};
     }
+    final authErr = await _verifyDoctorOwnsReferralForFallback(client, referralId);
+    if (authErr != null) return authErr;
     try {
       try {
         final res = await client.from('referrals').update({
@@ -8606,6 +8759,8 @@ class ApiService {
     if (client == null) {
       return {'success': false, 'message': 'Unable to reject referral right now. Server unreachable.'};
     }
+    final authErr = await _verifyDoctorOwnsReferralForFallback(client, referralId);
+    if (authErr != null) return authErr;
     try {
       try {
         final res = await client.from('referrals').update({
@@ -8700,6 +8855,8 @@ class ApiService {
     if (client == null) {
       return {'success': false, 'message': 'Unable to update referral status right now. Server unreachable.'};
     }
+    final authErr = await _verifyDoctorOwnsReferralForFallback(client, referralId);
+    if (authErr != null) return authErr;
     try {
       final res = await client.from('referrals').update({
         'status': status,
@@ -8715,13 +8872,22 @@ class ApiService {
     return {'success': false, 'message': 'Failed to update referral status.'};
   }
 
-  /// Delete a patient referral
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(String referralId)?
+      debugDeletePatientReferralOverride;
+
+  /// Delete a patient referral permanently from backend & Supabase
   Future<Map<String, dynamic>> deletePatientReferral(String referralId) async {
+    final override = debugDeletePatientReferralOverride;
+    if (override != null) {
+      return override(referralId);
+    }
     // 1. Primary Express Backend Call
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId');
       final response = await http.delete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200 || response.statusCode == 204) {
+        if (response.body.trim().isEmpty) return {'success': true, 'deleted': true};
         return jsonDecode(response.body);
       }
       if (response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
@@ -8735,19 +8901,26 @@ class ApiService {
       debugPrint('⚠️ Express delete referral notice: $e');
     }
 
-    // 2. Direct Supabase Cloud Fallback
+    // 2. Direct Supabase Cloud Fallback (only when server unreachable)
     final client = SupabaseService.safeClient;
     if (client == null) {
       return {'success': false, 'message': 'Unable to delete referral right now. Server unreachable.'};
     }
+    final authErr = await _verifyDoctorOwnsReferralForFallback(client, referralId);
+    if (authErr != null && (SessionService().currentSession?.role ?? '').trim().toLowerCase() != 'patient') {
+      return authErr;
+    }
     try {
+      try {
+        await client.from('notifications').delete().eq('referral_id', referralId);
+      } catch (_) {}
       try {
         await client.from('referrals').delete().eq('id', referralId);
       } catch (_) {}
       try {
         await client.from('patient_problem_requests').delete().eq('id', referralId);
       } catch (_) {}
-      return {'success': true, 'message': 'Referral deleted successfully.'};
+      return {'success': true, 'deleted': true, 'message': 'Referral deleted permanently.'};
     } catch (supaErr) {
       debugPrint('❌ Supabase delete referral error: $supaErr');
       return {'success': false, 'message': supaErr.toString()};
@@ -12117,6 +12290,17 @@ class ApiService {
     required String entityType,
     required String entityId,
   })? debugAdminFetchCertificateOverride;
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String entityType,
+    required String entityId,
+    String? note,
+  })? debugAdminRequestCertUploadOverride;
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String entityType,
+    required String entityId,
+  })? debugAdminFetchAuditHistoryOverride;
 
   Future<Map<String, dynamic>> getMyVerificationStatus() async {
     if (debugGetMyVerificationStatusOverride != null) {
@@ -12124,7 +12308,7 @@ class ApiService {
     }
     try {
       final uri = Uri.parse('${ApiConstants.baseUrl}/verification/my-status');
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final response = await http.get(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.body.isNotEmpty) {
         final decoded = jsonDecode(response.body);
         if (decoded is Map<String, dynamic>) return decoded;
@@ -12154,29 +12338,38 @@ class ApiService {
         certificateType: certificateType,
       );
     }
-    try {
-      final pathSeg = entityType == 'clinic' ? 'clinics' : 'doctors';
-      final uri = Uri.parse('${ApiConstants.baseUrl}/verification/$pathSeg/$entityId/certificate');
-      final response = await http
-          .post(
-            uri,
-            headers: _headers,
-            body: jsonEncode({
-              'certificateFileBase64': encoded,
-              'certificateFileName': fileName,
-              'certificateMimeType': mimeType,
-              if (certificateType != null && certificateType.isNotEmpty) 'certificateType': certificateType,
-            }),
-          )
-          .timeout(const Duration(seconds: 35));
-      if (response.body.isNotEmpty) {
-        final decoded = jsonDecode(response.body);
-        if (decoded is Map<String, dynamic>) return decoded;
+    final pathSeg = entityType == 'clinic' ? 'clinics' : 'doctors';
+    final uri = Uri.parse('${ApiConstants.baseUrl}/verification/$pathSeg/$entityId/certificate');
+    final payloadJson = jsonEncode({
+      'certificateFileBase64': encoded,
+      'certificateFileName': fileName,
+      'certificateMimeType': mimeType,
+      if (certificateType != null && certificateType.isNotEmpty) 'certificateType': certificateType,
+    });
+
+    Object? lastErr;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      try {
+        final response = await http
+            .post(
+              uri,
+              headers: _headersWithUser(),
+              body: payloadJson,
+            )
+            .timeout(const Duration(seconds: 60));
+        if (response.body.isNotEmpty) {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map<String, dynamic>) return decoded;
+        }
+        return {'success': false, 'message': 'Failed to upload certificate (HTTP ${response.statusCode}).'};
+      } catch (e) {
+        lastErr = e;
+        if (attempt == 0) {
+          await Future.delayed(const Duration(milliseconds: 600));
+        }
       }
-      return {'success': false, 'message': 'Failed to upload certificate.'};
-    } catch (e) {
-      return {'success': false, 'message': 'Failed to upload certificate: $e'};
     }
+    return {'success': false, 'message': 'Failed to upload certificate: $lastErr'};
   }
 
   Future<Map<String, dynamic>> fetchAdminDoctorsForVerification({String? status}) async {
@@ -12189,7 +12382,7 @@ class ApiService {
       };
       final uri = Uri.parse('${ApiConstants.baseUrl}/admin/dentists/verification')
           .replace(queryParameters: queryParams.isEmpty ? null : queryParams);
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final response = await http.get(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.body.isNotEmpty) {
         final decoded = jsonDecode(response.body);
         if (decoded is Map<String, dynamic>) return decoded;
@@ -12210,7 +12403,7 @@ class ApiService {
       };
       final uri = Uri.parse('${ApiConstants.baseUrl}/admin/clinics/verification')
           .replace(queryParameters: queryParams.isEmpty ? null : queryParams);
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final response = await http.get(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.body.isNotEmpty) {
         final decoded = jsonDecode(response.body);
         if (decoded is Map<String, dynamic>) return decoded;
@@ -12241,7 +12434,7 @@ class ApiService {
       final response = await http
           .patch(
             uri,
-            headers: _headers,
+            headers: _headersWithUser(),
             body: jsonEncode({
               'status': status,
               if (rejectionReason != null && rejectionReason.trim().isNotEmpty)
@@ -12272,7 +12465,7 @@ class ApiService {
     try {
       final uri = Uri.parse('${ApiConstants.baseUrl}/admin/verification/certificate/$entityType/$entityId')
           .replace(queryParameters: {'format': 'json'});
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final response = await http.get(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.body.isNotEmpty) {
         final decoded = jsonDecode(response.body);
         if (decoded is Map<String, dynamic>) return decoded;
@@ -12280,6 +12473,62 @@ class ApiService {
       return {'success': false, 'message': 'Failed to retrieve certificate document.'};
     } catch (e) {
       return {'success': false, 'message': 'Failed to retrieve certificate document: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> adminRequestCertificateUpload({
+    required String entityType, // 'doctor' | 'clinic'
+    required String entityId,
+    String? note,
+  }) async {
+    if (debugAdminRequestCertUploadOverride != null) {
+      return debugAdminRequestCertUploadOverride!(
+        entityType: entityType,
+        entityId: entityId,
+        note: note,
+      );
+    }
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/verification/request-upload/$entityType/$entityId');
+      final response = await http
+          .post(
+            uri,
+            headers: _headersWithUser(),
+            body: jsonEncode({
+              if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 35));
+      if (response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+      return {'success': false, 'message': 'Failed to send certificate upload request.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Failed to send certificate upload request: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> adminFetchVerificationAuditHistory({
+    required String entityType, // 'doctor' | 'clinic'
+    required String entityId,
+  }) async {
+    if (debugAdminFetchAuditHistoryOverride != null) {
+      return debugAdminFetchAuditHistoryOverride!(
+        entityType: entityType,
+        entityId: entityId,
+      );
+    }
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/verification/audit-history/$entityType/$entityId');
+      final response = await http.get(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      if (response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+      return {'success': false, 'auditHistory': const []};
+    } catch (e) {
+      return {'success': false, 'auditHistory': const [], 'message': e.toString()};
     }
   }
 }

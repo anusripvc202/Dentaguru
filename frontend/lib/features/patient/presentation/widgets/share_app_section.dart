@@ -83,9 +83,8 @@ class ShareAppSection extends StatefulWidget {
                 const SizedBox(height: 14),
                 Row(
                   children: [
-                    const Expanded(
-                      child: Text(
-                        'Share GS Health App',
+                    Expanded(
+                      child: Text((PatientLocaleScope.maybeOf(context)?.t('share_gs_health_app') ?? 'Share GS Health App'),
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -193,9 +192,8 @@ class ShareAppSection extends StatefulWidget {
                 const SizedBox(height: 14),
                 Row(
                   children: [
-                    const Expanded(
-                      child: Text(
-                        'Share GS Health App',
+                    Expanded(
+                      child: Text((PatientLocaleScope.maybeOf(context)?.t('share_gs_health_app') ?? 'Share GS Health App'),
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -506,7 +504,7 @@ class _ShareAppSectionState extends State<ShareAppSection> {
                                     _showFeedback(res.message, isError: !res.isSuccess);
                                   },
                             icon: const Icon(Icons.copy_rounded, size: 16),
-                            label: const Text('Copy Text', overflow: TextOverflow.ellipsis),
+                            label: Text((PatientLocaleScope.maybeOf(context)?.t('copy_text') ?? 'Copy Text'), overflow: TextOverflow.ellipsis),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: AppTheme.gsNavy,
                               side: const BorderSide(color: Color(0xFFCBD5E1)),
@@ -595,7 +593,7 @@ class _ShareAppSectionState extends State<ShareAppSection> {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogCtx).pop(),
-              child: const Text('Close'),
+              child: Text((PatientLocaleScope.maybeOf(context)?.t('close') ?? 'Close')),
             ),
             OutlinedButton.icon(
               key: const Key('share_fallback_native_btn'),
@@ -622,7 +620,7 @@ class _ShareAppSectionState extends State<ShareAppSection> {
                 _showFeedback(res.message, isError: !res.isSuccess);
               },
               icon: const Icon(Icons.link_rounded, size: 16),
-              label: const Text('Copy Link'),
+              label: Text((PatientLocaleScope.maybeOf(context)?.t('copy_link') ?? 'Copy Link')),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.gsNavy,
                 foregroundColor: Colors.white,
@@ -780,8 +778,7 @@ class _ShareAppSectionState extends State<ShareAppSection> {
                 key: const Key('share_app_more_apps_btn'),
                 onPressed: _isBusy ? null : _handleNativeShareTap,
                 icon: const Icon(Icons.ios_share_rounded, size: 17),
-                label: const Text(
-                  'More Sharing Apps',
+                label: Text((PatientLocaleScope.maybeOf(context)?.t('more_sharing_apps') ?? 'More Sharing Apps'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),

@@ -732,12 +732,27 @@ exports.deleteProblemRequest = async (req, res) => {
 // 7. DENTIST: GET ASSIGNED PROBLEM REQUESTS (ONLY PROBLEMS ASSIGNED TO LOGGED-IN DENTIST)
 exports.getDentistAssignedRequests = async (req, res) => {
     try {
-        let rawDentistId = null;
-        if (req.user && (req.user.role === 'Dentist' || req.user.role === 'dentist' || req.user.role === 'Doctor' || req.user.role === 'doctor')) {
-            rawDentistId = req.user.id;
-        } else {
-            rawDentistId = req.query.dentistId || (req.user ? req.user.id : null);
+        const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+        const isCallerAdmin = ['admin', 'primaryadmin', 'superadmin', 'sub-admin', 'subadmin'].includes(callerRoleLower);
+        const isCallerDoctor = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
+
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to fetch doctor assigned requests.'
+            });
         }
+        if (!isCallerAdmin && !isCallerDoctor) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only authorized doctors or admins can fetch doctor assigned requests.'
+            });
+        }
+
+        const requestedDentistId = String(req.query?.dentistId || '').trim();
+        const rawDentistId = isCallerAdmin && requestedDentistId
+            ? requestedDentistId
+            : req.user.id;
 
         if (!rawDentistId || String(rawDentistId).trim().length === 0) {
             return res.json({ success: true, count: 0, requests: [] });
@@ -785,6 +800,13 @@ exports.getDentistAssignedRequests = async (req, res) => {
             docDentistRec ? docDentistRec._id : null,
             docDentistRec ? docDentistRec.user_id : null,
         ].filter(Boolean).map(String);
+
+        if (!isCallerAdmin && requestedDentistId && !possibleIds.includes(requestedDentistId)) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You are not authorized to view another doctor\'s assigned requests.'
+            });
+        }
 
         if (possibleIds.length === 0) {
             return res.json({ success: true, count: 0, requests: [] });
@@ -851,6 +873,46 @@ exports.acceptProblemRequest = async (req, res) => {
     const { timeSlot, date, notes } = req.body;
     const slotText = timeSlot || 'Today, 2:30 PM';
     try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to accept consultation requests.'
+            });
+        }
+        const callerRoleLower = String(req.user.role || '').trim().toLowerCase();
+        const isCallerAdmin = ['admin', 'primaryadmin', 'superadmin', 'sub-admin', 'subadmin'].includes(callerRoleLower);
+        const isCallerDoctor = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
+        if (!isCallerAdmin && !isCallerDoctor) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only the assigned doctor or admin can accept this consultation request.'
+            });
+        }
+
+        const problemReq = await PatientProblemRequest.findById(id).catch(() => null);
+        if (!problemReq) {
+            return res.status(404).json({
+                success: false,
+                message: 'Consultation request not found.'
+            });
+        }
+
+        if (!isCallerAdmin) {
+            const assignedDentistId = String(problemReq.suggested_dentist_id || '').trim();
+            const docRec = await Dentist.findOne({
+                $or: [{ id: req.user.id }, { user_id: req.user.id }]
+            }).catch(() => null);
+            const callerDocIds = new Set(
+                [req.user.id, req.user.email, docRec?.id, docRec?.user_id].filter(Boolean).map(v => String(v).trim())
+            );
+            if (!assignedDentistId || !callerDocIds.has(assignedDentistId)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only accept consultation requests assigned to you.'
+                });
+            }
+        }
+
         const { supabaseAdmin } = require('../config/supabase');
         
         // 1. Update status in Supabase patient_problem_requests

@@ -48,44 +48,50 @@ class GsHealthClinicHeader extends StatelessWidget {
 
     return Container(
       color: _kSurfaceBg,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              if (canPop) ...[
-                InkWell(
-                  onTap: () => Navigator.of(context).pop(),
-                  borderRadius: BorderRadius.circular(18),
-                  child: Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: _kBorder),
-                    ),
-                    child: const Icon(
-                      Icons.arrow_back_rounded,
-                      size: 18,
-                      color: AppTheme.gsNavy,
+          SizedBox(
+            width: double.infinity,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 4),
+                  child: Center(
+                    child: GsHealthLogo(
+                      height: 64,
+                      alignment: Alignment.center,
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                if (canPop)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: InkWell(
+                      onTap: () => Navigator.of(context).pop(),
+                      borderRadius: BorderRadius.circular(18),
+                      child: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: _kBorder),
+                        ),
+                        child: const Icon(
+                          Icons.arrow_back_rounded,
+                          size: 18,
+                          color: AppTheme.gsNavy,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
-              const Expanded(
-                child: Center(
-                  child: GsHealthLogo(
-                    height: 46,
-                    alignment: Alignment.center,
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -3884,6 +3890,59 @@ class _ClinicPatientReferralsSection extends StatelessWidget {
                                 ),
                               ),
                             ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              key: Key('clinic_preview_delete_referral_${ref.id}'),
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () async {
+                                final confirmed = await showDialog<bool>(
+                                  context: context,
+                                  builder: (dialogCtx) => AlertDialog(
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                                    title: const Text(
+                                      'Delete Referral?',
+                                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+                                    ),
+                                    content: Text(
+                                      'Permanently delete the referral for ${ref.referredPatientName}? This cannot be undone.',
+                                      style: const TextStyle(fontSize: 13.5, color: Color(0xFF475569), height: 1.4),
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.of(dialogCtx).pop(false),
+                                        child: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
+                                      ),
+                                      ElevatedButton(
+                                        key: Key('confirm_delete_clinic_preview_referral_${ref.id}'),
+                                        onPressed: () => Navigator.of(dialogCtx).pop(true),
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppTheme.gsRed,
+                                          foregroundColor: Colors.white,
+                                          elevation: 0,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                        ),
+                                        child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.w700)),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (confirmed != true) return;
+                                final ok = await PatientProblemService().deletePatientReferral(ref.id);
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(ok ? 'Referral permanently deleted.' : 'Could not delete referral.'),
+                                      backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                }
+                              },
+                              child: const Padding(
+                                padding: EdgeInsets.all(4),
+                                child: Icon(Icons.delete_outline_rounded, size: 16, color: AppTheme.gsRed),
+                              ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 5),
@@ -4536,56 +4595,128 @@ Future<void> showClinicReferralsSheet({
                                   ),
                                 ],
                                 const SizedBox(height: 8),
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: TextButton.icon(
-                                    key: Key('clinic_referral_card_details_${ref.id}'),
-                                    onPressed: () => showClinicReferralDetailsSheet(
-                                      context: ctx,
-                                      clinicName: clinicName,
-                                      ref: ref,
-                                      isOutgoing: isOutgoing,
-                                      onAcceptReferral: (!isOutgoing && isPending && onAcceptReferral != null)
-                                          ? () async {
-                                              final ok = await onAcceptReferral(ref.id);
-                                              if (ok && ctx.mounted) {
-                                                setModalState(() {
-                                                  final orig = localRefs.indexWhere((r) => r.id == ref.id);
-                                                  if (orig != -1) {
-                                                    localRefs[orig] = _copyReferralWithStatus(ref, 'Accepted');
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    Flexible(
+                                      child: TextButton.icon(
+                                        key: Key('clinic_referral_card_delete_${ref.id}'),
+                                        onPressed: () async {
+                                          final confirmed = await showDialog<bool>(
+                                            context: ctx,
+                                            builder: (dialogCtx) => AlertDialog(
+                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                                              title: const Text(
+                                                'Delete Referral?',
+                                                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+                                              ),
+                                              content: Text(
+                                                'Permanently delete the referral for ${ref.referredPatientName}? This cannot be undone.',
+                                                style: const TextStyle(fontSize: 13.5, color: Color(0xFF475569), height: 1.4),
+                                              ),
+                                              actions: [
+                                                TextButton(
+                                                  onPressed: () => Navigator.of(dialogCtx).pop(false),
+                                                  child: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
+                                                ),
+                                                ElevatedButton(
+                                                  key: Key('confirm_delete_clinic_referral_${ref.id}'),
+                                                  onPressed: () => Navigator.of(dialogCtx).pop(true),
+                                                  style: ElevatedButton.styleFrom(
+                                                    backgroundColor: AppTheme.gsRed,
+                                                    foregroundColor: Colors.white,
+                                                    elevation: 0,
+                                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                                  ),
+                                                  child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.w700)),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                          if (confirmed != true) return;
+                                          final ok = await PatientProblemService().deletePatientReferral(ref.id);
+                                          if (ok && ctx.mounted) {
+                                            setModalState(() {
+                                              localRefs.removeWhere((r) => r.id == ref.id);
+                                            });
+                                          }
+                                          if (ctx.mounted) {
+                                            ScaffoldMessenger.of(ctx).showSnackBar(
+                                              SnackBar(
+                                                content: Text(ok ? 'Referral permanently deleted.' : 'Could not delete referral.'),
+                                                backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
+                                                behavior: SnackBarBehavior.floating,
+                                              ),
+                                            );
+                                          }
+                                        },
+                                        icon: const Icon(Icons.delete_outline_rounded, size: 15),
+                                        label: const Text(
+                                          'Delete',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                        ),
+                                        style: TextButton.styleFrom(
+                                          foregroundColor: AppTheme.gsRed,
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: TextButton.icon(
+                                        key: Key('clinic_referral_card_details_${ref.id}'),
+                                        onPressed: () => showClinicReferralDetailsSheet(
+                                          context: ctx,
+                                          clinicName: clinicName,
+                                          ref: ref,
+                                          isOutgoing: isOutgoing,
+                                          onAcceptReferral: (!isOutgoing && isPending && onAcceptReferral != null)
+                                              ? () async {
+                                                  final ok = await onAcceptReferral(ref.id);
+                                                  if (ok && ctx.mounted) {
+                                                    setModalState(() {
+                                                      final orig = localRefs.indexWhere((r) => r.id == ref.id);
+                                                      if (orig != -1) {
+                                                        localRefs[orig] = _copyReferralWithStatus(ref, 'Accepted');
+                                                      }
+                                                    });
                                                   }
-                                                });
-                                              }
-                                              return ok;
-                                            }
-                                          : null,
-                                      onRejectReferral: (!isOutgoing && isPending && onRejectReferral != null)
-                                          ? () async {
-                                              final ok = await onRejectReferral(ref.id);
-                                              if (ok && ctx.mounted) {
-                                                setModalState(() {
-                                                  final orig = localRefs.indexWhere((r) => r.id == ref.id);
-                                                  if (orig != -1) {
-                                                    localRefs[orig] = _copyReferralWithStatus(ref, 'Rejected');
+                                                  return ok;
+                                                }
+                                              : null,
+                                          onRejectReferral: (!isOutgoing && isPending && onRejectReferral != null)
+                                              ? () async {
+                                                  final ok = await onRejectReferral(ref.id);
+                                                  if (ok && ctx.mounted) {
+                                                    setModalState(() {
+                                                      final orig = localRefs.indexWhere((r) => r.id == ref.id);
+                                                      if (orig != -1) {
+                                                        localRefs[orig] = _copyReferralWithStatus(ref, 'Rejected');
+                                                      }
+                                                    });
                                                   }
-                                                });
-                                              }
-                                              return ok;
-                                            }
-                                          : null,
+                                                  return ok;
+                                                }
+                                              : null,
+                                        ),
+                                        icon: const Icon(Icons.visibility_outlined, size: 15),
+                                        label: const Text(
+                                          'View Details',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                        ),
+                                        style: TextButton.styleFrom(
+                                          foregroundColor: AppTheme.gsNavy,
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                      ),
                                     ),
-                                    icon: const Icon(Icons.visibility_outlined, size: 15),
-                                    label: const Text(
-                                      'View Details',
-                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                                    ),
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: AppTheme.gsNavy,
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                      minimumSize: Size.zero,
-                                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                    ),
-                                  ),
+                                  ],
                                 ),
                                 if (!isOutgoing &&
                                     isPending &&

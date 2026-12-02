@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -330,8 +331,7 @@ class _GsHealthPatientSponsoredBannerState
                       color: AppTheme.brandOrange,
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: const Text(
-                      'SPONSORED',
+                    child: Text(PatientLocaleService().t('sponsored'),
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 9.5,

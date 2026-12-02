@@ -49,6 +49,21 @@ Widget _buildGsFullLogoImage({
   }
 }
 
+/// Computes a responsive logo height that preserves exact brand proportions
+/// while scaling cleanly across mobile, tablet, and desktop/web viewports.
+double resolveResponsiveGsLogoHeight(BuildContext context, double baseHeight) {
+  final screenWidth = MediaQuery.maybeOf(context)?.size.width ?? 390.0;
+  final double multiplier;
+  if (screenWidth >= 1024) {
+    multiplier = 1.18;
+  } else if (screenWidth >= 600) {
+    multiplier = 1.10;
+  } else {
+    multiplier = 1.0;
+  }
+  return (baseHeight * multiplier).roundToDouble();
+}
+
 /// Official GS HEALTH Brand Logo Widget
 /// Displays ONLY the crisp, high-resolution transparent logo image centered cleanly
 /// on both light and dark surfaces (no duplicate adjacent text).
@@ -57,14 +72,16 @@ class GsHealthLogo extends StatelessWidget {
   final BoxFit fit;
   final Alignment alignment;
   final bool darkBg;
+  final bool responsive;
   final VoidCallback? onTap;
 
   const GsHealthLogo({
     super.key,
-    this.height = 52.0,
+    this.height = 64.0,
     this.fit = BoxFit.contain,
     this.alignment = Alignment.center,
     this.darkBg = false,
+    this.responsive = true,
     this.onTap,
   });
 
@@ -72,8 +89,11 @@ class GsHealthLogo extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool useDarkSurface =
         darkBg || Theme.of(context).brightness == Brightness.dark;
-    // Keep logo large enough so the "GS HEALTH" wording inside the emblem stays crisp & legible.
-    final double effectiveHeight = height < 42.0 ? 42.0 : height;
+    // Keep logo large enough so separated "G" and "S", "HEALTH", and tagline stay crisp & legible.
+    final double baseHeight = height < 52.0 ? 52.0 : height;
+    final double effectiveHeight = responsive
+        ? resolveResponsiveGsLogoHeight(context, baseHeight)
+        : baseHeight;
 
     final logoImage = Align(
       alignment: alignment,
@@ -104,13 +124,15 @@ class GsHealthLogo extends StatelessWidget {
 class DentaGuruLogo extends StatelessWidget {
   final double height;
   final BoxFit fit;
+  final Alignment alignment;
   final bool darkBg;
   final VoidCallback? onTap;
 
   const DentaGuruLogo({
     super.key,
-    this.height = 36.0,
+    this.height = 52.0,
     this.fit = BoxFit.contain,
+    this.alignment = Alignment.center,
     this.darkBg = false,
     this.onTap,
   });
@@ -119,10 +141,11 @@ class DentaGuruLogo extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool useDarkSurface =
         darkBg || Theme.of(context).brightness == Brightness.dark;
+    final double effectiveHeight = height < 44.0 ? 44.0 : height;
     final logoImage = _buildGsFullLogoImage(
-      height: height,
+      height: effectiveHeight,
       fit: fit,
-      alignment: Alignment.centerLeft,
+      alignment: alignment,
       useDarkSurface: useDarkSurface,
     );
 
@@ -166,6 +189,8 @@ class DentaGuruToothIcon extends StatelessWidget {
         width: size,
         height: size,
         fit: BoxFit.contain,
+        filterQuality: FilterQuality.high,
+        isAntiAlias: true,
         errorBuilder: (context, error, stackTrace) =>
             _buildFallback(context, useDarkSurface),
       );

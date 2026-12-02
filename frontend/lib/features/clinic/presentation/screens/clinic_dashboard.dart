@@ -1336,6 +1336,8 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 72,
+        centerTitle: true,
         leading: Navigator.of(context).canPop()
             ? IconButton(
                 icon: const Icon(Icons.arrow_back, color: Color(0xFF0F172A)),
@@ -1343,66 +1345,70 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                 onPressed: () => Navigator.of(context).pop(),
               )
             : null,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const DentaGuruLogo(height: 24),
-            const SizedBox(width: 8),
-            Flexible(
-              child: allClinics.length > 1
-                  ? PopupMenuButton<String>(
-                      tooltip: 'Switch Clinic',
-                      initialValue: _currentClinicName,
-                      onSelected: (val) {
-                        setState(() {
-                          _selectedClinicOverride = val;
-                        });
-                      },
-                      itemBuilder: (ctx) => allClinics
-                          .map((c) => PopupMenuItem(
-                                value: c.clinicName,
-                                child: Text(c.clinicName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                              ))
-                          .toList(),
-                      child: Container(
+        title: const GsHealthLogo(
+          height: 54,
+          responsive: false,
+          alignment: Alignment.center,
+        ),
+        actions: [
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 140),
+                child: allClinics.length > 1
+                    ? PopupMenuButton<String>(
+                        tooltip: 'Switch Clinic',
+                        initialValue: _currentClinicName,
+                        onSelected: (val) {
+                          setState(() {
+                            _selectedClinicOverride = val;
+                          });
+                        },
+                        itemBuilder: (ctx) => allClinics
+                            .map((c) => PopupMenuItem(
+                                  value: c.clinicName,
+                                  child: Text(c.clinicName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                                ))
+                            .toList(),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF012A58).withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFF012A58).withValues(alpha: 0.2)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  _currentClinicName,
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF012A58)),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              const Icon(Icons.arrow_drop_down, size: 16, color: Color(0xFF012A58)),
+                            ],
+                          ),
+                        ),
+                      )
+                    : Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
                           color: const Color(0xFF012A58).withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFF012A58).withValues(alpha: 0.2)),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                _currentClinicName,
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF012A58)),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            const Icon(Icons.arrow_drop_down, size: 16, color: Color(0xFF012A58)),
-                          ],
+                        child: Text(
+                          _currentClinicName,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF012A58)),
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    )
-                  : Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF012A58).withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        _currentClinicName,
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF012A58)),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+              ),
             ),
-          ],
-        ),
-        actions: [
+          ),
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: Color(0xFFFE3434)),
             tooltip: 'Log Out',

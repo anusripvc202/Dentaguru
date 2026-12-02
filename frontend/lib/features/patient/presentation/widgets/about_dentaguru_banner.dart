@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/theme/app_theme.dart';
 
 class AboutDentaGuruBanner extends StatefulWidget {
@@ -164,8 +165,7 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Text(
-                                  'About GS HEALTH',
+                                Text(PatientLocaleService().t('about_gs_health'),
                                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
                                 ),
                                 const SizedBox(height: 3),
@@ -189,8 +189,7 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
                     const SizedBox(height: 20),
 
                     // Section: 3-Step Process
-                    const Text(
-                      'How It Works in 3 Simple Steps',
+                    Text(PatientLocaleService().t('how_it_works_3_steps'),
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
                     ),
                     const SizedBox(height: 12),
@@ -224,8 +223,7 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
                     const SizedBox(height: 20),
 
                     // Section: Key Patient Benefits
-                    const Text(
-                      'Why Patients Trust GS HEALTH',
+                    Text(PatientLocaleService().t('why_trust_gs_health'),
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
                     ),
                     const SizedBox(height: 12),
@@ -255,7 +253,7 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
                     // CTA Button
                     ElevatedButton.icon(
                       icon: const Icon(Icons.calendar_month_rounded, size: 18),
-                      label: const Text('Book a Medical Consultation Now', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                      label: Text(PatientLocaleService().t('book_medical_consultation_now'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppTheme.primaryBlue,
                         foregroundColor: Colors.white,
@@ -380,27 +378,33 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: const Color(0x14012A58),
-                    borderRadius: BorderRadius.circular(8),
+            Expanded(
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: const Color(0x14012A58),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(Icons.info_outline_rounded, size: 15, color: AppTheme.primaryBlue),
                   ),
-                  child: const Icon(Icons.info_outline_rounded, size: 15, color: AppTheme.primaryBlue),
-                ),
-                const SizedBox(width: 8),
-                const Text(
-                  'About GS HEALTH',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF1E293B),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(PatientLocaleService().t('about_gs_health'),
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF1E293B),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
+            const SizedBox(width: 8),
             InkWell(
               onTap: () => _showAboutDentaGuruSheet(context),
               borderRadius: BorderRadius.circular(6),
@@ -410,19 +414,18 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
                   color: AppTheme.primaryBlue.withValues(alpha: 0.08),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Row(
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      'How It Works',
-                      style: TextStyle(
+                    Text(PatientLocaleService().t('how_it_works'),
+                      style: const TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
                         color: AppTheme.primaryBlue,
                       ),
                     ),
-                    SizedBox(width: 3),
-                    Icon(Icons.arrow_forward_ios_rounded, size: 10, color: AppTheme.primaryBlue),
+                    const SizedBox(width: 3),
+                    const Icon(Icons.arrow_forward_ios_rounded, size: 10, color: AppTheme.primaryBlue),
                   ],
                 ),
               ),

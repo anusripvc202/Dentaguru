@@ -66,6 +66,16 @@ class SessionService {
       metadata: metadata ?? {},
     );
 
+    final previousSession = _cachedSession;
+    final switchingUserOrRole = previousSession != null &&
+        (previousSession.userId.trim() != userId.trim() ||
+            previousSession.role.trim().toLowerCase() != role.trim().toLowerCase());
+    if (switchingUserOrRole) {
+      try {
+        PatientProblemService().clearDoctorSessionCache();
+      } catch (_) {}
+    }
+
     _cachedSession = session;
     ApiService().setAuthToken(token);
 
@@ -374,6 +384,7 @@ class SessionService {
     ApiService().clearAuthToken();
     SupabaseService().clearRealtimeAuth();
     PatientProblemService().clearSubAdminSession();
+    PatientProblemService().clearDoctorSessionCache();
     await PatientProblemService().clearPatientSessionCache();
     PatientLocaleService().resetInMemoryOnLogout();
 

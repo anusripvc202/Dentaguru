@@ -142,10 +142,14 @@ class _SessionGateScreenState extends State<SessionGateScreen> with SingleTicker
                         ),
                       );
                     },
-                    child: const DentaGuruToothIcon(
-                      size: 112,
-                      darkBg: true,
-                      fallbackColor: Colors.white,
+                    child: Center(
+                      child: DentaGuruToothIcon(
+                        size: (MediaQuery.maybeOf(context)?.size.width ?? 390) >= 600
+                            ? 192
+                            : 160,
+                        darkBg: true,
+                        fallbackColor: Colors.white,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 24),

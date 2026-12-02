@@ -44,12 +44,21 @@ if (-not (Test-Path $dartToolDir)) {
     New-Item -ItemType Directory -Path $dartToolDir -Force | Out-Null
 }
 
-$definesPath = Join-Path $dartToolDir 'dev_dart_defines.json'
-$definesJson = ([ordered]@{
+$definesMap = [ordered]@{
     TEST_API_URL           = 'http://localhost:5000/api/v1'
     TEST_SUPABASE_URL      = $supabaseUrl
     TEST_SUPABASE_ANON_KEY = $supabaseAnonKey
-} | ConvertTo-Json -Depth 2)
+    OTP_TEST_DISPLAY       = 'true'
+}
+$stagingOtpKey = ''
+if ($envValues.ContainsKey('STAGING_OTP_ACCESS_KEY')) {
+    $stagingOtpKey = ($envValues['STAGING_OTP_ACCESS_KEY'] | Out-String).Trim()
+}
+if (-not [string]::IsNullOrWhiteSpace($stagingOtpKey)) {
+    $definesMap['STAGING_OTP_ACCESS_KEY'] = $stagingOtpKey
+}
+$definesPath = Join-Path $dartToolDir 'dev_dart_defines.json'
+$definesJson = ($definesMap | ConvertTo-Json -Depth 2)
 [System.IO.File]::WriteAllText($definesPath, $definesJson + "`n", [System.Text.UTF8Encoding]::new($false))
 
 function Test-BackendHealth {

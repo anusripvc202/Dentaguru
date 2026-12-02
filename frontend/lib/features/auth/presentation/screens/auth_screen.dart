@@ -2488,13 +2488,16 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         mainAxisSize: MainAxisSize.min,
         children: [
           // Centered Official GS HEALTH Logo
-          const Center(
-            child: GsHealthLogo(
-              height: 68,
-              alignment: Alignment.center,
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 6),
+            child: Center(
+              child: GsHealthLogo(
+                height: 82,
+                alignment: Alignment.center,
+              ),
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
 
           // Heading & Subtitle
           Text(

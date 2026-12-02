@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../l10n/patient_locale_service.dart';
 import '../services/api_service.dart';
 import '../services/patient_problem_service.dart';
 import '../services/session_service.dart';
@@ -72,6 +73,8 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
 
   bool get _isDentist => widget.currentUserRole.toLowerCase().contains('dentist') || widget.currentUserRole.toLowerCase().contains('doctor');
   bool get _isAdmin => widget.currentUserRole.toLowerCase().contains('admin');
+  bool get _isPatient => widget.currentUserRole.trim().toLowerCase() == 'patient';
+  String _tr(String key, String fallback) => _isPatient ? PatientLocaleService().t(key) : fallback;
 
   String get _currentUserId {
     final sessId = SessionService().currentSession?.canonicalUserId ?? '';
@@ -351,6 +354,15 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
 
   @override
   Widget build(BuildContext context) {
+    if (_isPatient) {
+      return PatientLocaleScope(
+        child: Builder(builder: (ctx) => _buildChatModal(ctx)),
+      );
+    }
+    return _buildChatModal(context);
+  }
+
+  Widget _buildChatModal(BuildContext context) {
     final avatarLetter = _counterpartName.replaceAll('Dr. ', '').replaceAll('Dr.', '').trim();
     final letter = avatarLetter.isNotEmpty ? avatarLetter[0].toUpperCase() : 'U';
 
@@ -431,22 +443,22 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
                     icon: const Icon(Icons.delete_outline_rounded, color: Colors.white, size: 20),
-                    tooltip: 'Clear Chat History',
+                    tooltip: _tr('clear_chat_history', 'Clear Chat History'),
                     onPressed: () {
                       showDialog(
                         context: context,
                         builder: (confirmCtx) => AlertDialog(
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                          title: const Row(
+                          title: Row(
                             children: [
                               Icon(Icons.delete_forever_rounded, color: Color(0xFFFE3434)),
                               SizedBox(width: 8),
-                              Text('Clear Chat History?', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                              Text(_tr('clear_chat_history', 'Clear Chat History?'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                             ],
                           ),
-                          content: const Text('This will permanently delete all messages in this conversation. Are you sure?'),
+                          content: Text(_tr('clear_chat_confirm', 'This will permanently delete all messages in this conversation. Are you sure?')),
                           actions: [
-                            TextButton(onPressed: () => Navigator.pop(confirmCtx), child: const Text('Cancel')),
+                            TextButton(onPressed: () => Navigator.pop(confirmCtx), child: Text(_tr('cancel', 'Cancel'))),
                             ElevatedButton(
                               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
                               onPressed: () async {
@@ -455,11 +467,11 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                                 if (ok && mounted) {
                                   setState(() => _messages = []);
                                   ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('🗑️ Chat history cleared!'), backgroundColor: Color(0xFF012A58)),
+                                    SnackBar(content: Text(_tr('chat_cleared_msg', '🗑️ Chat history cleared!')), backgroundColor: Color(0xFF012A58)),
                                   );
                                 }
                               },
-                              child: const Text('Clear Chat', style: TextStyle(fontWeight: FontWeight.bold)),
+                              child: Text(_tr('clear_chat', 'Clear Chat'), style: TextStyle(fontWeight: FontWeight.bold)),
                             ),
                           ],
                         ),
@@ -512,14 +524,13 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                             borderRadius: BorderRadius.circular(10),
                             boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4)],
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.lock_rounded, size: 14, color: Color(0xFFFE3434)),
                               SizedBox(width: 6),
                               Flexible(
-                                child: Text(
-                                  'Messages are end-to-end encrypted.',
+                                child: Text(_tr('messages_encrypted', 'Messages are end-to-end encrypted.'),
                                   style: TextStyle(fontSize: 11, color: Color(0xFFFE3434), fontWeight: FontWeight.w500),
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -575,7 +586,7 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                                       children: [
                                         ListTile(
                                           leading: const Icon(Icons.delete_outline, color: Color(0xFFFE3434)),
-                                          title: const Text('Delete Message'),
+                                          title: Text(_tr('delete_message', 'Delete Message')),
                                           onTap: () async {
                                             Navigator.pop(bCtx);
                                             final ok = await _apiService.clearChatMessages(roomId: _roomId, messageId: msgId);
@@ -689,8 +700,8 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                         style: const TextStyle(fontSize: 14, color: Color(0xFF0F172A)),
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _handleSend(),
-                        decoration: const InputDecoration(
-                          hintText: 'Message',
+                        decoration: InputDecoration(
+                          hintText: _tr('message_hint', 'Message'),
                           hintStyle: TextStyle(fontSize: 14, color: Color(0xFF94A3B8)),
                           border: InputBorder.none,
                           contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),

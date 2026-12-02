@@ -1,6 +1,7 @@
 // Comprehensive Backend Verification: Strict Doctor-Specific Referral & Notification Isolation
 // Covers 3 doctors belonging to the SAME clinic (Tests A, B, C, D + status ownership & notifications)
 
+process.env.NODE_ENV = 'test';
 const assert = require('assert');
 const http = require('http');
 

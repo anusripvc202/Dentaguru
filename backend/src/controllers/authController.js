@@ -1677,7 +1677,9 @@ exports.getPatients = async (req, res) => {
             return digits.length >= 10 ? digits.slice(-10) : digits;
         };
 
+        const { isRecordDeleted } = require('../utils/accountStatusHelper');
         for (const p of dbPatients) {
+            if (!p || isRecordDeleted(p)) continue;
             const pEmail = (p.email || '').trim().toLowerCase();
             const pPhone10 = normalizePhone10(p.phone);
             if (adminEmails.has(pEmail) || nonPatientEmails.has(pEmail) || (p.role && p.role.toLowerCase().includes('admin'))) {
@@ -2614,6 +2616,69 @@ exports.deleteSubAdmin = async (req, res) => {
     } catch (err) {
         console.error('Delete Sub-Admin Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to delete coordinator.' });
+    }
+};
+
+// 12a-2. SELF-SERVICE PERMANENT ACCOUNT DELETION (Patient, Doctor, or Clinic deletes own account permanently)
+exports.deleteMyAccount = async (req, res) => {
+    try {
+        const callerId = String(req.user?.id || '').trim();
+        if (!callerId) {
+            return res.status(401).json({ success: false, message: 'Authentication required to delete account.' });
+        }
+        if (isMainAdminRole(req.user?.role)) {
+            return res.status(403).json({ success: false, message: 'Primary Admin account cannot be self-deleted.' });
+        }
+
+        const { supabaseAdmin } = require('../config/supabase');
+        const { purgeAccountCompletely } = require('../utils/accountPurgeHelper');
+
+        const result = await purgeAccountCompletely(supabaseAdmin, {
+            userId: callerId,
+            email: req.user?.email || null,
+            roleHint: req.user?.role || null
+        });
+
+        return res.status(200).json({
+            success: true,
+            deleted: true,
+            message: 'Your account and all associated records have been permanently deleted.',
+            ...result
+        });
+    } catch (err) {
+        console.error('Delete My Account Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to delete account: ' + err.message });
+    }
+};
+
+// 12a-3. ADMIN PERMANENT PATIENT ACCOUNT DELETION
+exports.deletePatientAccount = async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!id || !String(id).trim()) {
+            return res.status(400).json({ success: false, message: 'Patient ID is required.' });
+        }
+        const target = await User.findById(id).catch(() => null);
+        if (target && isMainAdminRole(target.role)) {
+            return res.status(403).json({ success: false, message: 'Cannot delete the Primary Admin account.' });
+        }
+        const { supabaseAdmin } = require('../config/supabase');
+        const { purgeAccountCompletely } = require('../utils/accountPurgeHelper');
+        const result = await purgeAccountCompletely(supabaseAdmin, {
+            userId: String(id).trim(),
+            email: target?.email || null,
+            phone: target?.phone || null,
+            roleHint: 'Patient'
+        });
+        return res.status(200).json({
+            success: true,
+            deleted: true,
+            message: 'Patient account and all associated records have been permanently deleted.',
+            ...result
+        });
+    } catch (err) {
+        console.error('Delete Patient Account Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to delete patient account.' });
     }
 };
 

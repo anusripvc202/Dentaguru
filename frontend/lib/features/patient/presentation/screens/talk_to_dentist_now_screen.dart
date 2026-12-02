@@ -189,8 +189,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            const Text(
-              'Matched & Connected!',
+            Text(PatientLocaleService().t('matched_connected'),
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
@@ -245,7 +244,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   padding: const EdgeInsets.symmetric(vertical: 12),
                 ),
-                child: const Text('Back to Dashboard', style: TextStyle(fontWeight: FontWeight.bold)),
+                child: Text(PatientLocaleService().t('back_to_dashboard'), style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ),
           ],
@@ -294,7 +293,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
               child: ElevatedButton.icon(
                 key: const Key('talk_to_dentist_request_coordinator_button'),
                 icon: const Icon(Icons.support_agent_rounded, size: 17, color: Colors.white),
-                label: const Text('Request Coordinator Assistance', style: TextStyle(fontWeight: FontWeight.bold)),
+                label: Text(PatientLocaleService().t('request_coordinator_assistance'), style: TextStyle(fontWeight: FontWeight.bold)),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.gsNavy,
                   foregroundColor: Colors.white,
@@ -336,7 +335,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
               child: OutlinedButton.icon(
                 key: const Key('talk_to_dentist_no_dentists_ai_button'),
                 icon: const Icon(Icons.auto_awesome_rounded, size: 16),
-                label: const Text('Try AI Triage Now', style: TextStyle(fontWeight: FontWeight.bold)),
+                label: Text(PatientLocaleService().t('try_ai_triage_now'), style: TextStyle(fontWeight: FontWeight.bold)),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.gsNavy,
                   side: const BorderSide(color: Color(0xFFCBD5E1)),
@@ -389,7 +388,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                     if (mounted) setState(() => _isSubmitting = false);
                   }
                 },
-                child: const Text('Queue Request for Later', style: TextStyle(fontWeight: FontWeight.w600)),
+                child: Text(PatientLocaleService().t('queue_request_later'), style: TextStyle(fontWeight: FontWeight.w600)),
               ),
             ),
           ],
@@ -537,7 +536,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                                       strokeWidth: 2.2,
                                     ),
                                   )
-                                : const Row(
+                                : Row(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
@@ -548,8 +547,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                                       ),
                                       SizedBox(width: 8),
                                       Flexible(
-                                        child: Text(
-                                          'Connect me now',
+                                        child: Text(PatientLocaleService().t('connect_me_now'),
                                           style: TextStyle(
                                             fontSize: 16,
                                             fontWeight: FontWeight.bold,

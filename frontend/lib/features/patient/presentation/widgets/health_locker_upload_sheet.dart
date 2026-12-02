@@ -366,9 +366,8 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                         children: [
                           const Icon(Icons.photo_camera_rounded, color: AppTheme.gsNavy, size: 20),
                           const SizedBox(width: 8),
-                          const Expanded(
-                            child: Text(
-                              'Review Captured Photo',
+                          Expanded(
+                            child: Text(PatientLocaleService().t('review_captured_photo'),
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppTheme.textDark),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -423,7 +422,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                             key: const Key('preview_rotate_left_btn'),
                             onPressed: isProcessing ? null : () => applyRotate(3),
                             icon: const Icon(Icons.rotate_left_rounded, size: 16),
-                            label: const Text('Rotate Left', style: TextStyle(fontSize: 12)),
+                            label: Text(PatientLocaleService().t('rotate_left'), style: TextStyle(fontSize: 12)),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: AppTheme.gsNavy,
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -434,7 +433,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                             key: const Key('preview_rotate_right_btn'),
                             onPressed: isProcessing ? null : () => applyRotate(1),
                             icon: const Icon(Icons.rotate_right_rounded, size: 16),
-                            label: const Text('Rotate Right', style: TextStyle(fontSize: 12)),
+                            label: Text(PatientLocaleService().t('rotate_right'), style: TextStyle(fontSize: 12)),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: AppTheme.gsNavy,
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -467,7 +466,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                                   ? null
                                   : () => Navigator.of(dialogCtx).pop(const _PhotoReviewOutcome(retakeRequested: true)),
                               icon: const Icon(Icons.replay_rounded, size: 16),
-                              label: const Text('Retake', style: TextStyle(fontWeight: FontWeight.w700)),
+                              label: Text(PatientLocaleService().t('retake'), style: TextStyle(fontWeight: FontWeight.w700)),
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: AppTheme.gsRed,
                                 side: const BorderSide(color: AppTheme.gsRed),
@@ -484,7 +483,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                                   ? null
                                   : () => Navigator.of(dialogCtx).pop(_PhotoReviewOutcome(file: workingFile)),
                               icon: const Icon(Icons.check_rounded, size: 16),
-                              label: const Text('Use Photo', style: TextStyle(fontWeight: FontWeight.w800)),
+                              label: Text(PatientLocaleService().t('use_photo'), style: TextStyle(fontWeight: FontWeight.w800)),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: AppTheme.gsNavy,
                                 foregroundColor: Colors.white,
@@ -816,7 +815,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                             key: const Key('permission_denied_fallback_upload_btn'),
                             onPressed: _isSubmitting ? null : _pickFromGalleryOrFiles,
                             icon: const Icon(Icons.upload_file_rounded, size: 15),
-                            label: const Text('Use Gallery / Files Instead', style: TextStyle(fontSize: 12)),
+                            label: Text(PatientLocaleService().t('use_gallery_instead'), style: TextStyle(fontSize: 12)),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: AppTheme.gsNavy,
                               side: const BorderSide(color: AppTheme.gsNavy),
@@ -831,8 +830,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
               ],
 
               // TWO SEPARATE UPLOAD OPTIONS: 1. Take Photo / Use Camera | 2. Upload from Gallery / Files
-              const Text(
-                'Choose Upload Method',
+              Text(PatientLocaleService().t('choose_upload_method'),
                 style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppTheme.textDark),
               ),
               const SizedBox(height: 8),
@@ -937,9 +935,8 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                 children: [
                   const Icon(Icons.cameraswitch_outlined, size: 15, color: Color(0xFF64748B)),
                   const SizedBox(width: 6),
-                  const Expanded(
-                    child: Text(
-                      'Preferred Camera Lens',
+                  Expanded(
+                    child: Text(PatientLocaleService().t('preferred_camera_lens'),
                       style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -947,7 +944,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                   ),
                   ChoiceChip(
                     key: const Key('camera_lens_rear_chip'),
-                    label: const Text('Rear', style: TextStyle(fontSize: 11.5)),
+                    label: Text(PatientLocaleService().t('rear_camera'), style: TextStyle(fontSize: 11.5)),
                     selected: !_useFrontCamera,
                     onSelected: _isSubmitting ? null : (_) => setState(() => _useFrontCamera = false),
                     visualDensity: VisualDensity.compact,
@@ -955,7 +952,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                   const SizedBox(width: 6),
                   ChoiceChip(
                     key: const Key('camera_lens_front_chip'),
-                    label: const Text('Front', style: TextStyle(fontSize: 11.5)),
+                    label: Text(PatientLocaleService().t('front_camera'), style: TextStyle(fontSize: 11.5)),
                     selected: _useFrontCamera,
                     onSelected: _isSubmitting ? null : (_) => setState(() => _useFrontCamera = true),
                     visualDensity: VisualDensity.compact,
@@ -996,7 +993,7 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                             key: const Key('locker_add_another_page_btn'),
                             onPressed: (_isCapturing || _isSubmitting) ? null : () => _captureFromCamera(),
                             icon: const Icon(Icons.add_a_photo_outlined, size: 15),
-                            label: const Text('Add Page', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                            label: Text(PatientLocaleService().t('add_page'), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                             style: TextButton.styleFrom(
                               foregroundColor: AppTheme.gsNavy,
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

@@ -3,13 +3,20 @@ import 'package:dentaguru/core/l10n/patient_locale_service.dart';
 import 'package:dentaguru/core/l10n/translations/en.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/core/services/session_service.dart';
+import 'package:dentaguru/core/widgets/whatsapp_chat_modal.dart';
+import 'package:dentaguru/features/patient/presentation/screens/ai_triage_screen.dart';
 import 'package:dentaguru/features/patient/presentation/screens/doctor_profile_screen.dart';
 import 'package:dentaguru/features/patient/presentation/screens/find_doctors_screen.dart';
 import 'package:dentaguru/features/patient/presentation/screens/my_favourite_clinics_screen.dart';
 import 'package:dentaguru/features/patient/presentation/screens/patient_dashboard.dart';
+import 'package:dentaguru/features/patient/presentation/screens/patient_profile_completion_screen.dart';
 import 'package:dentaguru/features/patient/presentation/screens/refer_a_friend_screen.dart';
+import 'package:dentaguru/features/patient/presentation/screens/talk_to_dentist_now_screen.dart';
+import 'package:dentaguru/features/patient/presentation/widgets/about_dentaguru_banner.dart';
 import 'package:dentaguru/features/patient/presentation/widgets/appointment_management_dialog.dart';
+import 'package:dentaguru/features/patient/presentation/widgets/book_visit_flow_dialog.dart';
 import 'package:dentaguru/features/patient/presentation/widgets/health_locker_upload_sheet.dart';
+import 'package:dentaguru/features/patient/presentation/widgets/refer_friend_dialog.dart';
 import 'package:dentaguru/features/patient/presentation/widgets/share_app_section.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -423,6 +430,162 @@ void main() {
         await tester.pump();
         expect(find.text('Share App'), findsOneWidget);
         expect(find.text('Copy Link'), findsOneWidget);
+
+        // WhatsAppChatModal in Doctor mode remains strictly English even when Patient App is Telugu
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: WhatsAppChatModal(
+                  patientName: 'Ananya Rao',
+                  doctorName: 'Dr. Kavitha Nair',
+                  currentUserRole: 'Dentist',
+                  patientId: 'pat_isolated',
+                  doctorId: 'doc_l10n_1',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Messages are end-to-end encrypted.'), findsOneWidget);
+        expect(find.text('Message'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Extended Patient modules (AI Triage, Talk to Doctor, Book Visit Flow, Refer Friend Dialog, Profile Completion, About Banner & Patient Chat) translate cleanly into Telugu and Hindi',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 920);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final doc = sampleDoctor();
+        final service = PatientProblemService();
+        await service.clearAllData();
+        service.addTestDoctor(doc);
+
+        // 1. Format helpers for specialty, gender, mode, severity, health category
+        await PatientLocaleService().setLanguage('Telugu', patientId: 'pat_ext');
+        expect(PatientLocaleService().formatSpecialty('Cardiology'), 'కార్డియాలజీ (హృద్రోగ విభాగం)');
+        expect(PatientLocaleService().formatGender('Female'), PatientLocaleService().t('gender_female'));
+        expect(PatientLocaleService().formatConsultationMode('Online'), PatientLocaleService().t('online'));
+        expect(PatientLocaleService().formatSeverity('Urgent'), PatientLocaleService().t('severity_urgent'));
+        expect(PatientLocaleService().formatHealthCategory('Lab Reports'), PatientLocaleService().t('lab_reports'));
+
+        // 2. Patient Chat in Telugu (keeps Doctor name untouched!)
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: WhatsAppChatModal(
+                  patientName: 'Ananya Rao',
+                  doctorName: 'Dr. Kavitha Nair',
+                  currentUserRole: 'Patient',
+                  patientId: 'pat_ext',
+                  doctorId: 'doc_l10n_1',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text(PatientLocaleService().t('messages_encrypted')), findsOneWidget);
+        expect(find.text('Dr. Kavitha Nair'), findsWidgets);
+        expect(tester.takeException(), isNull);
+
+        // 3. AI Triage Screen in Hindi
+        await PatientLocaleService().setLanguage('Hindi', patientId: 'pat_ext');
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(home: AiTriageScreen()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.text(PatientLocaleService().t('medical_specialty')), findsWidgets);
+        expect(find.text(PatientLocaleService().t('describe_symptoms')), findsWidgets);
+        expect(tester.takeException(), isNull);
+
+        // 4. Talk to Doctor Now in Telugu
+        await PatientLocaleService().setLanguage('Telugu', patientId: 'pat_ext');
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(home: TalkToDentistNowScreen()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.text(PatientLocaleService().t('connect_me_now')), findsWidgets);
+        expect(tester.takeException(), isNull);
+
+        // 5. ReferFriendDialog in Hindi
+        await PatientLocaleService().setLanguage('Hindi', patientId: 'pat_ext');
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: PatientLocaleScope(
+                  child: ReferFriendDialog(patientService: service),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.text(PatientLocaleService().t('refer_friend_grow')), findsOneWidget);
+        expect(find.text(PatientLocaleService().t('my_referrals_summary')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // 6. BookVisitFlowDialog in Telugu
+        await PatientLocaleService().setLanguage('Telugu', patientId: 'pat_ext');
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: BookVisitFlowDialog(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.text(PatientLocaleService().t('next_select_date_time')), findsOneWidget);
+        expect(find.text('Dr. Kavitha Nair'), findsWidgets);
+        expect(tester.takeException(), isNull);
+
+        // 7. PatientProfileCompletionScreen in Hindi
+        await PatientLocaleService().setLanguage('Hindi', patientId: 'pat_ext');
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(home: PatientProfileCompletionScreen()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.text(PatientLocaleService().t('verified')), findsOneWidget);
+        expect(find.text(PatientLocaleService().t('gender_male')), findsOneWidget);
+        expect(find.text(PatientLocaleService().t('gender_female')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // 8. AboutDentaGuruBanner in Telugu
+        await PatientLocaleService().setLanguage('Telugu', patientId: 'pat_ext');
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: PatientLocaleScope(child: AboutDentaGuruBanner()),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text(PatientLocaleService().t('about_gs_health')), findsOneWidget);
+        expect(tester.takeException(), isNull);
       },
     );
   });

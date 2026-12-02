@@ -4160,6 +4160,27 @@ class PatientProblemService extends ChangeNotifier {
       if (parsedPhoto.bytes != null) currentPatient.photoBytes = parsedPhoto.bytes;
       if (parsedPhoto.url != null) currentPatient.profileImageUrl = parsedPhoto.url;
 
+      final rawLangs = remoteUser['languages'];
+      if (rawLangs is List && rawLangs.isNotEmpty) {
+        final cleanedLangs = rawLangs
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        if (cleanedLangs.isNotEmpty) {
+          currentPatient.languages = cleanedLangs;
+        }
+      }
+      final remotePrefLang = PatientProfile._cleanString(
+        remoteUser['preferredLanguage'] ?? remoteUser['preferred_language'],
+      );
+      if (remotePrefLang.isNotEmpty || currentPatient.languages.isNotEmpty) {
+        await PatientLocaleService().restoreLanguageForPatient(
+          patientId: currentPatient.id.trim().isNotEmpty ? currentPatient.id.trim() : sess.userId,
+          serverPreferredLanguage: remotePrefLang.isNotEmpty ? remotePrefLang : null,
+          fallbackLanguages: currentPatient.languages,
+        );
+      }
+
       await _saveToStorage();
       notifyListeners();
     } catch (e) {
@@ -6704,6 +6725,25 @@ class PatientProblemService extends ChangeNotifier {
     return {'success': true, 'message': 'Profile completed successfully.'};
   }
 
+  /// Clears cached active doctor profile, received referrals, assigned requests, and notifications on logout or account switch.
+  void clearDoctorSessionCache() {
+    currentDoctor = null;
+    _isDentistMode = false;
+    _doctorReceivedPatientReferrals.clear();
+    _doctorReceivedReferralsOwnerId = '';
+    _myCreatedPatientReferrals.clear();
+    _receivedForMePatientReferrals.clear();
+    _dentistAssignedRequests.clear();
+    _doctorOwnedPatients.clear();
+    _doctorOwnedPatientsOwnerId = '';
+    _doctorFavouriteDoctors.clear();
+    _doctorFavouriteDoctorIds.clear();
+    _doctorFavouriteDoctorsOwnerId = '';
+    _doctorSharedRecords.clear();
+    _appNotifications.clear();
+    notifyListeners();
+  }
+
   /// Clears cached active patient profile and per-patient Favourite Doctors/Clinics on logout or user switch.
   Future<void> clearPatientSessionCache() async {
     currentPatient = PatientProfile();
@@ -6750,6 +6790,10 @@ class PatientProblemService extends ChangeNotifier {
     await _saveToStorage();
     notifyListeners();
 
+    final resolvedPid = currentPatient.id.trim().isNotEmpty
+        ? currentPatient.id.trim()
+        : (SessionService().currentSession?.userId ?? '');
+
     try {
       await SessionService().updateSessionUser(
         additionalMetadata: {
@@ -6759,31 +6803,17 @@ class PatientProblemService extends ChangeNotifier {
       );
     } catch (_) {}
 
-    try {
-      final profileMeta = jsonEncode({
-        'age': currentPatient.age.trim(),
-        'bloodGroup': currentPatient.bloodGroup.trim(),
-        'gender': currentPatient.gender.trim(),
-        'emergencyContact': currentPatient.emergencyContact.trim(),
-        'city': currentPatient.city.trim(),
-        'pincode': currentPatient.pincode.trim(),
-        'state': currentPatient.state.trim(),
-        'address': currentPatient.address.trim(),
-        'languages': effectiveLanguages,
-        'preferredLanguage': activeLang,
-      });
-      if (currentPatient.id.trim().isNotEmpty) {
-        await Supabase.instance.client
-            .from('users')
-            .update({'device_token': profileMeta})
-            .eq('id', currentPatient.id.trim());
-      } else if (currentPatient.email.trim().isNotEmpty) {
-        await Supabase.instance.client
-            .from('users')
-            .update({'device_token': profileMeta})
-            .ilike('email', currentPatient.email.trim());
-      }
-    } catch (_) {}
+    // Persist authoritatively via Express backend (with 24/7 direct Supabase merge fallback)
+    if (resolvedPid.isNotEmpty) {
+      try {
+        await ApiService().updatePatientProfileApi(
+          patientId: resolvedPid,
+          languages: effectiveLanguages,
+          preferredLanguage: activeLang,
+          completeProfile: currentPatient.isProfileComplete,
+        );
+      } catch (_) {}
+    }
   }
 
   Future<Map<String, dynamic>> deleteCurrentPatientAccount() async {
@@ -6791,20 +6821,27 @@ class PatientProblemService extends ChangeNotifier {
     final pEmail = currentPatient.email.trim();
     final pPhone = currentPatient.phone.trim();
 
-    try {
-      if (pId.isNotEmpty) {
-        await Supabase.instance.client.from('users').delete().eq('id', pId);
-      } else if (pEmail.isNotEmpty) {
-        await Supabase.instance.client.from('users').delete().ilike('email', pEmail);
-      } else if (pPhone.isNotEmpty) {
-        await Supabase.instance.client.from('users').delete().eq('phone', pPhone);
-      }
-    } catch (_) {}
+    // 1. Primary Express Backend permanent cascade purge (removes user, referrals, appointments, notifications, Auth)
+    final apiRes = await ApiService().deleteMyAccount();
+    if (apiRes['success'] != true) {
+      try {
+        if (pId.isNotEmpty) {
+          await Supabase.instance.client.from('users').delete().eq('id', pId);
+        } else if (pEmail.isNotEmpty) {
+          await Supabase.instance.client.from('users').delete().ilike('email', pEmail);
+        } else if (pPhone.isNotEmpty) {
+          await Supabase.instance.client.from('users').delete().eq('phone', pPhone);
+        }
+      } catch (_) {}
+    }
 
+    if (pId.isNotEmpty) {
+      _allPatients.removeWhere((p) => p.id.trim() == pId);
+    }
     await clearAllData();
     return {
       'success': true,
-      'message': 'Patient account deleted successfully.',
+      'message': 'Patient account permanently deleted.',
     };
   }
 
@@ -6816,26 +6853,32 @@ class PatientProblemService extends ChangeNotifier {
     final dEmail = doc?.email.trim() ?? '';
     final dPhone = doc?.phone.trim() ?? '';
 
-    if (dId.isNotEmpty) {
-      await ApiService().deleteDoctor(dId);
-    } else if (uId.isNotEmpty) {
-      await ApiService().deleteDoctor(uId);
+    // 1. Primary Express Backend permanent cascade purge
+    final selfRes = await ApiService().deleteMyAccount();
+    if (selfRes['success'] != true) {
+      if (dId.isNotEmpty) {
+        await ApiService().deleteDoctor(dId);
+      } else if (uId.isNotEmpty) {
+        await ApiService().deleteDoctor(uId);
+      }
+      try {
+        if (dEmail.isNotEmpty) {
+          await Supabase.instance.client.from('dentists').delete().ilike('email', dEmail);
+          await Supabase.instance.client.from('users').delete().ilike('email', dEmail);
+        } else if (dPhone.isNotEmpty) {
+          await Supabase.instance.client.from('dentists').delete().eq('phone', dPhone);
+          await Supabase.instance.client.from('users').delete().eq('phone', dPhone);
+        }
+      } catch (_) {}
     }
 
-    try {
-      if (dEmail.isNotEmpty) {
-        await Supabase.instance.client.from('dentists').delete().ilike('email', dEmail);
-        await Supabase.instance.client.from('users').delete().ilike('email', dEmail);
-      } else if (dPhone.isNotEmpty) {
-        await Supabase.instance.client.from('dentists').delete().eq('phone', dPhone);
-        await Supabase.instance.client.from('users').delete().eq('phone', dPhone);
-      }
-    } catch (_) {}
-
+    _allDoctors.removeWhere((d) =>
+        (dId.isNotEmpty && d.id.trim() == dId) ||
+        (uId.isNotEmpty && d.userId.trim() == uId));
     await clearAllDataAndStorage();
     return {
       'success': true,
-      'message': 'Doctor account deleted successfully.',
+      'message': 'Doctor account permanently deleted.',
     };
   }
 
@@ -6852,48 +6895,50 @@ class PatientProblemService extends ChangeNotifier {
     final supaUser = SupabaseService.safeCurrentUser;
     final uId = supaUser?.id ?? SessionService().currentSession?.userId ?? '';
 
-    // 1. Direct Supabase Cloud Deletion
-    try {
-      final client = Supabase.instance.client;
-      if (cId.isNotEmpty) {
-        await client.from('clinics').delete().eq('id', cId);
+    // 1. Primary Express Backend permanent cascade purge (removes clinic, user, referrals, appointments, Auth)
+    final selfRes = await ApiService().deleteMyAccount();
+    if (selfRes['success'] != true) {
+      try {
+        if (cId.isNotEmpty) {
+          await ApiService().deleteClinic(cId);
+        }
+      } catch (e) {
+        debugPrint('Express delete clinic error: $e');
       }
-      if (uId.isNotEmpty) {
-        await client.from('clinics').delete().eq('user_id', uId);
-        await client.from('users').delete().eq('id', uId);
+      try {
+        final client = Supabase.instance.client;
+        if (cId.isNotEmpty) {
+          await client.from('clinics').delete().eq('id', cId);
+        }
+        if (uId.isNotEmpty) {
+          await client.from('clinics').delete().eq('user_id', uId);
+          await client.from('users').delete().eq('id', uId);
+        }
+        if (cEmail.isNotEmpty) {
+          await client.from('users').delete().ilike('email', cEmail);
+        } else if (cPhone.isNotEmpty) {
+          await client.from('users').delete().eq('phone', cPhone);
+        }
+      } catch (e) {
+        debugPrint('Supabase direct delete clinic account notice: $e');
       }
-      if (cEmail.isNotEmpty) {
-        await client.from('users').delete().ilike('email', cEmail);
-      } else if (cPhone.isNotEmpty) {
-        await client.from('users').delete().eq('phone', cPhone);
-      }
-    } catch (e) {
-      debugPrint('Supabase direct delete clinic account notice: $e');
     }
 
-    // 2. Express Backend API Call
-    try {
-      if (cId.isNotEmpty) {
-        await ApiService().deleteClinic(cId);
-      }
-    } catch (e) {
-      debugPrint('Express delete clinic error: $e');
-    }
-
-    // 3. Clear local state
+    // 2. Clear local state completely
     if (cId.isNotEmpty) {
       _allClinics.removeWhere((c) => c.id == cId);
     }
     if (cName.isNotEmpty) {
       _allClinics.removeWhere((c) => c.clinicName.toLowerCase() == cName.toLowerCase());
     }
+    clearDoctorSessionCache();
     await clearClinicSession();
     await _saveToStorage();
     notifyListeners();
 
     return {
       'success': true,
-      'message': 'Clinic account deleted successfully.',
+      'message': 'Clinic account permanently deleted.',
     };
   }
 
@@ -7898,6 +7943,7 @@ class PatientProblemService extends ChangeNotifier {
   // Complete Patient -> Patient -> Doctor Referrals
   final List<PatientReferral> _myCreatedPatientReferrals = [];
   final List<PatientReferral> _doctorReceivedPatientReferrals = [];
+  String _doctorReceivedReferralsOwnerId = '';
   final List<PatientReferral> _receivedForMePatientReferrals = [];
   final List<PatientReferral> _clinicPatientReferrals = [];
   List<PatientReferral> _adminPatientReferrals = [];
@@ -7918,6 +7964,10 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   void addTestDoctorReceivedReferral(PatientReferral ref) {
+    final strictIds = _currentDoctorStrictIds();
+    if (_doctorReceivedReferralsOwnerId.isEmpty && strictIds.isNotEmpty) {
+      _doctorReceivedReferralsOwnerId = strictIds.first;
+    }
     _doctorReceivedPatientReferrals.removeWhere((r) => r.id == ref.id);
     _doctorReceivedPatientReferrals.add(ref);
     notifyListeners();
@@ -7941,7 +7991,25 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   List<PatientReferral> get myCreatedPatientReferrals => List.unmodifiable(_myCreatedPatientReferrals);
-  List<PatientReferral> get doctorReceivedPatientReferrals => List.unmodifiable(_doctorReceivedPatientReferrals);
+
+  /// Strictly scoped to referrals assigned to the currently authenticated receiving specialist doctor ONLY.
+  List<PatientReferral> get doctorReceivedPatientReferrals {
+    final strictIds = _currentDoctorStrictIds();
+    if (strictIds.isEmpty) {
+      return const [];
+    }
+    if (_doctorReceivedReferralsOwnerId.isNotEmpty &&
+        !strictIds.contains(_doctorReceivedReferralsOwnerId)) {
+      return const [];
+    }
+    return List.unmodifiable(
+      _doctorReceivedPatientReferrals.where((ref) {
+        final targetDocId = ref.doctorId.trim();
+        return targetDocId.isNotEmpty && strictIds.contains(targetDocId);
+      }),
+    );
+  }
+
   List<PatientReferral> get receivedForMePatientReferrals => List.unmodifiable(_receivedForMePatientReferrals);
   List<PatientReferral> get clinicPatientReferrals => List.unmodifiable(_clinicPatientReferrals);
 
@@ -8033,11 +8101,9 @@ class PatientProblemService extends ChangeNotifier {
           createdMap[key] = pref;
         } catch (_) {}
       }
-      if (rawPatientRefs.isNotEmpty) {
-        _myCreatedPatientReferrals
-          ..clear()
-          ..addAll(createdMap.values);
-      }
+      _myCreatedPatientReferrals
+        ..clear()
+        ..addAll(createdMap.values);
 
       // 3. Fetch referrals where this user is the referred patient
       final rawReceived = await ApiService().fetchReceivedPatientReferrals(patientId: userId, patientPhone: phone);
@@ -8049,11 +8115,9 @@ class PatientProblemService extends ChangeNotifier {
           receivedMap[key] = pref;
         } catch (_) {}
       }
-      if (rawReceived.isNotEmpty) {
-        _receivedForMePatientReferrals
-          ..clear()
-          ..addAll(receivedMap.values);
-      }
+      _receivedForMePatientReferrals
+        ..clear()
+        ..addAll(receivedMap.values);
 
       notifyListeners();
     } catch (e) {
@@ -8064,25 +8128,64 @@ class PatientProblemService extends ChangeNotifier {
   Set<String> _currentDoctorStrictIds([String? explicitDoctorId]) {
     final authUser = SupabaseService.safeCurrentUser;
     final sess = SessionService().currentSession;
-    final authEmail = (authUser?.email ?? sess?.email ?? '').trim().toLowerCase();
-    final doc = currentDoctor;
+    final sessRoleLower = (sess?.role ?? '').trim().toLowerCase();
+    final hasDoctorSession = sess != null &&
+        sess.userId.trim().isNotEmpty &&
+        (sessRoleLower == 'dentist' || sessRoleLower == 'doctor');
 
-    final doctorIds = <String>{
-      if (explicitDoctorId != null && explicitDoctorId.trim().isNotEmpty) explicitDoctorId.trim(),
-      if (doc?.id != null && doc!.id.trim().isNotEmpty) doc.id.trim(),
-      if (doc?.userId != null && doc!.userId.trim().isNotEmpty) doc.userId.trim(),
-      if (sess?.metadata['dentistId'] != null && sess!.metadata['dentistId'].toString().trim().isNotEmpty)
-        sess.metadata['dentistId'].toString().trim(),
-      if (sess?.metadata['userId'] != null && sess!.metadata['userId'].toString().trim().isNotEmpty)
-        sess.metadata['userId'].toString().trim(),
-      if (sess?.userId != null && sess!.userId.trim().isNotEmpty) sess.userId.trim(),
-      if (authUser?.id != null && authUser!.id.trim().isNotEmpty) authUser.id.trim(),
-    };
+    final doc = currentDoctor;
+    final doctorIds = <String>{};
+
+    if (explicitDoctorId != null && explicitDoctorId.trim().isNotEmpty) {
+      doctorIds.add(explicitDoctorId.trim());
+    }
+
+    if (hasDoctorSession) {
+      // Authoritative source: the authenticated session (never mix stale currentDoctor or stale Supabase user from another doctor!)
+      doctorIds.add(sess.userId.trim());
+      final metaDentistId = (sess.metadata['dentistId'] ?? '').toString().trim();
+      final metaUserId = (sess.metadata['userId'] ?? '').toString().trim();
+      if (metaDentistId.isNotEmpty) doctorIds.add(metaDentistId);
+      if (metaUserId.isNotEmpty) doctorIds.add(metaUserId);
+
+      // Include currentDoctor IDs ONLY if currentDoctor matches this authenticated session
+      if (doc != null) {
+        final docEmail = doc.email.trim().toLowerCase();
+        final sessEmail = (sess.email ?? '').trim().toLowerCase();
+        final matchesSession =
+            (doc.id.trim().isNotEmpty && doctorIds.contains(doc.id.trim())) ||
+            (doc.userId.trim().isNotEmpty && doctorIds.contains(doc.userId.trim())) ||
+            (sessEmail.isNotEmpty && docEmail.isNotEmpty && docEmail == sessEmail);
+        if (matchesSession) {
+          if (doc.id.trim().isNotEmpty) doctorIds.add(doc.id.trim());
+          if (doc.userId.trim().isNotEmpty) doctorIds.add(doc.userId.trim());
+        }
+      }
+    } else {
+      if (doc?.id != null && doc!.id.trim().isNotEmpty) doctorIds.add(doc.id.trim());
+      if (doc?.userId != null && doc!.userId.trim().isNotEmpty) doctorIds.add(doc.userId.trim());
+      if (sess?.metadata['dentistId'] != null && sess!.metadata['dentistId'].toString().trim().isNotEmpty) {
+        doctorIds.add(sess.metadata['dentistId'].toString().trim());
+      }
+      if (sess?.metadata['userId'] != null && sess!.metadata['userId'].toString().trim().isNotEmpty) {
+        doctorIds.add(sess.metadata['userId'].toString().trim());
+      }
+      if (sess?.userId != null && sess!.userId.trim().isNotEmpty) doctorIds.add(sess.userId.trim());
+      if (doctorIds.isEmpty && authUser?.id != null && authUser!.id.trim().isNotEmpty) {
+        doctorIds.add(authUser.id.trim());
+      }
+    }
+
+    final authEmail = hasDoctorSession
+        ? (sess.email ?? '').trim().toLowerCase()
+        : (sess?.email ?? authUser?.email ?? doc?.email ?? '').trim().toLowerCase();
 
     for (final d in allDoctors) {
-      final matchById = (d.id.isNotEmpty && doctorIds.contains(d.id.trim())) ||
-          (d.userId.isNotEmpty && doctorIds.contains(d.userId.trim()));
-      final matchByEmail = authEmail.isNotEmpty && d.email.isNotEmpty && d.email.trim().toLowerCase() == authEmail;
+      final matchById = (d.id.trim().isNotEmpty && doctorIds.contains(d.id.trim())) ||
+          (d.userId.trim().isNotEmpty && doctorIds.contains(d.userId.trim()));
+      final matchByEmail = authEmail.isNotEmpty &&
+          d.email.trim().isNotEmpty &&
+          d.email.trim().toLowerCase() == authEmail;
       if (matchById || matchByEmail) {
         if (d.id.trim().isNotEmpty) doctorIds.add(d.id.trim());
         if (d.userId.trim().isNotEmpty) doctorIds.add(d.userId.trim());
@@ -8092,14 +8195,44 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   /// Sync Referrals received strictly by the logged-in Doctor (Strict Doctor Isolation)
-  Future<void> syncDoctorReferralsFromApi({String? doctorId}) async {
+  Future<void> syncDoctorReferralsFromApi({String? doctorId, String? search, String? status}) async {
     try {
       final authUser = SupabaseService.safeCurrentUser;
       final sess = SessionService().currentSession;
-      final authEmail = (authUser?.email ?? sess?.email ?? '').trim().toLowerCase();
+      final sessRoleLower = (sess?.role ?? '').trim().toLowerCase();
+      final hasDoctorSession = sess != null &&
+          sess.userId.trim().isNotEmpty &&
+          (sessRoleLower == 'dentist' || sessRoleLower == 'doctor');
+      final authEmail = hasDoctorSession
+          ? (sess.email ?? '').trim().toLowerCase()
+          : (sess?.email ?? authUser?.email ?? '').trim().toLowerCase();
 
-      // Auto-resolve currentDoctor strictly by ID or email (never substring name or clinic)
-      if (currentDoctor == null && (authEmail.isNotEmpty || (sess?.userId.isNotEmpty == true))) {
+      // Re-resolve currentDoctor strictly from the authenticated session so stale doctor profiles never persist
+      if (hasDoctorSession) {
+        final sessIds = <String>{
+          sess.userId.trim(),
+          if ((sess.metadata['dentistId'] ?? '').toString().trim().isNotEmpty)
+            sess.metadata['dentistId'].toString().trim(),
+          if ((sess.metadata['userId'] ?? '').toString().trim().isNotEmpty)
+            sess.metadata['userId'].toString().trim(),
+        };
+        final match = allDoctors.where((d) =>
+          (d.id.trim().isNotEmpty && sessIds.contains(d.id.trim())) ||
+          (d.userId.trim().isNotEmpty && sessIds.contains(d.userId.trim())) ||
+          (authEmail.isNotEmpty && d.email.trim().toLowerCase() == authEmail)
+        ).firstOrNull;
+        if (match != null) {
+          currentDoctor = match;
+        } else if (currentDoctor != null) {
+          final curMatches =
+              (currentDoctor!.id.trim().isNotEmpty && sessIds.contains(currentDoctor!.id.trim())) ||
+              (currentDoctor!.userId.trim().isNotEmpty && sessIds.contains(currentDoctor!.userId.trim())) ||
+              (authEmail.isNotEmpty && currentDoctor!.email.trim().toLowerCase() == authEmail);
+          if (!curMatches) {
+            currentDoctor = null;
+          }
+        }
+      } else if (currentDoctor == null && (authEmail.isNotEmpty || (sess?.userId.isNotEmpty == true))) {
         final match = allDoctors.where((d) =>
           (authEmail.isNotEmpty && d.email.trim().toLowerCase() == authEmail) ||
           (d.id.isNotEmpty && (d.id == authUser?.id || d.id == sess?.userId || d.id == sess?.metadata['dentistId']?.toString())) ||
@@ -8112,6 +8245,7 @@ class PatientProblemService extends ChangeNotifier {
 
       final doctorIds = _currentDoctorStrictIds(doctorId);
       if (doctorIds.isEmpty) {
+        _doctorReceivedReferralsOwnerId = '';
         if (_doctorReceivedPatientReferrals.isNotEmpty) {
           _doctorReceivedPatientReferrals.clear();
           notifyListeners();
@@ -8119,46 +8253,41 @@ class PatientProblemService extends ChangeNotifier {
         return;
       }
 
+      // Immediately purge stale referrals if the active doctor owner changed
+      if (_doctorReceivedReferralsOwnerId.isNotEmpty && !doctorIds.contains(_doctorReceivedReferralsOwnerId)) {
+        _doctorReceivedPatientReferrals.clear();
+        _doctorReceivedReferralsOwnerId = doctorIds.first;
+        notifyListeners();
+      }
+
       final Map<String, PatientReferral> resultMap = {};
-      bool anyFetchSucceeded = false;
+      final resp = await ApiService().fetchDoctorPatientReferralsWithStatus(
+        doctorId: doctorId,
+        search: search,
+        status: status,
+      );
 
-      // Primary doctor referrals fetch exclusively from /referrals/doctor for the authenticated doctor
-      final uuidPattern = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
-      final queryIds = doctorIds.where((id) => uuidPattern.hasMatch(id)).take(2).toList();
-      if (queryIds.isEmpty) {
-        queryIds.add(doctorIds.first);
-      }
-
-      for (final qId in queryIds) {
-        try {
-          final resp = await ApiService().fetchDoctorPatientReferralsWithStatus(doctorId: qId);
-          if (resp.succeeded) {
-            anyFetchSucceeded = true;
-            for (final r in resp.referrals) {
-              if (r is! Map) continue;
-              try {
-                final pref = PatientReferral.fromJson(Map<String, dynamic>.from(r));
-                final refDocId = pref.doctorId.trim();
-                // Double-check doctor ownership: never accept referrals belonging to another doctor
-                if (refDocId.isNotEmpty && !doctorIds.contains(refDocId)) continue;
-                if (pref.id.isNotEmpty) resultMap[pref.id] = pref;
-              } catch (_) {}
-            }
-            if (resultMap.isNotEmpty) break;
-          }
-        } catch (_) {}
-      }
-
-      if (anyFetchSucceeded) {
+      if (resp.succeeded) {
+        for (final r in resp.referrals) {
+          if (r is! Map) continue;
+          try {
+            final pref = PatientReferral.fromJson(Map<String, dynamic>.from(r));
+            final refDocId = pref.doctorId.trim();
+            // Strict double-check: receiving specialist doctor ID MUST match authenticated logged-in doctor
+            if (refDocId.isEmpty || !doctorIds.contains(refDocId)) continue;
+            if (pref.id.isNotEmpty) resultMap[pref.id] = pref;
+          } catch (_) {}
+        }
+        _doctorReceivedReferralsOwnerId = doctorIds.first;
         _doctorReceivedPatientReferrals
           ..clear()
           ..addAll(resultMap.values);
         notifyListeners();
       } else {
-        // Offline / test fallback: still purge any cached referral that does not belong to this doctor
+        // Offline fallback: purge any cached referral that does not belong to this authenticated doctor
         final beforeLen = _doctorReceivedPatientReferrals.length;
         _doctorReceivedPatientReferrals.removeWhere(
-          (r) => r.doctorId.trim().isNotEmpty && !doctorIds.contains(r.doctorId.trim()),
+          (r) => r.doctorId.trim().isEmpty || !doctorIds.contains(r.doctorId.trim()),
         );
         if (_doctorReceivedPatientReferrals.length != beforeLen) {
           notifyListeners();
@@ -8727,16 +8856,32 @@ class PatientProblemService extends ChangeNotifier {
 
       final authUser = SupabaseService.safeCurrentUser;
       final sess = SessionService().currentSession;
-      final doc = currentDoctor;
-      final referrerId = (referrerPatientId != null && referrerPatientId.isNotEmpty)
-          ? referrerPatientId
-          : ((doc != null && doc.userId.isNotEmpty)
-              ? doc.userId
-              : ((sess != null && sess.userId.isNotEmpty)
-                  ? sess.userId
-                  : (currentPatient.id.isNotEmpty
-                      ? currentPatient.id
-                      : (doc != null && doc.id.isNotEmpty ? doc.id : authUser?.id))));
+      final sessRoleLower = (sess?.role ?? '').trim().toLowerCase();
+      final isDoctorSession = sessRoleLower == 'dentist' || sessRoleLower == 'doctor';
+      final isPatientSession = sessRoleLower == 'patient';
+      final isClinicSession = sessRoleLower == 'clinic' || sessRoleLower == 'clinic_admin';
+      final doc = isDoctorSession ? currentDoctor : null;
+
+      // Resolve referrerId strictly from the authenticated active session (NEVER leak stale currentDoctor into Patient/Clinic referrals!)
+      final String? referrerId;
+      if (referrerPatientId != null && referrerPatientId.isNotEmpty) {
+        referrerId = referrerPatientId;
+      } else if (sess != null && sess.userId.trim().isNotEmpty) {
+        if (isDoctorSession && doc != null && doc.userId.trim().isNotEmpty &&
+            (doc.userId.trim() == sess.userId.trim() || doc.id.trim() == sess.userId.trim())) {
+          referrerId = doc.userId.trim();
+        } else {
+          referrerId = sess.userId.trim();
+        }
+      } else if (isPatientSession && currentPatient.id.isNotEmpty) {
+        referrerId = currentPatient.id;
+      } else if (isDoctorSession && doc != null && doc.userId.isNotEmpty) {
+        referrerId = doc.userId;
+      } else if (!isClinicSession && currentPatient.id.isNotEmpty) {
+        referrerId = currentPatient.id;
+      } else {
+        referrerId = authUser?.id;
+      }
 
       final res = await ApiService().createPatientReferral(
         referredPatientName: referredPatientName,
@@ -8961,20 +9106,25 @@ class PatientProblemService extends ChangeNotifier {
     return false;
   }
 
-  /// Delete a Patient Referral
+  /// Delete a Patient Referral permanently across backend and all local caches
   Future<bool> deletePatientReferral(String referralId) async {
+    final cleanId = referralId.trim();
+    if (cleanId.isEmpty) return false;
     try {
-      _myCreatedPatientReferrals.removeWhere((r) => r.id == referralId);
-      _doctorReceivedPatientReferrals.removeWhere((r) => r.id == referralId);
-      _receivedForMePatientReferrals.removeWhere((r) => r.id == referralId);
-      _clinicPatientReferrals.removeWhere((r) => r.id == referralId);
-      _adminPatientReferrals.removeWhere((r) => r.id == referralId);
-      _myReferrals.removeWhere((r) => r.id == referralId);
-      _adminReferrals.removeWhere((r) => r.id == referralId);
-      notifyListeners();
-
-      final res = await ApiService().deletePatientReferral(referralId);
-      return res['success'] == true;
+      final res = await ApiService().deletePatientReferral(cleanId);
+      if (res['success'] == true) {
+        _myCreatedPatientReferrals.removeWhere((r) => r.id == cleanId);
+        _doctorReceivedPatientReferrals.removeWhere((r) => r.id == cleanId);
+        _receivedForMePatientReferrals.removeWhere((r) => r.id == cleanId);
+        _clinicPatientReferrals.removeWhere((r) => r.id == cleanId);
+        _adminPatientReferrals.removeWhere((r) => r.id == cleanId);
+        _myReferrals.removeWhere((r) => r.id == cleanId);
+        _adminReferrals.removeWhere((r) => r.id == cleanId);
+        _appNotifications.removeWhere((n) => n.id == 'ref_$cleanId' || n.id == cleanId);
+        notifyListeners();
+        return true;
+      }
+      return false;
     } catch (e) {
       debugPrint('Error deleting patient referral: $e');
       return false;
@@ -9171,9 +9321,14 @@ class PatientProblemService extends ChangeNotifier {
         } catch (_) {}
       }
 
-      // 3. Automatically synthesize in-app notifications for direct referrals & assigned consultations
+      // 3. Automatically synthesize in-app notifications strictly for THIS authenticated doctor's referrals & assigned consultations
       if (effectiveRole == 'Dentist') {
-        for (final ref in _doctorReceivedPatientReferrals) {
+        final strictDocRefs = doctorReceivedPatientReferrals;
+        final validRefNotifKeys = strictDocRefs.map((r) => 'REF-NOTIF-${r.id}').toSet();
+        // Remove any stale synthesized referral notifications from previously logged-in doctors
+        notifMap.removeWhere((k, _) => k.startsWith('REF-NOTIF-') && !validRefNotifKeys.contains(k));
+
+        for (final ref in strictDocRefs) {
           final notifKey = 'REF-NOTIF-${ref.id}';
           if (!notifMap.containsKey(notifKey)) {
             notifMap[notifKey] = AppNotificationModel(

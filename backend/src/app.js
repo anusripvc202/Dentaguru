@@ -48,6 +48,10 @@ function buildCorsOriginEvaluator(env = process.env) {
                 return callback(null, false);
             };
         }
+        // Development & test with CORS_ORIGIN=* (or unset): allow localhost/127.0.0.1 and local dev origins cleanly.
+        if (nodeEnv === 'development' && rawOrigins === '*') {
+            return (origin, callback) => callback(null, true);
+        }
         // Staging, development, and test: explicitly allow non-origin (mobile APK) and localhost/127.0.0.1 web dev origins (e.g. :5173, Chrome debug ports).
         return (origin, callback) => {
             if (!origin) return callback(null, true);
@@ -91,8 +95,8 @@ const corsOptions = {
 };
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '20mb' }));
+app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
 // Safe structured request logger (never logs bodies, OTP codes, passwords, or auth tokens)
 app.use((req, res, next) => {
@@ -198,6 +202,13 @@ app.use((req, res, next) => {
 });
 
 app.use((err, req, res, next) => {
+    if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+        return res.status(413).json({
+            success: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            message: 'Uploaded file is too large. Please keep files under 10 MB.'
+        });
+    }
     console.error(err.stack);
     res.status(500).json({ success: false, message: 'Internal server error occurred.' });
 });

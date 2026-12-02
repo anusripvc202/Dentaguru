@@ -183,6 +183,15 @@ function makeQueryBuilder(table) {
             const needle = String(f.val ?? '').replace(/%/g, '').toLowerCase();
             return String(row[f.col] ?? '').toLowerCase().includes(needle);
         }
+        if (f.type === 'or') {
+            return String(f.expr || '').split(',').some((part) => {
+                const segs = part.trim().split('.');
+                if (segs.length >= 3 && segs[1] === 'eq') {
+                    return String(row[segs[0]] ?? '') === segs.slice(2).join('.');
+                }
+                return false;
+            });
+        }
         return true;
     });
 
@@ -223,6 +232,7 @@ function makeQueryBuilder(table) {
         eq(col, val) { filters.push({ type: 'eq', col, val }); return builder; },
         in(col, vals) { filters.push({ type: 'in', col, vals: vals || [] }); return builder; },
         ilike(col, val) { filters.push({ type: 'ilike', col, val }); return builder; },
+        or(expr) { filters.push({ type: 'or', expr }); return builder; },
         order() { return builder; },
         limit() { return builder; },
         single() { return execute('single'); },

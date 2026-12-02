@@ -113,10 +113,12 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
-        return AnimatedBuilder(
-          animation: _service,
-          builder: (ctx, _) {
-            final clinicKey = clinic.id.isNotEmpty ? clinic.id : clinic.userId;
+        return PatientLocaleScope(
+          child: AnimatedBuilder(
+            animation: _service,
+            builder: (ctx, _) {
+              final l10n = ctx.pl10n;
+              final clinicKey = clinic.id.isNotEmpty ? clinic.id : clinic.userId;
             final isFav = _service.isClinicFavourite(clinicKey);
             final doctors = _service.getDoctorsForClinic(clinic);
             final cityDistrict = clinic.cityAndDistrict;
@@ -221,9 +223,9 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text(
-                                    'Clinic Location & Contact',
-                                    style: TextStyle(
+                                  Text(
+                                    l10n.t('clinic_location_contact'),
+                                    style: const TextStyle(
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.w800,
                                       color: AppTheme.textDark,
@@ -233,25 +235,25 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                                   if (fullAddress.isNotEmpty)
                                     _detailInfoRow(
                                       Icons.location_on_outlined,
-                                      'Address',
+                                      l10n.t('address'),
                                       fullAddress,
                                     ),
                                   if (cityDistrict.isNotEmpty || clinic.state.isNotEmpty || clinic.pincode.isNotEmpty)
                                     _detailInfoRow(
                                       Icons.map_outlined,
-                                      'City & District',
+                                      l10n.t('city_state_pincode'),
                                       clinic.cityStatePincode.isNotEmpty ? clinic.cityStatePincode : cityDistrict,
                                     ),
                                   if (clinic.phone.trim().isNotEmpty)
                                     _detailInfoRow(
                                       Icons.phone_outlined,
-                                      'Contact',
+                                      l10n.t('contact_number'),
                                       clinic.phone.trim(),
                                     ),
                                   if (clinic.email.trim().isNotEmpty)
                                     _detailInfoRow(
                                       Icons.email_outlined,
-                                      'Email',
+                                      l10n.t('email'),
                                       clinic.email.trim(),
                                     ),
                                   if (fullAddress.isNotEmpty || clinic.latitude != null) ...[
@@ -270,7 +272,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                                         );
                                       },
                                       icon: const Icon(Icons.directions_rounded, size: 17),
-                                      label: const Text('Get Directions'),
+                                      label: Text(l10n.t('get_directions')),
                                       style: OutlinedButton.styleFrom(
                                         foregroundColor: AppTheme.gsNavy,
                                         side: const BorderSide(color: Color(0xFFCBD5E1)),
@@ -285,9 +287,9 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
 
                             // Services (if available)
                             if (clinic.services.isNotEmpty) ...[
-                              const Text(
-                                'Services Offered',
-                                style: TextStyle(
+                              Text(
+                                l10n.t('services_offered'),
+                                style: const TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w800,
                                   color: AppTheme.textDark,
@@ -305,7 +307,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                                       borderRadius: BorderRadius.circular(10),
                                     ),
                                     child: Text(
-                                      s,
+                                      l10n.formatSpecialty(s),
                                       style: const TextStyle(
                                         fontSize: 12,
                                         fontWeight: FontWeight.w600,
@@ -320,7 +322,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
 
                             // Associated Doctors
                             Text(
-                              'Associated Doctors (${doctors.length})',
+                              '${l10n.t('find_doctors')} (${doctors.length})',
                               style: const TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w800,
@@ -329,9 +331,9 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                             ),
                             const SizedBox(height: 8),
                             if (doctors.isEmpty)
-                              const Text(
-                                'No doctors currently listed for this clinic.',
-                                style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+                              Text(
+                                l10n.t('no_doctors_at_clinic'),
+                                style: const TextStyle(fontSize: 13, color: Color(0xFF64748B)),
                               )
                             else
                               ...doctors.map((doc) {
@@ -413,6 +415,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
               },
             );
           },
+          ),
         );
       },
     );
@@ -673,8 +676,8 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                   key: Key('fav_clinic_view_details_${clinic.id}'),
                   onPressed: () => _showClinicDetailsSheet(clinic),
                   icon: const Icon(Icons.visibility_outlined, size: 16),
-                  label: const Text(
-                    'View Details',
+                  label: Text(
+                    context.pl10n.t('view_details'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -701,7 +704,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                     color: isFav ? AppTheme.gsRed : AppTheme.gsNavy,
                   ),
                   label: Text(
-                    isFav ? 'Remove' : 'Add Favourite',
+                    isFav ? context.pl10n.t('remove_favourite_doctor') : context.pl10n.t('add_favourite_doctor'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -748,7 +751,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
             ),
             const SizedBox(height: 16),
             Text(
-              isFavTab ? 'No Favourite Clinics Yet' : 'No Matching Clinics Found',
+              isFavTab ? context.pl10n.t('no_favourite_clinics') : context.pl10n.t('no_doctors_clinics_found'),
               style: const TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w800,
@@ -759,8 +762,8 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
             const SizedBox(height: 8),
             Text(
               isFavTab
-                  ? 'Save clinics you visit or trust to access their details, doctors, and directions quickly.'
-                  : 'Try adjusting your search query or refresh to check available clinics.',
+                  ? context.pl10n.t('no_favourite_clinics')
+                  : context.pl10n.t('no_doctors_clinics_found'),
               style: const TextStyle(
                 fontSize: 13.5,
                 color: Color(0xFF64748B),
@@ -774,7 +777,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                 key: const Key('fav_clinics_explore_cta'),
                 onPressed: () => setState(() => _activeTab = 1),
                 icon: const Icon(Icons.search_rounded, size: 18),
-                label: const Text('Browse All Clinics'),
+                label: Text(context.pl10n.t('browse_all_clinics')),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.gsNavy,
                   foregroundColor: Colors.white,

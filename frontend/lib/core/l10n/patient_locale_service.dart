@@ -73,6 +73,93 @@ class PatientLocaleService extends ChangeNotifier {
   /// Convenience alias for localized lookup.
   String translate(String key, {Map<String, String>? params}) => t(key, params: params);
 
+  static Map<String, String>? _englishToKeyIndex;
+
+  /// Translates a known English UI label/message into the active Patient App language
+  /// using the centralized dictionary (falls back to [englishText] if no UI key matches).
+  String tr(String englishText) {
+    if (_current.code == 'en') return englishText;
+    final clean = englishText.trim();
+    if (clean.isEmpty) return englishText;
+    _englishToKeyIndex ??= <String, String>{
+      for (final e in kPatientTranslationsEn.entries) e.value.trim().toLowerCase(): e.key,
+    };
+    final key = _englishToKeyIndex![clean.toLowerCase()];
+    if (key != null) return t(key);
+    return englishText;
+  }
+
+  /// Formats consultation mode labels (`Online`, `In-Person`, `In-Clinic`).
+  String formatConsultationMode(String rawMode) {
+    final m = rawMode.trim().toLowerCase();
+    if (m.contains('online') || m.contains('video') || m.contains('tele')) return t('online');
+    if (m.contains('clinic')) return t('in_clinic');
+    if (m.contains('person') || m.contains('offline') || m.contains('visit')) return t('in_person');
+    return rawMode;
+  }
+
+  /// Formats severity labels (`Mild`, `Moderate`, `Urgent`).
+  String formatSeverity(String rawSeverity) {
+    final s = rawSeverity.trim().toLowerCase();
+    if (s.contains('urgent') || s.contains('high') || s.contains('severe') || s.contains('emerg')) {
+      return t('severity_urgent');
+    }
+    if (s.contains('mod') || s.contains('med')) return t('severity_moderate');
+    if (s.contains('mild') || s.contains('low')) return t('severity_mild');
+    return rawSeverity;
+  }
+
+  /// Formats gender labels (`Male`, `Female`, `Other`).
+  String formatGender(String rawGender) {
+    final g = rawGender.trim().toLowerCase();
+    if (g == 'male' || g == 'm') return t('gender_male');
+    if (g == 'female' || g == 'f') return t('gender_female');
+    if (g == 'other') return t('gender_other');
+    return rawGender;
+  }
+
+  /// Formats Health Locker category labels.
+  String formatHealthCategory(String rawCategory) {
+    final c = rawCategory.trim().toLowerCase();
+    if (c.contains('prescrip')) return t('prescriptions');
+    if (c.contains('lab')) return t('lab_reports');
+    if (c.contains('scan') || c.contains('x-ray') || c.contains('xray')) return t('scans_xrays');
+    if (c.contains('diagnostic')) return t('diagnostics');
+    if (c.contains('invoice') || c.contains('bill')) return t('invoices');
+    if (c.contains('medical report') || c.contains('report')) return t('medical_reports');
+    if (c.contains('health record') || c.contains('record')) return t('health_records');
+    if (c == 'other') return t('other_label');
+    return rawCategory;
+  }
+
+  /// Formats doctor availability status (`Available`, `Busy`, `Unavailable`).
+  String formatAvailability(String rawStatus) {
+    final s = rawStatus.trim().toLowerCase();
+    if (s.contains('unavail') || s.contains('offline')) return t('unavailable');
+    if (s.contains('busy')) return t('busy');
+    if (s.contains('avail') || s.contains('online')) return t('available');
+    return rawStatus;
+  }
+
+  /// Translates common medical specialty UI filter labels into the active Patient language.
+  String formatSpecialty(String rawSpecialty) {
+    final s = rawSpecialty.trim().toLowerCase();
+    if (s == 'all' || s == 'all specialties') return t('all_specialties');
+    if (s.contains('general medicine') || s == 'general physician') return t('spec_general_medicine');
+    if (s.contains('dent') || s.contains('orthodont') || s.contains('endodont')) return t('spec_dentistry');
+    if (s.contains('cardio')) return t('spec_cardiology');
+    if (s.contains('derma')) return t('spec_dermatology');
+    if (s.contains('pediat') || s.contains('paediat')) return t('spec_pediatrics');
+    if (s.contains('orthop')) return t('spec_orthopedics');
+    if (s.contains('gynec') || s.contains('gynaec') || s.contains('obstet')) return t('spec_gynecology');
+    if (s.contains('neuro')) return t('spec_neurology');
+    if (s == 'ent' || s.contains('ear, nose')) return t('spec_ent');
+    if (s.contains('ophthalm') || s.contains('eye')) return t('spec_ophthalmology');
+    if (s.contains('psychiat')) return t('spec_psychiatry');
+    if (s.contains('physio')) return t('spec_physiotherapy');
+    return rawSpecialty;
+  }
+
   /// Formats an appointment status string into the active Patient App language.
   String formatStatus(String rawStatus) {
     final s = rawStatus.trim().toUpperCase();

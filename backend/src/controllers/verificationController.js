@@ -1,6 +1,7 @@
 const multer = require('multer');
 const { Dentist, Clinic, User, Notification } = require('../models/Schemas');
 const { supabaseAdmin } = require('../config/supabase');
+const { isRecordDeleted } = require('../utils/accountStatusHelper');
 const {
     VERIFICATION_STATUS,
     CERTIFICATE_TYPES,
@@ -151,7 +152,8 @@ exports.getDentistsForVerification = async (req, res) => {
     if (!requireAuthorizedAdmin(req, res)) return;
     try {
         const rawDentists = await Dentist.find({}).catch(() => []);
-        const items = (rawDentists || []).map(buildDoctorVerificationItem);
+        const activeDentists = (rawDentists || []).filter((d) => d && !isRecordDeleted(d) && !(d.users && isRecordDeleted(d.users)));
+        const items = activeDentists.map(buildDoctorVerificationItem);
         const summary = computeSummaryCounts(items);
         const filtered = filterVerificationItems(items, req.query?.status);
 
@@ -203,6 +205,29 @@ exports.verifyDentist = async (req, res) => {
         }
 
         const prevInfo = resolveCertificateInfo(doctor, 'doctor');
+
+        // Strict Approval Guard: NEVER allow approval without an uploaded & accessible registration certificate
+        if (normalizedTarget === VERIFICATION_STATUS.APPROVED) {
+            if (!prevInfo.hasCertificate || !prevInfo.storagePath) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'CERTIFICATE_REQUIRED_FOR_APPROVAL',
+                    message: 'Cannot approve without an uploaded Medical / Dental Council Registration Certificate. Please request the doctor to upload their certificate first.'
+                });
+            }
+            const storedFile = await fetchPrivateCertificateBuffer({
+                storagePath: prevInfo.storagePath,
+                storageBucket: prevInfo.storageBucket,
+            }).catch(() => null);
+            if (!storedFile || !storedFile.buffer || storedFile.buffer.length === 0) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'CERTIFICATE_FILE_INACCESSIBLE',
+                    message: 'Cannot approve because the uploaded registration certificate file is missing or cannot be opened. Please request a fresh upload.'
+                });
+            }
+        }
+
         const reviewerId = String(req.user?.id || '').trim() || null;
         const reviewerName = String(req.user?.name || req.user?.email || 'Admin').trim();
         const nowIso = new Date().toISOString();
@@ -275,7 +300,8 @@ exports.getClinicsForVerification = async (req, res) => {
     if (!requireAuthorizedAdmin(req, res)) return;
     try {
         const rawClinics = await Clinic.find({}).catch(() => []);
-        const items = (rawClinics || []).map(buildClinicVerificationItem);
+        const activeClinics = (rawClinics || []).filter((c) => c && !isRecordDeleted(c) && !(c.users && isRecordDeleted(c.users)));
+        const items = activeClinics.map(buildClinicVerificationItem);
         const summary = computeSummaryCounts(items);
         const filtered = filterVerificationItems(items, req.query?.status);
 
@@ -326,6 +352,29 @@ exports.verifyClinic = async (req, res) => {
         }
 
         const prevInfo = resolveCertificateInfo(clinic, 'clinic');
+
+        // Strict Approval Guard: NEVER allow clinic approval without an uploaded & accessible DM&HO certificate
+        if (normalizedTarget === VERIFICATION_STATUS.APPROVED) {
+            if (!prevInfo.hasCertificate || !prevInfo.storagePath) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'CERTIFICATE_REQUIRED_FOR_APPROVAL',
+                    message: 'Cannot approve without an uploaded DM&HO Registration Certificate. Please request the clinic to upload its certificate first.'
+                });
+            }
+            const storedFile = await fetchPrivateCertificateBuffer({
+                storagePath: prevInfo.storagePath,
+                storageBucket: prevInfo.storageBucket,
+            }).catch(() => null);
+            if (!storedFile || !storedFile.buffer || storedFile.buffer.length === 0) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'CERTIFICATE_FILE_INACCESSIBLE',
+                    message: 'Cannot approve because the uploaded DM&HO certificate file is missing or cannot be opened. Please request a fresh upload.'
+                });
+            }
+        }
+
         const reviewerId = String(req.user?.id || '').trim() || null;
         const reviewerName = String(req.user?.name || req.user?.email || 'Admin').trim();
         const nowIso = new Date().toISOString();
@@ -497,6 +546,82 @@ exports.getVerificationAuditHistory = async (req, res) => {
     } catch (err) {
         console.error('Get Verification Audit History Error:', err.message);
         return res.status(500).json({ success: false, message: 'Failed to fetch verification audit history.' });
+    }
+};
+
+// 6b. ADMIN-ONLY: REQUEST CERTIFICATE UPLOAD FOR EXISTING ACCOUNTS WITHOUT CERTIFICATE
+exports.requestCertificateUpload = async (req, res) => {
+    if (!requireAuthorizedAdmin(req, res)) return;
+    const rawType = String(req.params?.entityType || '').trim().toLowerCase();
+    const entityId = String(req.params?.id || '').trim();
+    if (!['doctor', 'dentist', 'clinic'].includes(rawType) || !entityId) {
+        return res.status(400).json({ success: false, message: 'Valid entityType (doctor|clinic) and id are required.' });
+    }
+    const entityType = rawType === 'clinic' ? 'clinic' : 'doctor';
+    const customNote = String(req.body?.note || req.body?.message || '').trim();
+
+    try {
+        const record = entityType === 'clinic'
+            ? (await Clinic.findById(entityId) || await Clinic.findOne({ user_id: entityId }).catch(() => null))
+            : (await Dentist.findById(entityId) || await Dentist.findOne({ user_id: entityId }).catch(() => null));
+
+        if (!record) {
+            return res.status(404).json({ success: false, message: `${entityType === 'clinic' ? 'Clinic' : 'Doctor'} record not found.` });
+        }
+
+        const prevInfo = resolveCertificateInfo(record, entityType);
+        const reviewerId = String(req.user?.id || '').trim() || null;
+        const reviewerName = String(req.user?.name || req.user?.email || 'Admin').trim();
+        const nowIso = new Date().toISOString();
+        const certLabel = entityType === 'clinic'
+            ? 'DM&HO Registration Certificate'
+            : 'Medical / Dental Council Registration Certificate';
+
+        // Keep account PENDING_VERIFICATION until document is uploaded and verified
+        const auditEntry = await persistVerificationState({
+            entityType,
+            entityId: record.id,
+            userId: record.user_id || record.users?.id || null,
+            status: VERIFICATION_STATUS.PENDING,
+            storagePath: prevInfo.storagePath || undefined,
+            storageBucket: prevInfo.storageBucket || undefined,
+            fileName: prevInfo.certificateFileName || undefined,
+            mimeType: prevInfo.certificateMimeType || undefined,
+            certificateType: prevInfo.certificateType || (entityType === 'clinic'
+                ? CERTIFICATE_TYPES.DMHO_REGISTRATION
+                : resolveDoctorCertificateType(record.speciality || record.specialty)),
+            reviewedAt: nowIso,
+            reviewedBy: reviewerId,
+            reviewerName,
+            rejectionReason: customNote || '',
+            auditAction: 'CERTIFICATE_UPLOAD_REQUESTED',
+            previousStatus: prevInfo.verificationStatus,
+        });
+
+        const recipientId = record.user_id || record.users?.id || record.id;
+        if (recipientId) {
+            await Notification.create({
+                recipient_role: entityType === 'clinic' ? 'Clinic' : 'Dentist',
+                recipient_id: recipientId,
+                title: 'Certificate Upload Required for Verification',
+                message: customNote
+                    ? `Admin requested your ${certLabel}: ${customNote}`
+                    : `Admin has requested you to upload your ${certLabel} so your account can be reviewed and approved.`,
+                type: 'verification_upload_requested',
+            }).catch(() => null);
+        }
+
+        return res.status(200).json({
+            success: true,
+            entityType,
+            entityId: String(record.id),
+            verificationStatus: VERIFICATION_STATUS.PENDING,
+            message: `Certificate upload request sent to the ${entityType}. Account remains Pending Verification until uploaded and approved.`,
+            auditEntry,
+        });
+    } catch (err) {
+        console.error('Request Certificate Upload Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to send certificate upload request.' });
     }
 };
 

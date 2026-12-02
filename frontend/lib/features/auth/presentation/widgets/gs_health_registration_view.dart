@@ -208,11 +208,14 @@ class GsHealthRegistrationView extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const Center(
-                          child: GsHealthLogo(
-                            key: Key('reg_gs_health_logo'),
-                            height: 68,
-                            alignment: Alignment.center,
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 6),
+                          child: Center(
+                            child: GsHealthLogo(
+                              key: Key('reg_gs_health_logo'),
+                              height: 82,
+                              alignment: Alignment.center,
+                            ),
                           ),
                         ),
                         const SizedBox(height: 18),

@@ -62,8 +62,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   final TextEditingController _patientSearchCtrl = TextEditingController();
   String _patientSearchQuery = '';
 
-  // ── Assigned Requests Tab State ──
+  // ── Assigned Requests / Incoming Referrals Tab State ──
   final Set<String> _acceptingRequestIds = {};
+  final TextEditingController _referralSearchCtrl = TextEditingController();
+  String _referralSearchQuery = '';
+  String _referralStatusFilter = 'All';
 
   // ── Refer a Patient Tab State ──
   int _previousTabIndex = 1;
@@ -357,6 +360,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     _autoSyncTimer?.cancel();
     _idleAvailabilityTimer?.cancel();
     _patientSearchCtrl.dispose();
+    _referralSearchCtrl.dispose();
     _referPatientNameCtrl.dispose();
     _referPatientMobileCtrl.dispose();
     _referPatientAgeCtrl.dispose();
@@ -845,32 +849,49 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     var currentDoc = _patientService.currentDoctor;
     final authUser = _safeAuthUser;
     final sess = SessionService().currentSession;
+    final sessRoleLower = (sess?.role ?? '').trim().toLowerCase();
+    final hasDoctorSession = sess != null &&
+        sess.userId.trim().isNotEmpty &&
+        (sessRoleLower == 'dentist' || sessRoleLower == 'doctor');
 
+    // When an authenticated doctor session is active, NEVER mix stale currentDoctor or stale Supabase auth IDs from another account.
     final candidateIds = <String>{
-      if (authUser?.id != null && authUser!.id.isNotEmpty) authUser.id.trim(),
       if (sess?.userId != null && sess!.userId.isNotEmpty) sess.userId.trim(),
       if (sess?.metadata['dentistId'] != null && sess!.metadata['dentistId'].toString().trim().isNotEmpty)
         sess.metadata['dentistId'].toString().trim(),
       if (sess?.metadata['userId'] != null && sess!.metadata['userId'].toString().trim().isNotEmpty)
         sess.metadata['userId'].toString().trim(),
-      if (currentDoc != null && currentDoc.id.isNotEmpty && !currentDoc.id.toUpperCase().startsWith('DOC-'))
+      if (!hasDoctorSession && authUser?.id != null && authUser!.id.isNotEmpty) authUser.id.trim(),
+      if (!hasDoctorSession && currentDoc != null && currentDoc.id.isNotEmpty && !currentDoc.id.toUpperCase().startsWith('DOC-'))
         currentDoc.id.trim(),
-      if (currentDoc != null && currentDoc.userId.isNotEmpty) currentDoc.userId.trim(),
+      if (!hasDoctorSession && currentDoc != null && currentDoc.userId.isNotEmpty) currentDoc.userId.trim(),
     };
 
     final candidateEmails = <String>{
-      if (authUser?.email != null && authUser!.email!.isNotEmpty) authUser.email!.trim().toLowerCase(),
       if (sess?.email != null && sess!.email!.isNotEmpty) sess.email!.trim().toLowerCase(),
-      if (currentDoc != null && currentDoc.email.isNotEmpty && currentDoc.email != 'doctor@dentaguru.com')
+      if (!hasDoctorSession && authUser?.email != null && authUser!.email!.isNotEmpty) authUser.email!.trim().toLowerCase(),
+      if (!hasDoctorSession && currentDoc != null && currentDoc.email.isNotEmpty && currentDoc.email != 'doctor@dentaguru.com')
         currentDoc.email.trim().toLowerCase(),
     };
 
     final candidatePhones = <String>{
       if (sess?.phone != null && sess!.phone!.isNotEmpty)
         sess.phone!.replaceAll(RegExp(r'[^0-9]'), ''),
-      if (currentDoc != null && currentDoc.phone.isNotEmpty)
+      if (!hasDoctorSession && currentDoc != null && currentDoc.phone.isNotEmpty)
         currentDoc.phone.replaceAll(RegExp(r'[^0-9]'), ''),
     }..removeWhere((p) => p.isEmpty);
+
+    // Discard stale currentDoctor if it does not match the active authenticated doctor session
+    if (hasDoctorSession && currentDoc != null) {
+      final curMatches =
+          (currentDoc.id.trim().isNotEmpty && candidateIds.contains(currentDoc.id.trim())) ||
+          (currentDoc.userId.trim().isNotEmpty && candidateIds.contains(currentDoc.userId.trim())) ||
+          (currentDoc.email.trim().isNotEmpty && candidateEmails.contains(currentDoc.email.trim().toLowerCase()));
+      if (!curMatches) {
+        currentDoc = null;
+        _patientService.currentDoctor = null;
+      }
+    }
 
     final candidateName = (
       sess?.name ??
@@ -1036,14 +1057,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
           Container(
             width: double.infinity,
             color: Colors.white,
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Center(
-                  child: GsHealthLogo(height: 48, alignment: Alignment.center),
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 4),
+                  child: Center(
+                    child: GsHealthLogo(height: 64, alignment: Alignment.center),
+                  ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
@@ -3895,9 +3919,29 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }) {
     final sortedReferrals = List<PatientReferral>.from(referrals)
       ..sort((a, b) => b.referralDate.compareTo(a.referralDate));
-    final visibleReferrals = (maxPreviewItems != null && sortedReferrals.length > maxPreviewItems)
-        ? sortedReferrals.sublist(0, maxPreviewItems)
+
+    final isFullList = maxPreviewItems == null;
+    final filteredReferrals = isFullList
+        ? sortedReferrals.where((ref) {
+            if (_referralStatusFilter != 'All' &&
+                ref.status.trim().toLowerCase() != _referralStatusFilter.toLowerCase()) {
+              return false;
+            }
+            final q = _referralSearchQuery.trim().toLowerCase();
+            if (q.isEmpty) return true;
+            return ref.referredPatientName.toLowerCase().contains(q) ||
+                ref.referredPatientMobile.toLowerCase().contains(q) ||
+                ref.displayReferralId.toLowerCase().contains(q) ||
+                ref.displayReferrerName.toLowerCase().contains(q) ||
+                ref.displayReferrerPhone.toLowerCase().contains(q) ||
+                ref.requiredSpecialist.toLowerCase().contains(q) ||
+                ref.clinicalComplaint.toLowerCase().contains(q);
+          }).toList()
         : sortedReferrals;
+
+    final visibleReferrals = (maxPreviewItems != null && filteredReferrals.length > maxPreviewItems)
+        ? filteredReferrals.sublist(0, maxPreviewItems)
+        : filteredReferrals;
 
     return Container(
       key: Key('doctor_${keyPrefix}_incoming_referrals_section'),
@@ -3951,6 +3995,65 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             ],
           ),
           const SizedBox(height: 12),
+          if (isFullList && sortedReferrals.isNotEmpty) ...[
+            TextField(
+              key: const Key('doctor_referrals_search_input'),
+              controller: _referralSearchCtrl,
+              onChanged: (v) => setState(() => _referralSearchQuery = v),
+              decoration: InputDecoration(
+                hintText: 'Search by patient, referral ID, referrer, or speciality...',
+                hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                prefixIcon: const Icon(Icons.search_rounded, size: 19, color: AppTheme.gsNavy),
+                suffixIcon: _referralSearchQuery.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear_rounded, size: 18),
+                        onPressed: () {
+                          _referralSearchCtrl.clear();
+                          setState(() => _referralSearchQuery = '');
+                        },
+                      )
+                    : null,
+                filled: true,
+                fillColor: Colors.white,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: const ['All', 'Pending', 'Accepted', 'Contacted', 'Completed', 'Rejected'].map((st) {
+                  final selected = _referralStatusFilter == st;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      key: Key('doctor_referrals_filter_$st'),
+                      label: Text(st),
+                      selected: selected,
+                      selectedColor: AppTheme.gsNavy,
+                      backgroundColor: Colors.white,
+                      labelStyle: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                        color: selected ? Colors.white : AppTheme.textDark,
+                      ),
+                      onSelected: (_) => setState(() => _referralStatusFilter = st),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           if (visibleReferrals.isEmpty)
             Container(
               key: Key('doctor_${keyPrefix}_referrals_empty'),
@@ -4018,6 +4121,18 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   void _showDoctorReferralDetailsSheet(PatientReferral ref) {
+    final authorizedRefs = _patientService.doctorReceivedPatientReferrals;
+    if (authorizedRefs.isNotEmpty && !authorizedRefs.any((r) => r.id == ref.id)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Access Denied: This referral is not assigned to your doctor account.'),
+          backgroundColor: AppTheme.gsRed,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
     final dateStr = _formatReferralDateLabel(ref.referralDate);
     final sourceType = ref.normalizedReferrerType;
     final referrerName = ref.displayReferrerName;
@@ -4032,6 +4147,26 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetCtx) {
+        // Validate authorization against backend when online (non-blocking for offline/widget tests)
+        if (ref.id.trim().isNotEmpty && SessionService().currentSession != null) {
+          unawaited(
+            ApiService().fetchReferralById(ref.id, scope: 'received').then((res) {
+              final statusCode = res['statusCode'];
+              if ((statusCode == 403 || statusCode == 401) && sheetCtx.mounted) {
+                Navigator.of(sheetCtx).pop();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(res['message']?.toString() ?? 'Access Denied: Unauthorized referral.'),
+                      backgroundColor: AppTheme.gsRed,
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+                }
+              }
+            }).catchError((_) {}),
+          );
+        }
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
@@ -4652,23 +4787,47 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             ),
           ),
           const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              key: Key('doctor_${keyPrefix}_view_referral_details_btn_${ref.id}'),
-              onPressed: () => _showDoctorReferralDetailsSheet(ref),
-              icon: const Icon(Icons.visibility_outlined, size: 16),
-              label: const Text(
-                'View Details',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Flexible(
+                child: TextButton.icon(
+                  key: Key('doctor_${keyPrefix}_delete_referral_btn_${ref.id}'),
+                  onPressed: () => _confirmDeleteDoctorReferral(ref),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                  label: const Text(
+                    'Delete',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppTheme.gsRed,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
               ),
-              style: TextButton.styleFrom(
-                foregroundColor: AppTheme.gsNavy,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                minimumSize: const Size(0, 32),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              const SizedBox(width: 6),
+              Flexible(
+                child: TextButton.icon(
+                  key: Key('doctor_${keyPrefix}_view_referral_details_btn_${ref.id}'),
+                  onPressed: () => _showDoctorReferralDetailsSheet(ref),
+                  icon: const Icon(Icons.visibility_outlined, size: 16),
+                  label: const Text(
+                    'View Details',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppTheme.gsNavy,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
           if (isPending) ...[
             const SizedBox(height: 12),
@@ -4807,6 +4966,54 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteDoctorReferral(PatientReferral ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          'Delete Referral?',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+        ),
+        content: Text(
+          'Are you sure you want to permanently delete the referral for ${ref.referredPatientName}? This action cannot be undone.',
+          style: const TextStyle(fontSize: 13.5, color: Color(0xFF475569), height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
+          ),
+          ElevatedButton(
+            key: Key('confirm_delete_doctor_referral_${ref.id}'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.gsRed,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final ok = await _patientService.deletePatientReferral(ref.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Referral for ${ref.referredPatientName} permanently deleted.'
+              : 'Could not delete referral.',
+        ),
+        backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }
@@ -6902,7 +7109,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         clinicalComplaint: notes.isNotEmpty
             ? notes
             : 'Specialist referral consultation requested',
-        doctorId: targetDoc?.id ?? (targetClinic?.id ?? ''),
+        doctorId: targetDoc?.id ?? '',
+        clinicId: targetClinic?.id ?? (targetDoc?.clinicId ?? ''),
         doctorName: targetDoc?.name ?? (targetClinic?.clinicName ?? 'Specialist Doctor'),
         doctorClinicName: targetClinic?.clinicName ?? (targetDoc?.clinicName ?? ''),
         doctorLocation: targetClinic?.location ?? (targetDoc?.clinicAddress ?? ''),

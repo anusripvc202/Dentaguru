@@ -474,7 +474,7 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
 
                     const SizedBox(height: 24),
                     const Center(
-                      child: GsHealthLogo(height: 26, alignment: Alignment.center),
+                      child: GsHealthLogo(height: 56, alignment: Alignment.center),
                     ),
                     const SizedBox(height: 24),
                   ],

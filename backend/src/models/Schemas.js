@@ -4483,7 +4483,10 @@ const Notification = {
                     const roleMatches = nRole === 'dentist' || nRole === 'doctor' || nRole === 'all';
                     if (!rawUserId) return false;
                     if (roleMatches && candidateUserIds.has(nRecId)) return true;
-                    if (roleMatches && nRecUpper === 'ALL') return true;
+                    // Referral notifications are strictly doctor-specific — never match wildcard ALL
+                    const isReferralNotif = Boolean(n.referral_id) ||
+                        String(n.type || '').toUpperCase().includes('REFERRAL');
+                    if (!isReferralNotif && roleMatches && nRecUpper === 'ALL') return true;
                     return false;
                 }
 
@@ -4699,9 +4702,20 @@ const Referral = {
             }
             if (error) {
                 console.warn('⚠️ Supabase Referrals primary insert notice:', error.message);
-                const safePayload = /** @type {Record<string, any>} */ ({ ...payload });
+                // First retry: strip only clinic_id (which may not exist on older schemas) while PRESERVING assigned_doctor_id & doctor_id!
+                const noClinicPayload = /** @type {Record<string, any>} */ ({ ...payload });
+                delete noClinicPayload.clinic_id;
+                const { data: d1, error: e1 } = await supabaseAdmin.from('referrals').insert(noClinicPayload).select().single();
+                if (!e1 && d1) {
+                    const merged = { ...payload, ...d1, clinic_id: clinicId || null };
+                    const existingIdx = _inMemoryReferrals.findIndex(r => r.id === merged.id);
+                    if (existingIdx !== -1) _inMemoryReferrals[existingIdx] = merged;
+                    else _inMemoryReferrals.unshift(merged);
+                    return merged;
+                }
+                // Second retry: only strip assigned_doctor_id if the column itself is missing
+                const safePayload = /** @type {Record<string, any>} */ ({ ...noClinicPayload });
                 delete safePayload.assigned_doctor_id;
-                delete safePayload.clinic_id;
                 const { data: d2, error: e2 } = await supabaseAdmin.from('referrals').insert(safePayload).select().single();
                 if (!e2 && d2) {
                     const merged = { ...payload, ...d2, clinic_id: clinicId || null };
@@ -4844,18 +4858,47 @@ const Referral = {
 
     async findByIdAndDelete(id) {
         if (!id) return null;
+        const cleanId = String(id).trim();
         try {
-            await supabaseAdmin.from('referrals').delete().eq('id', id);
+            // Clean up any notifications linked to this deleted referral so it never appears anywhere
+            await supabaseAdmin.from('notifications').delete().eq('referral_id', cleanId);
+        } catch (_) { }
+        try {
+            const { error } = await supabaseAdmin.from('referrals').delete().eq('id', cleanId);
+            if (error) {
+                console.warn('⚠️ Supabase referral delete notice:', error.message);
+            }
         } catch (e) {
             console.warn('⚠️ Supabase referral delete notice:', e.message);
         }
 
-        const idx = _inMemoryReferrals.findIndex(r => r.id === id);
+        const idx = _inMemoryReferrals.findIndex(r => String(r.id || '').trim() === cleanId);
         if (idx !== -1) {
             const removed = _inMemoryReferrals.splice(idx, 1)[0];
             return removed;
         }
-        return { id };
+        return { id: cleanId };
+    },
+
+    purgeInMemoryForAccountIds(idSet) {
+        if (!idSet || idSet.size === 0) return 0;
+        const before = _inMemoryReferrals.length;
+        for (let i = _inMemoryReferrals.length - 1; i >= 0; i--) {
+            const r = _inMemoryReferrals[i] || {};
+            const candidates = [
+                r.doctor_id,
+                r.assigned_doctor_id,
+                r.referrer_patient_id,
+                r.referrer_id,
+                r.referred_patient_id,
+                r.referred_user_id,
+                r.clinic_id
+            ].filter(Boolean).map(v => String(v).trim());
+            if (candidates.some(c => idSet.has(c))) {
+                _inMemoryReferrals.splice(i, 1);
+            }
+        }
+        return before - _inMemoryReferrals.length;
     },
 
     async checkDuplicate(referrerPatientId, referredPatientMobile, doctorId, clinicId = null) {

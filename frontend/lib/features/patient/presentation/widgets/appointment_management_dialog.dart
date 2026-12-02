@@ -331,12 +331,12 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                               });
                               _handleDelayChoice('REQUEST_RESCHEDULE', popAfter: false);
                             },
-                      child: const Text('Request Reschedule', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      child: Text(PatientLocaleService().t('request_reschedule'), style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
                     ),
                     OutlinedButton(
                       key: const Key('delay_action_switch_doctor_btn'),
                       onPressed: _isProcessing ? null : _handleSwitchDoctorSuggestions,
-                      child: const Text('Switch Doctor', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                      child: Text(PatientLocaleService().t('switch_doctor'), style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
                     ),
                   ],
                 ),
@@ -639,7 +639,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
         Navigator.of(context).pop();
         widget.onUpdated?.call();
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('✅ Appointment rescheduled successfully!'), backgroundColor: Color(0xFFFE3434)),
+          SnackBar(content: Text(PatientLocaleService().t('appointment_rescheduled_msg')), backgroundColor: Color(0xFFFE3434)),
         );
       } else {
         setState(() {
@@ -670,7 +670,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
         Navigator.of(context).pop();
         widget.onUpdated?.call();
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Appointment has been cancelled.'), backgroundColor: Color(0xFF64748B)),
+          SnackBar(content: Text(PatientLocaleService().t('appointment_cancelled_msg')), backgroundColor: Color(0xFF64748B)),
         );
       } else {
         setState(() {

@@ -177,6 +177,7 @@ class _PatientProfileCompletionScreenState
         }
       } else {
         _selectedLanguages.add(lang);
+        PatientLocaleService().setLanguage(lang);
       }
       _languageError = null;
       _submitError = null;
@@ -251,10 +252,10 @@ class _PatientProfileCompletionScreenState
 
     if (res['success'] == true) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Profile completed! Opening your service...'),
+        SnackBar(
+          content: Text(PatientLocaleService().t('profile_completed_opening')),
           backgroundColor: AppTheme.gsNavy,
-          duration: Duration(seconds: 2),
+          duration: const Duration(seconds: 2),
         ),
       );
       if (widget.onCompleted != null) {
@@ -310,9 +311,11 @@ class _PatientProfileCompletionScreenState
                   }
                 },
         ),
+        toolbarHeight: 72,
         centerTitle: true,
         title: const GsHealthLogo(
-          height: 42,
+          height: 54,
+          responsive: false,
           alignment: Alignment.center,
         ),
         bottom: PreferredSize(
@@ -516,9 +519,9 @@ class _PatientProfileCompletionScreenState
                                           Icons.camera_alt_outlined,
                                           size: 16,
                                         ),
-                                        label: const Text(
-                                          'Camera',
-                                          style: TextStyle(
+                                        label: Text(
+                                          l10n.t('camera'),
+                                          style: const TextStyle(
                                             fontSize: 12.5,
                                             fontWeight: FontWeight.w700,
                                           ),
@@ -563,7 +566,7 @@ class _PatientProfileCompletionScreenState
                     // 2. Full Name
                     _buildSectionLabel(
                       _labelWithRequirement(
-                        'FULL NAME',
+                        l10n.t('full_name').toUpperCase(),
                         PatientProfileRequirementsConfig.requireFullName,
                       ),
                     ),
@@ -577,16 +580,16 @@ class _PatientProfileCompletionScreenState
                         final v = (val ?? '').trim();
                         if (PatientProfileRequirementsConfig.requireFullName &&
                             v.isEmpty) {
-                          return 'Full name is required';
+                          return l10n.t('required_field_error');
                         }
                         return null;
                       },
-                      decoration: _inputDecoration('Enter your full name'),
+                      decoration: _inputDecoration(l10n.t('friend_name_hint')),
                     ),
                     const SizedBox(height: 18),
 
                     // 3. Verified Mobile Number (Read-only)
-                    _buildSectionLabel('MOBILE NUMBER (VERIFIED)'),
+                    _buildSectionLabel('${l10n.t('phone_number').toUpperCase()} (${l10n.t('verified').toUpperCase()})'),
                     const SizedBox(height: 8),
                     Container(
                       key: const Key('profile_completion_mobile_readonly'),
@@ -627,18 +630,18 @@ class _PatientProfileCompletionScreenState
                               color: AppTheme.gsNavy.withValues(alpha: 0.10),
                               borderRadius: BorderRadius.circular(10),
                             ),
-                            child: const Row(
+                            child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(
+                                const Icon(
                                   Icons.verified_rounded,
                                   size: 13,
                                   color: AppTheme.gsNavy,
                                 ),
-                                SizedBox(width: 4),
+                                const SizedBox(width: 4),
                                 Text(
-                                  'Verified',
-                                  style: TextStyle(
+                                  l10n.t('verified'),
+                                  style: const TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w700,
                                     color: AppTheme.gsNavy,
@@ -655,7 +658,7 @@ class _PatientProfileCompletionScreenState
                     // 4. Pincode (Required by default)
                     _buildSectionLabel(
                       _labelWithRequirement(
-                        'PINCODE',
+                        l10n.t('pincode').toUpperCase(),
                         PatientProfileRequirementsConfig.requirePincode,
                       ),
                     ),
@@ -673,24 +676,24 @@ class _PatientProfileCompletionScreenState
                         final v = (val ?? '').trim();
                         if (v.isEmpty) {
                           return PatientProfileRequirementsConfig.requirePincode
-                              ? 'Pincode is required'
+                              ? l10n.t('required_field_error')
                               : null;
                         }
                         if (!PatientProfileRequirementsConfig.isValidPincode(
                           v,
                         )) {
-                          return 'Please enter a valid 6-digit pincode';
+                          return l10n.t('invalid_pincode_error');
                         }
                         return null;
                       },
-                      decoration: _inputDecoration('6-digit Indian PIN code'),
+                      decoration: _inputDecoration(l10n.t('pincode')),
                     ),
                     const SizedBox(height: 18),
 
                     // 5. Age (Required by default)
                     _buildSectionLabel(
                       _labelWithRequirement(
-                        'AGE',
+                        l10n.t('age').toUpperCase(),
                         PatientProfileRequirementsConfig.requireAge,
                       ),
                     ),
@@ -708,22 +711,22 @@ class _PatientProfileCompletionScreenState
                         final v = (val ?? '').trim();
                         if (v.isEmpty) {
                           return PatientProfileRequirementsConfig.requireAge
-                              ? 'Age is required'
+                              ? l10n.t('required_field_error')
                               : null;
                         }
                         if (!PatientProfileRequirementsConfig.isValidAge(v)) {
-                          return 'Please enter a valid age (1-120)';
+                          return l10n.t('required_field_error');
                         }
                         return null;
                       },
-                      decoration: _inputDecoration('Age in years (1-120)'),
+                      decoration: _inputDecoration(l10n.t('age')),
                     ),
                     const SizedBox(height: 18),
 
                     // 6. Gender (Required by default)
                     _buildSectionLabel(
                       _labelWithRequirement(
-                        'GENDER',
+                        l10n.t('gender').toUpperCase(),
                         PatientProfileRequirementsConfig.requireGender,
                       ),
                     ),
@@ -767,7 +770,7 @@ class _PatientProfileCompletionScreenState
                               ),
                             ),
                             child: Text(
-                              g,
+                              l10n.formatGender(g),
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: selected
@@ -798,7 +801,7 @@ class _PatientProfileCompletionScreenState
                     // 7. Address
                     _buildSectionLabel(
                       _labelWithRequirement(
-                        'ADDRESS',
+                        l10n.t('address').toUpperCase(),
                         PatientProfileRequirementsConfig.requireAddress,
                       ),
                     ),
@@ -814,12 +817,12 @@ class _PatientProfileCompletionScreenState
                         final v = (val ?? '').trim();
                         if (PatientProfileRequirementsConfig.requireAddress &&
                             v.isEmpty) {
-                          return 'Address is required';
+                          return l10n.t('required_field_error');
                         }
                         return null;
                       },
                       decoration: _inputDecoration(
-                        'House / street / locality',
+                        l10n.t('address'),
                       ),
                     ),
                     const SizedBox(height: 18),
@@ -827,7 +830,7 @@ class _PatientProfileCompletionScreenState
                     // 8. Preferred Languages (Multi-select)
                     _buildSectionLabel(
                       _labelWithRequirement(
-                        'PREFERRED LANGUAGES',
+                        l10n.t('preferred_languages'),
                         PatientProfileRequirementsConfig
                             .requirePreferredLanguage,
                       ),
