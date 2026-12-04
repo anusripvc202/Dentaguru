@@ -42,56 +42,73 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
   final PatientProblemService _problemService = PatientProblemService();
   RealtimeChannel? _realtimeChannel;
 
+  bool _isGenericPlaceholder(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return lower.isEmpty ||
+        lower == 'patient' ||
+        lower == 'clinic' ||
+        lower == 'user' ||
+        lower == 'doctor';
+  }
+
   String get _currentClinicName {
-    if (_selectedClinicOverride != null && _selectedClinicOverride!.trim().isNotEmpty) {
+    if (_selectedClinicOverride != null && !_isGenericPlaceholder(_selectedClinicOverride!)) {
       return _selectedClinicOverride!.trim();
     }
-    if (widget.clinicName != null && widget.clinicName!.trim().isNotEmpty) {
+    if (widget.clinicName != null && !_isGenericPlaceholder(widget.clinicName!)) {
       return widget.clinicName!.trim();
     }
+    final resolved = _problemService.resolveClinic();
+    if (resolved != null && !_isGenericPlaceholder(resolved.clinicName)) {
+      return resolved.clinicName.trim();
+    }
     final session = SessionService().currentSession;
-    final metaClinic = session?.metadata['clinicName'] ?? session?.metadata['clinic_name'];
-    if (metaClinic != null && metaClinic.toString().trim().isNotEmpty) {
-      return metaClinic.toString().trim();
-    }
-    final sessionRole = session?.role.toLowerCase() ?? '';
-    if (session?.name != null && session!.name!.trim().isNotEmpty && !sessionRole.contains('admin')) {
-      return session.name!.trim();
-    }
-    final allClinics = _problemService.allClinics;
-    if (allClinics.isNotEmpty) {
-      return allClinics.first.clinicName;
+    final metaClinic = (session?.metadata['clinicName'] ?? session?.metadata['clinic_name'] ?? '').toString().trim();
+    if (!_isGenericPlaceholder(metaClinic)) {
+      return metaClinic;
     }
     final authName = _problemService.authenticatedClinicName.trim();
-    if (authName.isNotEmpty) {
+    if (!_isGenericPlaceholder(authName)) {
       return authName;
+    }
+    final sessionRole = session?.role.toLowerCase() ?? '';
+    final sessionName = (session?.name ?? '').trim();
+    if (!_isGenericPlaceholder(sessionName) && !sessionRole.contains('admin')) {
+      return sessionName;
+    }
+    final allClinics = _problemService.allClinics;
+    if (sessionRoleContainsAdmin(session?.role) && allClinics.isNotEmpty) {
+      return allClinics.first.clinicName;
     }
     return '';
   }
 
   String get _scopedClinicName {
-    if (_selectedClinicOverride != null && _selectedClinicOverride!.trim().isNotEmpty) {
+    if (_selectedClinicOverride != null && !_isGenericPlaceholder(_selectedClinicOverride!)) {
       return _selectedClinicOverride!.trim();
     }
-    if (widget.clinicName != null && widget.clinicName!.trim().isNotEmpty) {
+    if (widget.clinicName != null && !_isGenericPlaceholder(widget.clinicName!)) {
       return widget.clinicName!.trim();
     }
-    if (_problemService.authenticatedClinicName.trim().isNotEmpty) {
-      return _problemService.authenticatedClinicName.trim();
+    final resolved = _problemService.resolveClinic();
+    if (resolved != null && !_isGenericPlaceholder(resolved.clinicName)) {
+      return resolved.clinicName.trim();
+    }
+    final authName = _problemService.authenticatedClinicName.trim();
+    if (!_isGenericPlaceholder(authName)) {
+      return authName;
     }
     final session = SessionService().currentSession;
     if (session != null && session.role.toLowerCase().contains('clinic')) {
-      final metaClinic = session.metadata['clinicName'] ?? session.metadata['clinic_name'];
-      if (metaClinic != null && metaClinic.toString().trim().isNotEmpty) {
-        return metaClinic.toString().trim();
+      final metaClinic = (session.metadata['clinicName'] ?? session.metadata['clinic_name'] ?? '').toString().trim();
+      if (!_isGenericPlaceholder(metaClinic)) {
+        return metaClinic;
       }
       final sessionName = (session.name ?? '').trim();
-      if (sessionName.isNotEmpty && sessionName.toLowerCase() != 'clinic') {
+      if (!_isGenericPlaceholder(sessionName)) {
         return sessionName;
       }
     }
-    final resolvedName = _problemService.resolveClinic()?.clinicName.trim() ?? '';
-    if (resolvedName.isNotEmpty) return resolvedName;
     if (sessionRoleContainsAdmin(session?.role) && _problemService.allClinics.isNotEmpty) {
       return _problemService.allClinics.first.clinicName.trim();
     }
@@ -106,10 +123,14 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
 
   String get _displayClinicName {
     final resolved = _resolvedClinic;
-    if (resolved != null && resolved.clinicName.trim().isNotEmpty) {
+    if (resolved != null && !_isGenericPlaceholder(resolved.clinicName)) {
       return resolved.clinicName.trim();
     }
-    return _scopedClinicName.trim();
+    final scoped = _scopedClinicName.trim();
+    if (!_isGenericPlaceholder(scoped)) {
+      return scoped;
+    }
+    return '';
   }
 
   List<DoctorModel> get _clinicDoctors {
@@ -416,11 +437,42 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
           ? clinic!.services
           : metaDepts;
 
+      final initCity = (clinic?.city.trim().isNotEmpty == true)
+          ? clinic!.city.trim()
+          : (sessionMeta['city'] ?? '').toString().trim();
+      final initDistrict = (clinic?.district.trim().isNotEmpty == true)
+          ? clinic!.district.trim()
+          : (sessionMeta['district'] ?? '').toString().trim();
+      final initState = (clinic?.state.trim().isNotEmpty == true)
+          ? clinic!.state.trim()
+          : (sessionMeta['state'] ?? '').toString().trim();
+      final initPincode = (clinic?.pincode.trim().isNotEmpty == true)
+          ? clinic!.pincode.trim()
+          : (sessionMeta['pincode'] ?? '').toString().trim();
+      final initCountry = (clinic?.country.trim().isNotEmpty == true)
+          ? clinic!.country.trim()
+          : ((sessionMeta['country'] ?? 'India').toString().trim().isNotEmpty
+              ? (sessionMeta['country'] ?? 'India').toString().trim()
+              : 'India');
+      final initPlaceId = (clinic?.placeId.trim().isNotEmpty == true)
+          ? clinic!.placeId.trim()
+          : (sessionMeta['placeId'] ?? sessionMeta['place_id'] ?? '').toString().trim();
+      final double? initLat = clinic?.latitude ?? double.tryParse((sessionMeta['latitude'] ?? '').toString());
+      final double? initLng = clinic?.longitude ?? double.tryParse((sessionMeta['longitude'] ?? '').toString());
+
       showEditClinicDetailsSheet(
         context: context,
         clinicId: clinicId,
         initialName: clinicName,
         initialLocation: clinicLocation,
+        initialCity: initCity,
+        initialDistrict: initDistrict,
+        initialState: initState,
+        initialPincode: initPincode,
+        initialCountry: initCountry,
+        initialLatitude: initLat,
+        initialLongitude: initLng,
+        initialPlaceId: initPlaceId,
         initialCoverUrl: coverUrl,
         initialCoverBytes: coverBytes,
         availableDepartments: _problemService.activeSpecialties,
@@ -446,13 +498,59 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
             departmentIds: departmentIds,
             departments: departmentNames,
           );
+        },
+        onSaveWithLocation: ({
+          required String name,
+          required String location,
+          required String city,
+          required String district,
+          required String state,
+          required String pincode,
+          required String country,
+          double? latitude,
+          double? longitude,
+          required String placeId,
+          required String coverUrl,
+          Uint8List? coverBytes,
+          bool removeCoverPhoto = false,
+          List<String> departmentIds = const [],
+          List<String> departmentNames = const [],
+        }) async {
+          await _problemService.updateClinicDetails(
+            clinicId: clinicId,
+            clinicName: name,
+            location: location,
+            city: city,
+            district: district,
+            state: state,
+            pincode: pincode,
+            country: country,
+            latitude: latitude,
+            longitude: longitude,
+            placeId: placeId,
+            previousClinicName: clinicName,
+            coverImageUrl: removeCoverPhoto ? '' : coverUrl,
+            coverImageBytes: removeCoverPhoto ? null : coverBytes,
+            removeCoverPhoto: removeCoverPhoto,
+            departmentIds: departmentIds,
+            departments: departmentNames,
+          );
           if (SessionService().currentSession?.role.toLowerCase().contains('clinic') == true) {
             await SessionService().updateSessionUser(
               name: name,
               additionalMetadata: {
                 'clinicName': name,
                 'clinic_name': name,
+                'clinicAddress': location,
                 'location': location,
+                'city': city,
+                'district': district,
+                'state': state,
+                'pincode': pincode,
+                'country': country,
+                if (latitude != null) 'latitude': latitude,
+                if (longitude != null) 'longitude': longitude,
+                'placeId': placeId,
                 'coverImageUrl': removeCoverPhoto ? '' : coverUrl,
                 'departmentIds': departmentIds,
                 'departments': departmentNames,
@@ -463,7 +561,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
           setState(() => _selectedClinicOverride = name);
           ScaffoldMessenger.of(this.context).showSnackBar(
             const SnackBar(
-              content: Text('Clinic details saved.'),
+              content: Text('Clinic details & location saved.'),
               backgroundColor: AppTheme.gsNavy,
             ),
           );
@@ -507,6 +605,84 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
       );
     }
 
+    final List<String> missingClinicProfileFields = <String>[
+      if (clinicName.trim().isEmpty || clinicName.trim().toLowerCase() == 'clinic') 'Clinic Name',
+      if (clinicLocation.trim().isEmpty) 'Clinic Address',
+      if ((clinic?.services ?? const <String>[]).isEmpty &&
+          (SessionService().currentSession?.metadata['departments'] is! List ||
+              (SessionService().currentSession?.metadata['departments'] as List).isEmpty))
+        'Departments / Services',
+    ];
+
+    Widget? combinedTopBanner;
+    final Widget? incompleteProfileBanner = missingClinicProfileFields.isNotEmpty
+        ? Container(
+            key: const Key('clinic_incomplete_profile_banner'),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFFDE68A)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.info_outline_rounded, color: Color(0xFFB45309), size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Complete Your Existing Clinic Profile',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF92400E),
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Missing details: ${missingClinicProfileFields.join(', ')}. Update your existing clinic record below.',
+                        style: const TextStyle(fontSize: 12, color: Color(0xFF78350F)),
+                      ),
+                      const SizedBox(height: 8),
+                      ElevatedButton.icon(
+                        key: const Key('clinic_complete_existing_profile_btn'),
+                        onPressed: openEditDetails,
+                        icon: const Icon(Icons.edit_outlined, size: 15),
+                        label: const Text('Complete Existing Profile', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.gsNavy,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          )
+        : null;
+
+    if (clinicId.isNotEmpty || incompleteProfileBanner != null) {
+      combinedTopBanner = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (incompleteProfileBanner != null) incompleteProfileBanner,
+          if (clinicId.isNotEmpty)
+            VerificationStatusBanner(
+              entityType: 'clinic',
+              entityId: clinicId,
+              onStatusUpdated: () => _problemService.syncClinicsFromApi(),
+            ),
+        ],
+      );
+    }
+
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
       body: SafeArea(
@@ -519,13 +695,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
               clinicLocation: clinicLocation,
               coverImageUrl: coverUrl,
               coverImageBytes: coverBytes,
-              verificationBanner: clinicId.isNotEmpty
-                  ? VerificationStatusBanner(
-                      entityType: 'clinic',
-                      entityId: clinicId,
-                      onStatusUpdated: () => _problemService.syncClinicsFromApi(),
-                    )
-                  : null,
+              verificationBanner: combinedTopBanner,
               isFeatured: isFeatured,
               featuredPlan: featuredPlan,
               unreadNotifications: unreadCount,
@@ -967,8 +1137,11 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
             ? clinicLocation
             : (sessionMeta['clinicAddress'] ?? sessionMeta['location'] ?? '').toString());
     final city = (clinic?.city.isNotEmpty == true) ? clinic!.city : (sessionMeta['city'] ?? '').toString();
+    final district = (clinic?.district.isNotEmpty == true) ? clinic!.district : (sessionMeta['district'] ?? '').toString();
     final state = (clinic?.state.isNotEmpty == true) ? clinic!.state : (sessionMeta['state'] ?? '').toString();
     final pincode = (clinic?.pincode.isNotEmpty == true) ? clinic!.pincode : (sessionMeta['pincode'] ?? '').toString();
+    final country = (clinic?.country.isNotEmpty == true) ? clinic!.country : ((sessionMeta['country'] ?? 'India').toString().trim().isNotEmpty ? (sessionMeta['country'] ?? 'India').toString().trim() : 'India');
+    final placeId = (clinic?.placeId.isNotEmpty == true) ? clinic!.placeId : (sessionMeta['placeId'] ?? sessionMeta['place_id'] ?? '').toString();
     final double? lat = clinic?.latitude ?? double.tryParse((sessionMeta['latitude'] ?? '').toString());
     final double? lng = clinic?.longitude ?? double.tryParse((sessionMeta['longitude'] ?? '').toString());
     final hasCoords = ClinicDirectionsHelper.hasValidCoordinates(lat, lng);
@@ -1028,7 +1201,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                 Text('Address: ${addr.isNotEmpty ? addr : 'Not provided'}', style: const TextStyle(fontSize: 13)),
                 const SizedBox(height: 4),
                 Text(
-                  'City / State / Pincode: ${[city, state, pincode].where((e) => e.trim().isNotEmpty).join(', ').isNotEmpty ? [city, state, pincode].where((e) => e.trim().isNotEmpty).join(', ') : 'Not provided'}',
+                  'Location: ${[city, district.toLowerCase() == city.toLowerCase() ? '' : district, state, pincode, country].where((e) => e.trim().isNotEmpty).join(', ').isNotEmpty ? [city, district.toLowerCase() == city.toLowerCase() ? '' : district, state, pincode, country].where((e) => e.trim().isNotEmpty).join(', ') : 'Not provided'}',
                   style: const TextStyle(fontSize: 13, color: AppTheme.textMedium),
                 ),
                 const SizedBox(height: 12),
@@ -1092,24 +1265,65 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                         initialLng: lng,
                         initialAddress: addr,
                         initialCity: city,
+                        initialDistrict: district,
                         initialState: state,
                         initialPincode: pincode,
+                        initialCountry: country,
+                        initialPlaceId: placeId,
                         isDentist: false,
                       );
                       if (picked != null && clinicId.isNotEmpty) {
+                        final savedAddr = picked.address.isNotEmpty ? picked.address : addr;
+                        final savedCity = picked.city.isNotEmpty ? picked.city : city;
+                        final savedDistrict = picked.district.isNotEmpty ? picked.district : district;
+                        final savedState = picked.state.isNotEmpty ? picked.state : state;
+                        final savedPin = picked.pincode.isNotEmpty ? picked.pincode : pincode;
+                        final savedCountry = picked.country.isNotEmpty ? picked.country : country;
+                        final savedPlaceId = picked.placeId.isNotEmpty ? picked.placeId : placeId;
                         await ApiService().updateClinicProfileDetails(
                           clinicId: clinicId,
                           clinicName: clinicName,
-                          clinicAddress: picked.address.isNotEmpty ? picked.address : addr,
-                          city: picked.city.isNotEmpty ? picked.city : city,
-                          state: picked.state.isNotEmpty ? picked.state : state,
-                          pincode: picked.pincode.isNotEmpty ? picked.pincode : pincode,
+                          clinicAddress: savedAddr,
+                          city: savedCity,
+                          district: savedDistrict,
+                          state: savedState,
+                          pincode: savedPin,
+                          country: savedCountry,
                           latitude: picked.latitude,
                           longitude: picked.longitude,
+                          placeId: savedPlaceId,
                         );
+                        if (SessionService().currentSession?.role.toLowerCase().contains('clinic') == true) {
+                          await SessionService().updateSessionUser(
+                            additionalMetadata: {
+                              'clinicAddress': savedAddr,
+                              'location': savedAddr,
+                              'city': savedCity,
+                              'district': savedDistrict,
+                              'state': savedState,
+                              'pincode': savedPin,
+                              'country': savedCountry,
+                              'latitude': picked.latitude,
+                              'longitude': picked.longitude,
+                              'placeId': savedPlaceId,
+                            },
+                          );
+                        }
                         await onRefresh();
                       }
                     },
+                    onOpenGoogleMaps: () => ClinicDirectionsHelper.launchGoogleMaps(
+                      context: context,
+                      latitude: lat,
+                      longitude: lng,
+                      placeId: placeId,
+                      clinicAddress: addr,
+                      clinicName: clinicName,
+                      city: city,
+                      district: district,
+                      state: state,
+                      pincode: pincode,
+                    ),
                     onOpenDirections: () => ClinicDirectionsHelper.launchDirections(
                       context: context,
                       latitude: lat,
@@ -1128,26 +1342,55 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                         context: context,
                         initialAddress: addr,
                         initialCity: city,
+                        initialDistrict: district,
                         initialState: state,
                         initialPincode: pincode,
+                        initialCountry: country,
+                        initialPlaceId: placeId,
                         isDentist: false,
                       );
                       if (picked != null && clinicId.isNotEmpty) {
+                        final savedAddr = picked.address.isNotEmpty ? picked.address : addr;
+                        final savedCity = picked.city.isNotEmpty ? picked.city : city;
+                        final savedDistrict = picked.district.isNotEmpty ? picked.district : district;
+                        final savedState = picked.state.isNotEmpty ? picked.state : state;
+                        final savedPin = picked.pincode.isNotEmpty ? picked.pincode : pincode;
+                        final savedCountry = picked.country.isNotEmpty ? picked.country : country;
+                        final savedPlaceId = picked.placeId.isNotEmpty ? picked.placeId : placeId;
                         await ApiService().updateClinicProfileDetails(
                           clinicId: clinicId,
                           clinicName: clinicName,
-                          clinicAddress: picked.address.isNotEmpty ? picked.address : addr,
-                          city: picked.city.isNotEmpty ? picked.city : city,
-                          state: picked.state.isNotEmpty ? picked.state : state,
-                          pincode: picked.pincode.isNotEmpty ? picked.pincode : pincode,
+                          clinicAddress: savedAddr,
+                          city: savedCity,
+                          district: savedDistrict,
+                          state: savedState,
+                          pincode: savedPin,
+                          country: savedCountry,
                           latitude: picked.latitude,
                           longitude: picked.longitude,
+                          placeId: savedPlaceId,
                         );
+                        if (SessionService().currentSession?.role.toLowerCase().contains('clinic') == true) {
+                          await SessionService().updateSessionUser(
+                            additionalMetadata: {
+                              'clinicAddress': savedAddr,
+                              'location': savedAddr,
+                              'city': savedCity,
+                              'district': savedDistrict,
+                              'state': savedState,
+                              'pincode': savedPin,
+                              'country': savedCountry,
+                              'latitude': picked.latitude,
+                              'longitude': picked.longitude,
+                              'placeId': savedPlaceId,
+                            },
+                          );
+                        }
                         await onRefresh();
                       }
                     },
                     icon: const Icon(Icons.add_location_alt_outlined),
-                    label: const Text('Select Clinic Location on OpenStreetMap'),
+                    label: const Text('Select Clinic Location (India Map)'),
                   ),
                 const SizedBox(height: 12),
                 Wrap(
@@ -1306,10 +1549,19 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (_) => SizedBox(
-        height: MediaQuery.of(context).size.height * 0.78,
-        child: _buildDepartmentsTab(theme),
-      ),
+      builder: (sheetCtx) {
+        final mq = MediaQuery.of(sheetCtx);
+        return Padding(
+          padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+          child: SafeArea(
+            top: false,
+            child: SizedBox(
+              height: (mq.size.height - mq.viewInsets.bottom).clamp(320.0, mq.size.height * 0.78),
+              child: _buildDepartmentsTab(theme),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1321,10 +1573,19 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (_) => SizedBox(
-        height: MediaQuery.of(context).size.height * 0.78,
-        child: _buildServicesTab(theme),
-      ),
+      builder: (sheetCtx) {
+        final mq = MediaQuery.of(sheetCtx);
+        return Padding(
+          padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+          child: SafeArea(
+            top: false,
+            child: SizedBox(
+              height: (mq.size.height - mq.viewInsets.bottom).clamp(320.0, mq.size.height * 0.78),
+              child: _buildServicesTab(theme),
+            ),
+          ),
+        );
+      },
     );
   }
 

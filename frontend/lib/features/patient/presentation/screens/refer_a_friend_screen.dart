@@ -5,9 +5,11 @@ import 'package:image_picker/image_picker.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
+import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/utils/record_file_helper.dart';
+import '../../../../core/widgets/referral_slot_selector_panel.dart';
 import '../widgets/referred_patients_sheet.dart';
 
 /// Refer a Friend Screen designed to match the GS HEALTH reference UI.
@@ -51,6 +53,20 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   String _selectedSpecialty = 'All';
   String _searchQuery = '';
 
+  // Step 1: Registered Patient B lookup state
+  String? _referredPatientId;
+  bool _isCheckingPatientMobile = false;
+  String? _matchedRegisteredPatientName;
+
+  // Step 3: Doctor Availability & Smart Time Slot Selection State
+  final GlobalKey<ReferralSlotSelectorPanelState> _slotPanelKey = GlobalKey<ReferralSlotSelectorPanelState>();
+  final GlobalKey _doctorSectionKey = GlobalKey();
+  final GlobalKey _slotSectionKey = GlobalKey();
+  DateTime _selectedSlotDate = DateTime.now();
+  String? _selectedTimeSlot;
+  String _selectedConsultationMode = 'In-Person';
+  String? _slotConflictWarning;
+
   // Unified Backend Search State
   Timer? _searchDebounce;
   bool _isSearchingBackend = false;
@@ -80,6 +96,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     if (widget.preselectedDoctor != null && widget.preselectedDoctor!.isAvailable) {
       _selectedDoctor = widget.preselectedDoctor;
       _selectedClinic = null;
+      _selectedConsultationMode = _selectedDoctor!.supportsInPersonConsultation ? 'In-Person' : 'Online';
     } else if (widget.preselectedClinic != null) {
       _selectedClinic = widget.preselectedClinic;
       _selectedDoctor = null;
@@ -89,6 +106,84 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     }
 
     _searchController.addListener(_onSearchChanged);
+    _mobileController.addListener(_onMobileChanged);
+  }
+
+  void _onMobileChanged() {
+    final digits = _mobileController.text.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.length == 10 && !_isCheckingPatientMobile) {
+      _lookupReferredPatientByMobile(digits);
+    } else if (digits.length < 10 && (_referredPatientId != null || _matchedRegisteredPatientName != null)) {
+      setState(() {
+        _referredPatientId = null;
+        _matchedRegisteredPatientName = null;
+      });
+    }
+  }
+
+  Future<void> _lookupReferredPatientByMobile(String clean10) async {
+    if (!mounted) return;
+    setState(() => _isCheckingPatientMobile = true);
+    try {
+      final res = await ApiService().checkPatientExistsByMobile(clean10);
+      if (!mounted) return;
+      if (res['exists'] == true && res['patient'] is Map) {
+        final p = Map<String, dynamic>.from(res['patient'] as Map);
+        final pName = (p['name'] ?? '').toString().trim();
+        final pId = (p['id'] ?? '').toString().trim();
+        setState(() {
+          _isCheckingPatientMobile = false;
+          _referredPatientId = pId.isNotEmpty ? pId : null;
+          _matchedRegisteredPatientName = pName.isNotEmpty ? pName : null;
+          if (_nameController.text.trim().isEmpty && pName.isNotEmpty) {
+            _nameController.text = pName;
+          }
+        });
+      } else {
+        setState(() {
+          _isCheckingPatientMobile = false;
+          _referredPatientId = null;
+          _matchedRegisteredPatientName = null;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isCheckingPatientMobile = false);
+      }
+    }
+  }
+
+  List<DoctorModel> _associatedDoctorsForClinic(ClinicModel clinic) {
+    final cId = clinic.id.trim();
+    final cNameLower = clinic.clinicName.trim().toLowerCase();
+    final allDocs = _patientService.availableDoctors;
+    final matched = <DoctorModel>[];
+    for (final doc in allDocs) {
+      final byId = cId.isNotEmpty && doc.clinicId.trim() == cId;
+      final byName = cNameLower.isNotEmpty && doc.clinicName.trim().toLowerCase() == cNameLower;
+      if ((byId || byName) && !matched.any((d) => d.id == doc.id)) {
+        matched.add(doc);
+      }
+    }
+    return matched;
+  }
+
+  String _formatYmd(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  void _scrollToSection(GlobalKey key) {
+    final ctx = key.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOut,
+      );
+    }
   }
 
   void _onSearchChanged() {
@@ -216,6 +311,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _mobileController.removeListener(_onMobileChanged);
     _patientService.removeListener(_onServiceChanged);
     _nameController.dispose();
     _mobileController.dispose();
@@ -539,19 +635,65 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             ? 'Clinic: ${selectedClinic.clinicName}'
             : 'Doctor: No specific doctor (Match by specialty)');
 
+    // Refresh live availability before opening review & dispatch if a doctor & slot were picked
+    if (selectedDoc != null && _selectedTimeSlot != null && _selectedTimeSlot!.trim().isNotEmpty) {
+      final freshAvail = await _slotPanelKey.currentState?.refreshAvailability();
+      if (!mounted) return;
+      if (freshAvail != null) {
+        final stillOpen = freshAvail.availableSlots.any(
+          (s) => s.trim().toLowerCase() == _selectedTimeSlot!.trim().toLowerCase(),
+        );
+        if (!stillOpen) {
+          setState(() {
+            _slotConflictWarning =
+                'The previously selected slot ($_selectedTimeSlot) is no longer available. Please choose another available slot.';
+            _selectedTimeSlot = null;
+          });
+          _scrollToSection(_slotSectionKey);
+          _showErrorSnackBar('Selected time slot is no longer available. Please pick another slot.');
+          return;
+        }
+      }
+    }
+
+    final preferredDateStr = (selectedDoc != null && _selectedTimeSlot != null && _selectedTimeSlot!.trim().isNotEmpty)
+        ? _formatYmd(_selectedSlotDate)
+        : null;
+    final preferredTimeStr = (selectedDoc != null && _selectedTimeSlot != null && _selectedTimeSlot!.trim().isNotEmpty)
+        ? _selectedTimeSlot!.trim()
+        : null;
+    final preferredModeStr = (selectedDoc != null && preferredTimeStr != null)
+        ? _selectedConsultationMode
+        : null;
+
     final confirmedResult = await _showReferralConfirmationDialog(
       friendName: friendName,
       friendMobile: friendMobile,
       specialty: resolvedSpecialty,
       targetSummaryLabel: targetSummaryLabel,
+      clinicName: selectedClinic?.clinicName ?? selectedDoc?.clinicName ?? '',
+      clinicAddress: selectedClinic?.displayAddress ?? selectedDoc?.clinicAddress ?? '',
+      preferredDate: preferredDateStr,
+      preferredTime: preferredTimeStr,
+      consultationMode: preferredModeStr,
       note: note,
     );
     if (confirmedResult == null || !mounted) return;
+    final action = confirmedResult['action']?.toString() ?? 'submit';
+    if (action == 'edit_doctor') {
+      _scrollToSection(_doctorSectionKey);
+      return;
+    }
+    if (action == 'change_slot') {
+      _scrollToSection(_slotSectionKey);
+      return;
+    }
     final bool sendWhatsApp = confirmedResult['sendWhatsApp'] == true;
 
     setState(() {
       _isSubmitting = true;
       _errorMessage = null;
+      _slotConflictWarning = null;
     });
 
     try {
@@ -589,8 +731,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
           ? selectedClinic.phone
           : selectedDoc?.phone;
 
-      // 1. Submit referral to backend API and Supabase
+      // 1. Submit referral to backend API and Supabase (creates referral request ONLY, never auto-confirms appointment)
       final res = await _patientService.submitPatientReferral(
+        referredPatientId: _referredPatientId,
         referredPatientName: friendName,
         referredPatientMobile: friendMobile,
         referredPatientAge: 'Not specified',
@@ -616,7 +759,11 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
         doctorCity: resolvedCity,
         doctorPincode: resolvedPincode,
         doctorPhone: resolvedTargetPhone,
+        preferredDate: preferredDateStr,
+        preferredTime: preferredTimeStr,
+        consultationMode: preferredModeStr,
         sendWhatsApp: sendWhatsApp,
+        whatsappConsent: sendWhatsApp,
       );
 
       // 2. If attachments are present, upload them as referral records
@@ -646,15 +793,35 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       setState(() => _isSubmitting = false);
 
       if (res['success'] == true) {
+        PatientReferral? createdRef;
+        if (res['referral'] is Map) {
+          try {
+            createdRef = PatientReferral.fromJson(Map<String, dynamic>.from(res['referral'] as Map));
+          } catch (_) {}
+        }
         _showSuccessDialog(
           friendName,
           selectedDoc?.name ?? selectedClinic?.clinicName ?? '$resolvedSpecialty specialist',
+          referral: createdRef,
+          preferredDate: preferredDateStr,
+          preferredTime: preferredTimeStr,
+          consultationMode: preferredModeStr,
         );
       } else {
         final message = res['message']?.toString() ?? 'Failed to send referral. Please try again.';
+        final isSlotConflict = res['conflict'] == true ||
+            (res['reason']?.toString().toUpperCase().contains('SLOT') ?? false);
         setState(() {
           _errorMessage = message;
+          if (isSlotConflict) {
+            _slotConflictWarning = message;
+            _selectedTimeSlot = null;
+          }
         });
+        if (isSlotConflict) {
+          _slotPanelKey.currentState?.refreshAvailability();
+          _scrollToSection(_slotSectionKey);
+        }
         _showErrorSnackBar(message);
       }
     } catch (e) {
@@ -667,49 +834,135 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     }
   }
 
-  Future<Map<String, bool>?> _showReferralConfirmationDialog({
+  Future<Map<String, dynamic>?> _showReferralConfirmationDialog({
     required String friendName,
     required String friendMobile,
     required String specialty,
     required String targetSummaryLabel,
+    required String clinicName,
+    required String clinicAddress,
+    String? preferredDate,
+    String? preferredTime,
+    String? consultationMode,
     required String note,
   }) async {
     bool sendWhatsApp = false;
-    return showDialog<Map<String, bool>>(
+    final referrerName = _patientService.currentPatient.name.trim().isNotEmpty
+        ? _patientService.currentPatient.name.trim()
+        : 'You (Logged-in Patient)';
+    final hasSlot = (preferredDate ?? '').isNotEmpty && (preferredTime ?? '').isNotEmpty;
+
+    return showDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           key: const Key('referral_confirmation_dialog'),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Text(PatientLocaleService().t('confirm_referral_details'),
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Friend: $friendName (+91 $friendMobile)', style: const TextStyle(fontSize: 13.5)),
-                const SizedBox(height: 6),
-                Text('Specialty: $specialty', style: const TextStyle(fontSize: 13.5)),
-                const SizedBox(height: 6),
-                Text(targetSummaryLabel, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                if (note.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text('Note: $note', style: const TextStyle(fontSize: 13, color: Color(0xFF475569))),
-                ],
-                const SizedBox(height: 12),
-                CheckboxListTile(
-                  key: const Key('referral_confirm_whatsapp_checkbox'),
-                  value: sendWhatsApp,
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  title: Text(PatientLocaleService().t('notify_friend_whatsapp'),
-                    style: TextStyle(fontSize: 13),
-                  ),
-                  onChanged: (val) => setDialogState(() => sendWhatsApp = val ?? false),
+          title: Row(
+            children: [
+              const Icon(Icons.assignment_turned_in_rounded, color: AppTheme.gsNavy, size: 22),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  PatientLocaleService().t('confirm_referral_details'),
+                  style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
                 ),
-              ],
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.62, maxWidth: 460),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildReviewSummaryRow('Referring Patient', referrerName),
+                  _buildReviewSummaryRow('Referred Patient', '$friendName (+91 $friendMobile)'),
+                  _buildReviewSummaryRow('Specialty', specialty),
+                  _buildReviewSummaryRow('Receiving Specialist', targetSummaryLabel.replaceFirst('Doctor: ', '').replaceFirst('Clinic: ', '')),
+                  if (clinicName.trim().isNotEmpty)
+                    _buildReviewSummaryRow('Clinic', clinicName.trim()),
+                  if (clinicAddress.trim().isNotEmpty)
+                    _buildReviewSummaryRow('Clinic Address', clinicAddress.trim()),
+                  if (hasSlot) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppTheme.gsNavy.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Preferred Appointment Slot',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.gsNavy),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '$preferredDate at $preferredTime${(consultationMode ?? '').isNotEmpty ? ' • $consultationMode' : ''}',
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'This sends a referral request only. Appointment confirmation happens after the doctor/clinic accepts.',
+                            style: TextStyle(fontSize: 11, color: Color(0xFF475569)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (note.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    _buildReviewSummaryRow('Note', note),
+                  ],
+                  const SizedBox(height: 10),
+                  CheckboxListTile(
+                    key: const Key('referral_confirm_whatsapp_checkbox'),
+                    value: sendWhatsApp,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: Text(
+                      PatientLocaleService().t('notify_friend_whatsapp'),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    onChanged: (val) => setDialogState(() => sendWhatsApp = val ?? false),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const Key('referral_confirm_edit_doctor_button'),
+                        onPressed: () => Navigator.of(ctx).pop({'action': 'edit_doctor'}),
+                        icon: const Icon(Icons.edit_rounded, size: 15),
+                        label: const Text('Edit Selected Doctor', style: TextStyle(fontSize: 12)),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppTheme.gsNavy,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        ),
+                      ),
+                      if (_selectedDoctor != null)
+                        OutlinedButton.icon(
+                          key: const Key('referral_confirm_change_slot_button'),
+                          onPressed: () => Navigator.of(ctx).pop({'action': 'change_slot'}),
+                          icon: const Icon(Icons.schedule_rounded, size: 15),
+                          label: const Text('Change Date & Time', style: TextStyle(fontSize: 12)),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.gsNavy,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           actions: [
@@ -718,14 +971,15 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
               onPressed: () => Navigator.of(ctx).pop(null),
               child: Text(PatientLocaleService().t('cancel')),
             ),
-            ElevatedButton(
+            ElevatedButton.icon(
               key: const Key('referral_confirm_submit_button'),
-              onPressed: () => Navigator.of(ctx).pop({'sendWhatsApp': sendWhatsApp}),
+              onPressed: () => Navigator.of(ctx).pop({'action': 'submit', 'sendWhatsApp': sendWhatsApp}),
+              icon: const Icon(Icons.send_rounded, size: 16),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.gsNavy,
                 foregroundColor: Colors.white,
               ),
-              child: Text(PatientLocaleService().t('confirm_and_send')),
+              label: const Text('Send Referral Request'),
             ),
           ],
         ),
@@ -733,14 +987,48 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     );
   }
 
-  void _showSuccessDialog(String friendName, String doctorName) {
+  Widget _buildReviewSummaryRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 118,
+            child: Text(
+              '$label:',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF64748B)),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showSuccessDialog(
+    String friendName,
+    String doctorName, {
+    PatientReferral? referral,
+    String? preferredDate,
+    String? preferredTime,
+    String? consultationMode,
+  }) {
+    final refId = referral?.displayReferralId ?? '';
+    final waStatusLabel = referral?.displayWhatsAppStatusLabel ?? '';
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 26),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -759,26 +1047,70 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 18),
-              Text(PatientLocaleService().t('referral_sent_title'),
-                style: TextStyle(
-                  fontSize: 20,
+              const SizedBox(height: 16),
+              Text(
+                PatientLocaleService().t('referral_sent_title'),
+                style: const TextStyle(
+                  fontSize: 19,
                   fontWeight: FontWeight.bold,
                   color: AppTheme.textDark,
                 ),
                 textAlign: TextAlign.center,
               ),
+              if (refId.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Referral ID: $refId',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.gsNavy,
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               Text(
-                'You have referred $friendName to $doctorName. We will keep track of the referral for you.',
+                'You have referred $friendName to $doctorName. The receiving doctor/clinic will review and confirm the appointment.',
                 style: const TextStyle(
-                  fontSize: 13.5,
+                  fontSize: 13,
                   color: AppTheme.textMedium,
                   height: 1.4,
                 ),
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 24),
+              if ((preferredDate ?? '').isNotEmpty && (preferredTime ?? '').isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: Text(
+                    'Preferred Slot: $preferredDate at $preferredTime${(consultationMode ?? '').isNotEmpty ? ' ($consultationMode)' : ''}\nStatus: Pending Doctor Acceptance',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textDark),
+                  ),
+                ),
+              ],
+              if (waStatusLabel.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'WhatsApp Status: $waStatusLabel',
+                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+              const SizedBox(height: 20),
               Row(
                 children: [
                   Expanded(
@@ -794,10 +1126,14 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
-                      child: Text(PatientLocaleService().t('my_referrals'), style: TextStyle(fontWeight: FontWeight.bold)),
+                      child: Text(
+                        PatientLocaleService().t('my_referrals'),
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: ElevatedButton(
                       onPressed: () {
@@ -811,7 +1147,11 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         elevation: 0,
                       ),
-                      child: Text(PatientLocaleService().t('done'), style: TextStyle(fontWeight: FontWeight.bold)),
+                      child: Text(
+                        PatientLocaleService().t('done'),
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],
@@ -843,6 +1183,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                 // Top App Bar / Header
                 _buildHeader(context),
 
+                // 4-Step Responsive Progress Strip (1 Patient -> 2 Clinic & Doctor -> 3 Date & Time -> 4 Review & Dispatch)
+                _buildFourStepProgressHeader(),
+
                 // Scrollable Referral Form
                 Expanded(
                   child: SingleChildScrollView(
@@ -863,6 +1206,55 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                               fontWeight: FontWeight.w400,
                             ),
                           ),
+                          const SizedBox(height: 10),
+                          // Referring Patient (Patient A) clarity badge
+                          if (_patientService.currentPatient.name.trim().isNotEmpty)
+                            Container(
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 10),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: AppTheme.gsNavy.withValues(alpha: 0.05),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.16)),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.person_outline_rounded, size: 16, color: AppTheme.gsNavy),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Referring Patient (You): ${_patientService.currentPatient.name.trim()}',
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.gsNavy),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (_matchedRegisteredPatientName != null && _matchedRegisteredPatientName!.isNotEmpty)
+                            Container(
+                              width: double.infinity,
+                              margin: const EdgeInsets.only(bottom: 10),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: const Color(0xFFA7F3D0)),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.verified_user_rounded, size: 16, color: Color(0xFF047857)),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Matched Registered Patient: $_matchedRegisteredPatientName',
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF047857)),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                       const SizedBox(height: 22),
 
                       // 1. Friend's Name
@@ -920,8 +1312,11 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       ),
                       const SizedBox(height: 20),
 
-                      // 3. Specialty & Doctor Selection
-                      _buildSectionLabel('SPECIALTY FOR REFERRAL'),
+                      // Step 2 Anchor: Specialty, Clinic & Doctor Selection
+                      KeyedSubtree(
+                        key: _doctorSectionKey,
+                        child: _buildSectionLabel('STEP 2 • CLINIC & DOCTOR SELECTION'),
+                      ),
                       const SizedBox(height: 8),
                       SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
@@ -1183,6 +1578,110 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                             },
                           ),
                         ],
+                        if (_selectedClinic != null) ...[
+                          const SizedBox(height: 12),
+                          Builder(
+                            builder: (_) {
+                              final clinicDocs = _associatedDoctorsForClinic(_selectedClinic!);
+                              return Container(
+                                key: const Key('referral_clinic_associated_doctors_section'),
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.gsNavy.withValues(alpha: 0.04),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Icon(Icons.groups_rounded, size: 16, color: AppTheme.gsNavy),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            'Doctors at ${_selectedClinic!.clinicName} (${clinicDocs.length})',
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: AppTheme.gsNavy,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+                                    if (clinicDocs.isEmpty)
+                                      const Text(
+                                        'No individual doctors listed yet — referral will be routed to this clinic directly.',
+                                        style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                                      )
+                                    else
+                                      ListView.separated(
+                                        shrinkWrap: true,
+                                        physics: const NeverScrollableScrollPhysics(),
+                                        itemCount: clinicDocs.length,
+                                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                                        itemBuilder: (_, idx) {
+                                          final cDoc = clinicDocs[idx];
+                                          final isSel = _selectedDoctor?.id == cDoc.id;
+                                          return _buildDoctorCard(cDoc, isSel, _isDoctorFavourite(cDoc));
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ],
+
+                      // Step 3: Live Doctor Availability & Smart Time Slot Selection
+                      if (_selectedDoctor != null) ...[
+                        const SizedBox(height: 20),
+                        KeyedSubtree(
+                          key: _slotSectionKey,
+                          child: _buildSectionLabel('STEP 3 • DOCTOR AVAILABILITY & PREFERRED TIME SLOT'),
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: ReferralSlotSelectorPanel(
+                            key: _slotPanelKey,
+                            doctor: _selectedDoctor!,
+                            clinicNameOverride: _selectedClinic?.clinicName,
+                            selectedDate: _selectedSlotDate,
+                            selectedTimeSlot: _selectedTimeSlot,
+                            consultationMode: _selectedConsultationMode,
+                            slotConflictWarning: _slotConflictWarning,
+                            onDateChanged: (nextDate) {
+                              setState(() {
+                                _selectedSlotDate = nextDate;
+                                _selectedTimeSlot = null;
+                                _slotConflictWarning = null;
+                              });
+                            },
+                            onTimeSlotChanged: (slot) {
+                              setState(() {
+                                _selectedTimeSlot = slot;
+                                if (slot != null) _slotConflictWarning = null;
+                              });
+                            },
+                            onConsultationModeChanged: (mode) {
+                              setState(() {
+                                _selectedConsultationMode = mode;
+                                _selectedTimeSlot = null;
+                                _slotConflictWarning = null;
+                              });
+                            },
+                          ),
+                        ),
                       ],
                       const SizedBox(height: 20),
 
@@ -1306,6 +1805,88 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   // ─────────────────────────────────────────────
   // UI SUB-COMPONENTS
   // ─────────────────────────────────────────────
+  Widget _buildFourStepProgressHeader() {
+    final step1Done = _nameController.text.trim().isNotEmpty &&
+        _mobileController.text.replaceAll(RegExp(r'\D'), '').length == 10;
+    final step2Done = _selectedDoctor != null || _selectedClinic != null;
+    final step3Done = _selectedDoctor != null &&
+        _selectedTimeSlot != null &&
+        _selectedTimeSlot!.trim().isNotEmpty;
+    final activeStep = !step1Done
+        ? 1
+        : (!step2Done ? 2 : (!step3Done && _selectedDoctor != null ? 3 : 4));
+
+    Widget pill(int step, String title, bool done, bool active, VoidCallback? onTap) {
+      return Expanded(
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            decoration: BoxDecoration(
+              color: active
+                  ? AppTheme.gsNavy
+                  : (done ? const Color(0xFFECFDF5) : const Color(0xFFF8FAFC)),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: active
+                    ? AppTheme.gsNavy
+                    : (done ? const Color(0xFF10B981) : const Color(0xFFE2E8F0)),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  done && !active ? '✓ $step' : '$step',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: active
+                        ? Colors.white
+                        : (done ? const Color(0xFF047857) : const Color(0xFF64748B)),
+                  ),
+                ),
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: active
+                        ? Colors.white
+                        : (done ? const Color(0xFF047857) : const Color(0xFF475569)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: const Key('referral_four_step_progress_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFF1F5F9))),
+      ),
+      child: Row(
+        children: [
+          pill(1, 'Patient', step1Done, activeStep == 1, null),
+          const SizedBox(width: 5),
+          pill(2, 'Clinic/Dr', step2Done, activeStep == 2, () => _scrollToSection(_doctorSectionKey)),
+          const SizedBox(width: 5),
+          pill(3, 'Date/Time', step3Done, activeStep == 3, _selectedDoctor != null ? () => _scrollToSection(_slotSectionKey) : null),
+          const SizedBox(width: 5),
+          pill(4, 'Review', false, activeStep == 4, null),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHeader(BuildContext context) {
     final l10n = PatientLocaleService();
     return Container(
@@ -1734,7 +2315,21 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       onTap: () {
         setState(() {
           _selectedDoctor = doc;
-          _selectedClinic = null;
+          // Auto-keep or resolve the doctor's associated clinic so Clinic + Doctor stay paired cleanly
+          if (_selectedClinic == null && (doc.clinicId.trim().isNotEmpty || doc.clinicName.trim().isNotEmpty)) {
+            final matchingClinic = _patientService.allClinics.cast<ClinicModel?>().firstWhere(
+              (c) =>
+                  c != null &&
+                  ((doc.clinicId.trim().isNotEmpty && c.id.trim() == doc.clinicId.trim()) ||
+                      (doc.clinicName.trim().isNotEmpty &&
+                          c.clinicName.trim().toLowerCase() == doc.clinicName.trim().toLowerCase())),
+              orElse: () => null,
+            );
+            _selectedClinic = matchingClinic;
+          }
+          _selectedTimeSlot = null;
+          _slotConflictWarning = null;
+          _selectedConsultationMode = doc.supportsInPersonConsultation ? 'In-Person' : 'Online';
           if (doc.specialty.trim().isNotEmpty && _selectedSpecialty == 'All') {
             _selectedSpecialty = doc.specialty.trim();
           }

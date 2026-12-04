@@ -19,6 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
 import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
+import '../../../../core/widgets/doctor_contact_numbers_section.dart';
 import '../widgets/gs_health_registration_view.dart';
 export '../widgets/gs_health_registration_view.dart' show UserRole;
 
@@ -97,12 +98,15 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
 
   // Common & Location Fields
   final _cityController = TextEditingController();
+  final _districtController = TextEditingController();
   final _stateController = TextEditingController();
   final _pincodeController = TextEditingController();
   final _locationController = TextEditingController();
   double? _selectedLatitude;
   double? _selectedLongitude;
   String? _selectedMapLocationName;
+  String _selectedCountry = 'India';
+  String _selectedPlaceId = '';
   String? _mapLocationError;
   String? _selectedClinicId;
 
@@ -119,6 +123,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   final _experienceController = TextEditingController();
   final _qualificationController = TextEditingController();
   final _clinicAddressController = TextEditingController();
+  final _personalPhoneController = TextEditingController();
+  final _clinicPhoneController = TextEditingController();
+  String _personalPhoneCountryCode = '+91';
+  String _clinicPhoneCountryCode = '+91';
+  bool _useSameContactNumber = false;
   String? _selectedSpecialty = 'General Medicine';
   List<String> _selectedClinicDepartmentIds = [];
   List<String> _selectedClinicDepartmentNames = [];
@@ -134,7 +143,9 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   void _toggleLanguage(String language) {
     setState(() {
       if (_selectedLanguages.contains(language)) {
-        if (_selectedRole == UserRole.dentist || _selectedLanguages.length > 1) {
+        if (_selectedRole == UserRole.dentist ||
+            _selectedRole == UserRole.patient ||
+            _selectedLanguages.length > 1) {
           _selectedLanguages.remove(language);
         }
       } else {
@@ -268,6 +279,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     }
 
     _phoneController.addListener(_onContactDetailsChanged);
+    _personalPhoneController.addListener(_onDoctorPersonalPhoneChanged);
     _emailController.addListener(_onContactDetailsChanged);
 
     // Auto-populate referral code if opened with ?ref=... parameter
@@ -294,10 +306,20 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     }
   }
 
+  void _onDoctorPersonalPhoneChanged() {
+    if (_useSameContactNumber) {
+      final pText = _personalPhoneController.text;
+      if (_clinicPhoneController.text != pText) {
+        _clinicPhoneController.text = pText;
+      }
+    }
+  }
+
   @override
   void dispose() {
     _resendTimer?.cancel();
     _phoneController.removeListener(_onContactDetailsChanged);
+    _personalPhoneController.removeListener(_onDoctorPersonalPhoneChanged);
     _emailController.removeListener(_onContactDetailsChanged);
     _tabController.dispose();
     _loginEmailController.dispose();
@@ -318,9 +340,12 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     _experienceController.dispose();
     _qualificationController.dispose();
     _clinicAddressController.dispose();
+    _personalPhoneController.dispose();
+    _clinicPhoneController.dispose();
     _adminEmployeeIdController.dispose();
     _adminDeptController.dispose();
     _cityController.dispose();
+    _districtController.dispose();
     _stateController.dispose();
     _pincodeController.dispose();
     _locationController.dispose();
@@ -728,11 +753,16 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
 
     try {
       final bool isPatientSignIn = !_isAdminMode && _selectedRole == UserRole.patient;
+      final String? selectedRoleForOtp = _isAdminMode
+          ? _selectedAdminRoleType
+          : (_selectedRole == UserRole.clinic
+              ? 'Clinic'
+              : (_selectedRole == UserRole.dentist ? 'Dentist' : 'Patient'));
       final res = await ApiService().verifyOtp(
         phone: normalized,
         email: rawInput.contains('@') ? rawInput : '',
         code: code,
-        role: _isAdminMode ? _selectedAdminRoleType : (isPatientSignIn ? 'Patient' : null),
+        role: selectedRoleForOtp,
         autoCreatePatient: isPatientSignIn,
       );
       final bool verified = res['success'] == true;
@@ -741,6 +771,33 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       setState(() => _isVerifyingLoginCode = false);
 
       if (verified) {
+        final bool hasMatchedUser = res['user'] is Map &&
+            (res['user'] as Map).isNotEmpty &&
+            (res['accessToken']?.toString().trim().isNotEmpty ?? false);
+        final bool explicitlyUnregistered = res['accountExists'] == false || res['isNewUser'] == true;
+
+        // Genuinely unregistered non-patient mobile number: open Registration directly
+        // without re-submitting the already-consumed OTP to /auth/login.
+        if (!hasMatchedUser && explicitlyUnregistered && !_isAdminMode && !isPatientSignIn) {
+          setState(() {
+            _isLoggingIn = false;
+            _loginOtpErrorMessage = null;
+            _isLoginOtpSent = false;
+            _verifiedPhone = normalized;
+            _isOtpVerified = true;
+            _isOtpSent = true;
+            _phoneController.text = normalized;
+            _tabController.index = 0;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Mobile +91$normalized verified! No existing account found — complete your GS HEALTH registration.'),
+              backgroundColor: AppTheme.gsNavy,
+            ),
+          );
+          return;
+        }
+
         await _handleLogin(
           verifiedOtpCode: code,
           otpAlreadyVerified: true,
@@ -834,6 +891,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             : (!identifier.contains('@') && identifier.isNotEmpty ? identifier : '');
 
         final String effectiveToken = (responseData['accessToken'] ?? res['accessToken'] ?? res['token'] ?? 'sb_direct_${userData['id'] ?? DateTime.now().millisecondsSinceEpoch}').toString();
+        final String? effectiveRefreshToken = (responseData['refreshToken'] ?? res['refreshToken'])?.toString();
         final String? effectiveRealtimeToken = (responseData['realtimeToken'] ?? res['realtimeToken'])?.toString();
         final DateTime? effectiveRealtimeExpiresAt = DateTime.tryParse(
           (responseData['realtimeTokenExpiresAt'] ?? res['realtimeTokenExpiresAt'] ?? '').toString(),
@@ -854,9 +912,8 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           ApiService().setAuthToken(effectiveToken);
         }
 
-        // Direct Authoritative Role Routing
-        if (registeredRole.contains('clinic') ||
-            (_selectedRole == UserRole.clinic && !registeredRole.contains('admin'))) {
+        // Direct Authoritative Role Routing (strictly based on database role — never mix Doctor/Patient with Clinic)
+        if (registeredRole.contains('clinic')) {
           final String clinicName = (userData['clinicName'] ??
                   userData['clinic_name'] ??
                   effectiveName)
@@ -871,6 +928,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                   '')
               .toString()
               .trim();
+          final String clinicPhone = (userData['clinicPhone'] ?? userPhone).toString().trim();
           final List<String> loginClinicDepts = (userData['departments'] is List)
               ? (userData['departments'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
               : ((userData['services'] is List)
@@ -884,7 +942,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             id: effectiveClinicSessionId,
             clinicName: clinicName.isNotEmpty ? clinicName : effectiveName,
             location: clinicAddress,
-            phone: userPhone,
+            phone: clinicPhone,
             email: effectiveEmail,
             coverImageUrl: loginClinicCover.isNotEmpty ? loginClinicCover : null,
             departments: loginClinicDepts.isNotEmpty ? loginClinicDepts : null,
@@ -892,10 +950,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           );
           await SessionService().saveSession(
             token: effectiveToken,
+            refreshToken: effectiveRefreshToken,
             role: 'Clinic',
             userId: effectiveUserId,
             email: effectiveEmail,
-            phone: userPhone,
+            phone: clinicPhone.isNotEmpty ? clinicPhone : userPhone,
             name: effectiveName,
             realtimeToken: effectiveRealtimeToken,
             realtimeTokenExpiresAt: effectiveRealtimeExpiresAt,
@@ -905,13 +964,16 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               'clinicId': effectiveClinicSessionId,
               'clinicName': clinicName.isNotEmpty ? clinicName : effectiveName,
               if (clinicAddress.isNotEmpty) 'location': clinicAddress,
+              if (clinicAddress.isNotEmpty) 'clinicAddress': clinicAddress,
+              if (loginClinicDepts.isNotEmpty) 'departments': loginClinicDepts,
+              if (loginClinicDeptIds.isNotEmpty) 'departmentIds': loginClinicDeptIds,
             },
           );
           if (!mounted) return;
           setState(() => _isLoggingIn = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('🎉 Welcome back, ${userData['name'] ?? clinicName}! Opening Clinic Dashboard...'),
+              content: Text('🎉 Welcome back, ${clinicName.isNotEmpty ? clinicName : (userData['name'] ?? 'Clinic')}! Opening Clinic Dashboard...'),
               backgroundColor: AppTheme.gsNavy,
             ),
           );
@@ -946,12 +1008,33 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               ? (userData['languages'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
               : null;
 
+          final returnedEmail = DoctorModel.sanitizeDisplayEmail(
+            userData['email'] ?? (identifier.contains('@') ? identifier : ''),
+          );
+          final returnedPersonalPhone = (userData['personalPhone'] ?? userData['personal_phone'] ?? '').toString().trim();
+          final returnedPersonalCc = (userData['personalPhoneCountryCode'] ?? userData['personal_phone_country_code'] ?? '+91').toString().trim();
+          final returnedClinicPhone = (userData['clinicPhone'] ?? userData['clinic_phone'] ?? '').toString().trim();
+          final returnedClinicCc = (userData['clinicPhoneCountryCode'] ?? userData['clinic_phone_country_code'] ?? '+91').toString().trim();
+          final returnedClinicFormatted = (userData['clinicPhoneFormatted'] ??
+                  (returnedClinicPhone.isNotEmpty
+                      ? '${returnedClinicCc.isNotEmpty ? returnedClinicCc : '+91'} $returnedClinicPhone'
+                      : ''))
+              .toString()
+              .trim();
+          final returnedUseSame = userData['useSameContactNumber'] == true || userData['use_same_contact_number'] == true;
+
           PatientProblemService().registerDoctor(
             id: docDentistId,
             userId: docUserId,
             name: docName,
-            email: userData['email'] ?? (identifier.contains('@') ? identifier : ''),
-            phone: userPhone,
+            email: returnedEmail,
+            phone: returnedClinicFormatted,
+            personalPhone: returnedPersonalPhone,
+            personalPhoneCountryCode: returnedPersonalCc.isNotEmpty ? returnedPersonalCc : '+91',
+            clinicPhone: returnedClinicPhone,
+            clinicPhoneCountryCode: returnedClinicCc.isNotEmpty ? returnedClinicCc : '+91',
+            useSameContactNumber: returnedUseSame,
+            canViewPersonalPhone: true,
             licenseNumber: (userData['licenseNumber'] ?? userData['license_number'] ?? '').toString(),
             specialty: effectiveSpec,
             qualification: effectiveQual,
@@ -972,9 +1055,10 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           );
           await SessionService().saveSession(
             token: effectiveToken,
+            refreshToken: effectiveRefreshToken,
             role: 'Dentist',
             userId: docDentistId,
-            email: effectiveEmail,
+            email: returnedEmail,
             phone: userPhone,
             name: docName,
             realtimeToken: effectiveRealtimeToken,
@@ -1038,6 +1122,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
 
           await SessionService().saveSession(
             token: effectiveToken,
+            refreshToken: effectiveRefreshToken,
             role: isSubAdmin ? 'Sub-Admin' : 'ADMIN',
             userId: effectiveUserId,
             email: effectiveEmail,
@@ -1145,6 +1230,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           );
           await SessionService().saveSession(
             token: effectiveToken,
+            refreshToken: effectiveRefreshToken,
             role: 'Patient',
             userId: effectiveUserId,
             email: effectiveEmail,
@@ -1181,16 +1267,24 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         }
       } else {
         final String errMsg = (res['message'] ?? 'Failed to authenticate user.').toString();
+        final String errCode = (res['code'] ?? '').toString().trim().toUpperCase();
         final String lowerErr = errMsg.toLowerCase();
         final bool isNonPatientRole = _isAdminMode ||
             _selectedRole == UserRole.dentist ||
             _selectedRole == UserRole.clinic;
-        final bool isUnregisteredMobile = verifiedOtpCode != null &&
+        final bool isExplicitAccountConflict = errCode == 'ROLE_MISMATCH' ||
+            errCode == 'AMBIGUOUS_ACCOUNT' ||
+            errCode == 'PUBLIC_CLINIC_CONTACT_NUMBER' ||
+            errCode == 'ACCOUNT_DEACTIVATED';
+        final bool isUnregisteredMobile = !isExplicitAccountConflict &&
+            verifiedOtpCode != null &&
             verifiedOtpCode.trim().isNotEmpty &&
             !identifier.contains('@') &&
             _isValidMobilePhone(identifier) &&
             isNonPatientRole &&
-            (lowerErr.contains('not registered') ||
+            (res['accountExists'] == false ||
+                errCode == 'ACCOUNT_NOT_FOUND' ||
+                lowerErr.contains('not registered') ||
                 lowerErr.contains('not found') ||
                 lowerErr.contains('no account') ||
                 lowerErr.contains('does not exist'));
@@ -1444,7 +1538,9 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       ...kGsHealthLanguages.where(_selectedLanguages.contains),
       ..._selectedLanguages.where((l) => l.trim().isNotEmpty && !kGsHealthLanguages.contains(l)),
     ];
-    if (_selectedRole != UserRole.dentist && selectedLangs.isEmpty) {
+    if (_selectedRole != UserRole.dentist &&
+        _selectedRole != UserRole.patient &&
+        selectedLangs.isEmpty) {
       selectedLangs.add('English');
     }
 
@@ -1468,10 +1564,28 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         : null;
 
     try {
+      final String submittedAccountName = _selectedRole == UserRole.clinic
+          ? (submittedClinicName != null && submittedClinicName.trim().isNotEmpty
+              ? submittedClinicName.trim()
+              : name)
+          : name;
       final res = await ApiService().registerUser(
-        name: name,
+        name: submittedAccountName,
         email: email,
         phone: phone,
+        personalPhone: _selectedRole == UserRole.dentist
+            ? _personalPhoneController.text.trim()
+            : null,
+        personalPhoneCountryCode: _selectedRole == UserRole.dentist ? _personalPhoneCountryCode : null,
+        clinicPhone: _selectedRole == UserRole.dentist
+            ? (_useSameContactNumber
+                ? _personalPhoneController.text.trim()
+                : _clinicPhoneController.text.trim())
+            : null,
+        clinicPhoneCountryCode: _selectedRole == UserRole.dentist
+            ? (_useSameContactNumber ? _personalPhoneCountryCode : _clinicPhoneCountryCode)
+            : null,
+        useSameContactNumber: _selectedRole == UserRole.dentist ? _useSameContactNumber : null,
         role: chosenRole,
         age: registeredAge,
         gender: _selectedGender,
@@ -1486,12 +1600,16 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         clinicAddress: submittedClinicAddress,
         location: location.isNotEmpty ? location : (clinicAddress.isNotEmpty ? clinicAddress : null),
         state: stateValue.isNotEmpty ? stateValue : null,
+        district: _districtController.text.trim().isNotEmpty ? _districtController.text.trim() : null,
         city: city,
         pincode: pincode,
+        country: _selectedCountry.trim().isNotEmpty ? _selectedCountry.trim() : 'India',
+        placeId: _selectedPlaceId.trim().isNotEmpty ? _selectedPlaceId.trim() : null,
         latitude: submittedLatitude,
         longitude: submittedLongitude,
         profilePhoto: photoBase64,
         languages: selectedLangs,
+        preferredLanguage: selectedLangs.join(', '),
         departmentIds: _selectedRole == UserRole.clinic ? _selectedClinicDepartmentIds : null,
         departments: _selectedRole == UserRole.clinic ? _selectedClinicDepartmentNames : null,
         certificateFileBase64: (_selectedRole == UserRole.dentist || _selectedRole == UserRole.clinic) &&
@@ -1597,7 +1715,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               'pincode': pincode,
               'address': location,
               'languages': selectedLangs,
-              'preferredLanguage': PatientLocaleService().languageName,
+              'preferredLanguage': selectedLangs.join(', '),
               if (_selectedLatitude != null) 'latitude': _selectedLatitude,
               if (_selectedLongitude != null) 'longitude': _selectedLongitude,
             },
@@ -1616,13 +1734,27 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           final String? uploadedPhotoUrl = (uploadedPhotoRaw.startsWith('http://') || uploadedPhotoRaw.startsWith('https://'))
               ? uploadedPhotoRaw
               : null;
+          final regDisplayEmail = DoctorModel.sanitizeDisplayEmail(regUser['email'] ?? email);
+          final regPersonalPhone = (regUser['personalPhone'] ?? _personalPhoneController.text).toString().trim();
+          final regPersonalCc = (regUser['personalPhoneCountryCode'] ?? _personalPhoneCountryCode).toString().trim();
+          final regClinicPhone = (regUser['clinicPhone'] ?? (_useSameContactNumber ? regPersonalPhone : _clinicPhoneController.text)).toString().trim();
+          final regClinicCc = (regUser['clinicPhoneCountryCode'] ?? (_useSameContactNumber ? regPersonalCc : _clinicPhoneCountryCode)).toString().trim();
+          final regClinicFormatted = regClinicPhone.isNotEmpty
+              ? '${regClinicCc.isNotEmpty ? regClinicCc : '+91'} $regClinicPhone'
+              : '';
           PatientProblemService().registerDoctor(
             id: docDentistId,
             userId: docUserId,
             clinicId: (regUser['clinicId'] ?? regUser['clinic_id'] ?? _selectedClinicId ?? '').toString(),
             name: name,
-            email: email,
-            phone: phone,
+            email: regDisplayEmail,
+            phone: regClinicFormatted,
+            personalPhone: regPersonalPhone,
+            personalPhoneCountryCode: regPersonalCc.isNotEmpty ? regPersonalCc : '+91',
+            clinicPhone: regClinicPhone,
+            clinicPhoneCountryCode: regClinicCc.isNotEmpty ? regClinicCc : '+91',
+            useSameContactNumber: _useSameContactNumber && regPersonalPhone.isNotEmpty,
+            canViewPersonalPhone: true,
             licenseNumber: _licenseNoController.text.trim(),
             specialty: effectiveSpec,
             clinicName: (regUser['clinicName'] ?? _clinicNameController.text).toString().trim(),
@@ -1643,7 +1775,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             token: regToken,
             role: 'Dentist',
             userId: docDentistId,
-            email: email,
+            email: regDisplayEmail,
             phone: phone,
             name: name,
             realtimeToken: regRealtimeToken,
@@ -1652,6 +1784,13 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               'accountUserId': docUserId,
               'dentistId': docDentistId,
               'userId': docUserId,
+              'email': regDisplayEmail,
+              'personalPhone': regPersonalPhone,
+              'personalPhoneCountryCode': regPersonalCc.isNotEmpty ? regPersonalCc : '+91',
+              'clinicPhone': regClinicPhone,
+              'clinicPhoneCountryCode': regClinicCc.isNotEmpty ? regClinicCc : '+91',
+              'clinicPhoneFormatted': regClinicFormatted,
+              'useSameContactNumber': _useSameContactNumber && regPersonalPhone.isNotEmpty,
               'licenseNumber': _licenseNoController.text.trim(),
               'specialty': effectiveSpec,
               'qualification': effectiveQual,
@@ -1713,7 +1852,10 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               'location': resolvedClinicAddr.isNotEmpty ? resolvedClinicAddr : city,
               'city': city,
               'state': stateValue,
+              if (_districtController.text.trim().isNotEmpty) 'district': _districtController.text.trim(),
               'pincode': pincode,
+              'country': _selectedCountry.trim().isNotEmpty ? _selectedCountry.trim() : 'India',
+              if (_selectedPlaceId.trim().isNotEmpty) 'placeId': _selectedPlaceId.trim(),
               'departments': savedDepts,
               'departmentIds': savedDeptIds,
               if (submittedLatitude != null) 'latitude': submittedLatitude,
@@ -1938,7 +2080,16 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
 
     // 1. Mobile Phone SMS OTP verification via Backend API
     if (phone.isNotEmpty) {
-      final res = await ApiService().verifyOtp(phone: phone, email: email, code: code);
+      final String regRoleForOtp = _selectedRole == UserRole.clinic
+          ? 'Clinic'
+          : (_selectedRole == UserRole.dentist ? 'Dentist' : 'Patient');
+      final res = await ApiService().verifyOtp(
+        phone: phone,
+        email: email,
+        code: code,
+        role: regRoleForOtp,
+        forRegistration: true,
+      );
       verified = res['success'] == true;
       if (verified) {
         verifiedResponse = res;
@@ -2935,6 +3086,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       isRegistering: _isRegistering,
       nameController: _nameController,
       cityController: _cityController,
+      districtController: _districtController,
       stateController: _stateController,
       pincodeController: _pincodeController,
       emailController: _emailController,
@@ -2954,17 +3106,53 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       selectedLatitude: _selectedLatitude,
       selectedLongitude: _selectedLongitude,
       selectedMapLocationName: _selectedMapLocationName,
+      selectedPlaceId: _selectedPlaceId,
       mapLocationErrorText: _mapLocationError,
       onClearMapLocation: () {
         setState(() {
           _selectedLatitude = null;
           _selectedLongitude = null;
           _selectedMapLocationName = null;
+          _selectedPlaceId = '';
         });
       },
       pickedImageBytes: _pickedImageBytes,
       pickedImageName: _pickedImageName,
       mobileOtpSectionBuilder: _buildOtpVerificationSection,
+      doctorContactNumbersBuilder: _selectedRole == UserRole.dentist
+          ? () {
+              return DoctorContactNumbersSection(
+                keyPrefix: 'reg',
+                personalPhoneController: _personalPhoneController,
+                clinicPhoneController: _clinicPhoneController,
+                personalCountryCode: _personalPhoneCountryCode,
+                clinicCountryCode: _clinicPhoneCountryCode,
+                useSameContactNumber: _useSameContactNumber,
+                personalRequired: false,
+                clinicRequired: false,
+                onPersonalCountryCodeChanged: (cc) {
+                  setState(() {
+                    _personalPhoneCountryCode = cc;
+                    if (_useSameContactNumber) {
+                      _clinicPhoneCountryCode = cc;
+                    }
+                  });
+                },
+                onClinicCountryCodeChanged: (cc) {
+                  setState(() => _clinicPhoneCountryCode = cc);
+                },
+                onUseSameChanged: (checked) {
+                  setState(() {
+                    _useSameContactNumber = checked;
+                    if (checked) {
+                      _clinicPhoneCountryCode = _personalPhoneCountryCode;
+                      _clinicPhoneController.text = _personalPhoneController.text;
+                    }
+                  });
+                },
+              );
+            }
+          : null,
       onRoleSelected: (role) {
         setState(() {
           _selectedRole = role;
@@ -3177,8 +3365,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           ? _clinicAddressController.text
           : _locationController.text,
       initialCity: _cityController.text,
+      initialDistrict: _districtController.text,
       initialState: _stateController.text,
       initialPincode: _pincodeController.text,
+      initialCountry: _selectedCountry,
+      initialPlaceId: _selectedPlaceId,
       initialLat: _selectedLatitude,
       initialLng: _selectedLongitude,
       isDentist: useClinicController,
@@ -3192,17 +3383,20 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             }
           }
           if (result.city.isNotEmpty) _cityController.text = result.city;
+          if (result.district.isNotEmpty) _districtController.text = result.district;
           if (result.state.isNotEmpty) _stateController.text = result.state;
           if (result.pincode.isNotEmpty) _pincodeController.text = result.pincode;
+          if (result.country.isNotEmpty) _selectedCountry = result.country;
           _selectedLatitude = result.latitude;
           _selectedLongitude = result.longitude;
+          _selectedPlaceId = result.placeId;
           _selectedMapLocationName = result.locationName;
           _mapLocationError = null;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '📍 Clinic map location pinned (${result.latitude.toStringAsFixed(4)}, ${result.longitude.toStringAsFixed(4)})',
+              '📍 Clinic location confirmed (${result.latitude.toStringAsFixed(4)}, ${result.longitude.toStringAsFixed(4)})',
             ),
             backgroundColor: AppTheme.gsNavy,
             duration: const Duration(seconds: 2),

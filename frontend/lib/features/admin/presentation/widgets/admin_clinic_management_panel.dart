@@ -998,8 +998,8 @@ class _AdminClinicDetailsDialogState extends State<_AdminClinicDetailsDialog> {
                       runSpacing: 10,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        SizedBox(
-                          width: 300,
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 300),
                           child: TextField(
                             key: const Key('admin_clinic_doctor_search_field'),
                             controller: _doctorSearchController,

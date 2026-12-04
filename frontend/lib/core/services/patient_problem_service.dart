@@ -28,7 +28,13 @@ class DoctorModel {
   final double rating;
   final int reviewCount;
   final String clinicName;
-  final String phone;
+  final String phone; // Public clinic contact display string (NEVER personal phone)
+  final String personalPhone; // Admin / GS Health authorized / Doctor self ONLY
+  final String personalPhoneCountryCode;
+  final String clinicPhone; // Public contact number visible to patients
+  final String clinicPhoneCountryCode;
+  final bool useSameContactNumber;
+  final bool canViewPersonalPhone;
   final String email;
   final String status; // 'Online', 'Offline', 'Available', 'Busy', 'Unavailable'
   final String onlineStatus; // Optional explicit online presence ('Online', 'Offline', 'Busy')
@@ -46,6 +52,7 @@ class DoctorModel {
   final List<String> languages;
   final double? latitude;
   final double? longitude;
+  final double? distanceKm;
   final Map<String, String> procedureFees;
   final bool onlineConsultationEnabled;
   final bool inPersonConsultationEnabled;
@@ -74,6 +81,12 @@ class DoctorModel {
     required this.reviewCount,
     required this.clinicName,
     required this.phone,
+    this.personalPhone = '',
+    this.personalPhoneCountryCode = '+91',
+    this.clinicPhone = '',
+    this.clinicPhoneCountryCode = '+91',
+    this.useSameContactNumber = false,
+    this.canViewPersonalPhone = false,
     required this.email,
     required this.status,
     this.onlineStatus = '',
@@ -91,6 +104,7 @@ class DoctorModel {
     this.languages = const ['English'],
     this.latitude,
     this.longitude,
+    this.distanceKm,
     this.onlineConsultationEnabled = false,
     this.inPersonConsultationEnabled = true,
     this.isDeleted = false,
@@ -103,6 +117,22 @@ class DoctorModel {
       _deletedStatuses.contains(accountStatus.trim().toUpperCase()) ||
       _deletedStatuses.contains(status.trim().toUpperCase()) ||
       _deletedStatuses.contains(verificationStatus.trim().toUpperCase());
+
+  bool get isPubliclyEligible {
+    if (isAccountDeleted) return false;
+    final acc = accountStatus.trim().toUpperCase();
+    if (acc == 'SUSPENDED' || acc == 'INACTIVE' || acc == 'DISABLED') {
+      return false;
+    }
+    final v = verificationStatus.trim().toUpperCase();
+    if (v == 'PENDING_VERIFICATION' ||
+        v == 'PENDING' ||
+        v == 'REJECTED' ||
+        v == 'SUSPENDED') {
+      return false;
+    }
+    return name.trim().isNotEmpty;
+  }
 
   static bool? _parseBoolFlag(dynamic val) {
     if (val is bool) return val;
@@ -231,6 +261,72 @@ class DoctorModel {
         pincode: pincode,
       );
 
+  bool get hasClinicContactNumber =>
+      clinicPhone.trim().isNotEmpty || phone.trim().isNotEmpty;
+
+  bool get hasClinicContact => hasClinicContactNumber;
+
+  /// Sanitizes an email address for display: strips internal/synthetic/default placeholders
+  /// (such as `user_<phone>@dentaguru.internal`, `doctor@dentaguru.com`, `patient@dentaguru.com`)
+  /// so unentered email fields never display automatic or dummy values.
+  static String sanitizeDisplayEmail(dynamic raw) {
+    final trimmed = (raw ?? '').toString().trim();
+    if (trimmed.isEmpty) return '';
+    final lower = trimmed.toLowerCase();
+    if (lower == 'null' ||
+        lower == 'undefined' ||
+        lower == 'none' ||
+        lower == 'n/a' ||
+        lower == 'na' ||
+        lower.endsWith('@dentaguru.internal') ||
+        lower.endsWith('@gshealth.internal') ||
+        lower.endsWith('@placeholder.local') ||
+        lower == 'doctor@dentaguru.com' ||
+        lower == 'patient@dentaguru.com' ||
+        lower == 'clinic@dentaguru.com' ||
+        lower == 'no-email@dentaguru.com' ||
+        lower == 'noreply@dentaguru.com') {
+      return '';
+    }
+    return trimmed;
+  }
+
+  /// Display-safe email actually entered and saved by the doctor (empty string if unset).
+  String get displayEmail => DoctorModel.sanitizeDisplayEmail(email);
+
+  /// Public Clinic Contact Number formatted with country code.
+  /// NEVER falls back to [personalPhone].
+  String get formattedClinicContact {
+    final cNum = clinicPhone.trim();
+    if (cNum.isNotEmpty) {
+      if (cNum.startsWith('+')) return cNum;
+      final cc = clinicPhoneCountryCode.trim().isNotEmpty
+          ? clinicPhoneCountryCode.trim()
+          : '+91';
+      return '$cc $cNum';
+    }
+    final p = phone.trim();
+    if (p.isNotEmpty) return p;
+    return '';
+  }
+
+  /// Patient-safe display label — shows "Clinic Contact Number Not Available" when missing.
+  String get displayClinicContactOrUnavailable =>
+      formattedClinicContact.isNotEmpty
+          ? formattedClinicContact
+          : 'Clinic Contact Number Not Available';
+
+  /// Private Personal Contact Number formatted with country code (for Admin / authorized GS Health / Doctor self ONLY).
+  String get formattedPersonalContact {
+    final pNum = personalPhone.trim();
+    if (pNum.isEmpty) return '';
+    if (pNum.startsWith('+')) return pNum;
+    final cc = personalPhoneCountryCode.trim().isNotEmpty
+        ? personalPhoneCountryCode.trim()
+        : '+91';
+    return '$cc $pNum';
+  }
+
   DoctorModel copyWith({
     String? status,
     String? onlineStatus,
@@ -239,6 +335,13 @@ class DoctorModel {
     String? consultationFee,
     String? clinicName,
     String? clinicAddress,
+    String? phone,
+    String? personalPhone,
+    String? personalPhoneCountryCode,
+    String? clinicPhone,
+    String? clinicPhoneCountryCode,
+    bool? useSameContactNumber,
+    bool? canViewPersonalPhone,
     String? city,
     String? state,
     String? pincode,
@@ -259,7 +362,13 @@ class DoctorModel {
       rating: rating,
       reviewCount: reviewCount,
       clinicName: clinicName ?? this.clinicName,
-      phone: phone,
+      phone: phone ?? this.phone,
+      personalPhone: personalPhone ?? this.personalPhone,
+      personalPhoneCountryCode: personalPhoneCountryCode ?? this.personalPhoneCountryCode,
+      clinicPhone: clinicPhone ?? this.clinicPhone,
+      clinicPhoneCountryCode: clinicPhoneCountryCode ?? this.clinicPhoneCountryCode,
+      useSameContactNumber: useSameContactNumber ?? this.useSameContactNumber,
+      canViewPersonalPhone: canViewPersonalPhone ?? this.canViewPersonalPhone,
       email: email,
       status: status ?? this.status,
       onlineStatus: onlineStatus ?? this.onlineStatus,
@@ -361,6 +470,12 @@ class DoctorModel {
         'reviewCount': reviewCount,
         'clinicName': clinicName,
         'phone': phone,
+        'clinicPhone': clinicPhone,
+        'clinicPhoneCountryCode': clinicPhoneCountryCode,
+        if (personalPhone.isNotEmpty) 'personalPhone': personalPhone,
+        if (personalPhone.isNotEmpty) 'personalPhoneCountryCode': personalPhoneCountryCode,
+        'useSameContactNumber': useSameContactNumber,
+        'canViewPersonalPhone': canViewPersonalPhone,
         'email': email,
         'status': status,
         'onlineStatus': onlineStatus,
@@ -543,6 +658,19 @@ class DoctorModel {
     final parsedQual = (json['qualification'] ?? json['qualifications'] ?? '').toString().trim();
     final parsedModes = parseConsultationModes(json);
 
+    final parsedClinicPhone = (json['clinicPhone'] ?? json['clinic_phone'] ?? '').toString().trim();
+    final parsedClinicCc = (json['clinicPhoneCountryCode'] ?? json['clinic_phone_country_code'] ?? '+91').toString().trim();
+    final parsedPersonalPhone = (json['personalPhone'] ?? json['personal_phone'] ?? '').toString().trim();
+    final parsedPersonalCc = (json['personalPhoneCountryCode'] ?? json['personal_phone_country_code'] ?? '+91').toString().trim();
+    final parsedClinicFormatted = (json['clinicPhoneFormatted'] ??
+            (parsedClinicPhone.isNotEmpty
+                ? '${parsedClinicCc.isNotEmpty ? parsedClinicCc : '+91'} $parsedClinicPhone'
+                : (json['phone'] ?? '')))
+        .toString()
+        .trim();
+    final parsedSameFlag = json['useSameContactNumber'] == true || json['use_same_contact_number'] == true;
+    final parsedCanViewPersonal = json['canViewPersonalPhone'] == true || parsedPersonalPhone.isNotEmpty;
+
     return DoctorModel(
       id: (json['id'] ?? json['_id'] ?? '').toString(),
       userId: (json['userId'] ?? json['user_id'] ?? uMap['id'] ?? '').toString(),
@@ -559,8 +687,14 @@ class DoctorModel {
           : 0.0,
       reviewCount: int.tryParse((json['reviewCount'] ?? json['reviews_count'] ?? '0').toString()) ?? 0,
       clinicName: (json['clinicName'] ?? json['clinic_name'] ?? cMap['clinic_name'] ?? '').toString(),
-      phone: (json['phone'] ?? uMap['phone'] ?? '').toString(),
-      email: (json['email'] ?? uMap['email'] ?? '').toString(),
+      phone: parsedClinicFormatted,
+      personalPhone: parsedPersonalPhone,
+      personalPhoneCountryCode: parsedPersonalCc.isNotEmpty ? parsedPersonalCc : '+91',
+      clinicPhone: parsedClinicPhone,
+      clinicPhoneCountryCode: parsedClinicCc.isNotEmpty ? parsedClinicCc : '+91',
+      useSameContactNumber: parsedSameFlag,
+      canViewPersonalPhone: parsedCanViewPersonal,
+      email: DoctorModel.sanitizeDisplayEmail(json['email'] ?? uMap['email'] ?? ''),
       status: (json['status'] ?? json['availability_status'] ?? 'Available').toString(),
       onlineStatus: (json['onlineStatus'] ?? json['online_status'] ?? '').toString(),
       verificationStatus: (json['verification_status'] ?? json['verificationStatus'] ?? 'VERIFIED').toString(),
@@ -647,6 +781,8 @@ class PatientProfile {
   String? districtId;
   String? district;
   String? districtIdentificationStatus;
+  double? latitude;
+  double? longitude;
   List<String> languages;
   Uint8List? photoBytes;
   String? profileImageUrl;
@@ -681,7 +817,9 @@ class PatientProfile {
     this.districtId,
     this.district,
     this.districtIdentificationStatus,
-    this.languages = const ['English'],
+    this.latitude,
+    this.longitude,
+    this.languages = const [],
     this.photoBytes,
     this.profileImageUrl,
     this.isDeleted = false,
@@ -744,8 +882,68 @@ class PatientProfile {
     return trimmed.isNotEmpty && trimmed.toLowerCase() != 'null';
   }
 
-  bool get hasValidLanguages =>
-      languages.any((l) => l.trim().isNotEmpty && l.trim().toLowerCase() != 'null');
+  static const String languageNotProvidedLabel = 'Not Provided';
+
+  static const Set<String> _placeholderLanguages = {
+    '',
+    'null',
+    'undefined',
+    'none',
+    'n/a',
+    'na',
+    'not provided',
+    'not specified',
+    'language not provided',
+    'unknown',
+    '-',
+  };
+
+  /// Parses patient preferred language(s) from a List or delimited String without ever
+  /// inventing or assuming a default language (returns empty list if none provided).
+  static List<String> parseLanguages(dynamic raw, {dynamic preferredFallback}) {
+    final collected = <String>[];
+    void addFrom(dynamic input) {
+      if (input == null) return;
+      if (input is List) {
+        for (final item in input) {
+          addFrom(item);
+        }
+      } else {
+        final s = input.toString().trim();
+        if (s.isEmpty || _placeholderLanguages.contains(s.toLowerCase())) return;
+        for (final part in s.split(RegExp(r'[,;/|]+'))) {
+          final clean = part.replaceAll(RegExp(r'\s+'), ' ').trim();
+          if (clean.isEmpty) continue;
+          if (_placeholderLanguages.contains(clean.toLowerCase())) continue;
+          collected.add(clean);
+        }
+      }
+    }
+
+    addFrom(raw);
+    if (collected.isEmpty) {
+      addFrom(preferredFallback);
+    }
+
+    final seen = <String>{};
+    final unique = <String>[];
+    for (final lang in collected) {
+      final lower = lang.toLowerCase();
+      if (seen.add(lower)) {
+        unique.add(lang);
+      }
+    }
+    return unique;
+  }
+
+  List<String> get cleanLanguages => parseLanguages(languages);
+
+  bool get hasPreferredLanguage => cleanLanguages.isNotEmpty;
+
+  String get displayPreferredLanguage =>
+      cleanLanguages.isNotEmpty ? cleanLanguages.join(', ') : languageNotProvidedLabel;
+
+  bool get hasValidLanguages => cleanLanguages.isNotEmpty;
 
   bool get hasValidBloodGroup {
     final trimmed = bloodGroup.trim();
@@ -826,18 +1024,10 @@ class PatientProfile {
     );
     final explicitUrl = _cleanString(json['profileImageUrl']);
 
-    List<String> parsedLangs = ['English'];
-    final rawLangs = json['languages'];
-    if (rawLangs != null) {
-      if (rawLangs is List) {
-        parsedLangs = rawLangs.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
-      } else if (rawLangs is String && rawLangs.trim().isNotEmpty) {
-        parsedLangs = rawLangs.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
-      }
-    }
-    if (parsedLangs.isEmpty) {
-      parsedLangs = ['English'];
-    }
+    final parsedLangs = parseLanguages(
+      json['languages'],
+      preferredFallback: json['preferredLanguage'] ?? json['preferred_language'],
+    );
 
     final rawDistrictId = _cleanString(json['districtId'] ?? json['district_id']);
     final rawDistrict = _cleanString(json['district'] ?? json['district_name']);
@@ -874,6 +1064,7 @@ class PatientConsultationRequest {
   String? patientId;
   String patientName;
   String patientPhone;
+  List<String> patientLanguages;
   final String problemCategory;
   final String problemDescription;
   final String symptoms;
@@ -886,6 +1077,7 @@ class PatientConsultationRequest {
   String? assignedDoctorName;
   String? assignedDoctorSpecialty;
   String? assignedDoctorClinic;
+  String? clinicPhone; // Strictly public clinic contact number (never doctor personal phone)
   String? assignedDoctorPhone;
   String? assignedDoctorFee;
   String? preferredDoctorId;
@@ -923,6 +1115,7 @@ class PatientConsultationRequest {
     this.patientId,
     required this.patientName,
     required this.patientPhone,
+    this.patientLanguages = const [],
     required this.problemCategory,
     required this.problemDescription,
     this.symptoms = '',
@@ -942,6 +1135,7 @@ class PatientConsultationRequest {
     this.assignedDoctorName,
     this.assignedDoctorSpecialty,
     this.assignedDoctorClinic,
+    this.clinicPhone,
     this.assignedDoctorPhone,
     this.assignedDoctorFee,
     this.preferredDoctorId,
@@ -966,6 +1160,57 @@ class PatientConsultationRequest {
     this.rescheduleRequestReason,
     this.patientDelayChoice,
   });
+
+  List<String> get cleanPatientLanguages =>
+      PatientProfile.parseLanguages(patientLanguages);
+
+  /// Resolves the patient's actual preferred language(s) strictly from the patient's
+  /// own data (never from the doctor, never assuming a default).
+  String getDisplayPatientPreferredLanguage(
+    List<PatientProfile> allPatients, {
+    List<PatientProfile> doctorOwnedPatients = const [],
+  }) {
+    final direct = cleanPatientLanguages;
+    final cleanPid = (patientId ?? '').trim();
+    final reqDigits = patientPhone.replaceAll(RegExp(r'\D'), '');
+    final reqPhone10 = reqDigits.length >= 10 ? reqDigits.substring(reqDigits.length - 10) : reqDigits;
+    final nameLower = patientName.trim().toLowerCase();
+
+    PatientProfile? findMatch(List<PatientProfile> pool) {
+      if (cleanPid.isNotEmpty) {
+        for (final p in pool) {
+          if (p.id.trim() == cleanPid) return p;
+        }
+      }
+      if (reqPhone10.length >= 10) {
+        for (final p in pool) {
+          final pd = p.phone.replaceAll(RegExp(r'\D'), '');
+          final p10 = pd.length >= 10 ? pd.substring(pd.length - 10) : pd;
+          if (p10 == reqPhone10) return p;
+        }
+      }
+      if (nameLower.isNotEmpty && nameLower != 'patient') {
+        for (final p in pool) {
+          if (p.name.trim().toLowerCase() == nameLower) return p;
+        }
+      }
+      return null;
+    }
+
+    // Prefer fresh patient profile matched by ID/phone from doctorOwnedPatients, then direct request payload, then allPatients
+    final ownedMatch = findMatch(doctorOwnedPatients);
+    if (ownedMatch != null && ownedMatch.hasPreferredLanguage) {
+      return ownedMatch.displayPreferredLanguage;
+    }
+    if (direct.isNotEmpty) {
+      return direct.join(', ');
+    }
+    final allMatch = findMatch(allPatients);
+    if (allMatch != null && allMatch.hasPreferredLanguage) {
+      return allMatch.displayPreferredLanguage;
+    }
+    return PatientProfile.languageNotProvidedLabel;
+  }
 
   String getDisplayCity(List<PatientProfile> allPatients) {
     if (city.trim().isNotEmpty) return city.trim();
@@ -1077,6 +1322,39 @@ class PatientConsultationRequest {
         orElse: () => DoctorModel(id: '', name: '', specialty: '', qualification: '', experienceYears: 0, rating: 0, reviewCount: 0, clinicName: '', phone: '', email: '', status: '', nextAvailableSlots: [], consultationFee: ''),
       );
       if (doc.clinicName.isNotEmpty) return doc.clinicName;
+    }
+    return '';
+  }
+
+  /// Resolves the public Clinic Contact Number for this appointment.
+  /// Strictly NEVER falls back to an individual doctor's private personal phone.
+  String get displayClinicPhone {
+    String cleanVal(String? raw) {
+      final s = (raw ?? '').trim();
+      if (s.isEmpty || s.toLowerCase() == 'null') return '';
+      return s;
+    }
+
+    final direct = cleanVal(clinicPhone);
+    if (direct.isNotEmpty) return direct;
+
+    final doc = resolvedDoctor;
+    if (doc != null && doc.hasClinicContact) {
+      final docClinic = cleanVal(doc.formattedClinicContact);
+      if (docClinic.isNotEmpty) return docClinic;
+    }
+
+    final targetClinic = displayDoctorClinic.trim().toLowerCase();
+    if (targetClinic.isNotEmpty &&
+        targetClinic != 'gs health practice' &&
+        targetClinic != 'gs health clinic' &&
+        targetClinic != 'independent practice') {
+      for (final c in PatientProblemService().allClinics) {
+        if (c.clinicName.trim().toLowerCase() == targetClinic) {
+          final cp = cleanVal(c.phone);
+          if (cp.isNotEmpty) return cp;
+        }
+      }
     }
     return '';
   }
@@ -1333,6 +1611,7 @@ class PatientConsultationRequest {
         'patient_id': patientId,
         'patientName': patientName,
         'patientPhone': patientPhone,
+        'patientLanguages': patientLanguages,
         'problemCategory': problemCategory,
         'problemDescription': problemDescription,
         'symptoms': symptoms,
@@ -1353,6 +1632,7 @@ class PatientConsultationRequest {
         'assignedDoctorName': assignedDoctorName,
         'assignedDoctorSpecialty': assignedDoctorSpecialty,
         'assignedDoctorClinic': assignedDoctorClinic,
+        'clinicPhone': clinicPhone,
         'assignedDoctorPhone': assignedDoctorPhone,
         'assignedDoctorFee': assignedDoctorFee,
         'preferredDoctorId': preferredDoctorId,
@@ -1411,6 +1691,13 @@ class PatientConsultationRequest {
       patientId: (json['patientId'] ?? json['patient_id'] ?? patientObj['id'])?.toString(),
       patientName: json['patientName'] ?? json['patient_name'] ?? (patientObj['name'] ?? ''),
       patientPhone: json['patientPhone'] ?? json['patient_phone'] ?? (patientObj['phone'] ?? ''),
+      patientLanguages: PatientProfile.parseLanguages(
+        json['patientLanguages'] ?? json['patient_languages'] ?? patientObj['languages'],
+        preferredFallback: json['patientPreferredLanguage'] ??
+            json['patient_preferred_language'] ??
+            patientObj['preferredLanguage'] ??
+            patientObj['preferred_language'],
+      ),
       problemCategory: json['problemCategory'] ?? json['problem_category'] ?? '',
       problemDescription: json['problemDescription'] ?? json['problem_description'] ?? '',
       symptoms: json['symptoms'] ?? '',
@@ -1446,6 +1733,13 @@ class PatientConsultationRequest {
       assignedDoctorName: assignedNameClean,
       assignedDoctorSpecialty: json['assignedDoctorSpecialty'] ?? json['suggested_dentist']?['speciality'],
       assignedDoctorClinic: json['assignedDoctorClinic'] ?? json['suggested_dentist']?['clinics']?['clinic_name'],
+      clinicPhone: (json['clinicPhoneFormatted'] ??
+              json['clinicPhone'] ??
+              json['clinic_phone'] ??
+              json['clinic_contact_number'] ??
+              (json['clinic'] is Map ? json['clinic']['phone'] : null))
+          ?.toString()
+          .trim(),
       assignedDoctorPhone: json['assignedDoctorPhone'] ?? json['suggested_dentist']?['users']?['phone'],
       assignedDoctorFee: json['assignedDoctorFee'],
       preferredDoctorId: (json['preferredDoctorId'] ?? json['preferred_doctor_id'])?.toString(),
@@ -1493,6 +1787,8 @@ class ClinicModel {
   final String district;
   final String state;
   final String pincode;
+  final String country;
+  final String placeId;
   final double? latitude;
   final double? longitude;
   final int associatedDoctorsCount;
@@ -1519,6 +1815,8 @@ class ClinicModel {
     this.district = '',
     this.state = '',
     this.pincode = '',
+    this.country = 'India',
+    this.placeId = '',
     this.latitude,
     this.longitude,
     this.associatedDoctorsCount = 0,
@@ -1615,6 +1913,10 @@ class ClinicModel {
           .trim(),
       state: (json['state'] ?? userObj['state'] ?? '').toString().trim(),
       pincode: (json['pincode'] ?? userObj['pincode'] ?? '').toString().trim(),
+      country: ((json['country'] ?? userObj['country'] ?? 'India').toString().trim().isNotEmpty
+          ? (json['country'] ?? userObj['country'] ?? 'India').toString().trim()
+          : 'India'),
+      placeId: (json['placeId'] ?? json['place_id'] ?? userObj['placeId'] ?? userObj['place_id'] ?? '').toString().trim(),
       latitude: parsedLat,
       longitude: parsedLng,
       associatedDoctorsCount: docCount,
@@ -1643,6 +1945,8 @@ class ClinicModel {
         'district': district,
         'state': state,
         'pincode': pincode,
+        'country': country,
+        if (placeId.isNotEmpty) 'placeId': placeId,
         if (latitude != null) 'latitude': latitude,
         if (longitude != null) 'longitude': longitude,
         'associatedDoctorsCount': associatedDoctorsCount,
@@ -1711,8 +2015,11 @@ class PatientProblemService extends ChangeNotifier {
   factory PatientProblemService({ApiService? api}) =>
       api == null ? _instance : PatientProblemService._internal(api);
 
+  late final Future<void> _storageLoadFuture;
+  Future<void> ensureStorageLoaded() => _storageLoadFuture;
+
   PatientProblemService._internal([ApiService? api]) : _api = api ?? ApiService() {
-    _loadFromStorage();
+    _storageLoadFuture = _loadFromStorage();
   }
 
   // Admin Mode state flag
@@ -1720,8 +2027,11 @@ class PatientProblemService extends ChangeNotifier {
   bool get isAdminMode => _isAdminMode;
 
   void setAdminMode(bool enabled) {
+    final changed = _isAdminMode != enabled;
     _isAdminMode = enabled;
-    syncProblemRequestsFromApi();
+    if (changed && enabled) {
+      syncProblemRequestsFromApi();
+    }
   }
 
   // Current Logged-in Patient Profile
@@ -2643,9 +2953,9 @@ class PatientProblemService extends ChangeNotifier {
         }
       }
 
-      // 5b. Load Sub-Admin Session
+      // 5b. Load Sub-Admin Session (never overwrite an already-restored Main Admin session)
       final subAdminSessionStr = prefs.getString('dentaguru_sub_admin_session');
-      if (subAdminSessionStr != null && subAdminSessionStr.isNotEmpty) {
+      if (!_isAdminMode && subAdminSessionStr != null && subAdminSessionStr.isNotEmpty) {
         try {
           final Map<String, dynamic> saMap = jsonDecode(subAdminSessionStr);
           _isSubAdminMode = saMap['isSubAdminMode'] == true;
@@ -2684,9 +2994,9 @@ class PatientProblemService extends ChangeNotifier {
         } catch (_) {}
       }
 
-      // 5b2. Load Clinic Session
+      // 5b2. Load Clinic Session (never overwrite an already-restored Main Admin session)
       final clinicSessionStr = prefs.getString('dentaguru_clinic_session');
-      if (clinicSessionStr != null && clinicSessionStr.isNotEmpty) {
+      if (!_isAdminMode && clinicSessionStr != null && clinicSessionStr.isNotEmpty) {
         try {
           final Map<String, dynamic> cMap = jsonDecode(clinicSessionStr);
           _isClinicMode = cMap['isClinicMode'] == true;
@@ -2751,7 +3061,14 @@ class PatientProblemService extends ChangeNotifier {
         } catch (_) {}
       }
 
-      syncAllDataFromApi();
+      // Only auto-sync during storage bootstrap if an authenticated session/token is already active.
+      // Otherwise wait for SessionService.restoreAppSession() / dashboard init to trigger authenticated sync
+      // so unauthenticated cold-start requests never fetch public-filtered data for Admin users.
+      final hasActiveAuth = SessionService().currentSession != null ||
+          ((_api.currentToken ?? '').trim().isNotEmpty);
+      if (hasActiveAuth) {
+        syncAllDataFromApi();
+      }
 
       notifyListeners();
     } catch (e) {
@@ -3390,9 +3707,31 @@ class PatientProblemService extends ChangeNotifier {
   }) {
     final cleanName = clinicName.trim();
     final cleanId = (id ?? '').trim();
+    final bool isSwitchingClinic = (cleanId.isNotEmpty &&
+            _authenticatedClinicId.isNotEmpty &&
+            cleanId != _authenticatedClinicId) ||
+        (cleanId.isEmpty &&
+            cleanName.isNotEmpty &&
+            _authenticatedClinicName.isNotEmpty &&
+            cleanName.toLowerCase() != _authenticatedClinicName.toLowerCase());
+
+    if (isSwitchingClinic) {
+      _authenticatedClinicId = '';
+      _authenticatedClinicName = '';
+      _authenticatedClinicLocation = '';
+      _authenticatedClinicPhone = '';
+      _authenticatedClinicEmail = '';
+      _authenticatedClinicIsFeatured = false;
+      _authenticatedClinicFeaturedPlan = '';
+      _authenticatedClinicCoverUrl = '';
+      _authenticatedClinicCoverBytes = null;
+    }
+
     _isClinicMode = true;
     if (cleanId.isNotEmpty) _authenticatedClinicId = cleanId;
-    if (cleanName.isNotEmpty) _authenticatedClinicName = cleanName;
+    if (cleanName.isNotEmpty && !_isPlaceholderClinicName(cleanName)) {
+      _authenticatedClinicName = cleanName;
+    }
     if (location.trim().isNotEmpty) _authenticatedClinicLocation = location.trim();
     if (phone != null && phone.trim().isNotEmpty) _authenticatedClinicPhone = phone.trim();
     if (email != null && email.trim().isNotEmpty) _authenticatedClinicEmail = email.trim();
@@ -3488,10 +3827,27 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   Future<void>? _syncAllInFlight;
+  bool _syncAllInFlightWasAdmin = false;
+  int _doctorsSyncSeq = 0;
 
-  Future<void> syncAllDataFromApi() {
-    if (_syncAllInFlight != null) return _syncAllInFlight!;
-    final future = _runSyncAllDataFromApi();
+  bool get _isEffectiveAdminContext {
+    final sessRoleLower = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
+    return _isAdminMode ||
+        _isSubAdminMode ||
+        sessRoleLower.contains('admin') ||
+        sessRoleLower.contains('coordinator');
+  }
+
+  Future<void> syncAllDataFromApi({bool forceRefresh = false}) {
+    final currentIsAdmin = _isEffectiveAdminContext;
+    if (_syncAllInFlight != null && !forceRefresh && _syncAllInFlightWasAdmin == currentIsAdmin) {
+      return _syncAllInFlight!;
+    }
+    _syncAllInFlightWasAdmin = currentIsAdmin;
+    final future = _runSyncAllDataFromApi(
+      isAdminContext: currentIsAdmin,
+      forceRefresh: forceRefresh,
+    );
     _syncAllInFlight = future;
     future.whenComplete(() {
       if (identical(_syncAllInFlight, future)) {
@@ -3501,13 +3857,17 @@ class PatientProblemService extends ChangeNotifier {
     return future;
   }
 
-  Future<void> _runSyncAllDataFromApi() async {
+  Future<void> _runSyncAllDataFromApi({
+    bool? isAdminContext,
+    bool forceRefresh = false,
+  }) async {
     try {
+      final effectiveAdmin = isAdminContext ?? _isEffectiveAdminContext;
       await Future.wait([
         syncSpecialtiesFromApi(),
         syncPatientsFromApi(),
         syncClinicsFromApi(),
-        syncDoctorsFromApi(),
+        syncDoctorsFromApi(adminView: effectiveAdmin, forceRefresh: forceRefresh),
         syncMedicalRecordsFromApi(),
         syncSubAdminsFromApi(),
         syncDistrictsFromApi(),
@@ -3515,7 +3875,7 @@ class PatientProblemService extends ChangeNotifier {
         syncMyFavouriteClinicsFromApi(),
       ]);
       final sessRoleLower = (SessionService().currentSession?.role ?? '').toLowerCase();
-      final isAdminOrSubAdmin = _isAdminMode || _isSubAdminMode || sessRoleLower.contains('admin');
+      final isAdminOrSubAdmin = effectiveAdmin || _isAdminMode || _isSubAdminMode || sessRoleLower.contains('admin');
       final isDoctorSession = _isDentistMode || sessRoleLower == 'doctor' || sessRoleLower == 'dentist';
       await Future.wait([
         syncAppointmentsFromApi(),
@@ -4046,16 +4406,13 @@ class PatientProblemService extends ChangeNotifier {
             name = 'Patient';
           }
 
-          List<String> userLangs = ['English'];
-          final rawLangs = item['languages'] ?? tokenMeta['languages'];
-          if (rawLangs != null) {
-            if (rawLangs is List) {
-              userLangs = rawLangs.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
-            } else if (rawLangs is String && rawLangs.trim().isNotEmpty) {
-              userLangs = rawLangs.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
-            }
-          }
-          if (userLangs.isEmpty) userLangs = ['English'];
+          final userLangs = PatientProfile.parseLanguages(
+            item['languages'] ?? tokenMeta['languages'],
+            preferredFallback: item['preferredLanguage'] ??
+                item['preferred_language'] ??
+                tokenMeta['preferredLanguage'] ??
+                tokenMeta['preferred_language'],
+          );
 
           final rawPhotoToken = item['profilePhoto'] ?? item['biometric_token'] ?? tokenMeta['profilePhoto'];
           final parsedPhoto = PatientProfile.parseProfilePhoto(rawPhotoToken);
@@ -4490,11 +4847,20 @@ class PatientProblemService extends ChangeNotifier {
           }
         }
 
+        final parsedPrLangs = PatientProfile.parseLanguages(
+          pr['patientLanguages'] ?? pr['patient_languages'] ?? patientObj['languages'],
+          preferredFallback: pr['patientPreferredLanguage'] ??
+              pr['patient_preferred_language'] ??
+              patientObj['preferredLanguage'] ??
+              patientObj['preferred_language'],
+        );
+
         final newReq = PatientConsultationRequest(
           id: prId,
           patientId: reqPatientId.isNotEmpty ? reqPatientId : pId,
           patientName: pName,
           patientPhone: pPhone,
+          patientLanguages: parsedPrLangs,
           problemCategory: category,
           problemDescription: desc,
           symptoms: symptoms,
@@ -4539,6 +4905,7 @@ class PatientProblemService extends ChangeNotifier {
             patientId: reqPatientId.isNotEmpty ? reqPatientId : existing.patientId,
             patientName: pName,
             patientPhone: pPhone,
+            patientLanguages: parsedPrLangs.isNotEmpty ? parsedPrLangs : existing.patientLanguages,
             problemCategory: category,
             problemDescription: desc,
             symptoms: symptoms,
@@ -4723,12 +5090,20 @@ class PatientProblemService extends ChangeNotifier {
           }
         }
 
+        final parsedAssignedLangs = PatientProfile.parseLanguages(
+          pr['patientLanguages'] ?? pr['patient_languages'] ?? (patientObj is Map ? patientObj['languages'] : null),
+          preferredFallback: pr['patientPreferredLanguage'] ??
+              pr['patient_preferred_language'] ??
+              (patientObj is Map ? (patientObj['preferredLanguage'] ?? patientObj['preferred_language']) : null),
+        );
+
         freshAssigned.add(
           PatientConsultationRequest(
             id: prId,
             patientId: reqPatientId.isNotEmpty ? reqPatientId : null,
             patientName: pName,
             patientPhone: pPhone,
+            patientLanguages: parsedAssignedLangs,
             problemCategory: category,
             problemDescription: desc,
             symptoms: symptoms,
@@ -5108,11 +5483,29 @@ class PatientProblemService extends ChangeNotifier {
     return const ['English'];
   }
 
-  Future<void> syncDoctorsFromApi({bool? includeUnavailable}) async {
+  Future<void> syncDoctorsFromApi({
+    bool? includeUnavailable,
+    bool? adminView,
+    bool forceRefresh = false,
+  }) async {
+    final int requestSeq = ++_doctorsSyncSeq;
     try {
+      final effectiveAdminView = adminView ?? _isEffectiveAdminContext;
       final shouldIncludeUnavailable = includeUnavailable ?? true;
-      final api = ApiService();
-      final apiDentists = await api.fetchDentists(includeUnavailable: shouldIncludeUnavailable);
+      final api = _api;
+      final apiDentists = effectiveAdminView
+          ? await api.fetchAdminDentists()
+          : await api.fetchDentists(includeUnavailable: shouldIncludeUnavailable);
+
+      // Guard against stale / out-of-order responses overwriting newer results
+      if (requestSeq != _doctorsSyncSeq) {
+        return;
+      }
+      // Never allow a public/non-admin response to overwrite the Admin doctors list
+      if (!effectiveAdminView && _isEffectiveAdminContext) {
+        return;
+      }
+
       if (apiDentists.isNotEmpty || api.lastFetchDentistsSucceeded) {
         final seenIds = <String>{};
         final seenUserIds = <String>{};
@@ -5133,21 +5526,35 @@ class PatientProblemService extends ChangeNotifier {
                 : 'Medical Doctor';
           }
           final formattedName = resolvedFullName;
-          final email = (userObj['email'] ?? dMap['email'] ?? '').toString().trim();
-          final phone = (userObj['phone'] ?? dMap['phone'] ?? '').toString().trim();
+          final email = DoctorModel.sanitizeDisplayEmail(dMap['email'] ?? userObj['email'] ?? '');
+          final parsedClinicPhone = (dMap['clinicPhone'] ?? dMap['clinic_phone'] ?? '').toString().trim();
+          final parsedClinicCc = (dMap['clinicPhoneCountryCode'] ?? dMap['clinic_phone_country_code'] ?? '+91').toString().trim();
+          final parsedPersonalPhone = (dMap['personalPhone'] ?? dMap['personal_phone'] ?? '').toString().trim();
+          final parsedPersonalCc = (dMap['personalPhoneCountryCode'] ?? dMap['personal_phone_country_code'] ?? '+91').toString().trim();
+          final phone = (dMap['clinicPhoneFormatted'] ??
+                  (parsedClinicPhone.isNotEmpty
+                      ? '${parsedClinicCc.isNotEmpty ? parsedClinicCc : '+91'} $parsedClinicPhone'
+                      : (dMap['phone'] ?? '')))
+              .toString()
+              .trim();
+          final parsedSameContact = dMap['useSameContactNumber'] == true || dMap['use_same_contact_number'] == true;
+          final parsedCanViewPersonal = dMap['canViewPersonalPhone'] == true || parsedPersonalPhone.isNotEmpty;
           final rawSpec = (dMap['speciality'] ?? dMap['specialty'] ?? '').toString().trim();
           final specialty = rawSpec.isNotEmpty ? rawSpec : 'General Medicine';
           final licNum = (dMap['license_number'] ?? dMap['licenseNumber'] ?? '').toString();
           final resolvedClinicId = (dMap['clinic_id'] ?? dMap['clinicId'] ?? clinicObj['id'] ?? '').toString().trim();
-          final cName = (clinicObj['clinic_name'] ?? clinicObj['name'] ?? dMap['clinicName'] ?? '').toString();
-          final cLoc = (clinicObj['location'] ?? dMap['location'] ?? '').toString();
+          final cName = (dMap['clinicName'] ?? clinicObj['clinic_name'] ?? clinicObj['name'] ?? '').toString();
+          final cLoc = (dMap['clinicAddress'] ?? dMap['clinic_address'] ?? clinicObj['address'] ?? clinicObj['location'] ?? dMap['location'] ?? '').toString();
           final docBio = (dMap['bio'] ?? dMap['about'] ?? dMap['description'] ?? userObj['bio'] ?? '').toString();
 
-          final doctorState = (dMap['state'] ?? userObj['state'] ?? '').toString();
-          final doctorCity = (dMap['city'] ?? userObj['city'] ?? '').toString();
-          final doctorPincode = (dMap['pincode'] ?? userObj['pincode'] ?? dMap['postal_code'] ?? '').toString();
-          final lat = (dMap['latitude'] ?? userObj['latitude']) != null ? double.tryParse((dMap['latitude'] ?? userObj['latitude']).toString()) : null;
-          final lng = (dMap['longitude'] ?? userObj['longitude']) != null ? double.tryParse((dMap['longitude'] ?? userObj['longitude']).toString()) : null;
+          final doctorState = (dMap['state'] ?? clinicObj['state'] ?? userObj['state'] ?? '').toString();
+          final doctorCity = (dMap['city'] ?? clinicObj['city'] ?? userObj['city'] ?? '').toString();
+          final doctorPincode = (dMap['pincode'] ?? clinicObj['pincode'] ?? userObj['pincode'] ?? dMap['postal_code'] ?? '').toString();
+          final rawLat = dMap['latitude'] ?? clinicObj['latitude'] ?? userObj['latitude'];
+          final rawLng = dMap['longitude'] ?? clinicObj['longitude'] ?? userObj['longitude'];
+          final lat = rawLat != null ? double.tryParse(rawLat.toString()) : null;
+          final lng = rawLng != null ? double.tryParse(rawLng.toString()) : null;
+          final distKm = dMap['distanceKm'] != null ? double.tryParse(dMap['distanceKm'].toString()) : null;
 
           final List<String> doctorLangs = _extractDoctorLanguages(
             dMap,
@@ -5202,10 +5609,16 @@ class PatientProblemService extends ChangeNotifier {
             clinicName: cName,
             clinicAddress: cLoc,
             phone: phone,
+            personalPhone: parsedPersonalPhone,
+            personalPhoneCountryCode: parsedPersonalCc.isNotEmpty ? parsedPersonalCc : '+91',
+            clinicPhone: parsedClinicPhone,
+            clinicPhoneCountryCode: parsedClinicCc.isNotEmpty ? parsedClinicCc : '+91',
+            useSameContactNumber: parsedSameContact,
+            canViewPersonalPhone: parsedCanViewPersonal,
             email: email,
             status: (dMap['availability_status'] ?? dMap['status'] ?? 'Available').toString(),
             onlineStatus: (dMap['onlineStatus'] ?? dMap['online_status'] ?? '').toString(),
-            verificationStatus: (dMap['verificationStatus'] ?? dMap['verification_status'] ?? 'VERIFIED').toString(),
+            verificationStatus: (dMap['verificationStatus'] ?? dMap['verification_status'] ?? 'PENDING_VERIFICATION').toString(),
             nextAvailableSlots: parsedSlots,
             consultationFee: (dMap['consultation_fee'] ?? dMap['consultationFee'] ?? '').toString(),
             licenseNumber: licNum,
@@ -5218,6 +5631,7 @@ class PatientProblemService extends ChangeNotifier {
             languages: doctorLangs,
             latitude: lat,
             longitude: lng,
+            distanceKm: distKm,
             onlineConsultationEnabled: parsedModes.online,
             inPersonConsultationEnabled: parsedModes.inPerson,
           ));
@@ -5261,7 +5675,8 @@ class PatientProblemService extends ChangeNotifier {
     }
   }
 
-  /// Fetch doctors from API filtered by state, city, pincode, specialty, availability, language, search.
+  /// Fetch doctors from API filtered by state, city, pincode, specialty, availability,
+  /// consultationMode, date, timeSlot, language, search, coordinates and pagination.
   /// Returns filtered list without modifying the global [_allDoctors] cache.
   Future<List<DoctorModel>> fetchDoctorsFiltered({
     String? state,
@@ -5269,9 +5684,16 @@ class PatientProblemService extends ChangeNotifier {
     String? pincode,
     String? specialty,
     String? availability,
+    String? consultationMode,
+    String? date,
+    String? timeSlot,
     String? language,
     List<String>? languages,
     String? search,
+    double? patientLat,
+    double? patientLng,
+    int? page,
+    int? limit,
     bool includeUnavailable = false,
   }) async {
     try {
@@ -5281,30 +5703,56 @@ class PatientProblemService extends ChangeNotifier {
         pincode: pincode,
         specialty: specialty,
         availability: availability,
+        consultationMode: consultationMode,
+        date: date,
+        timeSlot: timeSlot,
         language: language,
         languages: languages,
         search: search,
+        patientLat: patientLat,
+        patientLng: patientLng,
+        page: page,
+        limit: limit,
         includeUnavailable: includeUnavailable,
       );
       final filtered = <DoctorModel>[];
+      final seenIds = <String>{};
+      final seenUserIds = <String>{};
       for (final dMap in apiDentists) {
-        final id = dMap['id']?.toString() ?? dMap['_id']?.toString() ?? '';
+        final id = (dMap['id']?.toString() ?? dMap['_id']?.toString() ?? '').trim();
         final userObj = dMap['users'] ?? dMap['user'] ?? {};
         final clinicObj = dMap['clinics'] ?? dMap['clinic'] ?? {};
+        final doctorUserId = (dMap['user_id'] ?? userObj['id'] ?? '').toString().trim();
+        if (id.isNotEmpty && !seenIds.add(id)) continue;
+        if (doctorUserId.isNotEmpty && !seenUserIds.add(doctorUserId)) continue;
+
         final name = (userObj['name'] ?? dMap['name'] ?? 'Dentist').toString();
-        final email = (userObj['email'] ?? dMap['email'] ?? '').toString();
-        final phone = (userObj['phone'] ?? dMap['phone'] ?? '').toString();
+        final email = DoctorModel.sanitizeDisplayEmail(dMap['email'] ?? userObj['email'] ?? '');
+        final parsedClinicPhone = (dMap['clinicPhone'] ?? dMap['clinic_phone'] ?? '').toString().trim();
+        final parsedClinicCc = (dMap['clinicPhoneCountryCode'] ?? dMap['clinic_phone_country_code'] ?? '+91').toString().trim();
+        final parsedPersonalPhone = (dMap['personalPhone'] ?? dMap['personal_phone'] ?? '').toString().trim();
+        final parsedPersonalCc = (dMap['personalPhoneCountryCode'] ?? dMap['personal_phone_country_code'] ?? '+91').toString().trim();
+        final phone = (dMap['clinicPhoneFormatted'] ??
+                (parsedClinicPhone.isNotEmpty
+                    ? '${parsedClinicCc.isNotEmpty ? parsedClinicCc : '+91'} $parsedClinicPhone'
+                    : (dMap['phone'] ?? '')))
+            .toString()
+            .trim();
+        final parsedSameContact = dMap['useSameContactNumber'] == true || dMap['use_same_contact_number'] == true;
+        final parsedCanViewPersonal = dMap['canViewPersonalPhone'] == true || parsedPersonalPhone.isNotEmpty;
         final spec = (dMap['speciality'] ?? dMap['specialty'] ?? 'General Dentistry').toString();
         final licNum = (dMap['license_number'] ?? dMap['licenseNumber'] ?? 'DEN-LIC-REG').toString();
-        final cName = (clinicObj['clinic_name'] ?? clinicObj['name'] ?? dMap['clinicName'] ?? '').toString();
-        final cLoc = (clinicObj['location'] ?? dMap['location'] ?? '').toString();
+        final cName = (dMap['clinicName'] ?? clinicObj['clinic_name'] ?? clinicObj['name'] ?? '').toString();
+        final cLoc = (dMap['clinicAddress'] ?? dMap['clinic_address'] ?? clinicObj['address'] ?? clinicObj['location'] ?? dMap['location'] ?? '').toString();
         final docBio = (dMap['bio'] ?? dMap['about'] ?? dMap['description'] ?? userObj['bio'] ?? '').toString();
-        final doctorState = (dMap['state'] ?? userObj['state'] ?? '').toString();
-        final doctorCity = (dMap['city'] ?? userObj['city'] ?? '').toString();
-        final doctorPincode = (dMap['pincode'] ?? userObj['pincode'] ?? dMap['postal_code'] ?? '').toString();
-        final lat = (dMap['latitude'] ?? userObj['latitude']) != null ? double.tryParse((dMap['latitude'] ?? userObj['latitude']).toString()) : null;
-        final lng = (dMap['longitude'] ?? userObj['longitude']) != null ? double.tryParse((dMap['longitude'] ?? userObj['longitude']).toString()) : null;
-        final doctorUserId = (dMap['user_id'] ?? userObj['id'] ?? '').toString();
+        final doctorState = (dMap['state'] ?? clinicObj['state'] ?? userObj['state'] ?? '').toString();
+        final doctorCity = (dMap['city'] ?? clinicObj['city'] ?? userObj['city'] ?? '').toString();
+        final doctorPincode = (dMap['pincode'] ?? clinicObj['pincode'] ?? userObj['pincode'] ?? dMap['postal_code'] ?? '').toString();
+        final rawLat = dMap['latitude'] ?? clinicObj['latitude'] ?? userObj['latitude'];
+        final rawLng = dMap['longitude'] ?? clinicObj['longitude'] ?? userObj['longitude'];
+        final lat = rawLat != null ? double.tryParse(rawLat.toString()) : null;
+        final lng = rawLng != null ? double.tryParse(rawLng.toString()) : null;
+        final distKm = dMap['distanceKm'] != null ? double.tryParse(dMap['distanceKm'].toString()) : null;
 
         final parsedPhoto = DoctorModel.parseProfilePhoto(
           userObj['biometric_token'] ??
@@ -5349,6 +5797,12 @@ class PatientProblemService extends ChangeNotifier {
           clinicName: cName,
           clinicAddress: cLoc,
           phone: phone,
+          personalPhone: parsedPersonalPhone,
+          personalPhoneCountryCode: parsedPersonalCc.isNotEmpty ? parsedPersonalCc : '+91',
+          clinicPhone: parsedClinicPhone,
+          clinicPhoneCountryCode: parsedClinicCc.isNotEmpty ? parsedClinicCc : '+91',
+          useSameContactNumber: parsedSameContact,
+          canViewPersonalPhone: parsedCanViewPersonal,
           email: email,
           status: (dMap['availability_status'] ?? dMap['status'] ?? 'Available').toString(),
           onlineStatus: (dMap['onlineStatus'] ?? dMap['online_status'] ?? '').toString(),
@@ -5365,6 +5819,7 @@ class PatientProblemService extends ChangeNotifier {
           languages: doctorLangs,
           latitude: lat,
           longitude: lng,
+          distanceKm: distKm,
           onlineConsultationEnabled: parsedModes.online,
           inPersonConsultationEnabled: parsedModes.inPerson,
         ));
@@ -5536,6 +5991,13 @@ class PatientProblemService extends ChangeNotifier {
         final String pAge = (patientObj['age'] ?? item['patient_age'] ?? '').toString().trim();
         final String pGender = (patientObj['gender'] ?? item['patient_gender'] ?? '').toString().trim();
         final String pBloodGroup = (patientObj['bloodGroup'] ?? patientObj['blood_group'] ?? '').toString().trim();
+        final List<String> pLanguages = PatientProfile.parseLanguages(
+          patientObj['languages'] ?? item['patient_languages'] ?? item['patientLanguages'],
+          preferredFallback: patientObj['preferredLanguage'] ??
+              patientObj['preferred_language'] ??
+              item['patient_preferred_language'] ??
+              item['patientPreferredLanguage'],
+        );
 
         final isDoctorOrStaffAccount = (itemPatientId != null && itemPatientId.isNotEmpty && (
             _allDoctors.any((d) => d.id == itemPatientId || d.userId == itemPatientId) ||
@@ -5563,6 +6025,9 @@ class PatientProblemService extends ChangeNotifier {
             if (pAge.isNotEmpty && ep.age.isEmpty) ep.age = pAge;
             if (pGender.isNotEmpty && ep.gender.isEmpty) ep.gender = pGender;
             if (pBloodGroup.isNotEmpty && ep.bloodGroup.isEmpty) ep.bloodGroup = pBloodGroup;
+            if (pLanguages.isNotEmpty || patientObj.containsKey('languages') || item.containsKey('patient_languages')) {
+              ep.languages = pLanguages;
+            }
           } else if (itemPatientId != null && itemPatientId.isNotEmpty) {
             _allPatients.add(
               PatientProfile(
@@ -5575,6 +6040,7 @@ class PatientProblemService extends ChangeNotifier {
                 age: pAge,
                 gender: pGender,
                 bloodGroup: pBloodGroup,
+                languages: pLanguages,
               ),
             );
           }
@@ -5626,6 +6092,19 @@ class PatientProblemService extends ChangeNotifier {
           item['clinicName'] ??
           matchedDoc?.clinicName ??
           ''
+        ).toString().trim();
+
+        final parsedClinicPhone = (
+          item['clinicPhoneFormatted'] ??
+          item['clinic_phone'] ??
+          item['clinic_contact_number'] ??
+          clinicObj['phone'] ??
+          selectedDocMap['clinicPhoneFormatted'] ??
+          selectedDocMap['clinicPhone'] ??
+          dentistMap['clinicPhoneFormatted'] ??
+          dentistMap['clinicPhone'] ??
+          dentistClinicMap['phone'] ??
+          (matchedDoc != null && matchedDoc.hasClinicContact ? matchedDoc.formattedClinicContact : '')
         ).toString().trim();
 
         final treatment = (item['treatment'] ?? 'Medical Consultation').toString().trim();
@@ -5688,6 +6167,9 @@ class PatientProblemService extends ChangeNotifier {
           if (pPhone.isNotEmpty) {
             _requests[existingIndex].patientPhone = pPhone;
           }
+          if (pLanguages.isNotEmpty || patientObj.containsKey('languages') || item.containsKey('patient_languages')) {
+            _requests[existingIndex].patientLanguages = pLanguages;
+          }
           if (slot != null && slot.toString().isNotEmpty && slot.toString() != 'Pending Review') {
             _requests[existingIndex].confirmedTimeSlot = slot.toString();
           }
@@ -5706,6 +6188,9 @@ class PatientProblemService extends ChangeNotifier {
           _requests[existingIndex].status = statusStr;
           if (clinic.isNotEmpty) {
             _requests[existingIndex].assignedDoctorClinic = clinic;
+          }
+          if (parsedClinicPhone.isNotEmpty && parsedClinicPhone.toLowerCase() != 'null') {
+            _requests[existingIndex].clinicPhone = parsedClinicPhone;
           }
           if (parsedMode != null && parsedMode.isNotEmpty) _requests[existingIndex].consultationMode = parsedMode;
           if (parsedEndTime != null && parsedEndTime.isNotEmpty) _requests[existingIndex].scheduledEndTime = parsedEndTime;
@@ -5728,6 +6213,7 @@ class PatientProblemService extends ChangeNotifier {
               patientId: itemPatientId,
               patientName: pName,
               patientPhone: pPhone,
+              patientLanguages: pLanguages,
               problemCategory: treatment,
               problemDescription: effectiveDesc,
               severity: 'Moderate',
@@ -5737,6 +6223,9 @@ class PatientProblemService extends ChangeNotifier {
               assignedDoctorName: assignedDocName,
               assignedDoctorSpecialty: resolvedSpecialty.isNotEmpty ? resolvedSpecialty : 'General Dentistry',
               assignedDoctorClinic: clinic.isNotEmpty ? clinic : 'GS HEALTH Practice',
+              clinicPhone: (parsedClinicPhone.isNotEmpty && parsedClinicPhone.toLowerCase() != 'null')
+                  ? parsedClinicPhone
+                  : null,
               confirmedTimeSlot: slot?.toString(),
               confirmedDate: rawDate,
               city: pCity,
@@ -7589,6 +8078,12 @@ class PatientProblemService extends ChangeNotifier {
     required String name,
     required String email,
     required String phone,
+    String personalPhone = '',
+    String personalPhoneCountryCode = '+91',
+    String clinicPhone = '',
+    String clinicPhoneCountryCode = '+91',
+    bool useSameContactNumber = false,
+    bool canViewPersonalPhone = false,
     required String licenseNumber,
     required String specialty,
     required String clinicName,
@@ -7610,7 +8105,7 @@ class PatientProblemService extends ChangeNotifier {
     bool skipApiRegister = false,
     bool setAsCurrentDoctor = true,
   }) {
-    final cleanEmail = email.trim();
+    final cleanEmail = DoctorModel.sanitizeDisplayEmail(email);
     if (photoBytes != null && cleanEmail.isNotEmpty) {
       _userPhotoCache[cleanEmail.toLowerCase()] = photoBytes;
     }
@@ -7678,6 +8173,12 @@ class PatientProblemService extends ChangeNotifier {
       reviewCount: 1,
       clinicName: cleanClinic,
       phone: cleanPhone,
+      personalPhone: personalPhone.trim(),
+      personalPhoneCountryCode: personalPhoneCountryCode.trim().isNotEmpty ? personalPhoneCountryCode.trim() : '+91',
+      clinicPhone: clinicPhone.trim(),
+      clinicPhoneCountryCode: clinicPhoneCountryCode.trim().isNotEmpty ? clinicPhoneCountryCode.trim() : '+91',
+      useSameContactNumber: useSameContactNumber,
+      canViewPersonalPhone: canViewPersonalPhone || personalPhone.trim().isNotEmpty,
       email: cleanEmail,
       status: status.trim().isNotEmpty ? status.trim() : (existingDoc.status.isNotEmpty ? existingDoc.status : 'Available'),
       nextAvailableSlots: existingDoc.nextAvailableSlots,
@@ -8305,9 +8806,35 @@ class PatientProblemService extends ChangeNotifier {
   final Set<String> _doctorFavouriteDoctorIds = {};
   String _doctorFavouriteDoctorsOwnerId = '';
   bool _isLoadingDoctorFavourites = false;
+  String? _doctorFavouritesError;
+  String? _lastDoctorFavouriteActionError;
 
   List<PatientProfile> get doctorOwnedPatients => List.unmodifiable(_doctorOwnedPatients);
   bool get isLoadingDoctorFavourites => _isLoadingDoctorFavourites;
+  String? get doctorFavouritesError => _doctorFavouritesError;
+  String? get lastDoctorFavouriteActionError => _lastDoctorFavouriteActionError;
+
+  /// True when the active authenticated session belongs to a Doctor / Dentist
+  /// (so Find Doctors & Doctor Profile route heart toggles to `/doctor/favourite-doctors`
+  /// instead of `/patient/my-doctors`).
+  bool get isCurrentSessionDoctor {
+    final sessRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
+    if (sessRole == 'doctor' || sessRole == 'dentist') return true;
+    if (sessRole == 'patient' || sessRole == 'clinic' || sessRole == 'clinic_admin' || sessRole.contains('admin')) {
+      return false;
+    }
+    return _isDentistMode || currentDoctor != null;
+  }
+
+  /// True if [specialist] is the currently logged-in doctor's own account (blocks self-favouriting).
+  bool isDoctorOwnProfile(DoctorModel specialist) {
+    final ownIds = _currentDoctorOwnIdentitySet();
+    if (ownIds.isEmpty) return false;
+    final dId = specialist.id.trim();
+    final dUserId = specialist.userId.trim();
+    return (dId.isNotEmpty && ownIds.contains(dId)) ||
+        (dUserId.isNotEmpty && ownIds.contains(dUserId));
+  }
 
   Set<String> _currentDoctorOwnIdentitySet() {
     final doc = currentDoctor;
@@ -8321,7 +8848,8 @@ class PatientProblemService extends ChangeNotifier {
     };
   }
 
-  /// Authenticated doctor's own Favourite Specialist Doctors (strictly isolated per doctor account, excluding deleted accounts)
+  /// Authenticated doctor's own Favourite Specialist Doctors (strictly isolated per doctor account,
+  /// excluding deleted, unapproved, or inactive doctors, and never including self)
   List<DoctorModel> get doctorFavouriteDoctors {
     final ownIds = _currentDoctorOwnIdentitySet();
     if (ownIds.isEmpty) return const [];
@@ -8331,7 +8859,8 @@ class PatientProblemService extends ChangeNotifier {
     return List.unmodifiable(
       _doctorFavouriteDoctors.where(
         (d) =>
-            !d.isAccountDeleted &&
+            d.isPubliclyEligible &&
+            d.isAvailable &&
             !ownIds.contains(d.id.trim()) &&
             (d.userId.trim().isEmpty || !ownIds.contains(d.userId.trim())),
       ),
@@ -8352,6 +8881,20 @@ class PatientProblemService extends ChangeNotifier {
 
   DoctorModel parseSpecialistMap(Map<dynamic, dynamic> raw) {
     final m = Map<String, dynamic>.from(raw);
+    final parsedPhoto = DoctorModel.parseProfilePhoto(
+      m['profileImageUrl'] ?? m['profile_photo'] ?? m['photoBase64'],
+    );
+    final modes = DoctorModel.parseConsultationModes(m);
+    final publicClinicPhoneFormatted = (m['clinicPhoneFormatted'] ?? m['phone'] ?? '').toString().trim();
+    final publicClinicPhoneDigits = (m['clinicPhone'] ?? m['clinic_phone'] ?? '').toString().trim();
+    final parsedLangs = m['languages'] is List
+        ? (m['languages'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+        : const <String>[];
+    final verStatus = (m['verificationStatus'] ?? m['verification_status'] ?? 'VERIFIED')
+        .toString()
+        .trim()
+        .toUpperCase();
+
     return DoctorModel(
       id: (m['id'] ?? m['userId'] ?? '').toString().trim(),
       userId: (m['userId'] ?? m['user_id'] ?? '').toString().trim(),
@@ -8367,12 +8910,22 @@ class PatientProblemService extends ChangeNotifier {
       city: (m['city'] ?? '').toString().trim(),
       state: (m['state'] ?? '').toString().trim(),
       pincode: (m['pincode'] ?? '').toString().trim(),
-      phone: (m['phone'] ?? '').toString().trim(),
-      email: (m['email'] ?? '').toString().trim(),
+      // Strictly public clinic contact ONLY — NEVER populate personalPhone on specialist cards!
+      phone: publicClinicPhoneFormatted,
+      clinicPhone: publicClinicPhoneDigits,
+      clinicPhoneCountryCode: (m['clinicPhoneCountryCode'] ?? '+91').toString().trim(),
+      personalPhone: '',
+      canViewPersonalPhone: false,
+      email: '',
       status: (m['status'] ?? 'Available').toString().trim(),
+      verificationStatus: verStatus.isNotEmpty ? verStatus : 'VERIFIED',
       nextAvailableSlots: const [],
       consultationFee: (m['consultationFee'] ?? m['consultation_fee'] ?? '').toString().trim(),
-      profileImageUrl: (m['profileImageUrl'] ?? m['profile_photo'])?.toString(),
+      photoBytes: parsedPhoto.bytes,
+      profileImageUrl: parsedPhoto.url,
+      languages: parsedLangs,
+      onlineConsultationEnabled: modes.online,
+      inPersonConsultationEnabled: modes.inPerson,
       isDeleted: m['isDeleted'] == true ||
           m['is_deleted'] == true ||
           (m['deleted_at'] ?? m['deletedAt']) != null &&
@@ -8414,6 +8967,7 @@ class PatientProblemService extends ChangeNotifier {
     if (ownerKey.isEmpty) return;
 
     _isLoadingDoctorFavourites = true;
+    _doctorFavouritesError = null;
     notifyListeners();
     try {
       final res = await ApiService().fetchDoctorFavouriteDoctors();
@@ -8456,9 +9010,15 @@ class PatientProblemService extends ChangeNotifier {
           ..clear()
           ..addAll(parsedIds);
         _doctorFavouriteDoctorsOwnerId = ownerKey;
+        _doctorFavouritesError = null;
+      } else if (res['message'] != null && _doctorFavouriteDoctors.isEmpty) {
+        _doctorFavouritesError = res['message'].toString();
       }
     } catch (e) {
       debugPrint('Error syncing doctor favourite doctors: $e');
+      if (_doctorFavouriteDoctors.isEmpty) {
+        _doctorFavouritesError = 'Unable to load favourite doctors. Pull down to retry.';
+      }
     } finally {
       _isLoadingDoctorFavourites = false;
       notifyListeners();
@@ -8467,9 +9027,15 @@ class PatientProblemService extends ChangeNotifier {
 
   /// Toggle a specialist doctor in the authenticated doctor's own Favourite Doctors list
   Future<bool> toggleDoctorFavouriteSpecialist(DoctorModel specialist) async {
+    _lastDoctorFavouriteActionError = null;
     final ownIds = _currentDoctorOwnIdentitySet();
     final targetId = specialist.id.trim();
-    if (targetId.isEmpty || ownIds.isEmpty || ownIds.contains(targetId)) {
+    if (targetId.isEmpty || ownIds.isEmpty) {
+      _lastDoctorFavouriteActionError = 'Please sign in as a doctor to manage favourite doctors.';
+      return false;
+    }
+    if (ownIds.contains(targetId)) {
+      _lastDoctorFavouriteActionError = 'You cannot add yourself to your Favourite Doctors list.';
       return false;
     }
 
@@ -8478,7 +9044,10 @@ class PatientProblemService extends ChangeNotifier {
         : ((currentDoctor?.id.trim().isNotEmpty == true)
             ? currentDoctor!.id.trim()
             : (SessionService().currentSession?.userId ?? '').trim());
-    if (ownerKey.isEmpty) return false;
+    if (ownerKey.isEmpty) {
+      _lastDoctorFavouriteActionError = 'Please sign in again to manage favourite doctors.';
+      return false;
+    }
 
     // Reset cache if owner changed
     if (_doctorFavouriteDoctorsOwnerId.isNotEmpty && _doctorFavouriteDoctorsOwnerId != ownerKey) {
@@ -8488,6 +9057,11 @@ class PatientProblemService extends ChangeNotifier {
     _doctorFavouriteDoctorsOwnerId = ownerKey;
 
     final wasFav = isDoctorFavouriteSpecialist(specialist);
+    // Block adding pending, rejected, deleted, or inactive doctors as new favourites
+    if (!wasFav && (!specialist.isPubliclyEligible || !specialist.isAvailable)) {
+      _lastDoctorFavouriteActionError = 'Only active, verified doctors can be added to favourites.';
+      return false;
+    }
     final prevDocs = List<DoctorModel>.from(_doctorFavouriteDoctors);
     final prevIds = Set<String>.from(_doctorFavouriteDoctorIds);
 
@@ -8527,8 +9101,20 @@ class PatientProblemService extends ChangeNotifier {
           ..clear()
           ..addAll((res['doctorIds'] as List).map((e) => e.toString().trim()).where((id) => id.isNotEmpty));
       }
+      _lastDoctorFavouriteActionError = null;
       notifyListeners();
       return true;
+    }
+
+    // Surface the truthful backend error reason (e.g. expired session vs eligibility)
+    final statusCode = res['statusCode'];
+    final rawMsg = (res['message'] ?? '').toString().trim();
+    if (statusCode == 401 || statusCode == 403 || rawMsg.toLowerCase().contains('token')) {
+      _lastDoctorFavouriteActionError = 'Session expired. Please log out and log in again.';
+    } else if (rawMsg.isNotEmpty) {
+      _lastDoctorFavouriteActionError = rawMsg;
+    } else {
+      _lastDoctorFavouriteActionError = 'Could not update My Favourite Doctors. Please try again.';
     }
 
     // Roll back on server error
@@ -8558,6 +9144,59 @@ class PatientProblemService extends ChangeNotifier {
       ..addAll(patients);
     _doctorOwnedPatientsOwnerId = resolvedOwner;
     notifyListeners();
+  }
+
+  /// Propagates a patient's latest preferred languages across all doctor-facing caches
+  /// (`_doctorOwnedPatients`, `_allPatients`, `_requests`, `_dentistAssignedRequests`)
+  /// so language updates appear live without requiring logout/login.
+  void upsertPatientLanguagesInCache({
+    String? patientId,
+    String? phone,
+    required List<String> languages,
+    bool notify = true,
+  }) {
+    final cleanPid = (patientId ?? '').trim();
+    final cleanDigits = (phone ?? '').replaceAll(RegExp(r'\D'), '');
+    final phone10 = cleanDigits.length >= 10
+        ? cleanDigits.substring(cleanDigits.length - 10)
+        : cleanDigits;
+    if (cleanPid.isEmpty && phone10.length < 10) return;
+
+    final normalizedLangs = PatientProfile.parseLanguages(languages);
+
+    bool matchesPatient(String idVal, String phoneVal) {
+      if (cleanPid.isNotEmpty && idVal.trim() == cleanPid) return true;
+      if (phone10.length >= 10) {
+        final pd = phoneVal.replaceAll(RegExp(r'\D'), '');
+        final p10 = pd.length >= 10 ? pd.substring(pd.length - 10) : pd;
+        if (p10 == phone10) return true;
+      }
+      return false;
+    }
+
+    for (final p in _doctorOwnedPatients) {
+      if (matchesPatient(p.id, p.phone)) {
+        p.languages = List<String>.from(normalizedLangs);
+      }
+    }
+    for (final p in _allPatients) {
+      if (matchesPatient(p.id, p.phone)) {
+        p.languages = List<String>.from(normalizedLangs);
+      }
+    }
+    for (final r in _requests) {
+      if (matchesPatient(r.patientId ?? '', r.patientPhone)) {
+        r.patientLanguages = List<String>.from(normalizedLangs);
+      }
+    }
+    for (final r in _dentistAssignedRequests) {
+      if (matchesPatient(r.patientId ?? '', r.patientPhone)) {
+        r.patientLanguages = List<String>.from(normalizedLangs);
+      }
+    }
+    if (notify) {
+      notifyListeners();
+    }
   }
 
   /// Sync ONLY patients legitimately associated with the currently logged-in doctor from backend API.
@@ -8593,7 +9232,12 @@ class PatientProblemService extends ChangeNotifier {
         final key = raw10.isNotEmpty ? 'p:$raw10' : (id.isNotEmpty ? 'id:$id' : 'n:${name.toLowerCase()}');
         if (!seenKeys.add(key)) continue;
 
-        parsed.add(PatientProfile(
+        final parsedLangs = PatientProfile.parseLanguages(
+          item['languages'],
+          preferredFallback: item['preferredLanguage'] ?? item['preferred_language'],
+        );
+
+        final patientProfile = PatientProfile(
           id: id,
           name: name,
           phone: raw10.isNotEmpty ? raw10 : phone,
@@ -8608,7 +9252,17 @@ class PatientProblemService extends ChangeNotifier {
           pincode: (item['pincode'] ?? '').toString().trim(),
           address: (item['address'] ?? '').toString().trim(),
           emergencyContact: (item['emergencyContact'] ?? item['emergency_contact'] ?? '').toString().trim(),
-        ));
+          languages: parsedLangs,
+        );
+        parsed.add(patientProfile);
+
+        // Keep _allPatients & appointment requests synced with the latest patient language preference
+        upsertPatientLanguagesInCache(
+          patientId: id,
+          phone: raw10.isNotEmpty ? raw10 : phone,
+          languages: parsedLangs,
+          notify: false,
+        );
       }
 
       if (search == null || search.trim().isEmpty) {
@@ -8813,7 +9467,11 @@ class PatientProblemService extends ChangeNotifier {
     String? doctorCity,
     String? doctorPincode,
     String? doctorPhone,
-    bool sendWhatsApp = false,
+    String? preferredDate,
+    String? preferredTime,
+    String? consultationMode,
+    bool sendWhatsApp = true,
+    bool? whatsappConsent,
     bool isFriendReferral = false,
     bool autoCreateReferredPatient = true,
   }) async {
@@ -8906,7 +9564,11 @@ class PatientProblemService extends ChangeNotifier {
         doctorCity: doctorCity,
         doctorPincode: doctorPincode,
         doctorPhone: doctorPhone,
-        sendWhatsApp: sendWhatsApp,
+        preferredDate: preferredDate,
+        preferredTime: preferredTime,
+        consultationMode: consultationMode,
+        sendWhatsApp: whatsappConsent ?? sendWhatsApp,
+        whatsappConsent: whatsappConsent ?? sendWhatsApp,
         isFriendReferral: isFriendReferral,
         autoCreateReferredPatient: autoCreateReferredPatient,
       );
@@ -9049,21 +9711,94 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   /// Doctor Accepts Referral
-  Future<bool> acceptPatientReferralByDoctor(String referralId, {String? confirmedTimeSlot}) async {
+  String? _lastReferralAcceptError;
+  String? get lastReferralAcceptError => _lastReferralAcceptError;
+
+  PatientReferral? _lastAcceptedReferral;
+  PatientReferral? get lastAcceptedReferral => _lastAcceptedReferral;
+
+  void _replaceReferralRecordLocally(PatientReferral updated) {
+    void replaceIn(List<PatientReferral> list) {
+      final idx = list.indexWhere((r) => r.id == updated.id);
+      if (idx != -1) list[idx] = updated;
+    }
+
+    replaceIn(_doctorReceivedPatientReferrals);
+    replaceIn(_myCreatedPatientReferrals);
+    replaceIn(_receivedForMePatientReferrals);
+    replaceIn(_clinicPatientReferrals);
+    replaceIn(_adminPatientReferrals);
+    notifyListeners();
+  }
+
+  Future<bool> acceptPatientReferralByDoctor(
+    String referralId, {
+    String? confirmedDate,
+    String? confirmedTimeSlot,
+    String? consultationMode,
+  }) async {
+    _lastReferralAcceptError = null;
+    _lastAcceptedReferral = null;
     if (!_canCurrentRoleMutateReferralStatus()) {
       debugPrint('Blocked referral accept attempt from non-doctor/patient session.');
+      _lastReferralAcceptError = 'Not authorized to accept referrals.';
       return false;
     }
     try {
-      final res = await ApiService().acceptPatientReferral(referralId, confirmedTimeSlot: confirmedTimeSlot);
+      final res = await ApiService().acceptPatientReferral(
+        referralId,
+        confirmedDate: confirmedDate,
+        confirmedTimeSlot: confirmedTimeSlot,
+        consultationMode: consultationMode,
+      );
       if (res['success'] == true) {
+        if (res['referral'] is Map) {
+          try {
+            final parsed = PatientReferral.fromJson(Map<String, dynamic>.from(res['referral'] as Map));
+            _lastAcceptedReferral = parsed;
+            _replaceReferralRecordLocally(parsed);
+            return true;
+          } catch (_) {}
+        }
         _applyReferralStatusLocally(referralId, status: 'Accepted');
         return true;
       }
+      _lastReferralAcceptError = res['message']?.toString() ?? 'Could not accept referral.';
     } catch (e) {
       debugPrint('Error accepting referral: $e');
+      _lastReferralAcceptError = 'Error accepting referral: $e';
     }
     return false;
+  }
+
+  /// Fetches credential-free WhatsApp Business API readiness from backend.
+  Future<Map<String, dynamic>> getWhatsAppConfigStatus() {
+    return ApiService().getWhatsAppConfigStatus();
+  }
+
+  /// Sends the accepted-referral WhatsApp appointment confirmation via secure backend API
+  /// (or logs manual WhatsApp fallback with `deliveryMode: 'manual_fallback'`)
+  /// and updates local referral lists with the truthful provider status.
+  Future<Map<String, dynamic>> sendAcceptedReferralWhatsApp(
+    String referralId, {
+    String? customMessage,
+    bool whatsappConsent = true,
+    String? deliveryMode,
+  }) async {
+    final res = await ApiService().sendReferralWhatsAppNotification(
+      referralId,
+      messageType: 'accepted',
+      customMessage: customMessage,
+      whatsappConsent: whatsappConsent,
+      deliveryMode: deliveryMode,
+    );
+    if (res['referral'] is Map) {
+      try {
+        final parsed = PatientReferral.fromJson(Map<String, dynamic>.from(res['referral'] as Map));
+        _replaceReferralRecordLocally(parsed);
+      } catch (_) {}
+    }
+    return res;
   }
 
   /// Doctor Rejects Referral
@@ -10456,7 +11191,13 @@ class PatientProblemService extends ChangeNotifier {
   Future<Map<String, dynamic>> updateDoctorProfessionalProfile({
     required String doctorId,
     String? name,
+    String? email,
     String? phone,
+    String? personalPhone,
+    String? personalPhoneCountryCode,
+    String? clinicPhone,
+    String? clinicPhoneCountryCode,
+    bool? useSameContactNumber,
     String? specialty,
     String? qualification,
     int? experienceYears,
@@ -10498,7 +11239,14 @@ class PatientProblemService extends ChangeNotifier {
 
     final payload = <String, dynamic>{
       if (name != null) 'name': name,
+      if (email != null) 'email': email.trim(),
+      if (email != null && email.trim().isEmpty) 'clearEmail': true,
       if (phone != null) 'phone': phone,
+      if (personalPhone != null) 'personalPhone': personalPhone,
+      if (personalPhoneCountryCode != null) 'personalPhoneCountryCode': personalPhoneCountryCode,
+      if (clinicPhone != null) 'clinicPhone': clinicPhone,
+      if (clinicPhoneCountryCode != null) 'clinicPhoneCountryCode': clinicPhoneCountryCode,
+      if (useSameContactNumber != null) 'useSameContactNumber': useSameContactNumber,
       if (specialty != null) 'specialty': specialty,
       if (qualification != null) 'qualification': qualification,
       if (experienceYears != null) 'experienceYears': experienceYears,
@@ -10529,7 +11277,12 @@ class PatientProblemService extends ChangeNotifier {
 
     final apiRes = await ApiService().updateDoctorProfileWithResult(doctorId, payload);
     final apiCode = (apiRes['code'] ?? '').toString();
-    if (apiRes['success'] != true && apiCode.startsWith('PROFILE_IMAGE_')) {
+    if (apiRes['success'] != true &&
+        (apiCode.startsWith('PROFILE_IMAGE_') ||
+            apiCode == 'INVALID_PERSONAL_PHONE' ||
+            apiCode == 'INVALID_CLINIC_PHONE' ||
+            apiCode == 'INVALID_EMAIL' ||
+            apiCode == 'EMAIL_ALREADY_REGISTERED')) {
       return apiRes;
     }
 
@@ -10549,6 +11302,27 @@ class PatientProblemService extends ChangeNotifier {
       }
     }
 
+    final nextSameFlag = useSameContactNumber ?? baseDoc.useSameContactNumber;
+    final nextPersonalPhone = personalPhone != null ? personalPhone.trim() : baseDoc.personalPhone;
+    final nextPersonalCc = personalPhoneCountryCode != null && personalPhoneCountryCode.trim().isNotEmpty
+        ? personalPhoneCountryCode.trim()
+        : baseDoc.personalPhoneCountryCode;
+    final nextClinicPhone = nextSameFlag
+        ? nextPersonalPhone
+        : (clinicPhone != null ? clinicPhone.trim() : baseDoc.clinicPhone);
+    final nextClinicCc = nextSameFlag
+        ? nextPersonalCc
+        : (clinicPhoneCountryCode != null && clinicPhoneCountryCode.trim().isNotEmpty
+            ? clinicPhoneCountryCode.trim()
+            : baseDoc.clinicPhoneCountryCode);
+    final nextPublicPhone = nextClinicPhone.isNotEmpty
+        ? '$nextClinicCc $nextClinicPhone'
+        : (clinicPhone != null || useSameContactNumber != null ? '' : (phone ?? baseDoc.phone));
+
+    final nextEmail = email != null
+        ? DoctorModel.sanitizeDisplayEmail(email)
+        : baseDoc.displayEmail;
+
     final updatedDoc = DoctorModel(
       id: baseDoc.id,
       userId: baseDoc.userId,
@@ -10560,8 +11334,14 @@ class PatientProblemService extends ChangeNotifier {
       rating: baseDoc.rating,
       reviewCount: baseDoc.reviewCount,
       clinicName: clinicName ?? baseDoc.clinicName,
-      phone: phone ?? baseDoc.phone,
-      email: baseDoc.email,
+      phone: nextPublicPhone,
+      personalPhone: nextPersonalPhone,
+      personalPhoneCountryCode: nextPersonalCc,
+      clinicPhone: nextClinicPhone,
+      clinicPhoneCountryCode: nextClinicCc,
+      useSameContactNumber: nextSameFlag,
+      canViewPersonalPhone: baseDoc.canViewPersonalPhone || nextPersonalPhone.isNotEmpty,
+      email: nextEmail,
       status: status ?? baseDoc.status,
       onlineStatus: baseDoc.onlineStatus,
       verificationStatus: verificationStatus ?? baseDoc.verificationStatus,
@@ -10592,8 +11372,23 @@ class PatientProblemService extends ChangeNotifier {
     if (currentDoctor != null &&
         (currentDoctor!.id == doctorId ||
             currentDoctor!.userId == doctorId ||
-            currentDoctor!.email.toLowerCase() == updatedDoc.email.toLowerCase())) {
+            (currentDoctor!.email.isNotEmpty &&
+                updatedDoc.email.isNotEmpty &&
+                currentDoctor!.email.toLowerCase() == updatedDoc.email.toLowerCase()))) {
       currentDoctor = updatedDoc;
+      await SessionService().updateSessionUser(
+        name: updatedDoc.name,
+        email: updatedDoc.displayEmail,
+        additionalMetadata: {
+          'email': updatedDoc.displayEmail,
+          'personalPhone': updatedDoc.personalPhone,
+          'personalPhoneCountryCode': updatedDoc.personalPhoneCountryCode,
+          'clinicPhone': updatedDoc.clinicPhone,
+          'clinicPhoneCountryCode': updatedDoc.clinicPhoneCountryCode,
+          'clinicPhoneFormatted': updatedDoc.formattedClinicContact,
+          'useSameContactNumber': updatedDoc.useSameContactNumber,
+        },
+      );
     }
 
     _saveToStorage();
@@ -10890,14 +11685,62 @@ class PatientProblemService extends ChangeNotifier {
   // CLINIC DASHBOARD HELPERS, DETAILS, BOOKINGS & AD REQUESTS
   // ─────────────────────────────────────────────
 
-  ClinicModel? resolveClinic({String? explicitClinicName}) {
-    final targetName = (explicitClinicName ?? _authenticatedClinicName).trim().toLowerCase();
-    final targetId = _authenticatedClinicId.trim();
+  static String _canonicalPhone10Local(String raw) {
+    final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.length == 14 && digits.startsWith('0091')) return digits.substring(4);
+    if (digits.length == 13 && digits.startsWith('910')) return digits.substring(3);
+    if (digits.length == 12 && digits.startsWith('91')) return digits.substring(2);
+    if (digits.length == 11 && digits.startsWith('0')) return digits.substring(1);
+    if (digits.length > 10) return digits.substring(digits.length - 10);
+    return digits;
+  }
 
-    if (targetId.isNotEmpty) {
-      final byId = _allClinics.where((c) => c.id == targetId || c.userId == targetId).firstOrNull;
+  static bool _isPlaceholderClinicName(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return lower.isEmpty ||
+        lower == 'patient' ||
+        lower == 'clinic' ||
+        lower == 'user' ||
+        lower == 'doctor' ||
+        lower == 'clinic workspace';
+  }
+
+  ClinicModel? resolveClinic({String? explicitClinicName}) {
+    final session = SessionService().currentSession;
+    final rawTargetName = (explicitClinicName ?? _authenticatedClinicName).trim();
+    final targetName = _isPlaceholderClinicName(rawTargetName) ? '' : rawTargetName.toLowerCase();
+
+    final candidateIds = <String>{
+      if (_authenticatedClinicId.trim().isNotEmpty) _authenticatedClinicId.trim(),
+      if ((session?.clinicId ?? '').trim().isNotEmpty) session!.clinicId!.trim(),
+      if ((session?.canonicalUserId ?? '').trim().isNotEmpty) session!.canonicalUserId.trim(),
+      if ((session?.userId ?? '').trim().isNotEmpty) session!.userId.trim(),
+    };
+
+    // 1. Authoritative match by clinic ID or linked owner user ID
+    if (candidateIds.isNotEmpty) {
+      final byId = _allClinics
+          .where((c) => candidateIds.contains(c.id.trim()) || candidateIds.contains(c.userId.trim()))
+          .firstOrNull;
       if (byId != null) return byId;
     }
+
+    // 2. Match by registered clinic mobile number (canonical 10-digit)
+    final candidatePhones = <String>{
+      _canonicalPhone10Local(_authenticatedClinicPhone),
+      _canonicalPhone10Local(session?.phone ?? ''),
+      _canonicalPhone10Local(session?.metadata['clinicPhone']?.toString() ?? ''),
+    }..removeWhere((p) => p.length < 10);
+
+    if (candidatePhones.isNotEmpty) {
+      final byPhone = _allClinics.where((c) {
+        final cPhone10 = _canonicalPhone10Local(c.phone);
+        return cPhone10.length >= 10 && candidatePhones.contains(cPhone10);
+      }).firstOrNull;
+      if (byPhone != null) return byPhone;
+    }
+
+    // 3. Match by explicit non-placeholder clinic name
     if (targetName.isNotEmpty) {
       final byName = _allClinics
           .where((c) => c.clinicName.trim().toLowerCase() == targetName)
@@ -11104,6 +11947,14 @@ class PatientProblemService extends ChangeNotifier {
     required String clinicId,
     required String clinicName,
     required String location,
+    String? city,
+    String? district,
+    String? state,
+    String? pincode,
+    String? country,
+    double? latitude,
+    double? longitude,
+    String? placeId,
     String? previousClinicName,
     String? coverImageUrl,
     Uint8List? coverImageBytes,
@@ -11175,8 +12026,19 @@ class PatientProblemService extends ChangeNotifier {
         id: base.id,
         userId: base.userId,
         clinicName: cleanName.isNotEmpty ? cleanName : base.clinicName,
-        location: cleanLoc,
+        location: cleanLoc.isNotEmpty ? cleanLoc : base.location,
+        clinicAddress: cleanLoc.isNotEmpty ? cleanLoc : base.clinicAddress,
+        city: city != null ? city.trim() : base.city,
+        district: district != null ? district.trim() : base.district,
+        state: state != null ? state.trim() : base.state,
+        pincode: pincode != null ? pincode.trim() : base.pincode,
+        country: (country != null && country.trim().isNotEmpty) ? country.trim() : base.country,
+        placeId: placeId != null ? placeId.trim() : base.placeId,
+        latitude: latitude ?? base.latitude,
+        longitude: longitude ?? base.longitude,
+        associatedDoctorsCount: base.associatedDoctorsCount,
         phone: base.phone,
+        email: base.email,
         coverImageUrl: removeCoverPhoto
             ? ''
             : (coverImageUrl != null && coverImageUrl.trim().isNotEmpty
@@ -11205,6 +12067,15 @@ class PatientProblemService extends ChangeNotifier {
           id: resolvedId,
           clinicName: cleanName,
           location: cleanLoc,
+          clinicAddress: cleanLoc,
+          city: (city ?? '').trim(),
+          district: (district ?? '').trim(),
+          state: (state ?? '').trim(),
+          pincode: (pincode ?? '').trim(),
+          country: (country != null && country.trim().isNotEmpty) ? country.trim() : 'India',
+          placeId: (placeId ?? '').trim(),
+          latitude: latitude,
+          longitude: longitude,
           coverImageUrl: _authenticatedClinicCoverUrl,
           isFeatured: _authenticatedClinicIsFeatured,
           featuredPlan: _authenticatedClinicFeaturedPlan,
@@ -11262,6 +12133,14 @@ class PatientProblemService extends ChangeNotifier {
       clinicId: resolvedId,
       clinicName: cleanName,
       location: cleanLoc,
+      city: city,
+      district: district,
+      state: state,
+      pincode: pincode,
+      country: country,
+      latitude: latitude,
+      longitude: longitude,
+      placeId: placeId,
       coverImageUrl: removeCoverPhoto ? null : coverImageUrl,
       removeCoverPhoto: removeCoverPhoto,
       departmentIds: departmentIds,

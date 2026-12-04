@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -198,6 +199,60 @@ void main() {
     }
     expect(iconSMinX - iconGMaxX, greaterThanOrEqualTo(20),
         reason: 'App icon G and S must be clearly separated without collision');
+  });
+
+  test('All Android mipmap launcher PNGs are valid %PNG files with cleanly separated G and S letters (zero collision)', () async {
+    final mipmaps = <String, int>{
+      'android/app/src/main/res/mipmap-mdpi/ic_launcher.png': 48,
+      'android/app/src/main/res/mipmap-hdpi/ic_launcher.png': 72,
+      'android/app/src/main/res/mipmap-xhdpi/ic_launcher.png': 96,
+      'android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png': 144,
+      'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png': 192,
+    };
+
+    for (final entry in mipmaps.entries) {
+      final file = File(entry.key);
+      expect(file.existsSync(), isTrue, reason: 'Missing ${entry.key}');
+      final bytes = file.readAsBytesSync();
+      expect(bytes.length, greaterThan(8));
+      // Rule #4: strict %PNG binary signature
+      expect(bytes.sublist(0, 4), equals(<int>[0x89, 0x50, 0x4E, 0x47]),
+          reason: '${entry.key} must have a valid %PNG header');
+
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final img = frame.image;
+      expect(img.width, entry.value, reason: '${entry.key} width');
+      expect(img.height, entry.value, reason: '${entry.key} height');
+
+      final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      expect(bd, isNotNull);
+      final rgba = bd!.buffer.asUint8List();
+
+      int gMaxX = -1;
+      int sMinX = 99999;
+      final yStart = (img.height * 0.20).round();
+      final yEnd = (img.height * 0.56).round();
+      for (int y = yStart; y < yEnd; y++) {
+        for (int x = 0; x < img.width; x++) {
+          final idx = (y * img.width + x) * 4;
+          final r = rgba[idx];
+          final b = rgba[idx + 2];
+          final a = rgba[idx + 3];
+          if (a > 30) {
+            if (b - r > 20 && r < 90 && x < (img.width * 0.55).round()) {
+              if (x > gMaxX) gMaxX = x;
+            }
+            if (r - b > 40 && x > (img.width * 0.45).round()) {
+              if (x < sMinX) sMinX = x;
+            }
+          }
+        }
+      }
+      final gap = sMinX - gMaxX;
+      expect(gap, greaterThanOrEqualTo(3),
+          reason: '${entry.key}: G and S must not collide (actual gap: $gap px)');
+    }
   });
 
   testWidgets('GsHealthLogo scales responsively and stays exactly horizontally centered with true aspect ratio across mobile, tablet, and desktop', (WidgetTester tester) async {

@@ -53,6 +53,7 @@ const PERMISSION_CONSTANTS = {
     DOCTOR_VIEW: 'DOCTOR_VIEW',
     DOCTOR_AVAILABILITY_VIEW: 'DOCTOR_AVAILABILITY_VIEW',
     DOCTOR_PROFILE_VIEW: 'DOCTOR_PROFILE_VIEW',
+    DOCTOR_PERSONAL_CONTACT_VIEW: 'DOCTOR_PERSONAL_CONTACT_VIEW',
     DENTIST_CREATE: 'DENTIST_CREATE',
     DENTIST_EDIT: 'DENTIST_EDIT',
 
@@ -1389,8 +1390,11 @@ function _hydrateClinicRecord(c) {
     const parsedLng = rawLng !== null && rawLng !== '' && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null;
     const resolvedAddress = String(c.clinic_address || c.location || uMeta.clinicAddress || '').trim();
     const resolvedCity = String(c.city || u?.city || uMeta.city || '').trim();
+    const resolvedDistrict = String(c.district || u?.district || uMeta.district || '').trim();
     const resolvedState = String(c.state || u?.state || uMeta.state || '').trim();
     const resolvedPincode = String(c.pincode || u?.pincode || uMeta.pincode || '').trim();
+    const resolvedCountry = String(c.country || uMeta.country || 'India').trim() || 'India';
+    const resolvedPlaceId = String(c.place_id || c.placeId || uMeta.placeId || uMeta.place_id || '').trim();
     const hasExplicitCoverOnRow = c.cover_image_url !== undefined && c.cover_image_url !== null;
     const resolvedCoverUrl = hasExplicitCoverOnRow
         ? String(c.cover_image_url || '').trim()
@@ -1419,8 +1423,12 @@ function _hydrateClinicRecord(c) {
         clinicAddress: resolvedAddress,
         location: c.location || resolvedAddress,
         city: resolvedCity,
+        district: resolvedDistrict,
         state: resolvedState,
         pincode: resolvedPincode,
+        country: resolvedCountry,
+        place_id: resolvedPlaceId,
+        placeId: resolvedPlaceId,
         latitude: parsedLat,
         longitude: parsedLng,
         cover_image_url: resolvedCoverUrl,
@@ -1437,7 +1445,7 @@ function _hydrateClinicRecord(c) {
 // 2. CLINIC MODEL (Supabase PostgreSQL)
 const Clinic = {
     async findOne(query) {
-        let req = supabaseAdmin.from('clinics').select('*, users(id, name, email, phone, state, city, pincode, latitude, longitude, device_token)');
+        let req = supabaseAdmin.from('clinics').select('*, users(id, name, email, phone, role, state, city, pincode, latitude, longitude, device_token)');
         for (const [key, val] of Object.entries(query)) {
             if (key === 'clinic_name' && typeof val === 'string') {
                 const safePattern = val.trim().replace(/[%_]/g, '\\$&');
@@ -1466,7 +1474,7 @@ const Clinic = {
     },
 
     async findById(id) {
-        let { data, error } = await supabaseAdmin.from('clinics').select('*, users(id, name, email, phone, state, city, pincode, latitude, longitude, device_token)').eq('id', id).single();
+        let { data, error } = await supabaseAdmin.from('clinics').select('*, users(id, name, email, phone, role, state, city, pincode, latitude, longitude, device_token)').eq('id', id).single();
         if (error) {
             const fb = await supabaseAdmin.from('clinics').select('*').eq('id', id).single();
             if (fb.error) return null;
@@ -1477,7 +1485,7 @@ const Clinic = {
 
     async find(query = {}) {
         try {
-            let req = supabaseAdmin.from('clinics').select('*, users(id, name, email, phone, state, city, pincode, latitude, longitude, device_token)');
+            let req = supabaseAdmin.from('clinics').select('*, users(id, name, email, phone, role, state, city, pincode, latitude, longitude, device_token)');
             if (query.clinicName) {
                 req = req.ilike('clinic_name', `%${query.clinicName}%`);
             }
@@ -1512,8 +1520,11 @@ const Clinic = {
 
         const cleanAddress = String(clinicData.clinic_address || clinicData.clinicAddress || clinicData.location || '').trim();
         const cleanCity = String(clinicData.city || '').trim();
+        const cleanDistrict = String(clinicData.district || '').trim();
         const cleanState = String(clinicData.state || '').trim();
         const cleanPincode = String(clinicData.pincode || '').trim();
+        const cleanCountry = String(clinicData.country || 'India').trim() || 'India';
+        const cleanPlaceId = String(clinicData.place_id || clinicData.placeId || '').trim();
 
         const basePayload = {
             user_id: validUserId,
@@ -1530,8 +1541,11 @@ const Clinic = {
             verification_status: clinicData.verification_status || clinicData.verificationStatus || 'PENDING_VERIFICATION',
             clinic_address: cleanAddress,
             city: cleanCity,
+            ...(cleanDistrict ? { district: cleanDistrict } : {}),
             state: cleanState,
             pincode: cleanPincode,
+            ...(cleanCountry ? { country: cleanCountry } : {}),
+            ...(cleanPlaceId ? { place_id: cleanPlaceId } : {}),
             latitude: Number.isFinite(parsedLat) ? parsedLat : null,
             longitude: Number.isFinite(parsedLng) ? parsedLng : null,
             ...(Array.isArray(clinicData.department_ids || clinicData.departmentIds)
@@ -1541,21 +1555,41 @@ const Clinic = {
 
         let { data, error } = await supabaseAdmin.from('clinics').insert(fullPayload).select().single();
         if (error) {
-            // Pre-Migration-06 schema fallback: retry with base columns
-            const fb = await supabaseAdmin.from('clinics').insert(basePayload).select().single();
-            if (fb.error) {
-                console.error('❌ Supabase Clinic Insert Error:', fb.error.message);
-                throw fb.error;
+            // Try without district/country/place_id columns first (keeps lat/lng/city/state/pincode on Migration-06 schemas)
+            const midPayload = { ...fullPayload };
+            delete midPayload.district;
+            delete midPayload.country;
+            delete midPayload.place_id;
+            const mid = await supabaseAdmin.from('clinics').insert(midPayload).select().single();
+            if (!mid.error && mid.data) {
+                data = {
+                    ...mid.data,
+                    district: cleanDistrict,
+                    country: cleanCountry,
+                    place_id: cleanPlaceId,
+                    placeId: cleanPlaceId,
+                };
+            } else {
+                // Pre-Migration-06 schema fallback: retry with base columns
+                const fb = await supabaseAdmin.from('clinics').insert(basePayload).select().single();
+                if (fb.error) {
+                    console.error('❌ Supabase Clinic Insert Error:', fb.error.message);
+                    throw fb.error;
+                }
+                data = {
+                    ...fb.data,
+                    clinic_address: cleanAddress,
+                    city: cleanCity,
+                    district: cleanDistrict,
+                    state: cleanState,
+                    pincode: cleanPincode,
+                    country: cleanCountry,
+                    place_id: cleanPlaceId,
+                    placeId: cleanPlaceId,
+                    latitude: Number.isFinite(parsedLat) ? parsedLat : null,
+                    longitude: Number.isFinite(parsedLng) ? parsedLng : null,
+                };
             }
-            data = {
-                ...fb.data,
-                clinic_address: cleanAddress,
-                city: cleanCity,
-                state: cleanState,
-                pincode: cleanPincode,
-                latitude: Number.isFinite(parsedLat) ? parsedLat : null,
-                longitude: Number.isFinite(parsedLng) ? parsedLng : null,
-            };
         }
         return _hydrateClinicRecord(data);
     },
@@ -1567,8 +1601,17 @@ const Clinic = {
             const { data, error } = await supabaseAdmin.from('clinics').update(payload).eq('id', id).select().maybeSingle();
             if (!error && data) return _hydrateClinicRecord(data);
             if (error) {
+                // Step 1 fallback: strip district/country/place_id if those columns are not yet migrated
+                const midPayload = { ...payload };
+                delete midPayload.district;
+                delete midPayload.country;
+                delete midPayload.place_id;
+                const mid = await supabaseAdmin.from('clinics').update(midPayload).eq('id', id).select().maybeSingle();
+                if (!mid.error && mid.data) {
+                    return _hydrateClinicRecord({ ...mid.data, ...updateData });
+                }
                 // Pre-Migration-06 schema fallback: strip unmigrated optional columns and retry
-                const safePayload = { ...payload };
+                const safePayload = { ...midPayload };
                 delete safePayload.clinic_address;
                 delete safePayload.city;
                 delete safePayload.state;
@@ -2903,7 +2946,7 @@ const Appointment = {
     },
 
     async find(query = {}) {
-        let req = supabaseAdmin.from('appointments').select('*, patient:users!patient_id(*), dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users(id, name, phone, email, biometric_token), clinics(id, clinic_name, location)), clinic:clinics!clinic_id(id, clinic_name, location)');
+        let req = supabaseAdmin.from('appointments').select('*, patient:users!patient_id(*), dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users(id, name, phone, email, biometric_token, device_token), clinics(*, users(id, role, phone))), clinic:clinics!clinic_id(*, users(id, role, phone))');
         const pId = query.patient_id || query.patientId;
         if (pId) {
             const resolvedP = await resolveUserUuid(pId);
@@ -3018,7 +3061,7 @@ const Appointment = {
     },
 
     async findById(id) {
-        const { data, error } = await supabaseAdmin.from('appointments').select('*, patient:users!patient_id(*), dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users(id, name, phone, email, biometric_token), clinics(id, clinic_name, location)), clinic:clinics!clinic_id(id, clinic_name, location)').eq('id', id).single();
+        const { data, error } = await supabaseAdmin.from('appointments').select('*, patient:users!patient_id(*), dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users(id, name, phone, email, biometric_token, device_token), clinics(*, users(id, role, phone))), clinic:clinics!clinic_id(*, users(id, role, phone))').eq('id', id).single();
         if (error) return null;
         return data;
     },
@@ -5270,7 +5313,38 @@ const PatientClinic = {
 const _inMemoryDoctorFavouriteDoctors = [];
 
 const DoctorFavouriteDoctor = {
-    async _getFromUserMeta(doctorUserId) {
+    _normalizeRecords(rawRecords, rawIds, ownerDoctorUserId) {
+        const cleanOwner = String(ownerDoctorUserId || '').trim();
+        const byDocId = new Map();
+        if (Array.isArray(rawRecords)) {
+            for (const item of rawRecords) {
+                if (!item || typeof item !== 'object') continue;
+                const docId = String(item.favourite_doctor_id || item.favouriteDoctorId || item.doctorId || '').trim();
+                if (!docId || byDocId.has(docId)) continue;
+                byDocId.set(docId, {
+                    id: String(item.id || `dfd_${cleanOwner}_${docId}`),
+                    owner_doctor_user_id: cleanOwner,
+                    favourite_doctor_id: docId,
+                    created_at: String(item.created_at || item.createdAt || new Date().toISOString()),
+                });
+            }
+        }
+        if (Array.isArray(rawIds)) {
+            for (const rawId of rawIds) {
+                const docId = String(rawId || '').trim();
+                if (!docId || byDocId.has(docId)) continue;
+                byDocId.set(docId, {
+                    id: `dfd_${cleanOwner}_${docId}`,
+                    owner_doctor_user_id: cleanOwner,
+                    favourite_doctor_id: docId,
+                    created_at: new Date().toISOString(),
+                });
+            }
+        }
+        return Array.from(byDocId.values());
+    },
+
+    async _getRecordsFromUserMeta(doctorUserId) {
         try {
             const { data, error } = await supabaseAdmin
                 .from('users')
@@ -5279,16 +5353,23 @@ const DoctorFavouriteDoctor = {
                 .maybeSingle();
             if (!error && data) {
                 const meta = _parseUserMetaJson(data.device_token);
-                if (Array.isArray(meta.doctorFavouriteDoctorIds)) {
-                    return [...new Set(meta.doctorFavouriteDoctorIds.map(x => String(x || '').trim()).filter(Boolean))];
-                }
-                return [];
+                return this._normalizeRecords(
+                    meta.doctorFavouriteDoctorRecords,
+                    meta.doctorFavouriteDoctorIds,
+                    doctorUserId
+                );
             }
         } catch (_) { }
         return null;
     },
 
-    async _saveToUserMeta(doctorUserId, doctorIds) {
+    async _getFromUserMeta(doctorUserId) {
+        const records = await this._getRecordsFromUserMeta(doctorUserId);
+        if (records === null) return null;
+        return records.map(r => r.favourite_doctor_id);
+    },
+
+    async _saveRecordsToUserMeta(doctorUserId, records) {
         try {
             const { data, error } = await supabaseAdmin
                 .from('users')
@@ -5297,10 +5378,12 @@ const DoctorFavouriteDoctor = {
                 .maybeSingle();
             if (error || !data) return false;
             const meta = _parseUserMetaJson(data.device_token);
-            const cleanIds = [...new Set((doctorIds || []).map(x => String(x || '').trim()).filter(Boolean))];
+            const normalized = this._normalizeRecords(records, [], doctorUserId);
+            const cleanIds = normalized.map(r => r.favourite_doctor_id);
             const nextToken = JSON.stringify({
                 ...meta,
-                doctorFavouriteDoctorIds: cleanIds
+                doctorFavouriteDoctorIds: cleanIds,
+                doctorFavouriteDoctorRecords: normalized,
             });
             const { error: updErr } = await supabaseAdmin
                 .from('users')
@@ -5312,7 +5395,12 @@ const DoctorFavouriteDoctor = {
         }
     },
 
-    async getFavouriteDoctorsForDoctor(doctorUserId) {
+    async _saveToUserMeta(doctorUserId, doctorIds) {
+        const records = this._normalizeRecords([], doctorIds, doctorUserId);
+        return this._saveRecordsToUserMeta(doctorUserId, records);
+    },
+
+    async getFavouriteRecordsForDoctor(doctorUserId) {
         if (!doctorUserId) return [];
         const cleanOwnerId = doctorUserId.toString().trim();
         if (!cleanOwnerId) return [];
@@ -5321,27 +5409,31 @@ const DoctorFavouriteDoctor = {
         try {
             const { data, error } = await supabaseAdmin
                 .from('doctor_favourite_doctors')
-                .select('favourite_doctor_id, created_at')
+                .select('id, owner_doctor_user_id, favourite_doctor_id, created_at')
                 .eq('owner_doctor_user_id', cleanOwnerId)
                 .order('created_at', { ascending: false });
             if (!error && Array.isArray(data)) {
-                return [...new Set(data.map(r => String(r.favourite_doctor_id || '').trim()).filter(Boolean))];
+                return this._normalizeRecords(data, [], cleanOwnerId);
             }
         } catch (_) { }
 
-        // 2. Fallback: per-doctor users.device_token JSON metadata (persists across restarts before migration)
-        const metaIds = await this._getFromUserMeta(cleanOwnerId);
-        if (Array.isArray(metaIds)) {
-            return metaIds;
+        // 2. Fallback: per-doctor users.device_token JSON metadata (persists across restarts without SQL migration)
+        const metaRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (Array.isArray(metaRecords)) {
+            return metaRecords;
         }
 
         // 3. In-memory fallback strictly scoped to cleanOwnerId
-        return [...new Set(
-            _inMemoryDoctorFavouriteDoctors
-                .filter(r => r.owner_doctor_user_id === cleanOwnerId)
-                .map(r => String(r.favourite_doctor_id || '').trim())
-                .filter(Boolean)
-        )];
+        return this._normalizeRecords(
+            _inMemoryDoctorFavouriteDoctors.filter(r => r.owner_doctor_user_id === cleanOwnerId),
+            [],
+            cleanOwnerId
+        );
+    },
+
+    async getFavouriteDoctorsForDoctor(doctorUserId) {
+        const records = await this.getFavouriteRecordsForDoctor(doctorUserId);
+        return records.map(r => r.favourite_doctor_id);
     },
 
     async addFavouriteDoctorForDoctor(doctorUserId, targetDoctorId) {
@@ -5354,6 +5446,9 @@ const DoctorFavouriteDoctor = {
             return { success: false, message: 'Missing doctorUserId or targetDoctorId' };
         }
 
+        const nowIso = new Date().toISOString();
+        const generatedId = `dfd_${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.floor(Math.random() * 10000)}`}`;
+
         // 1. Primary: dedicated doctor_favourite_doctors table (deduplicated via upsert)
         try {
             const { data, error } = await supabaseAdmin
@@ -5364,25 +5459,32 @@ const DoctorFavouriteDoctor = {
                 )
                 .select();
             if (!error) {
-                return {
-                    success: true,
-                    data: data?.[0] || { owner_doctor_user_id: cleanOwnerId, favourite_doctor_id: cleanTargetId }
+                const row = data?.[0] || {
+                    id: generatedId,
+                    owner_doctor_user_id: cleanOwnerId,
+                    favourite_doctor_id: cleanTargetId,
+                    created_at: nowIso,
                 };
+                return { success: true, data: row };
             }
         } catch (e) {
             console.warn('⚠️ Supabase doctor_favourite_doctors insert notice:', e.message);
         }
 
         // 2. Fallback: per-doctor users.device_token JSON metadata
-        const existingMeta = await this._getFromUserMeta(cleanOwnerId);
-        if (existingMeta !== null) {
-            const nextList = [...new Set([cleanTargetId, ...existingMeta])];
-            const saved = await this._saveToUserMeta(cleanOwnerId, nextList);
+        const existingRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (existingRecords !== null) {
+            const existing = existingRecords.find(r => r.favourite_doctor_id === cleanTargetId);
+            const record = existing || {
+                id: generatedId,
+                owner_doctor_user_id: cleanOwnerId,
+                favourite_doctor_id: cleanTargetId,
+                created_at: nowIso,
+            };
+            const nextRecords = existing ? existingRecords : [record, ...existingRecords];
+            const saved = await this._saveRecordsToUserMeta(cleanOwnerId, nextRecords);
             if (saved) {
-                return {
-                    success: true,
-                    data: { owner_doctor_user_id: cleanOwnerId, favourite_doctor_id: cleanTargetId }
-                };
+                return { success: true, data: record };
             }
         }
 
@@ -5391,17 +5493,16 @@ const DoctorFavouriteDoctor = {
             r => r.owner_doctor_user_id === cleanOwnerId && r.favourite_doctor_id === cleanTargetId
         );
         if (!existing) {
-            _inMemoryDoctorFavouriteDoctors.push({
-                id: `dfd_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+            const record = {
+                id: generatedId,
                 owner_doctor_user_id: cleanOwnerId,
                 favourite_doctor_id: cleanTargetId,
-                created_at: new Date().toISOString()
-            });
+                created_at: nowIso,
+            };
+            _inMemoryDoctorFavouriteDoctors.unshift(record);
+            return { success: true, data: record };
         }
-        return {
-            success: true,
-            data: existing || { owner_doctor_user_id: cleanOwnerId, favourite_doctor_id: cleanTargetId }
-        };
+        return { success: true, data: existing };
     },
 
     async removeFavouriteDoctorForDoctor(doctorUserId, targetDoctorId) {
@@ -5444,10 +5545,10 @@ const DoctorFavouriteDoctor = {
         }
 
         // 2. Fallback: remove ONLY from this doctor's users.device_token JSON metadata
-        const existingMeta = await this._getFromUserMeta(cleanOwnerId);
-        if (existingMeta !== null) {
-            const nextList = existingMeta.filter(id => !idsToDelete.includes(id));
-            const saved = await this._saveToUserMeta(cleanOwnerId, nextList);
+        const existingRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (existingRecords !== null) {
+            const nextRecords = existingRecords.filter(r => !idsToDelete.includes(r.favourite_doctor_id));
+            const saved = await this._saveRecordsToUserMeta(cleanOwnerId, nextRecords);
             if (saved) {
                 return { success: true };
             }

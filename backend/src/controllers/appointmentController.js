@@ -29,6 +29,11 @@ const { generateTimeSlots } = require('./availabilityController');
 const { resolveClinicRecordAndDoctorIds } = require('./clinicController');
 const { sendDoctorBookingAlert, sendClinicBookingAlert, isWhatsAppProviderConfigured } = require('../services/whatsappService');
 const {
+    resolvePublicClinicPhone,
+    sanitizeAppointmentDoctorForViewer,
+} = require('../utils/doctorContactPrivacyHelper');
+const { extractPatientLanguageInfo } = require('../utils/patientLanguageHelper');
+const {
     sanitizeSmartSchedule,
     validateSlotAgainstSchedule,
     computeEarlyCompletionReleasedSlot,
@@ -115,6 +120,14 @@ function enrichAppointmentRecord(a, options = {}) {
         ''
     ).toString().trim();
     const resolvedClinicId = a.clinic_id || clinicObj.id || dentistObj.clinic_id || dentistClinicObj.id || null;
+    const resolvedClinicContact = resolvePublicClinicPhone({
+        clinic: clinicObj,
+        dentistClinic: dentistClinicObj,
+        dentist: dentistObj,
+        explicitClinicPhone: a.clinicPhoneFormatted || a.clinic_phone || a.clinicPhone || '',
+    });
+    const resolvedClinicPhoneFormatted = resolvedClinicContact.clinicPhoneFormatted || '';
+    const resolvedClinicPhoneDigits = resolvedClinicContact.clinicPhone || '';
     const resolvedPhoto = dentistUserObj.biometric_token || dentistObj.profilePhoto || a.doctor_photo || null;
     const resolvedFee = (dentistObj.consultation_fee || dentistObj.consultationFee || a.consultation_fee || '').toString().trim();
     const rawMeta = extractAppointmentScheduleMeta(a);
@@ -157,6 +170,11 @@ function enrichAppointmentRecord(a, options = {}) {
     const resolvedPatientAge = (patientObj.age || patientMeta.age || '').toString().trim();
     const resolvedPatientGender = (patientObj.gender || patientMeta.gender || '').toString().trim();
     const resolvedPatientBloodGroup = (patientObj.blood_group || patientMeta.bloodGroup || '').toString().trim();
+    const patientLangInfo = extractPatientLanguageInfo(patientObj, {
+        overrideMeta: patientMeta,
+        fallbackLanguages: a.patient_languages ?? a.patientLanguages,
+        fallbackPreferredLanguage: a.patient_preferred_language ?? a.patientPreferredLanguage,
+    });
 
     const baseRecord = includeFees ? { ...a } : stripFeeFieldsFromRecord(a);
     if (!includeFees) {
@@ -181,6 +199,10 @@ function enrichAppointmentRecord(a, options = {}) {
         patient_pincode: resolvedPatientPincode,
         patient_age: resolvedPatientAge,
         patient_gender: resolvedPatientGender,
+        patient_languages: patientLangInfo.languages,
+        patientLanguages: patientLangInfo.languages,
+        patient_preferred_language: patientLangInfo.preferredLanguage,
+        patientPreferredLanguage: patientLangInfo.preferredLanguage,
         dentist_name: formattedDocName,
         doctor_specialty: resolvedSpecialty,
         doctor_photo: resolvedPhoto,
@@ -206,6 +228,11 @@ function enrichAppointmentRecord(a, options = {}) {
         cancelled_at: rawMeta.cancelledAt || null,
         clinic_id: resolvedClinicId,
         clinic_name: resolvedClinicName,
+        clinic_phone: resolvedClinicPhoneFormatted,
+        clinicPhone: resolvedClinicPhoneDigits,
+        clinicPhoneFormatted: resolvedClinicPhoneFormatted,
+        clinic_contact_number: resolvedClinicPhoneFormatted,
+        clinicContactAvailable: resolvedClinicContact.clinicContactAvailable,
         booking_created_at: a.created_at || a.booking_created_at || null,
         selectedDoctor: {
             id: a.dentist_id || dentistObj.id || null,
@@ -217,6 +244,10 @@ function enrichAppointmentRecord(a, options = {}) {
             profilePhoto: resolvedPhoto,
             clinicId: resolvedClinicId,
             clinicName: resolvedClinicName,
+            phone: resolvedClinicPhoneFormatted,
+            clinicPhone: resolvedClinicPhoneDigits,
+            clinicPhoneFormatted: resolvedClinicPhoneFormatted,
+            clinicContactAvailable: resolvedClinicContact.clinicContactAvailable,
         },
         patient: {
             id: a.patient_id || patientObj.id || null,
@@ -228,11 +259,15 @@ function enrichAppointmentRecord(a, options = {}) {
             age: resolvedPatientAge,
             gender: resolvedPatientGender,
             bloodGroup: resolvedPatientBloodGroup,
+            languages: patientLangInfo.languages,
+            preferredLanguage: patientLangInfo.preferredLanguage,
+            preferred_language: patientLangInfo.preferredLanguage,
         },
         clinic: {
             id: resolvedClinicId,
             clinic_name: resolvedClinicName,
             location: (clinicObj.location || dentistClinicObj.location || '').toString().trim(),
+            phone: resolvedClinicPhoneFormatted,
         },
     };
 }
@@ -774,9 +809,15 @@ exports.bookAppointment = async (req, res) => {
                     );
                 }
                 if (docPhone) {
+                    const publicClinicContactForAlert = resolvePublicClinicPhone({
+                        clinic: clinicRecord || null,
+                        dentist: docRec ? { ...docRec, users: docUser || docRec.users } : null,
+                    });
                     doctorExternalAlert = await sendDoctorBookingAlert({
                         doctorPhone: docPhone,
                         doctorName: doctorDisplayName,
+                        clinicName: clinicDisplayName,
+                        clinicPhone: publicClinicContactForAlert.clinicPhoneFormatted || '',
                         patientName: patientDisplayName,
                         appointmentDate: requestedDateStr,
                         appointmentTime: normalizedSlot,
@@ -988,36 +1029,101 @@ exports.getAppointments = async (req, res) => {
         }
 
         const includeFees = isAdminFeeViewer(req);
+        const clinicCacheById = new Map();
+        const dentistCacheById = new Map();
+        const patientCacheById = new Map();
+        const getCachedPatient = async (pid) => {
+            const key = String(pid || '').trim();
+            if (!key) return null;
+            if (!patientCacheById.has(key)) {
+                patientCacheById.set(key, await User.findById(key).catch(() => null));
+            }
+            return patientCacheById.get(key);
+        };
+        const getCachedClinic = async (cid) => {
+            const key = String(cid || '').trim();
+            if (!key) return null;
+            if (!clinicCacheById.has(key)) {
+                clinicCacheById.set(key, await Clinic.findById(key).catch(() => null));
+            }
+            return clinicCacheById.get(key);
+        };
+        const getCachedDentist = async (did) => {
+            const key = String(did || '').trim();
+            if (!key) return null;
+            if (!dentistCacheById.has(key)) {
+                const doc = await Dentist.findById(key).catch(() => null)
+                    || await Dentist.findOne({ user_id: key }).catch(() => null);
+                dentistCacheById.set(key, doc || null);
+            }
+            return dentistCacheById.get(key);
+        };
+
         const enrichedList = await Promise.all(pagedRawList.map(async (a) => {
-            const enriched = enrichAppointmentRecord(a, { includeFees });
+            let apptInput = a;
+            const hasJoinedPatient = a?.patient && typeof a.patient === 'object' && Object.keys(a.patient).length > 0;
+            if (!hasJoinedPatient && a?.patient_id) {
+                const fetchedPatient = await getCachedPatient(a.patient_id);
+                if (fetchedPatient) {
+                    apptInput = { ...a, patient: fetchedPatient };
+                }
+            }
+            const enriched = enrichAppointmentRecord(apptInput, { includeFees });
             const linkedRef = referralByApptId.get(String(a.id));
             if (linkedRef) {
                 enriched.referral_id = linkedRef.id;
                 enriched.referral_source = linkedRef.referrer_patient_name || 'Patient Referral';
             }
-            if (!enriched.dentist_name && a && a.dentist_id) {
+            if ((!enriched.dentist_name || !enriched.clinic_phone) && (a?.dentist_id || enriched.clinic_id)) {
                 try {
-                    const doc = await Dentist.findById(a.dentist_id).catch(() => null)
-                        || await Dentist.findOne({ user_id: a.dentist_id }).catch(() => null);
+                    const doc = a?.dentist_id ? await getCachedDentist(a.dentist_id) : null;
                     const user = doc?.users || (doc?.user_id ? await User.findById(doc.user_id).catch(() => null) : null)
-                        || await User.findById(a.dentist_id).catch(() => null);
-                    const fallbackName = (user?.name || doc?.name || '').toString().trim();
-                    if (fallbackName) {
-                        const formatted = (fallbackName.toLowerCase().startsWith('dr.') || fallbackName.toLowerCase().startsWith('dr '))
-                            ? fallbackName
-                            : `Dr. ${fallbackName}`;
-                        enriched.dentist_name = formatted;
-                        if (enriched.selectedDoctor) {
-                            enriched.selectedDoctor.name = formatted;
-                            if (!enriched.selectedDoctor.specialty && (doc?.speciality || doc?.specialty)) {
-                                enriched.selectedDoctor.specialty = doc.speciality || doc.specialty;
-                                enriched.doctor_specialty = enriched.selectedDoctor.specialty;
+                        || (a?.dentist_id ? await User.findById(a.dentist_id).catch(() => null) : null);
+                    if (!enriched.dentist_name) {
+                        const fallbackName = (user?.name || doc?.name || '').toString().trim();
+                        if (fallbackName) {
+                            const formatted = (fallbackName.toLowerCase().startsWith('dr.') || fallbackName.toLowerCase().startsWith('dr '))
+                                ? fallbackName
+                                : `Dr. ${fallbackName}`;
+                            enriched.dentist_name = formatted;
+                            if (enriched.selectedDoctor) {
+                                enriched.selectedDoctor.name = formatted;
+                                if (!enriched.selectedDoctor.specialty && (doc?.speciality || doc?.specialty)) {
+                                    enriched.selectedDoctor.specialty = doc.speciality || doc.specialty;
+                                    enriched.doctor_specialty = enriched.selectedDoctor.specialty;
+                                }
+                            }
+                        }
+                    }
+                    if (!enriched.clinic_phone) {
+                        const clinicRec = enriched.clinic_id
+                            ? await getCachedClinic(enriched.clinic_id)
+                            : (doc?.clinic_id ? await getCachedClinic(doc.clinic_id) : null);
+                        const fallbackClinicContact = resolvePublicClinicPhone({
+                            clinic: clinicRec,
+                            dentistClinic: doc?.clinics || null,
+                            dentist: doc ? { ...doc, users: user || doc.users } : null,
+                        });
+                        if (fallbackClinicContact.clinicContactAvailable) {
+                            enriched.clinic_phone = fallbackClinicContact.clinicPhoneFormatted;
+                            enriched.clinicPhone = fallbackClinicContact.clinicPhone;
+                            enriched.clinicPhoneFormatted = fallbackClinicContact.clinicPhoneFormatted;
+                            enriched.clinic_contact_number = fallbackClinicContact.clinicPhoneFormatted;
+                            enriched.clinicContactAvailable = true;
+                            if (enriched.clinic && typeof enriched.clinic === 'object') {
+                                enriched.clinic.phone = fallbackClinicContact.clinicPhoneFormatted;
+                            }
+                            if (enriched.selectedDoctor && typeof enriched.selectedDoctor === 'object') {
+                                enriched.selectedDoctor.phone = fallbackClinicContact.clinicPhoneFormatted;
+                                enriched.selectedDoctor.clinicPhone = fallbackClinicContact.clinicPhone;
+                                enriched.selectedDoctor.clinicPhoneFormatted = fallbackClinicContact.clinicPhoneFormatted;
+                                enriched.selectedDoctor.clinicContactAvailable = true;
                             }
                         }
                     }
                 } catch (_) {}
             }
-            return enriched;
+            return sanitizeAppointmentDoctorForViewer(enriched, req);
         }));
 
         res.json({
@@ -2548,6 +2654,10 @@ function _buildReferralTrackingEntry(ref, usersById, usersByPhone, doctorsById, 
 
     const referrerRoleLower = String(referrerUser?.role || 'Patient').trim().toLowerCase();
     const isReferredByPatient = !referrerUser || referrerRoleLower === 'patient';
+    const referredLangInfo = extractPatientLanguageInfo(referredUser || {}, {
+        fallbackLanguages: ref.referred_patient_languages ?? ref.referredPatientLanguages,
+        fallbackPreferredLanguage: ref.referred_patient_preferred_language ?? ref.referredPatientPreferredLanguage,
+    });
 
     return {
         referralId: ref.id,
@@ -2555,6 +2665,9 @@ function _buildReferralTrackingEntry(ref, usersById, usersByPhone, doctorsById, 
         referredPatientId: referredId || referredUser?.id || null,
         referredPatientName: ref.referred_patient_name || referredUser?.name || 'Referred Patient',
         referredPatientMobile: rawMobile || referredUser?.phone || '',
+        referredPatientLanguages: referredLangInfo.languages,
+        referredPatientPreferredLanguage: referredLangInfo.preferredLanguage,
+        referred_patient_preferred_language: referredLangInfo.preferredLanguage,
         referringPatientId: referrerId || null,
         referringPatientName: referrerUser?.name || ref.referrer_patient_name || 'Referring Patient',
         referringPatientPhone: referrerUser?.phone || ref.referrer_patient_phone || '',
@@ -2945,6 +3058,10 @@ exports.getDoctorVisitsCalendar = async (req, res) => {
             const rawNotes = String(a.notes || '').trim();
             const cleanNotes = rawNotes && !rawNotes.startsWith('{') ? rawNotes : '';
             const resolvedProblem = cleanNotes || a.problem_description || a.reason || a.treatment || 'Medical Consultation';
+            const patientLangInfo = extractPatientLanguageInfo(pUser || a.patient || {}, {
+                fallbackLanguages: a.patient_languages ?? a.patientLanguages,
+                fallbackPreferredLanguage: a.patient_preferred_language ?? a.patientPreferredLanguage,
+            });
 
             return {
                 appointmentId: a.id,
@@ -2957,6 +3074,9 @@ exports.getDoctorVisitsCalendar = async (req, res) => {
                 patientCity: a.patient_city || pUser?.city || '',
                 patientAge: a.patient_age || pUser?.age || '',
                 patientGender: a.patient_gender || pUser?.gender || '',
+                patientLanguages: patientLangInfo.languages,
+                patientPreferredLanguage: patientLangInfo.preferredLanguage,
+                patient_preferred_language: patientLangInfo.preferredLanguage,
                 consultationDate: a.asiaKolkataDate,
                 consultationTime: a.time_slot || '',
                 scheduledEndTime: a.scheduled_end_time || null,
@@ -3482,6 +3602,10 @@ exports.getAdminGlobalVisitsCalendar = async (req, res) => {
             const cId = String(a.clinic_id || a.clinic?.id || dObj?.clinic_id || '').trim();
             const cObj = (cId && clinicsById.get(cId)) || null;
             const clinicName = a.clinic_name || cObj?.clinic_name || dObj?.clinics?.clinic_name || dObj?.clinic_name || '';
+            const patientLangInfo = extractPatientLanguageInfo(pUser || a.patient || {}, {
+                fallbackLanguages: a.patient_languages ?? a.patientLanguages,
+                fallbackPreferredLanguage: a.patient_preferred_language ?? a.patientPreferredLanguage,
+            });
 
             return {
                 appointmentId: a.id,
@@ -3492,6 +3616,9 @@ exports.getAdminGlobalVisitsCalendar = async (req, res) => {
                 patientPhone: canViewPatientContact ? (a.patient_phone || pUser?.phone || '') : null,
                 patientEmail: canViewPatientContact ? (a.patient_email || pUser?.email || '') : null,
                 patientCity: a.patient_city || pUser?.city || '',
+                patientLanguages: patientLangInfo.languages,
+                patientPreferredLanguage: patientLangInfo.preferredLanguage,
+                patient_preferred_language: patientLangInfo.preferredLanguage,
                 doctorId: dId || null,
                 doctorName: a.dentist_name || dObj?.users?.name || dObj?.name || 'Doctor',
                 specialty: a.doctor_specialty || dObj?.speciality || dObj?.specialty || 'General Medicine',
@@ -3788,5 +3915,8 @@ exports.getAdminGlobalVisitsCalendar = async (req, res) => {
         });
     }
 };
+
+exports.enrichAppointmentRecord = enrichAppointmentRecord;
+
 
 

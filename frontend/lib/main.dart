@@ -99,7 +99,7 @@ class _DentaGuruAppState extends State<DentaGuruApp>
             body: Center(
               child: Container(
                 width: 420,
-                height: 870,
+                height: (MediaQuery.of(context).size.height - 24).clamp(520.0, 870.0),
                 decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(44),

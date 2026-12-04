@@ -17,6 +17,7 @@ const districts = require('../controllers/districtController');
 const assignments = require('../controllers/assignmentController');
 const doctorActivityCalendar = require('../controllers/doctorActivityCalendarController');
 const requestsReferralsCalendar = require('../controllers/requestsReferralsCalendarController');
+const locations = require('../controllers/locationController');
 
 // Middlewares
 const { authenticateJWT, optionalAuth, requireRole, requireMainAdmin, requirePermission, enforceSubAdminPermissionIfAuthenticated, requireChatAccess, enforceDistrictAccess } = require('../middleware/auth');
@@ -185,6 +186,11 @@ router.patch('/notifications/:id/read', optionalAuth, appointments.markNotificat
 // ─────────────────────────────────────────────
 // 5. CLINIC & DOCTOR PROFILE ENDPOINTS
 // ─────────────────────────────────────────────
+// India-wide Google Places Autocomplete / Place Details / Reverse Geocode proxy (API keys stay server-side)
+router.get('/locations/autocomplete', optionalAuth, locations.autocompleteLocations);
+router.get('/locations/place-details', optionalAuth, locations.getPlaceDetails);
+router.get('/locations/reverse-geocode', optionalAuth, locations.reverseGeocodeLocation);
+
 router.post('/clinics', optionalAuth, clinics.registerClinicProfile);
 router.get('/clinics', optionalAuth, clinics.getClinics);
 router.put('/clinics/:id', optionalAuth, clinics.updateClinicDepartments);
@@ -202,6 +208,8 @@ router.get('/dentists/languages', optionalAuth, clinics.getAvailableDoctorLangua
 router.get('/doctors/languages', optionalAuth, clinics.getAvailableDoctorLanguages);
 router.get('/dentists', optionalAuth, clinics.getAllDentists);
 router.get('/doctors', optionalAuth, clinics.getAllDentists);
+router.get('/admin/dentists', authenticateJWT, clinics.getAdminDentists);
+router.get('/admin/doctors', authenticateJWT, clinics.getAdminDentists);
 router.get('/dentists/:id', optionalAuth, clinics.getDoctorById);
 router.get('/doctors/:id', optionalAuth, clinics.getDoctorById);
 router.get('/referrals/search', optionalAuth, clinics.searchDoctorsAndClinicsForReferral);
@@ -293,6 +301,7 @@ router.get('/referrals/for-me', optionalAuth, referrals.getReferralsForReferredP
 router.post('/referrals/check-patient', optionalAuth, referrals.checkPatientExists);
 router.get('/referrals/all', optionalAuth, enforceSubAdminPermissionIfAuthenticated('REFERRAL_VIEW', ['ASSIGNMENT_VIEW']), referrals.getAllReferralsAdmin);
 router.get('/referrals/analytics', optionalAuth, enforceSubAdminPermissionIfAuthenticated('REFERRAL_VIEW', ['REPORT_VIEW']), referrals.getAdminReferralAnalytics);
+router.get('/referrals/whatsapp-config-status', optionalAuth, referrals.getWhatsAppConfigStatus);
 router.get('/referrals/:referralId', optionalAuth, referrals.getReferralById);
 router.patch('/referrals/:referralId/accept', optionalAuth, referrals.acceptReferral);
 router.patch('/referrals/:referralId/reject', optionalAuth, referrals.rejectReferral);
@@ -300,6 +309,8 @@ router.patch('/referrals/:referralId/status', optionalAuth, referrals.updateRefe
 router.put('/referrals/:referralId/status', optionalAuth, referrals.updateReferralStatus);
 router.delete('/referrals/:referralId', optionalAuth, referrals.deleteReferral);
 router.post('/referrals/:referralId/notify-whatsapp', optionalAuth, referrals.notifyWhatsApp);
+router.get('/webhooks/whatsapp', referrals.verifyWhatsAppWebhook);
+router.post('/webhooks/whatsapp', referrals.handleWhatsAppWebhook);
 
 // ─────────────────────────────────────────────
 // 10. DOCTOR AVAILABILITY & TIME SLOT MANAGEMENT

@@ -67,6 +67,7 @@ class GsHealthRegistrationView extends StatelessWidget {
   final bool isRegistering;
   final TextEditingController nameController;
   final TextEditingController cityController;
+  final TextEditingController? districtController;
   final TextEditingController? stateController;
   final TextEditingController pincodeController;
   final TextEditingController emailController;
@@ -86,11 +87,13 @@ class GsHealthRegistrationView extends StatelessWidget {
   final double? selectedLatitude;
   final double? selectedLongitude;
   final String? selectedMapLocationName;
+  final String selectedPlaceId;
   final String? mapLocationErrorText;
   final VoidCallback? onClearMapLocation;
   final Uint8List? pickedImageBytes;
   final String? pickedImageName;
   final Widget Function() mobileOtpSectionBuilder;
+  final Widget Function()? doctorContactNumbersBuilder;
   final ValueChanged<UserRole> onRoleSelected;
   final ValueChanged<String> onLanguageToggled;
   final ValueChanged<String> onAdminRoleTypeChanged;
@@ -124,6 +127,7 @@ class GsHealthRegistrationView extends StatelessWidget {
     required this.isRegistering,
     required this.nameController,
     required this.cityController,
+    this.districtController,
     this.stateController,
     required this.pincodeController,
     required this.emailController,
@@ -143,11 +147,13 @@ class GsHealthRegistrationView extends StatelessWidget {
     required this.selectedLatitude,
     required this.selectedLongitude,
     required this.selectedMapLocationName,
+    this.selectedPlaceId = '',
     this.mapLocationErrorText,
     this.onClearMapLocation,
     required this.pickedImageBytes,
     required this.pickedImageName,
     required this.mobileOtpSectionBuilder,
+    this.doctorContactNumbersBuilder,
     required this.onRoleSelected,
     required this.onLanguageToggled,
     required this.onAdminRoleTypeChanged,
@@ -647,6 +653,28 @@ class GsHealthRegistrationView extends StatelessWidget {
         ),
         const SizedBox(height: 18),
 
+        // 2b. Email Address (Optional — saved only when explicitly entered)
+        _buildFieldLabel('EMAIL ADDRESS (OPTIONAL)'),
+        const SizedBox(height: 8),
+        TextFormField(
+          key: const Key('reg_dentist_email_field'),
+          controller: emailController,
+          keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          scrollPadding: const EdgeInsets.only(bottom: 120),
+          style: _fieldTextStyle(),
+          validator: (val) {
+            final v = (val ?? '').trim();
+            if (v.isEmpty) return null;
+            if (!RegExp(r'^\S+@\S+\.\S+$').hasMatch(v)) {
+              return 'Please enter a valid email address';
+            }
+            return null;
+          },
+          decoration: _fieldDecoration(hintText: 'e.g. dr.riya@clinic.com (optional)'),
+        ),
+        const SizedBox(height: 18),
+
         // 3. Languages You Consult In (Mandatory — at least one language)
         _buildFieldLabel('LANGUAGES YOU CONSULT IN', isRequired: true),
         const SizedBox(height: 4),
@@ -914,6 +942,11 @@ class GsHealthRegistrationView extends StatelessWidget {
         _buildMapLocationSection(isRequired: false),
         const SizedBox(height: 18),
 
+        if (doctorContactNumbersBuilder != null) ...[
+          const SizedBox(height: 18),
+          doctorContactNumbersBuilder!(),
+        ],
+
         // 12. Mandatory Medical / Dental Council Registration Certificate
         _buildFieldLabel('MEDICAL / DENTAL COUNCIL REGISTRATION CERTIFICATE *'),
         const SizedBox(height: 8),
@@ -952,7 +985,8 @@ class GsHealthRegistrationView extends StatelessWidget {
     );
     final hasError = mapLocationErrorText != null && mapLocationErrorText!.trim().isNotEmpty;
 
-    return Column(
+    return Builder(
+      builder: (context) => Column(
       key: const Key('reg_dentist_map_section'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -967,6 +1001,18 @@ class GsHealthRegistrationView extends StatelessWidget {
                     : 'Selected Clinic Location'),
             subtitle: clinicAddressController.text.trim(),
             onChangeLocation: isRegistering ? null : onOpenMapPicker,
+            onOpenGoogleMaps: () => ClinicDirectionsHelper.launchGoogleMaps(
+              context: context,
+              latitude: selectedLatitude,
+              longitude: selectedLongitude,
+              placeId: selectedPlaceId,
+              clinicName: clinicNameController.text.trim(),
+              clinicAddress: clinicAddressController.text.trim(),
+              city: cityController.text.trim(),
+              district: districtController?.text.trim() ?? '',
+              state: stateController?.text.trim() ?? '',
+              pincode: pincodeController.text.trim(),
+            ),
             onRemoveLocation: isRegistering ? null : onClearMapLocation,
           )
         else
@@ -999,7 +1045,7 @@ class GsHealthRegistrationView extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Pin clinic on OpenStreetMap',
+                            'Search & pin clinic location (India)',
                             style: GoogleFonts.plusJakartaSans(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w700,
@@ -1011,8 +1057,8 @@ class GsHealthRegistrationView extends StatelessWidget {
                           const SizedBox(height: 2),
                           Text(
                             isRequired
-                                ? 'Required — tap or drag marker on the map to save accurate clinic coordinates.'
-                                : 'Optional — tap or drag marker on OpenStreetMap to save clinic coordinates.',
+                                ? 'Required — search any location across India or adjust marker on map.'
+                                : 'Optional — search any location across India or adjust marker on map.',
                             style: GoogleFonts.plusJakartaSans(
                               fontSize: 11.5,
                               color: const Color(0xFF64748B),
@@ -1057,7 +1103,7 @@ class GsHealthRegistrationView extends StatelessWidget {
           ),
         ],
       ],
-    );
+    ));
   }
 
   Widget _buildDoctorProfileImageSection() {
@@ -1408,9 +1454,25 @@ class GsHealthRegistrationView extends StatelessWidget {
           style: _fieldTextStyle(),
           validator: (val) =>
               (val == null || val.trim().isEmpty) ? 'Please enter city' : null,
-          decoration: _fieldDecoration(hintText: 'e.g. Mumbai'),
+          decoration: _fieldDecoration(hintText: 'e.g. Mumbai, Bengaluru, Vijayawada'),
         ),
         const SizedBox(height: 18),
+
+        if (districtController != null) ...[
+          // 3b. District (Auto-filled from location search or manual entry)
+          _buildFieldLabel('DISTRICT'),
+          const SizedBox(height: 8),
+          TextFormField(
+            key: const Key('reg_district_field'),
+            controller: districtController,
+            textCapitalization: TextCapitalization.words,
+            textInputAction: TextInputAction.next,
+            scrollPadding: const EdgeInsets.only(bottom: 120),
+            style: _fieldTextStyle(),
+            decoration: _fieldDecoration(hintText: 'e.g. Visakhapatnam, Bengaluru Urban'),
+          ),
+          const SizedBox(height: 18),
+        ],
 
         // 4. State (Required)
         _buildFieldLabel('STATE'),
@@ -1469,8 +1531,8 @@ class GsHealthRegistrationView extends StatelessWidget {
           const SizedBox(height: 18),
         ],
 
-        // 7. Clinic Location – OpenStreetMap Map Picker (Required)
-        _buildFieldLabel('CLINIC LOCATION (OPENSTREETMAP)'),
+        // 7. Clinic Location – India-Wide Map & Places Picker (Required)
+        _buildFieldLabel('CLINIC LOCATION (INDIA MAP)'),
         const SizedBox(height: 8),
         _buildMapLocationSection(isRequired: true),
         const SizedBox(height: 18),

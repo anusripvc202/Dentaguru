@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/constants/booking_rules_config.dart';
+import '../../../../core/constants/permissions.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/models/doctor_availability.dart';
@@ -511,7 +512,11 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
         ) ??
         widget.doctor;
     final doc = latestDoc;
-    final isFav = _patientService.isDoctorAdded(doc.id.isNotEmpty ? doc.id : doc.userId);
+    final isDoctorSession = _patientService.isCurrentSessionDoctor;
+    final isOwnDoctorProfile = isDoctorSession && _patientService.isDoctorOwnProfile(doc);
+    final isFav = isDoctorSession
+        ? _patientService.isDoctorFavouriteSpecialist(doc)
+        : _patientService.isDoctorAdded(doc.id.isNotEmpty ? doc.id : doc.userId);
     final isAvailableStatus = doc.isAvailable && !_isUnavailableFromBackend;
     final hideDetailsForPatient = !widget.isAdminView && !widget.isClinicView && !isAvailableStatus;
 
@@ -560,18 +565,38 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          if (!widget.isAdminView && !widget.isClinicView && !hideDetailsForPatient)
+          if (!widget.isAdminView && !widget.isClinicView && !hideDetailsForPatient && !isOwnDoctorProfile)
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: IconButton(
+                key: Key('doctor_profile_heart_btn_${doc.id}'),
                 tooltip: isFav
                     ? _tr('remove_favourite_doctor', 'Remove from Favourites')
                     : _tr('add_favourite_doctor', 'Add to Favourites'),
                 onPressed: () async {
-                  if (isFav) {
-                    await _patientService.removeDoctorFromMyDoctors(doc);
+                  if (isDoctorSession) {
+                    final ok = await _patientService.toggleDoctorFavouriteSpecialist(doc);
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? (isFav
+                                  ? 'Removed ${doc.displayFullName} from My Favourite Doctors.'
+                                  : 'Added ${doc.displayFullName} to My Favourite Doctors.')
+                              : (_patientService.lastDoctorFavouriteActionError ??
+                                  'Could not update My Favourite Doctors. Please try again.'),
+                        ),
+                        backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
                   } else {
-                    await _patientService.addDoctorToMyDoctors(doc);
+                    if (isFav) {
+                      await _patientService.removeDoctorFromMyDoctors(doc);
+                    } else {
+                      await _patientService.addDoctorToMyDoctors(doc);
+                    }
                   }
                 },
                 icon: Icon(
@@ -940,14 +965,36 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 ),
             ],
           ),
-          if (!widget.isAdminView && !widget.isClinicView) ...[
+          if (!widget.isAdminView &&
+              !widget.isClinicView &&
+              !(_patientService.isCurrentSessionDoctor && _patientService.isDoctorOwnProfile(doc))) ...[
             const SizedBox(height: 14),
             OutlinedButton.icon(
+              key: Key('doctor_profile_favourite_cta_btn_${doc.id}'),
               onPressed: () async {
-                if (isFav) {
-                  await _patientService.removeDoctorFromMyDoctors(doc);
+                if (_patientService.isCurrentSessionDoctor) {
+                  final ok = await _patientService.toggleDoctorFavouriteSpecialist(doc);
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        ok
+                            ? (isFav
+                                ? 'Removed ${doc.displayFullName} from My Favourite Doctors.'
+                                : 'Added ${doc.displayFullName} to My Favourite Doctors.')
+                            : (_patientService.lastDoctorFavouriteActionError ??
+                                'Could not update My Favourite Doctors. Please try again.'),
+                      ),
+                      backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
                 } else {
-                  await _patientService.addDoctorToMyDoctors(doc);
+                  if (isFav) {
+                    await _patientService.removeDoctorFromMyDoctors(doc);
+                  } else {
+                    await _patientService.addDoctorToMyDoctors(doc);
+                  }
                 }
               },
               icon: Icon(
@@ -1220,7 +1267,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                             city: doc.city.trim(),
                             state: doc.state.trim(),
                             pincode: doc.pincode.trim(),
-                            phone: doc.phone.trim(),
+                            phone: doc.formattedClinicContact,
                           )
                         : null);
                 if (effectiveClinic == null) return const SizedBox.shrink();
@@ -1323,20 +1370,31 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               ),
             ),
           ],
-          if (doc.phone.trim().isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _buildContactRow(
+            icon: Icons.phone_outlined,
+            label: 'Clinic Contact Number',
+            value: doc.displayClinicContactOrUnavailable,
+          ),
+          if (widget.isAdminView &&
+              doc.formattedPersonalContact.isNotEmpty &&
+              (doc.canViewPersonalPhone ||
+                  _patientService.isAdminMode ||
+                  _patientService.hasPermission(AppPermissions.doctorPersonalContactView) ||
+                  _patientService.hasPermission(AppPermissions.dentistManage))) ...[
             const SizedBox(height: 10),
             _buildContactRow(
-              icon: Icons.phone_outlined,
-              label: 'Contact Number',
-              value: doc.phone.trim(),
+              icon: Icons.lock_outline_rounded,
+              label: 'Personal Contact Number (Admin / GS Health Only)',
+              value: doc.formattedPersonalContact,
             ),
           ],
-          if (doc.email.trim().isNotEmpty) ...[
+          if (doc.displayEmail.isNotEmpty) ...[
             const SizedBox(height: 10),
             _buildContactRow(
               icon: Icons.email_outlined,
               label: 'Email Address',
-              value: doc.email.trim(),
+              value: doc.displayEmail,
             ),
           ],
         ],

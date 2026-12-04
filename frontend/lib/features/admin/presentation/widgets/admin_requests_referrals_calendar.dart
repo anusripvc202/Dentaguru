@@ -324,8 +324,8 @@ class _AdminRequestsReferralsCalendarViewState
         runSpacing: 10,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          SizedBox(
-            width: 280,
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 280),
             child: TextField(
               key: const Key('req_ref_cal_search_field'),
               controller: _searchController,

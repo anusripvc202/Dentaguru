@@ -1,5 +1,20 @@
 const crypto = require('crypto');
-const { Referral, User, Appointment, Dentist, Clinic, Notification, PatientProblemRequest, District, SubAdminDistrict, isDoctorRecordAvailable, canonicalPhone10 } = require('../models/Schemas');
+const {
+    Referral,
+    User,
+    Appointment,
+    AppointmentSlotLock,
+    Dentist,
+    Clinic,
+    Notification,
+    PatientProblemRequest,
+    District,
+    SubAdminDistrict,
+    DoctorAvailability,
+    isDoctorRecordAvailable,
+    resolveDoctorConsultationModes,
+    canonicalPhone10
+} = require('../models/Schemas');
 const { isCloudEnv } = require('../config/secrets');
 const { sendPushNotification } = require('../services/notificationService');
 const { resolveCallerAccessContext } = require('../middleware/auth');
@@ -9,8 +24,34 @@ const {
     sendReferralRejectedWhatsApp,
     sendDoctorReferralAlert,
     sendClinicReferralAlert,
-    isWhatsAppProviderConfigured
+    sendAdminReferralAlert,
+    isWhatsAppProviderConfigured,
+    getWhatsAppConfigHealth,
+    validateAndFormatWhatsAppPhone,
+    buildWhatsAppManualShareUrl,
+    buildClinicGoogleMapsUrl,
+    buildReferralAcceptedWhatsAppMessage,
+    hasAcceptedWhatsAppAlreadyBeenDispatched,
+    recordManualWhatsAppShareFallback,
+    getLatestWhatsAppDeliveryLog,
+    getWhatsAppDeliverySummaryForReferral,
+    processDeliveryStatusUpdate
 } = require('../services/whatsappService');
+const {
+    getBookingRulesConfig,
+    normalizeConsultationType,
+    normalizeDateToTimezoneYmd,
+    parseClockSlotMinutes,
+    minutesToClockSlot,
+    encodeAppointmentQrWithMeta,
+    intervalsOverlap,
+    getAppointmentOccupiedInterval,
+    getConsultationTimingForType,
+} = require('../config/bookingRulesConfig');
+const {
+    sanitizeSmartSchedule,
+    validateSlotAgainstSchedule,
+} = require('../services/smartSchedulingEngine');
 const { resolveClinicRecordAndDoctorIds } = require('./clinicController');
 const { isPatientAuthorizedForDoctor } = require('../utils/doctorPatientAccessHelper');
 const {
@@ -25,6 +66,11 @@ const {
     isClinicAccountDeleted,
     isPatientAccountDeleted
 } = require('../utils/accountStatusHelper');
+const {
+    extractDoctorContactInfo,
+    resolvePublicClinicPhone,
+} = require('../utils/doctorContactPrivacyHelper');
+const { extractPatientLanguageInfo } = require('../utils/patientLanguageHelper');
 
 /**
  * Helper to extract user ID from authenticated request
@@ -336,11 +382,195 @@ const extractEmailFromComplaint = (rawComplaint) => {
     return m ? m[1].trim() : '';
 };
 
+const extractPreferredSlotFromComplaint = (rawComplaint) => {
+    const text = String(rawComplaint || '');
+    const m = text.match(/(?:^|\n|\|\s*)Preferred Slot:\s*([0-9]{4}-[0-9]{2}-[0-9]{2})\s*@\s*([0-9]{1,2}:[0-9]{2}\s*(?:AM|PM))(?:\s*\(([^)]+)\))?/i);
+    if (!m) {
+        return { preferredDate: '', preferredTime: '', consultationMode: '' };
+    }
+    return {
+        preferredDate: String(m[1] || '').trim(),
+        preferredTime: String(m[2] || '').trim().toUpperCase(),
+        consultationMode: m[3] ? normalizeConsultationType(m[3]) : 'In-Person',
+    };
+};
+
+const formatPreferredSlotMarker = ({ preferredDate, preferredTime, consultationMode }) => {
+    const d = String(preferredDate || '').trim();
+    const t = String(preferredTime || '').trim();
+    if (!d || !t) return '';
+    const mode = normalizeConsultationType(consultationMode || 'In-Person');
+    return `Preferred Slot: ${d} @ ${t} (${mode})`;
+};
+
 const stripEmailMetaFromComplaint = (rawComplaint) => {
     return String(rawComplaint || '')
         .replace(/\s*\|\s*Friend Email:\s*[^\s|,\n]+@[^\s|,\n]+/ig, '')
         .replace(/(?:^|\n)Friend Email:\s*[^\s|,\n]+@[^\s|,\n]+\s*/ig, '')
+        .replace(/\s*\|\s*Preferred Slot:\s*[0-9]{4}-[0-9]{2}-[0-9]{2}\s*@\s*[0-9]{1,2}:[0-9]{2}\s*(?:AM|PM)(?:\s*\([^)]+\))?/ig, '')
+        .replace(/(?:^|\n)Preferred Slot:\s*[0-9]{4}-[0-9]{2}-[0-9]{2}\s*@\s*[0-9]{1,2}:[0-9]{2}\s*(?:AM|PM)(?:\s*\([^)]+\))?\s*/ig, '')
         .trim();
+};
+
+/**
+ * Shared real-time slot validation reusing the existing Smart Scheduling Engine,
+ * DoctorAvailability, Appointment bookings, and AppointmentSlotLock records.
+ */
+const validateDoctorSlotForReferral = async ({
+    dentistId,
+    doctorRecord = null,
+    dateYmd,
+    timeSlot,
+    consultationMode = 'In-Person',
+    patientId = null,
+}) => {
+    const cleanDate = DoctorAvailability.extractDateYmd(dateYmd);
+    const cleanSlot = String(timeSlot || '').trim();
+    const requestedMode = normalizeConsultationType(consultationMode || 'In-Person');
+    if (!cleanDate || !cleanSlot) {
+        return { valid: false, status: 400, reason: 'INVALID_SLOT', message: 'Preferred appointment date and time slot are required.' };
+    }
+
+    const parsedStart = parseClockSlotMinutes(cleanSlot);
+    if (parsedStart === null) {
+        return { valid: false, status: 400, reason: 'INVALID_TIME_FORMAT', message: 'Invalid appointment time slot format.' };
+    }
+    const canonicalSlot = minutesToClockSlot(parsedStart);
+
+    const doc = doctorRecord || (dentistId ? await Dentist.findById(dentistId).catch(() => null) : null);
+    if (doc && !isDoctorRecordAvailable(doc)) {
+        return {
+            valid: false,
+            status: 409,
+            reason: 'DOCTOR_UNAVAILABLE',
+            message: 'Selected doctor is currently unavailable and not accepting appointment slots.'
+        };
+    }
+
+    const effectiveDentistId = doc?.id || dentistId;
+    const rawSchedule = effectiveDentistId ? await DoctorAvailability.getSchedule(effectiveDentistId).catch(() => null) : null;
+    const docModes = resolveDoctorConsultationModes(doc, rawSchedule);
+
+    if (doc && docModes.hasExplicitConfiguration) {
+        if (requestedMode === 'Online' && !docModes.onlineConsultationEnabled) {
+            return {
+                valid: false,
+                status: 409,
+                reason: 'CONSULTATION_MODE_NOT_SUPPORTED',
+                message: 'This doctor does not offer Online consultations. Please select In-Person or choose another doctor.'
+            };
+        }
+        if (requestedMode === 'In-Person' && !docModes.inPersonConsultationEnabled) {
+            return {
+                valid: false,
+                status: 409,
+                reason: 'CONSULTATION_MODE_NOT_SUPPORTED',
+                message: 'This doctor only offers Online consultations and is unavailable for In-Person visits.'
+            };
+        }
+    }
+
+    const rules = getBookingRulesConfig();
+    const schedule = sanitizeSmartSchedule({
+        ...(rawSchedule || {}),
+        ...(doc && docModes.hasExplicitConfiguration ? {
+            onlineEnabled: docModes.onlineConsultationEnabled,
+            inPersonEnabled: docModes.inPersonConsultationEnabled,
+        } : {}),
+    });
+
+    const explicitDateRecord = effectiveDentistId
+        ? await DoctorAvailability.findOne({ dentist_id: effectiveDentistId, date: cleanDate }).catch(() => null)
+        : null;
+    const blockedSlots = effectiveDentistId
+        ? await DoctorAvailability.getBlockedSlotsForDate(effectiveDentistId, cleanDate).catch(() => [])
+        : [];
+    const existingDentistAppts = effectiveDentistId
+        ? await Appointment.find({ dentistId: effectiveDentistId }).catch(() => [])
+        : [];
+
+    const schedValidation = validateSlotAgainstSchedule({
+        schedule,
+        dateYmd: cleanDate,
+        timeSlot: canonicalSlot,
+        consultationType: requestedMode,
+        activeAppointments: existingDentistAppts,
+        blockedSlots,
+        explicitDateRecord,
+        rulesOverride: rules,
+    });
+
+    if (!schedValidation.valid) {
+        return {
+            valid: false,
+            status: schedValidation.status || 409,
+            reason: schedValidation.reason || 'SLOT_UNAVAILABLE',
+            message: schedValidation.message || 'This time slot is no longer available. Please select another available slot.'
+        };
+    }
+
+    const timing = schedValidation.timing || {
+        consultationType: requestedMode,
+        durationMinutes: getConsultationTimingForType(requestedMode, rules).durationMinutes,
+        bufferMinutes: getConsultationTimingForType(requestedMode, rules).bufferMinutes,
+        startMin: parsedStart,
+        consultEndMin: parsedStart + getConsultationTimingForType(requestedMode, rules).durationMinutes,
+        occupiedEndMin: parsedStart + getConsultationTimingForType(requestedMode, rules).totalBlockedMinutes,
+    };
+
+    // Check active atomic slot locks held by another patient
+    if (effectiveDentistId && typeof AppointmentSlotLock?.findActiveForDoctorAndDate === 'function') {
+        const activeLocks = await AppointmentSlotLock.findActiveForDoctorAndDate(effectiveDentistId, cleanDate).catch(() => []);
+        const conflictingLock = (activeLocks || []).find((lock) => {
+            if (patientId && String(lock.patient_id || '') === String(patientId)) return false;
+            const lStart = Number(lock.start_min);
+            const lEnd = Number(lock.end_min);
+            if (Number.isFinite(lStart) && Number.isFinite(lEnd)) {
+                return intervalsOverlap(timing.startMin, timing.occupiedEndMin, lStart, lEnd);
+            }
+            return String(lock.start_time || '').trim().toLowerCase() === canonicalSlot.toLowerCase();
+        });
+        if (conflictingLock) {
+            return {
+                valid: false,
+                status: 409,
+                reason: 'SLOT_LOCKED',
+                message: 'This time slot is currently reserved by another patient. Please select another available slot.'
+            };
+        }
+    }
+
+    // Check patient double-booking overlap
+    if (patientId) {
+        const existingPatientAppts = await Appointment.find({ patientId }).catch(() => []);
+        const patientConflict = (existingPatientAppts || []).find((a) => {
+            const st = String(a.status || '').toUpperCase();
+            if (st === 'CANCELLED' || st === 'CANCELED' || st === 'REJECTED' || st === 'NO_SHOW') return false;
+            const aDate = DoctorAvailability.extractDateYmd(a.appointment_date || a.date);
+            if (aDate !== cleanDate) return false;
+            const occ = getAppointmentOccupiedInterval(a, rules);
+            if (occ) {
+                return intervalsOverlap(timing.startMin, timing.consultEndMin, occ.startMin, occ.scheduledEndMin);
+            }
+            return String(a.time_slot || a.timeSlot || '').trim().toLowerCase() === canonicalSlot.toLowerCase();
+        });
+        if (patientConflict) {
+            return {
+                valid: false,
+                status: 409,
+                reason: 'PATIENT_CONFLICT',
+                message: `The referred patient already has an appointment booked around ${canonicalSlot} on ${cleanDate}. Please select another slot.`
+            };
+        }
+    }
+
+    return {
+        valid: true,
+        dateYmd: cleanDate,
+        timeSlot: canonicalSlot,
+        consultationMode: timing.consultationType || requestedMode,
+        timing,
+    };
 };
 
 const splitReasonAndNotes = (cleanedComplaint) => {
@@ -661,12 +891,27 @@ const populateReferralData = async (ref) => {
             });
         }
 
-        if (doctor && doctor.clinic_id) {
-            clinic = await Clinic.findById(doctor.clinic_id);
+        if (ref.clinic_id) {
+            clinic = await Clinic.findById(ref.clinic_id).catch(() => null);
+        }
+        if (!clinic && doctor && doctor.clinic_id) {
+            clinic = await Clinic.findById(doctor.clinic_id).catch(() => null);
         }
     }
     if (!clinic && ref.clinic_id) {
         clinic = await Clinic.findById(ref.clinic_id).catch(() => null);
+    }
+    const candidateClinicNameForLookup = String(ref.doctor_clinic_name || ref.doctorClinicName || doctor?.clinics?.clinic_name || doctor?.clinic_name || '').trim();
+    const candidateClinicLookupLower = candidateClinicNameForLookup.toLowerCase();
+    if (!clinic && candidateClinicNameForLookup &&
+        candidateClinicLookupLower !== 'gs health partner clinic' &&
+        candidateClinicLookupLower !== 'gs health practice' &&
+        candidateClinicLookupLower !== 'independent practice') {
+        const byName = await Clinic.findOne({ clinic_name: candidateClinicNameForLookup }).catch(() => null);
+        // Never adopt the referring clinic as the destination clinic
+        if (byName && (!referrerId || (String(byName.id) !== String(referrerId) && String(byName.user_id || '') !== String(referrerId)))) {
+            clinic = byName;
+        }
     }
 
     const receivingDoctorIds = new Set(
@@ -696,10 +941,18 @@ const populateReferralData = async (ref) => {
     // 3. Fetch Existing Referred User if linked (NEVER mutates or deletes historical referral)
     let referredUser = null;
     if (referredId) {
-        referredUser = await User.findById(referredId);
-    } else if (ref.referred_patient_mobile) {
-        referredUser = await User.findOne({ phone: ref.referred_patient_mobile });
+        referredUser = await User.findById(referredId).catch(() => null);
     }
+    if (!referredUser && ref.referred_patient_mobile) {
+        referredUser = await User.findByMobile(ref.referred_patient_mobile).catch(() => null);
+        if (!referredUser) {
+            referredUser = await User.findOne({ phone: ref.referred_patient_mobile }).catch(() => null);
+        }
+    }
+    const referredPatientLangInfo = extractPatientLanguageInfo(referredUser, {
+        fallbackLanguages: ref.referred_patient_languages ?? ref.patient_languages,
+        fallbackPreferredLanguage: ref.referred_patient_preferred_language ?? ref.patient_preferred_language,
+    });
     const referredPatientAccountDeleted = Boolean(
         (referredId && !referredUser) ||
         (referredUser && isPatientAccountDeleted(referredUser))
@@ -745,7 +998,12 @@ const populateReferralData = async (ref) => {
 
     const rawComplaint = ref.clinical_complaint || '';
     const extractedEmail = extractEmailFromComplaint(rawComplaint);
+    const extractedSlot = extractPreferredSlotFromComplaint(rawComplaint);
     const strippedComplaint = stripEmailMetaFromComplaint(rawComplaint);
+    const preferredAppointmentDate = String(ref.preferred_appointment_date || ref.preferredDate || extractedSlot.preferredDate || '').trim();
+    const preferredAppointmentTime = String(ref.preferred_appointment_time || ref.preferredTime || extractedSlot.preferredTime || '').trim();
+    const consultationMode = String(ref.consultation_mode || ref.consultationMode || extractedSlot.consultationMode || '').trim() || (preferredAppointmentTime ? 'In-Person' : '');
+    const preferredSlotLabel = [preferredAppointmentDate, preferredAppointmentTime].filter(Boolean).join(' • ');
     const { referralReason: parsedReason, notes: parsedNotes } = splitReasonAndNotes(strippedComplaint);
     const resolvedReferralReason = String(ref.referral_reason || parsedReason || strippedComplaint || '').trim();
     const resolvedReferralNotes = String(ref.notes || parsedNotes || '').trim();
@@ -755,7 +1013,145 @@ const populateReferralData = async (ref) => {
     const resolvedFriendEmail = String(ref.referred_patient_email || extractedEmail || referredUserEmail || '').trim();
     const displayReferralId = formatDisplayReferralId(ref);
     const destinationType = doctorId ? 'doctor' : ((ref.clinic_id || clinic?.id) ? 'clinic' : 'doctor');
-    const resolvedDestinationClinicId = ref.clinic_id || doctor?.clinic_id || clinic?.id || null;
+    const resolvedDestinationClinicId = ref.clinic_id || clinic?.id || doctor?.clinic_id || null;
+
+    // Build structured destination clinic address strictly from actual destination clinic / doctor records
+    // (never referring clinic, never hardcoded Hyderabad/dummy address)
+    const isClinicDistinctFromReferrer = Boolean(clinic) &&
+        !(referrerType === 'Clinic' && referrerId && (String(clinic.id) === String(referrerId) || String(clinic.user_id || '') === String(referrerId)));
+    const destClinicObj = isClinicDistinctFromReferrer ? clinic : null;
+
+    const destClinicCity = String(destClinicObj?.city || doctor?.city || ref.doctor_city || ref.doctorCity || '').trim();
+    const destClinicDistrict = String(destClinicObj?.district || doctor?.district || '').trim();
+    const destClinicState = String(destClinicObj?.state || doctor?.state || '').trim();
+    const destClinicPincode = String(destClinicObj?.pincode || doctor?.pincode || ref.doctor_pincode || ref.doctorPincode || '').trim();
+    const destClinicCountry = String(destClinicObj?.country || (destClinicCity || destClinicState ? 'India' : '')).trim();
+    const rawDestAddr = String(
+        destClinicObj?.clinic_address ||
+        destClinicObj?.location ||
+        doctor?.clinic_address ||
+        doctor?.clinics?.location ||
+        doctor?.location ||
+        ref.doctor_location ||
+        ref.doctorLocation ||
+        ''
+    ).trim();
+
+    const rawAddrSegments = rawDestAddr
+        ? rawDestAddr.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+    const destClinicBuildingStreet = rawAddrSegments.length > 0 ? rawAddrSegments[0] : '';
+    const destClinicAreaLocality = rawAddrSegments.length > 1 &&
+        rawAddrSegments[1].toLowerCase() !== destClinicCity.toLowerCase() &&
+        rawAddrSegments[1].toLowerCase() !== destClinicState.toLowerCase() &&
+        rawAddrSegments[1] !== destClinicPincode
+        ? rawAddrSegments[1]
+        : '';
+
+    const completeAddrParts = [];
+    const pushUniquePart = (val) => {
+        const clean = String(val || '').trim();
+        if (!clean) return;
+        const lower = clean.toLowerCase();
+        if (!completeAddrParts.some((p) => p.toLowerCase().includes(lower))) {
+            completeAddrParts.push(clean);
+        }
+    };
+    pushUniquePart(rawDestAddr);
+    pushUniquePart(destClinicCity);
+    if (destClinicDistrict && destClinicDistrict.toLowerCase() !== destClinicCity.toLowerCase()) {
+        pushUniquePart(destClinicDistrict);
+    }
+    pushUniquePart(destClinicState);
+    pushUniquePart(destClinicPincode);
+    const destClinicCompleteAddress = completeAddrParts.join(', ');
+
+    const docForContact = doctor ? { ...doctor, users: doctor.users || doctorLinkedUser || {} } : null;
+    const docContactInfo = extractDoctorContactInfo(docForContact);
+    const publicDoctorClinicPhone = docContactInfo.clinicPhoneFormatted || '';
+
+    const resolvedDestClinicContact = resolvePublicClinicPhone({
+        clinic: destClinicObj,
+        dentistClinic: doctor?.clinics || null,
+        dentist: docForContact,
+    });
+    const destClinicPhone = String(
+        resolvedDestClinicContact.clinicPhoneFormatted ||
+        publicDoctorClinicPhone ||
+        ''
+    ).trim();
+
+    const rawDestLat = destClinicObj?.latitude ?? doctor?.latitude ?? null;
+    const rawDestLng = destClinicObj?.longitude ?? doctor?.longitude ?? null;
+    const destClinicLatitude = rawDestLat !== null && rawDestLat !== '' && Number.isFinite(Number(rawDestLat)) ? Number(rawDestLat) : null;
+    const destClinicLongitude = rawDestLng !== null && rawDestLng !== '' && Number.isFinite(Number(rawDestLng)) ? Number(rawDestLng) : null;
+    const destClinicPlaceId = String(destClinicObj?.place_id || destClinicObj?.placeId || '').trim();
+    const destClinicMapsUrl = buildClinicGoogleMapsUrl({
+        latitude: destClinicLatitude,
+        longitude: destClinicLongitude,
+        placeId: destClinicPlaceId,
+        clinicName: clinicName,
+    });
+
+    const waLog = await getLatestWhatsAppDeliveryLog(ref.id);
+    const waDeliverySummary = await getWhatsAppDeliverySummaryForReferral(ref.id);
+    const waConfigHealth = getWhatsAppConfigHealth();
+    const effectiveWaStatus = String(ref.whatsapp_status || waLog?.whatsappStatus || 'NotSent').trim();
+    const effectiveWaRecipient = String(ref.referred_patient_mobile || referredUser?.phone || waLog?.recipient || '').trim();
+
+    // Fetch linked confirmed appointment so Referral Status & Appointment Status remain cleanly separate
+    const linkedApptId = ref.appointment_id || ref.appointmentId || null;
+    let linkedAppointment = null;
+    if (linkedApptId) {
+        if (typeof Appointment.findById === 'function') {
+            linkedAppointment = await Appointment.findById(linkedApptId).catch(() => null);
+        }
+        if (!linkedAppointment && typeof Appointment.find === 'function') {
+            const docAppts = doctorId ? await Appointment.find({ dentistId: doctorId }).catch(() => []) : [];
+            linkedAppointment = (docAppts || []).find((a) => String(a.id) === String(linkedApptId)) || null;
+        }
+    }
+    const appointmentStatus = String(linkedAppointment?.status || (linkedApptId ? 'CONFIRMED' : '')).trim();
+    const confirmedAppointmentDate = String(
+        linkedAppointment?.appointment_date ||
+        (linkedAppointment?.date ? String(linkedAppointment.date).split('T')[0] : '') ||
+        preferredAppointmentDate ||
+        ''
+    ).trim();
+    const confirmedAppointmentTime = String(
+        linkedAppointment?.time_slot ||
+        linkedAppointment?.timeSlot ||
+        preferredAppointmentTime ||
+        ''
+    ).trim();
+    const confirmedConsultationMode = String(
+        linkedAppointment?.consultation_type ||
+        linkedAppointment?.consultationMode ||
+        consultationMode ||
+        'In-Person'
+    ).trim();
+    const statusLowerForAccept = String(ref.status || 'Pending').trim().toLowerCase();
+    const isAcceptedLifecycle = statusLowerForAccept === 'accepted' ||
+        statusLowerForAccept === 'contacted' ||
+        statusLowerForAccept === 'completed';
+    const acceptedByDoctorName = isAcceptedLifecycle
+        ? (String(waLog?.acceptedByDoctorName || '').trim() || formattedDoctorName)
+        : '';
+    const acceptedByDoctorId = isAcceptedLifecycle ? (doctorId || null) : null;
+    const acceptedWhatsAppPreview = isAcceptedLifecycle
+        ? buildReferralAcceptedWhatsAppMessage({
+            referredPatientName: ref.referred_patient_name || referredUser?.name || 'Patient',
+            doctorName: acceptedByDoctorName || formattedDoctorName,
+            clinicName: clinicName || 'GS Health Partner Clinic',
+            clinicAddress: destClinicCompleteAddress || 'Address available in GS Health App',
+            clinicContactNumber: destClinicPhone,
+            confirmedDate: confirmedAppointmentDate || 'To be confirmed',
+            confirmedTimeSlot: confirmedAppointmentTime || 'To be confirmed',
+            consultationMode: confirmedConsultationMode || 'In-Person',
+            appointmentReference: linkedApptId || displayReferralId,
+            clinicMapsUrl: destClinicMapsUrl,
+        })
+        : '';
 
     return {
         id: ref.id,
@@ -774,8 +1170,19 @@ const populateReferralData = async (ref) => {
         referrerClinicName: referrerInfo.clinicName || '',
         referrerSpecialty: referrerInfo.specialty || '',
         referringClinicId: referrerType === 'Clinic' ? referrerId : null,
-        destinationClinicAddress: String(clinic?.clinic_address || clinic?.location || '').trim(),
-        destinationClinicPhone: String(clinic?.phone || clinic?.users?.phone || '').trim(),
+        destinationClinicAddress: destClinicCompleteAddress,
+        destinationClinicBuildingStreet: destClinicBuildingStreet,
+        destinationClinicAreaLocality: destClinicAreaLocality,
+        destinationClinicCity: destClinicCity,
+        destinationClinicDistrict: destClinicDistrict,
+        destinationClinicState: destClinicState,
+        destinationClinicPincode: destClinicPincode,
+        destinationClinicCountry: destClinicCountry || 'India',
+        destinationClinicLatitude: destClinicLatitude,
+        destinationClinicLongitude: destClinicLongitude,
+        destinationClinicPlaceId: destClinicPlaceId,
+        destinationClinicMapsUrl: destClinicMapsUrl,
+        destinationClinicPhone: destClinicPhone,
         referrerAccountDeleted,
         referrerAccountStatus: referrerAccountDeleted ? 'DELETED' : getAccountDeletionState(referrer),
 
@@ -797,11 +1204,30 @@ const populateReferralData = async (ref) => {
         districtIdentificationStatus: patientDistInfo.isVerified ? 'VERIFIED' : 'UNVERIFIED',
         referredPatientPincode: ref.referred_patient_pincode || referredUser?.pincode || '',
         referredPatientLocation: ref.referred_patient_location || '',
+        referredPatientLanguages: referredPatientLangInfo.languages,
+        referredPatientPreferredLanguage: referredPatientLangInfo.preferredLanguage,
+        patientLanguages: referredPatientLangInfo.languages,
+        patientPreferredLanguage: referredPatientLangInfo.preferredLanguage,
 
         requiredSpecialist: ref.required_specialist || docSpecialty,
         clinicalComplaint: strippedComplaint,
         referralReason: resolvedReferralReason,
         notes: resolvedReferralNotes,
+        preferredDate: preferredAppointmentDate,
+        preferredTime: preferredAppointmentTime,
+        preferredAppointmentDate,
+        preferredAppointmentTime,
+        preferredSlotLabel,
+        consultationMode,
+        appointmentId: linkedApptId,
+        appointmentStatus,
+        appointmentDate: confirmedAppointmentDate,
+        appointmentTime: confirmedAppointmentTime,
+        appointmentConsultationMode: confirmedConsultationMode,
+        acceptedByDoctorId,
+        acceptedByDoctorName,
+        patientNotificationStatus: effectiveWaStatus,
+        acceptedWhatsAppPreview,
 
         destinationType,
         destinationClinicId: resolvedDestinationClinicId,
@@ -823,13 +1249,31 @@ const populateReferralData = async (ref) => {
         doctorCity: ref.doctor_city || ref.doctorCity || doctor?.city || clinic?.location || '',
         doctorPincode: ref.doctor_pincode || ref.doctorPincode || doctor?.pincode || '',
         doctorLocation: ref.doctor_location || ref.doctorLocation || doctor?.clinic_address || doctor?.clinics?.location || doctor?.location || clinic?.location || '',
-        doctorPhone: ref.doctor_phone || ref.doctorPhone || doctor?.users?.phone || doctor?.phone || '',
+        // Strictly public clinic contact number only — NEVER expose doctor's personal/login phone
+        doctorPhone: publicDoctorClinicPhone,
+        doctorClinicPhone: publicDoctorClinicPhone,
+        doctorClinicContactAvailable: docContactInfo.clinicContactAvailable,
         doctorLanguages: doctor?.languages || ['English'],
 
         status: ref.status || 'Pending',
         referralStatus: ref.status || 'Pending',
         rejectionReason: ref.rejection_reason || null,
-        whatsappStatus: ref.whatsapp_status || 'Pending',
+        whatsappStatus: effectiveWaStatus,
+        whatsappRecipient: effectiveWaRecipient,
+        whatsappMessageId: String(waLog?.messageId || '').trim(),
+        whatsappSentAt: waLog?.timestamp || null,
+        whatsappProvider: String(waLog?.provider || '').trim(),
+        whatsappDeliveryMethod: String(waLog?.deliveryMethod || (effectiveWaStatus === 'ManualShareOpened' ? 'manual_whatsapp_link' : (waLog?.provider && waLog.provider !== 'none' ? 'whatsapp_business_api' : 'none'))).trim(),
+        whatsappApiStatusCode: waLog?.apiStatusCode != null ? Number(waLog.apiStatusCode) : null,
+        whatsappApiResponse: String(waLog?.apiResponseSummary || '').trim(),
+        whatsappError: waLog?.error || null,
+        whatsappFailureReason: waLog?.failureReason || waLog?.error || null,
+        whatsappProviderConfigured: waConfigHealth.readyForDirectSend,
+        whatsappManualFallbackUrl: (isAcceptedLifecycle && acceptedWhatsAppPreview && effectiveWaRecipient)
+            ? buildWhatsAppManualShareUrl(effectiveWaRecipient, acceptedWhatsAppPreview)
+            : '',
+        whatsappDeliveryConfirmed: effectiveWaStatus === 'Delivered',
+        whatsappDeliverySummary: waDeliverySummary,
         referralDate: ref.referral_date || ref.created_at || new Date().toISOString(),
         createdAt: ref.created_at || new Date().toISOString(),
         updatedAt: ref.updated_at || new Date().toISOString(),
@@ -997,8 +1441,25 @@ exports.createReferral = async (req, res) => {
             doctorLocation: incomingLocation,
             doctorCity: incomingCity,
             doctorPincode: incomingPincode,
-            doctorPhone: incomingPhone
+            doctorPhone: incomingPhone,
+            preferredDate: rawPreferredDate,
+            preferred_date: rawPreferredDateSnake,
+            preferredAppointmentDate: rawPreferredApptDate,
+            preferredTime: rawPreferredTime,
+            preferred_time: rawPreferredTimeSnake,
+            preferredTimeSlot: rawPreferredTimeSlot,
+            preferredAppointmentTime: rawPreferredApptTime,
+            consultationMode: rawConsultationMode,
+            consultation_mode: rawConsultationModeSnake,
+            consultationType: rawConsultationType,
         } = req.body;
+
+        const rawSlotDateInput = String(rawPreferredDate || rawPreferredDateSnake || rawPreferredApptDate || '').trim();
+        const rawSlotTimeInput = String(rawPreferredTime || rawPreferredTimeSnake || rawPreferredTimeSlot || rawPreferredApptTime || '').trim();
+        const rawConsultModeInput = String(rawConsultationMode || rawConsultationModeSnake || rawConsultationType || '').trim();
+        let validatedPreferredDate = rawSlotDateInput ? DoctorAvailability.extractDateYmd(rawSlotDateInput) : '';
+        let validatedPreferredTime = rawSlotTimeInput;
+        let validatedConsultationMode = rawConsultModeInput ? normalizeConsultationType(rawConsultModeInput) : (rawSlotTimeInput ? 'In-Person' : '');
 
         const doctorId = rawReceivingSpecDoctorId ||
             rawReceivingSpecDoctorIdSnake ||
@@ -1469,13 +1930,46 @@ exports.createReferral = async (req, res) => {
         const doctorPincode = incomingPincode || doctor?.pincode || clinic?.pincode || '';
         const doctorPhone = incomingPhone || doctor?.users?.phone || doctor?.phone || clinic?.phone || '';
 
+        // 3b. Validate preferred appointment slot against real-time doctor availability (does NOT confirm/book appointment yet)
+        if (validatedPreferredDate && validatedPreferredTime && (doctor?.id || cleanDoctorId)) {
+            const slotCheck = await validateDoctorSlotForReferral({
+                dentistId: doctor?.id || cleanDoctorId,
+                doctorRecord: doctor,
+                dateYmd: validatedPreferredDate,
+                timeSlot: validatedPreferredTime,
+                consultationMode: validatedConsultationMode || 'In-Person',
+                patientId: linkedPatientId,
+            });
+            if (!slotCheck.valid) {
+                return res.status(slotCheck.status || 409).json({
+                    success: false,
+                    conflict: true,
+                    reason: slotCheck.reason || 'SLOT_UNAVAILABLE',
+                    message: slotCheck.message || 'The selected time slot is no longer available. Please choose another available slot.'
+                });
+            }
+            validatedPreferredDate = slotCheck.dateYmd;
+            validatedPreferredTime = slotCheck.timeSlot;
+            validatedConsultationMode = slotCheck.consultationMode;
+        }
+
         // 4. Create Referral Record (store canonical dentist.id & clinic.id so FK, clinic & doctor queries match)
         const canonicalDoctorId = doctor?.id || (cleanDoctorId || null);
         const referralTimestamp = new Date().toISOString();
         const uniqueReferralCode = generateUniqueReferralCode();
-        const storedComplaint = referredPatientEmail
-            ? `${resolvedComplaint} | Friend Email: ${referredPatientEmail}`
-            : resolvedComplaint;
+        const complaintParts = [resolvedComplaint];
+        if (referredPatientEmail) {
+            complaintParts.push(`Friend Email: ${referredPatientEmail}`);
+        }
+        const preferredSlotMarker = formatPreferredSlotMarker({
+            preferredDate: validatedPreferredDate,
+            preferredTime: validatedPreferredTime,
+            consultationMode: validatedConsultationMode,
+        });
+        if (preferredSlotMarker) {
+            complaintParts.push(preferredSlotMarker);
+        }
+        const storedComplaint = complaintParts.filter(Boolean).join(' | ');
         const newReferralRecord = await Referral.create({
             referrer_patient_id: loggedInUserId,
             referred_patient_id: linkedPatientId,
@@ -1627,13 +2121,36 @@ exports.createReferral = async (req, res) => {
         }
         let doctorMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
         let clinicMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
+        let adminMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
+        const destClinicAddressForWa = String(
+            clinic?.clinic_address ||
+            clinic?.location ||
+            doctor?.clinic_address ||
+            doctorLocation ||
+            ''
+        ).trim();
+        const publicClinicContactForAlerts = resolvePublicClinicPhone({
+            clinic: clinic || null,
+            dentistClinic: doctor?.clinics || null,
+            dentist: doctor || null,
+            explicitClinicPhone: doctorPhone || '',
+        }).clinicPhoneFormatted || '';
         if (doctorPhone) {
             doctorMobileAlert = await sendDoctorReferralAlert({
+                referralDbId: newReferralRecord.id,
                 doctorPhone,
                 doctorName: formattedDoctorName,
                 patientName: referredPatientName,
+                referrerName: effectiveReferrerLabel,
                 specialty: doctorSpecialty,
+                clinicName: doctorClinic,
+                clinicAddress: destClinicAddressForWa,
+                clinicContactNumber: publicClinicContactForAlerts,
+                preferredDate: validatedPreferredDate,
+                preferredTime: validatedPreferredTime,
+                consultationMode: validatedConsultationMode,
                 referralDate: refDateOnly,
+                referralStatus: 'Pending',
                 referralId: uniqueReferralCode
             }).catch(() => doctorMobileAlert);
         }
@@ -1650,45 +2167,133 @@ exports.createReferral = async (req, res) => {
                 }
                 if (clinicPhone) {
                     clinicMobileAlert = await sendClinicReferralAlert({
+                        referralDbId: newReferralRecord.id,
                         clinicPhone,
                         clinicName: doctorClinic,
+                        clinicAddress: destClinicAddressForWa,
+                        clinicContactNumber: publicClinicContactForAlerts || clinicPhone,
                         doctorName: formattedDoctorName,
                         specialty: doctorSpecialty,
                         patientName: referredPatientName,
+                        referrerName: effectiveReferrerLabel,
+                        preferredDate: validatedPreferredDate,
+                        preferredTime: validatedPreferredTime,
+                        consultationMode: validatedConsultationMode,
                         referralDate: refDateOnly,
+                        referralStatus: 'Pending',
                         referralId: uniqueReferralCode
                     }).catch(() => clinicMobileAlert);
                 }
             } catch (_) { }
         }
+        try {
+            let configuredAdminPhone = String(process.env.ADMIN_WHATSAPP_NUMBER || process.env.ADMIN_WHATSAPP_PHONE || '').trim();
+            if (!configuredAdminPhone) {
+                const adminUsers = await User.find({ role: 'Admin' }).catch(() => []);
+                const activeAdmin = (adminUsers || []).find((u) => u && !isRecordDeleted(u) && String(u.phone || '').replace(/\D/g, '').length >= 10);
+                if (activeAdmin?.phone) configuredAdminPhone = String(activeAdmin.phone).trim();
+            }
+            if (configuredAdminPhone) {
+                adminMobileAlert = await sendAdminReferralAlert({
+                    referralDbId: newReferralRecord.id,
+                    adminPhone: configuredAdminPhone,
+                    referralId: uniqueReferralCode,
+                    referrerName: effectiveReferrerLabel,
+                    patientName: referredPatientName,
+                    doctorName: formattedDoctorName,
+                    clinicName: doctorClinic,
+                    clinicAddress: destClinicAddressForWa,
+                    clinicContactNumber: publicClinicContactForAlerts,
+                    preferredDate: validatedPreferredDate,
+                    preferredTime: validatedPreferredTime,
+                    consultationMode: validatedConsultationMode,
+                    referralStatus: 'Pending',
+                }).catch(() => adminMobileAlert);
+            }
+        } catch (_) { }
 
-        // 6. Send WhatsApp Notification ONLY when explicitly requested / enabled (avoid unconditional external blast)
-        const wantsWhatsApp = req.body?.sendWhatsApp === true || process.env.ENABLE_REFERRAL_WHATSAPP === 'true';
-        let waResult = { success: false, skipped: !wantsWhatsApp, whatsappStatus: wantsWhatsApp ? 'Pending' : 'NotSent' };
+        // 6. Send WhatsApp Notification to the REFERRED PATIENT (never the referrer) unless explicitly opted out
+        const explicitOptOut = req.body?.sendWhatsApp === false || req.body?.whatsappConsent === false;
+        const wantsWhatsApp = !explicitOptOut && Boolean(cleanMobile);
+        const destClinicCityForWa = String(clinic?.city || doctor?.city || doctorCity || '').trim();
+        const destClinicDistrictForWa = String(clinic?.district || doctor?.district || '').trim();
+        const destClinicStateForWa = String(clinic?.state || doctor?.state || '').trim();
+        const destClinicPincodeForWa = String(clinic?.pincode || doctor?.pincode || doctorPincode || '').trim();
+        const resolvedWaClinicContact = resolvePublicClinicPhone({
+            clinic: clinic || null,
+            dentistClinic: doctor?.clinics || null,
+            dentist: doctor || null,
+            explicitClinicPhone: doctorPhone || '',
+        });
+        const destClinicPhoneForWa = String(resolvedWaClinicContact.clinicPhoneFormatted || doctorPhone || '').trim();
+        const destClinicLatForWa = clinic?.latitude ?? doctor?.latitude ?? null;
+        const destClinicLngForWa = clinic?.longitude ?? doctor?.longitude ?? null;
+        const destClinicPlaceIdForWa = String(clinic?.place_id || clinic?.placeId || '').trim();
+        const destClinicMapsUrlForWa = buildClinicGoogleMapsUrl({
+            latitude: destClinicLatForWa,
+            longitude: destClinicLngForWa,
+            placeId: destClinicPlaceIdForWa,
+            clinicName: doctorClinic,
+        });
+
+        let waResult = {
+            success: false,
+            skipped: !wantsWhatsApp,
+            whatsappStatus: explicitOptOut ? 'ConsentNotGranted' : 'Pending',
+            deliveryConfirmed: false,
+            recipient: cleanMobile,
+        };
         if (wantsWhatsApp) {
             try {
                 waResult = await sendNewReferralWhatsApp({
+                    referralDbId: newReferralRecord.id,
+                    referralId: uniqueReferralCode,
                     referredPatientName: referredPatientName,
                     referredPatientMobile: cleanMobile,
                     doctorName: formattedDoctorName,
                     doctorSpecialty: doctorSpecialty,
+                    clinicName: doctorClinic,
                     doctorClinic: doctorClinic,
-                    doctorAddress: doctorLocation,
-                    doctorCity: doctorCity,
-                    doctorPincode: doctorPincode,
+                    clinicAddress: destClinicAddressForWa,
+                    doctorAddress: destClinicAddressForWa,
+                    doctorCity: destClinicCityForWa,
+                    doctorDistrict: destClinicDistrictForWa,
+                    doctorState: destClinicStateForWa,
+                    doctorPincode: destClinicPincodeForWa,
+                    clinicContactNumber: destClinicPhoneForWa,
                     doctorPhone: doctorPhone,
-                    referrerName: referrerName,
-                    clinicalComplaint: resolvedComplaint
+                    clinicLatitude: destClinicLatForWa,
+                    clinicLongitude: destClinicLngForWa,
+                    clinicPlaceId: destClinicPlaceIdForWa,
+                    clinicMapsUrl: destClinicMapsUrlForWa,
+                    referrerName: effectiveReferrerLabel,
+                    referralReason: resolvedComplaint,
+                    clinicalComplaint: resolvedComplaint,
+                    preferredDate: validatedPreferredDate,
+                    preferredTime: validatedPreferredTime,
+                    consultationMode: validatedConsultationMode,
+                    referralStatus: 'Pending',
+                    consentGranted: !explicitOptOut,
                 });
 
-                if (waResult && waResult.whatsappStatus) {
-                    await Referral.findByIdAndUpdate(newReferralRecord.id, {
-                        whatsapp_status: waResult.whatsappStatus
-                    });
-                    newReferralRecord.whatsapp_status = waResult.whatsappStatus;
-                }
+                const persistedWaStatus = waResult?.whatsappStatus || 'Failed';
+                await Referral.findByIdAndUpdate(newReferralRecord.id, {
+                    whatsapp_status: persistedWaStatus
+                });
+                newReferralRecord.whatsapp_status = persistedWaStatus;
             } catch (waErr) {
                 console.error('⚠️ WhatsApp notification error (non-fatal):', waErr.message);
+                waResult = {
+                    success: false,
+                    whatsappStatus: 'Failed',
+                    deliveryConfirmed: false,
+                    recipient: cleanMobile,
+                    error: waErr.message,
+                };
+                await Referral.findByIdAndUpdate(newReferralRecord.id, {
+                    whatsapp_status: 'Failed'
+                }).catch(() => null);
+                newReferralRecord.whatsapp_status = 'Failed';
             }
         }
 
@@ -1706,7 +2311,8 @@ exports.createReferral = async (req, res) => {
                 inAppClinicNotified,
                 externalSmsWhatsappConfigured: isWhatsAppProviderConfigured(),
                 doctorMobileAlert,
-                clinicMobileAlert
+                clinicMobileAlert,
+                adminMobileAlert
             }
         });
     } catch (err) {
@@ -2177,7 +2783,14 @@ exports.getReferralById = async (req, res) => {
 exports.acceptReferral = async (req, res) => {
     try {
         const { referralId } = req.params;
-        const { confirmedTimeSlot } = req.body;
+        const {
+            confirmedDate,
+            confirmedTimeSlot,
+            preferredDate,
+            preferredTime,
+            consultationMode,
+            consultationType,
+        } = req.body || {};
 
         const ref = await Referral.findById(referralId);
         if (!ref) {
@@ -2189,52 +2802,175 @@ exports.acceptReferral = async (req, res) => {
             return res.status(auth.status || 403).json({ success: false, message: auth.message });
         }
 
-        // 1. Update status to Accepted
-        const updated = await Referral.findByIdAndUpdate(referralId, {
-            status: 'Accepted',
-            rejection_reason: null
-        });
+        const extractedSlot = extractPreferredSlotFromComplaint(ref.clinical_complaint || '');
+        const hasExplicitPreferredSlot = Boolean(
+            confirmedDate || confirmedTimeSlot || preferredDate || preferredTime ||
+            ref.preferred_appointment_date || ref.preferred_appointment_time ||
+            (extractedSlot.preferredDate && extractedSlot.preferredTime)
+        );
+        const todayIstYmd = normalizeDateToTimezoneYmd(new Date(), 'Asia/Kolkata') || new Date().toISOString().split('T')[0];
+        const targetDateYmd = DoctorAvailability.extractDateYmd(
+            confirmedDate || preferredDate || ref.preferred_appointment_date || extractedSlot.preferredDate || todayIstYmd
+        ) || todayIstYmd;
+        const rawTargetSlot = String(
+            confirmedTimeSlot || preferredTime || ref.preferred_appointment_time || extractedSlot.preferredTime || '10:00 AM'
+        ).trim();
+        const targetMode = normalizeConsultationType(
+            consultationMode || consultationType || ref.consultation_mode || extractedSlot.consultationMode || 'In-Person'
+        );
 
-        // 1b. Ensure consultation appointment exists for this accepted referral
         const patientId = ref.referred_patient_id || ref.referred_user_id;
         const doctorId = getReceivingSpecialistDoctorId(ref);
+        let docRec = null;
         let docClinicId = ref.clinic_id || null;
-        if (!docClinicId && doctorId) {
-            const docRec = await Dentist.findById(doctorId).catch(() => null);
-            docClinicId = docRec?.clinic_id || null;
+        if (doctorId) {
+            docRec = await Dentist.findById(doctorId).catch(() => null);
+            if (!docClinicId) docClinicId = docRec?.clinic_id || null;
         }
-        if (patientId && doctorId) {
-            try {
-                const { normalizeDateToTimezoneYmd, parseClockSlotMinutes, minutesToClockSlot } = require('../config/bookingRulesConfig');
-                const todayIstYmd = normalizeDateToTimezoneYmd(new Date(), 'Asia/Kolkata') || new Date().toISOString().split('T')[0];
-                const rawSlot = String(confirmedTimeSlot || '10:00 AM').trim();
-                const parsedStart = parseClockSlotMinutes(rawSlot);
-                const safeStartMin = parsedStart !== null ? parsedStart : 600;
-                const safeSlot = parsedStart !== null ? minutesToClockSlot(parsedStart) : '10:00 AM';
-                const appt = await Appointment.create({
-                    patient_id: patientId,
-                    dentist_id: doctorId,
-                    clinic_id: docClinicId,
-                    date: `${todayIstYmd}T00:00:00.000Z`,
-                    appointment_date: todayIstYmd,
-                    time_slot: safeSlot,
-                    consultation_type: 'In-Person',
-                    duration_minutes: 30,
-                    buffer_minutes: 10,
-                    scheduled_start_min: safeStartMin,
-                    treatment: ref.required_specialist || 'Specialist Consultation',
-                    status: 'CONFIRMED',
-                    notes: `Referred Patient: ${ref.referred_patient_name} (${ref.referred_patient_mobile}). Clinical complaint: ${ref.clinical_complaint || ''}`
+
+        // 1a. Final real-time slot validation & atomic slot lock + confirmation (prevents double booking!)
+        let createdAppointment = null;
+        let resolvedSlotDate = targetDateYmd;
+        let resolvedSlotTime = rawTargetSlot;
+        let resolvedConsultMode = targetMode;
+
+        if (patientId && doctorId && !ref.appointment_id) {
+            if (hasExplicitPreferredSlot) {
+                const finalCheck = await validateDoctorSlotForReferral({
+                    dentistId: doctorId,
+                    doctorRecord: docRec,
+                    dateYmd: targetDateYmd,
+                    timeSlot: rawTargetSlot,
+                    consultationMode: targetMode,
+                    patientId,
                 });
-                if (appt && appt.id) {
-                    await Referral.findByIdAndUpdate(referralId, { appointment_id: appt.id });
+                if (!finalCheck.valid) {
+                    return res.status(finalCheck.status || 409).json({
+                        success: false,
+                        conflict: true,
+                        reason: finalCheck.reason || 'SLOT_UNAVAILABLE',
+                        message: finalCheck.message || 'The selected time slot is no longer available. Please choose another available time slot before accepting.'
+                    });
                 }
-            } catch (apptErr) {
-                console.warn('⚠️ Appointment auto-creation on referral accept notice:', apptErr.message);
+                resolvedSlotDate = finalCheck.dateYmd;
+                resolvedSlotTime = finalCheck.timeSlot;
+                resolvedConsultMode = finalCheck.consultationMode;
+                const timing = finalCheck.timing;
+                const scheduleMeta = {
+                    consultationType: resolvedConsultMode,
+                    durationMinutes: timing.durationMinutes,
+                    bufferMinutes: timing.bufferMinutes,
+                    scheduledStartTime: resolvedSlotTime,
+                    scheduledEndTime: minutesToClockSlot(timing.consultEndMin),
+                    bufferEndTime: minutesToClockSlot(timing.occupiedEndMin),
+                    delayMinutes: 0,
+                    referralId: ref.id,
+                };
+                const qrPayload = encodeAppointmentQrWithMeta(`DENTAGURU-REF-${ref.id}-${Date.now()}`, scheduleMeta);
+                const treatmentLabel = `${resolvedConsultMode} - ${ref.required_specialist || 'Specialist Consultation'}`;
+
+                if (typeof AppointmentSlotLock?.acquire === 'function' && typeof AppointmentSlotLock?.confirmBooking === 'function') {
+                    const lockRes = await AppointmentSlotLock.acquire({
+                        dentistId: doctorId,
+                        patientId,
+                        date: resolvedSlotDate,
+                        startTime: resolvedSlotTime,
+                        endTime: minutesToClockSlot(timing.occupiedEndMin),
+                        startMin: timing.startMin,
+                        endMin: timing.occupiedEndMin,
+                        consultationType: resolvedConsultMode,
+                        releasedSlotId: null,
+                        ttlSeconds: 60,
+                    });
+                    if (!lockRes.success) {
+                        return res.status(409).json({
+                            success: false,
+                            conflict: true,
+                            reason: lockRes.reason || 'SLOT_LOCKED',
+                            message: lockRes.message || 'This time slot was just reserved. Please select another available slot.'
+                        });
+                    }
+                    const confirmRes = await AppointmentSlotLock.confirmBooking({
+                        patientId,
+                        dentistId: doctorId,
+                        clinicId: docClinicId,
+                        date: resolvedSlotDate,
+                        timeSlot: resolvedSlotTime,
+                        startMin: timing.startMin,
+                        durationMinutes: timing.durationMinutes,
+                        bufferMinutes: timing.bufferMinutes,
+                        consultationType: resolvedConsultMode,
+                        treatment: treatmentLabel,
+                        status: 'CONFIRMED',
+                        qrCodeString: qrPayload,
+                        lockId: lockRes.lockId,
+                        releasedSlotId: null,
+                    });
+                    if (!confirmRes.success) {
+                        await AppointmentSlotLock.release(lockRes.lockId, patientId).catch(() => { });
+                        return res.status(409).json({
+                            success: false,
+                            conflict: true,
+                            reason: confirmRes.reason || 'BOOKING_CONFLICT',
+                            message: confirmRes.message || 'This time slot is no longer available. Please choose another available slot.'
+                        });
+                    }
+                    createdAppointment = confirmRes.appointment;
+                } else {
+                    createdAppointment = await Appointment.create({
+                        patient_id: patientId,
+                        dentist_id: doctorId,
+                        clinic_id: docClinicId,
+                        date: `${resolvedSlotDate}T00:00:00.000Z`,
+                        appointment_date: resolvedSlotDate,
+                        time_slot: resolvedSlotTime,
+                        consultation_type: resolvedConsultMode,
+                        duration_minutes: timing.durationMinutes,
+                        buffer_minutes: timing.bufferMinutes,
+                        scheduled_start_min: timing.startMin,
+                        treatment: treatmentLabel,
+                        status: 'CONFIRMED',
+                        qr_code_string: qrPayload,
+                        notes: `Referred Patient: ${ref.referred_patient_name} (${ref.referred_patient_mobile}).`
+                    });
+                }
+            } else {
+                // Legacy referral without explicit preferred slot
+                try {
+                    const parsedStart = parseClockSlotMinutes(rawTargetSlot);
+                    const safeStartMin = parsedStart !== null ? parsedStart : 600;
+                    const safeSlot = parsedStart !== null ? minutesToClockSlot(parsedStart) : '10:00 AM';
+                    resolvedSlotTime = safeSlot;
+                    createdAppointment = await Appointment.create({
+                        patient_id: patientId,
+                        dentist_id: doctorId,
+                        clinic_id: docClinicId,
+                        date: `${resolvedSlotDate}T00:00:00.000Z`,
+                        appointment_date: resolvedSlotDate,
+                        time_slot: safeSlot,
+                        consultation_type: resolvedConsultMode,
+                        duration_minutes: 30,
+                        buffer_minutes: 10,
+                        scheduled_start_min: safeStartMin,
+                        treatment: ref.required_specialist || 'Specialist Consultation',
+                        status: 'CONFIRMED',
+                        notes: `Referred Patient: ${ref.referred_patient_name} (${ref.referred_patient_mobile}). Clinical complaint: ${stripEmailMetaFromComplaint(ref.clinical_complaint || '')}`
+                    });
+                } catch (apptErr) {
+                    console.warn('⚠️ Appointment auto-creation on referral accept notice:', apptErr.message);
+                }
             }
         }
 
-        const populated = await populateReferralData(updated || ref);
+        // 1b. Update referral status to Accepted (keeping referral status & appointment status strictly separate)
+        const updateFields = {
+            status: 'Accepted',
+            rejection_reason: null,
+            ...(createdAppointment?.id ? { appointment_id: createdAppointment.id } : {}),
+        };
+        const updated = await Referral.findByIdAndUpdate(referralId, updateFields);
+
+        let populated = await populateReferralData(updated || { ...ref, ...updateFields });
         if (!populated) {
             return res.status(500).json({ success: false, message: 'Failed to populate accepted referral.' });
         }
@@ -2245,28 +2981,60 @@ exports.acceptReferral = async (req, res) => {
             populated,
             type: 'REFERRAL_ACCEPTED',
             title: 'Referral Accepted',
-            message: `Your referral for ${populated.referredPatientName} has been accepted by ${populated.doctorName}.`
+            message: `Your referral for ${populated.referredPatientName} has been accepted by ${populated.doctorName}${hasExplicitPreferredSlot ? ` (${resolvedSlotDate} at ${resolvedSlotTime})` : ''}.`
         });
 
-        // 3. Send WhatsApp Notification to REFERRED PATIENT (Section 15)
-        let waResult = { success: false, whatsappStatus: 'Pending' };
-        try {
-            waResult = await sendReferralAcceptedWhatsApp({
-                referredPatientName: populated.referredPatientName,
-                referredPatientMobile: populated.referredPatientMobile,
-                doctorName: populated.doctorName,
-                doctorSpecialty: populated.doctorSpecialty,
-                doctorClinic: populated.doctorClinicName,
-                confirmedTimeSlot: confirmedTimeSlot || null
-            });
-        } catch (waErr) {
-            console.error('⚠️ WhatsApp accept alert error (non-fatal):', waErr.message);
+        // 3. Respect Rule 5: Do NOT auto-send WhatsApp without explicit notification consent & configured provider.
+        //    Doctor reviews & triggers Send WhatsApp explicitly from accepted referral details, unless explicitly opted-in.
+        const shouldAutoSendWa = req.body?.autoSendWhatsApp === true &&
+            req.body?.whatsappConsent === true &&
+            isWhatsAppProviderConfigured();
+        let waResult = {
+            success: false,
+            skipped: true,
+            readyForDoctorDispatch: true,
+            whatsappStatus: 'Pending',
+            deliveryConfirmed: false,
+            recipient: populated.referredPatientMobile,
+            messagePreview: populated.acceptedWhatsAppPreview,
+        };
+        if (shouldAutoSendWa) {
+            try {
+                waResult = await sendReferralAcceptedWhatsApp({
+                    referralDbId: ref.id,
+                    referralId: populated.displayReferralId || populated.referralCode || ref.id,
+                    referredPatientName: populated.referredPatientName,
+                    referredPatientMobile: populated.referredPatientMobile,
+                    doctorName: populated.doctorName,
+                    doctorSpecialty: populated.doctorSpecialty,
+                    clinicName: populated.destinationClinicName || populated.doctorClinicName,
+                    doctorClinic: populated.doctorClinicName,
+                    clinicAddress: populated.destinationClinicAddress,
+                    clinicContactNumber: populated.destinationClinicPhone || populated.doctorClinicPhone || populated.doctorPhone,
+                    clinicMapsUrl: populated.destinationClinicMapsUrl,
+                    confirmedDate: populated.appointmentDate || resolvedSlotDate,
+                    confirmedTimeSlot: populated.appointmentTime || resolvedSlotTime,
+                    consultationMode: populated.appointmentConsultationMode || resolvedConsultMode,
+                    appointmentId: populated.appointmentId || createdAppointment?.id || populated.displayReferralId,
+                    acceptedByDoctorName: populated.acceptedByDoctorName || populated.doctorName,
+                    consentGranted: true,
+                });
+                const nextWaStatus = waResult?.whatsappStatus || 'Failed';
+                await Referral.findByIdAndUpdate(referralId, { whatsapp_status: nextWaStatus });
+                populated = await populateReferralData({ ...(updated || ref), ...updateFields, whatsapp_status: nextWaStatus });
+            } catch (waErr) {
+                console.error('⚠️ WhatsApp accept alert error (non-fatal):', waErr.message);
+            }
+        } else {
+            await Referral.findByIdAndUpdate(referralId, { whatsapp_status: 'Pending' }).catch(() => null);
+            populated = await populateReferralData({ ...(updated || ref), ...updateFields, whatsapp_status: 'Pending' });
         }
 
         return res.status(200).json({
             success: true,
             message: `Referral for ${populated.referredPatientName} has been accepted.`,
             referral: populated,
+            appointment: createdAppointment || null,
             whatsappNotification: waResult
         });
     } catch (err) {
@@ -2321,6 +3089,8 @@ exports.rejectReferral = async (req, res) => {
         let waResult = { success: false, whatsappStatus: 'Pending' };
         try {
             waResult = await sendReferralRejectedWhatsApp({
+                referralDbId: ref.id,
+                referralId: populated.displayReferralId || populated.referralCode || ref.id,
                 referredPatientName: populated.referredPatientName,
                 referredPatientMobile: populated.referredPatientMobile,
                 doctorName: populated.doctorName,
@@ -2537,6 +3307,20 @@ exports.checkPatientExists = async (req, res) => {
 };
 
 /**
+ * 9a. CREDENTIAL-FREE WHATSAPP CONFIGURATION STATUS
+ * Lets the Doctor/Admin UI know whether direct WhatsApp Business API sending is available
+ * without EVER exposing tokens, phone number IDs, or credentials.
+ */
+exports.getWhatsAppConfigStatus = (req, res) => {
+    setNoCacheHeaders(res);
+    const health = getWhatsAppConfigHealth();
+    return res.status(200).json({
+        success: true,
+        ...health,
+    });
+};
+
+/**
  * 9. NOTIFY WHATSAPP MANUAL TRIGGER (Section 25 — Owner RBAC enforced)
  */
 exports.notifyWhatsApp = async (req, res) => {
@@ -2551,30 +3335,214 @@ exports.notifyWhatsApp = async (req, res) => {
         }
 
         const populated = await populateReferralData(ref);
-        const waResult = await sendNewReferralWhatsApp({
-            referredPatientName: populated.referredPatientName,
-            referredPatientMobile: populated.referredPatientMobile,
-            doctorName: populated.doctorName,
-            doctorSpecialty: populated.doctorSpecialty,
-            doctorClinic: populated.doctorClinicName,
-            doctorAddress: populated.doctorLocation,
-            doctorCity: populated.doctorCity,
-            doctorPincode: populated.doctorPincode,
-            doctorPhone: populated.doctorPhone,
-            referrerName: populated.referrerPatientName,
-            clinicalComplaint: populated.clinicalComplaint
-        });
+        const refStatusLower = String(populated.status || '').trim().toLowerCase();
+        const requestedMessageType = String(req.body?.messageType || '').trim().toLowerCase();
+        const requestedDeliveryMode = String(req.body?.deliveryMode || '').trim().toLowerCase();
+        const isManualFallback = requestedDeliveryMode === 'manual_fallback' || req.body?.manualFallback === true;
+        const isAcceptedStatus = refStatusLower === 'accepted' || refStatusLower === 'contacted' || refStatusLower === 'completed';
+        const isAcceptedFlow = requestedMessageType === 'accepted' || (!requestedMessageType && isAcceptedStatus);
 
-        await Referral.findByIdAndUpdate(referralId, {
-            whatsapp_status: waResult.whatsappStatus || 'Sent'
+        if (requestedMessageType === 'accepted' && !isAcceptedStatus) {
+            return res.status(400).json({
+                success: false,
+                code: 'REFERRAL_NOT_ACCEPTED',
+                message: 'WhatsApp confirmation can only be sent after the doctor accepts the referral.'
+            });
+        }
+
+        if (req.body?.whatsappConsent === false) {
+            return res.status(400).json({
+                success: false,
+                whatsappStatus: 'ConsentNotGranted',
+                message: 'Patient notification consent is required before sending WhatsApp.'
+            });
+        }
+
+        // Strictly target the REFERRED patient's registered mobile number (never the referring patient's mobile)
+        const targetMobile = String(populated.referredPatientMobile || '').trim();
+        const phoneValidation = validateAndFormatWhatsAppPhone(targetMobile);
+        if (!phoneValidation.valid) {
+            return res.status(400).json({
+                success: false,
+                code: 'INVALID_PATIENT_PHONE',
+                whatsappStatus: targetMobile ? 'InvalidPhone' : 'NoRecipientPhone',
+                message: phoneValidation.error || 'Referred patient mobile number is invalid or missing.'
+            });
+        }
+
+        // Manual WhatsApp fallback (`wa.me`) — strictly separated from WhatsApp Business API delivery
+        if (isManualFallback) {
+            if (!isAcceptedStatus) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'REFERRAL_NOT_ACCEPTED',
+                    message: 'Manual WhatsApp sharing is only available after the doctor accepts the referral.'
+                });
+            }
+            const manualMsg = String(req.body?.customMessage || populated.acceptedWhatsAppPreview || '').trim();
+            const manualRes = await recordManualWhatsAppShareFallback({
+                referralDbId: ref.id,
+                referralId: populated.displayReferralId || populated.referralCode || ref.id,
+                referredPatientMobile: targetMobile,
+                appointmentId: populated.appointmentId || populated.displayReferralId,
+                acceptedByDoctorName: populated.acceptedByDoctorName || populated.doctorName,
+                messagePreview: manualMsg,
+            });
+            const existingWaLower = String(ref.whatsapp_status || '').trim().toLowerCase();
+            let updatedRef = ref;
+            // Never overwrite a verified API 'Sent' or 'Delivered' status with manual share
+            if (existingWaLower !== 'sent' && existingWaLower !== 'delivered') {
+                updatedRef = await Referral.findByIdAndUpdate(referralId, {
+                    whatsapp_status: manualRes.whatsappStatus
+                });
+            }
+            const refreshedPopulated = await populateReferralData(updatedRef || { ...ref, whatsapp_status: manualRes.whatsappStatus });
+            return res.status(200).json({
+                success: Boolean(manualRes.success),
+                manualFallback: true,
+                deliveryMethod: 'manual_whatsapp_link',
+                waMeUrl: manualRes.waMeUrl,
+                whatsappNotification: manualRes,
+                referral: refreshedPopulated,
+            });
+        }
+
+        let waResult;
+        if (isAcceptedFlow) {
+            // Prevent duplicate messages from repeated button clicks
+            const alreadyDispatched = await hasAcceptedWhatsAppAlreadyBeenDispatched(ref.id);
+            if (alreadyDispatched && req.body?.forceResend !== true) {
+                return res.status(200).json({
+                    success: true,
+                    deduplicated: true,
+                    alreadySent: true,
+                    message: 'WhatsApp confirmation was already sent to this patient. Duplicate send prevented.',
+                    whatsappNotification: alreadyDispatched,
+                    referral: populated,
+                });
+            }
+
+            waResult = await sendReferralAcceptedWhatsApp({
+                referralDbId: ref.id,
+                referralId: populated.displayReferralId || populated.referralCode || ref.id,
+                referredPatientName: populated.referredPatientName,
+                referredPatientMobile: targetMobile,
+                doctorName: populated.doctorName,
+                doctorSpecialty: populated.doctorSpecialty,
+                clinicName: populated.destinationClinicName || populated.doctorClinicName,
+                doctorClinic: populated.doctorClinicName,
+                clinicAddress: populated.destinationClinicAddress,
+                clinicContactNumber: populated.destinationClinicPhone || populated.doctorClinicPhone || populated.doctorPhone,
+                clinicMapsUrl: populated.destinationClinicMapsUrl,
+                confirmedDate: populated.appointmentDate || populated.preferredAppointmentDate,
+                confirmedTimeSlot: populated.appointmentTime || populated.preferredAppointmentTime,
+                consultationMode: populated.appointmentConsultationMode || populated.consultationMode || 'In-Person',
+                appointmentId: populated.appointmentId || populated.displayReferralId,
+                acceptedByDoctorName: populated.acceptedByDoctorName || populated.doctorName,
+                customMessage: req.body?.customMessage,
+                consentGranted: req.body?.whatsappConsent !== false,
+            });
+        } else {
+            waResult = await sendNewReferralWhatsApp({
+                referralDbId: ref.id,
+                referralId: populated.displayReferralId,
+                referredPatientName: populated.referredPatientName,
+                referredPatientMobile: targetMobile,
+                doctorName: populated.doctorName,
+                doctorSpecialty: populated.doctorSpecialty,
+                clinicName: populated.destinationClinicName || populated.doctorClinicName,
+                doctorClinic: populated.destinationClinicName || populated.doctorClinicName,
+                clinicAddress: populated.destinationClinicAddress,
+                doctorAddress: populated.destinationClinicAddress,
+                doctorCity: populated.destinationClinicCity,
+                doctorDistrict: populated.destinationClinicDistrict,
+                doctorState: populated.destinationClinicState,
+                doctorPincode: populated.destinationClinicPincode,
+                clinicContactNumber: populated.destinationClinicPhone || populated.doctorPhone,
+                doctorPhone: populated.doctorPhone,
+                clinicLatitude: populated.destinationClinicLatitude,
+                clinicLongitude: populated.destinationClinicLongitude,
+                clinicPlaceId: populated.destinationClinicPlaceId,
+                clinicMapsUrl: populated.destinationClinicMapsUrl,
+                referrerName: populated.referrerPatientName,
+                referralReason: populated.referralReason || populated.clinicalComplaint,
+                clinicalComplaint: populated.clinicalComplaint,
+            });
+        }
+
+        const nextStatus = waResult.whatsappStatus || 'Failed';
+        const updatedRef = await Referral.findByIdAndUpdate(referralId, {
+            whatsapp_status: nextStatus
         });
+        const refreshedPopulated = await populateReferralData(updatedRef || { ...ref, whatsapp_status: nextStatus });
 
         return res.status(200).json({
-            success: true,
-            whatsappNotification: waResult
+            success: Boolean(waResult.success),
+            deduplicated: Boolean(waResult.deduplicated),
+            deliveryMethod: waResult.deliveryMethod || 'whatsapp_business_api',
+            waMeUrl: waResult.waMeUrl || buildWhatsAppManualShareUrl(targetMobile, waResult.messagePreview || populated.acceptedWhatsAppPreview),
+            configHealth: getWhatsAppConfigHealth(),
+            whatsappNotification: waResult,
+            referral: refreshedPopulated,
         });
     } catch (e) {
         return res.status(500).json({ success: false, message: e.message });
+    }
+};
+
+/**
+ * 9b. WHATSAPP DELIVERY STATUS WEBHOOK (Meta Cloud API & Twilio)
+ * Updates referral whatsapp_status to 'Delivered' or 'Failed' ONLY on genuine provider confirmation.
+ */
+exports.verifyWhatsAppWebhook = (req, res) => {
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+    const expectedToken = String(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
+    if (mode === 'subscribe' && expectedToken && token === expectedToken) {
+        return res.status(200).send(String(challenge || ''));
+    }
+    return res.status(403).json({ success: false, message: 'Invalid webhook verify token.' });
+};
+
+exports.handleWhatsAppWebhook = async (req, res) => {
+    try {
+        const body = req.body || {};
+        const updates = [];
+
+        // Meta WhatsApp Cloud API format
+        if (Array.isArray(body.entry)) {
+            for (const entry of body.entry) {
+                for (const change of (entry?.changes || [])) {
+                    const statuses = change?.value?.statuses;
+                    if (Array.isArray(statuses)) {
+                        for (const st of statuses) {
+                            const r = await processDeliveryStatusUpdate({
+                                messageId: st.id,
+                                rawStatus: st.status,
+                                errorText: Array.isArray(st.errors) && st.errors[0] ? (st.errors[0].title || st.errors[0].message) : null,
+                            });
+                            updates.push(r);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Twilio WhatsApp status callback format
+        if (body.MessageSid && body.MessageStatus) {
+            const r = await processDeliveryStatusUpdate({
+                messageId: body.MessageSid,
+                rawStatus: body.MessageStatus,
+                errorText: body.ErrorMessage || body.ErrorCode || null,
+            });
+            updates.push(r);
+        }
+
+        return res.status(200).json({ success: true, processed: updates.length, updates });
+    } catch (err) {
+        console.error('WhatsApp webhook processing error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to process WhatsApp webhook.' });
     }
 };
 

@@ -706,8 +706,8 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
           runSpacing: 10,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            SizedBox(
-              width: 310,
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 310),
               child: TextField(
                 key: const Key('clinic_add_doctors_search_field'),
                 controller: _searchController,

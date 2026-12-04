@@ -51,19 +51,23 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
   // ── Resolve Data Helpers ──
 
   ClinicModel? _resolveCurrentClinic() {
+    // 1. Authoritative resolution via Clinic ID, Owner User ID, Registered Phone, or non-placeholder Clinic Name
+    final resolved = _problemService.resolveClinic();
+    if (resolved != null) return resolved;
+
     final session = SessionService().currentSession;
     final authClinicId = _problemService.authenticatedClinicId.trim();
     final authClinicName = _problemService.authenticatedClinicName.trim();
 
-    // 1. Try matching by ID in allClinics
     if (authClinicId.isNotEmpty) {
       for (final c in _problemService.allClinics) {
-        if (c.id == authClinicId) return c;
+        if (c.id == authClinicId || c.userId == authClinicId) return c;
       }
     }
 
-    // 2. Try matching by Name in allClinics
-    if (authClinicName.isNotEmpty) {
+    if (authClinicName.isNotEmpty &&
+        authClinicName.toLowerCase() != 'patient' &&
+        authClinicName.toLowerCase() != 'clinic') {
       for (final c in _problemService.allClinics) {
         if (c.clinicName.trim().toLowerCase() == authClinicName.toLowerCase()) {
           return c;
@@ -71,26 +75,27 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
       }
     }
 
-    // 3. Try matching by session user ID or clinic metadata
     if (session != null) {
-      final sessionClinicName = session.metadata['clinicName']?.toString() ??
-          session.metadata['clinic_name']?.toString() ??
-          '';
-      if (sessionClinicName.isNotEmpty) {
+      final sessionClinicName = (session.metadata['clinicName'] ?? session.metadata['clinic_name'] ?? '').toString().trim();
+      if (sessionClinicName.isNotEmpty &&
+          sessionClinicName.toLowerCase() != 'patient' &&
+          sessionClinicName.toLowerCase() != 'clinic') {
         for (final c in _problemService.allClinics) {
-          if (c.clinicName.trim().toLowerCase() == sessionClinicName.trim().toLowerCase()) {
+          if (c.clinicName.trim().toLowerCase() == sessionClinicName.toLowerCase()) {
             return c;
           }
         }
       }
       for (final c in _problemService.allClinics) {
-        if (c.userId.isNotEmpty && c.userId == session.userId) {
+        if (c.userId.isNotEmpty && (c.userId == session.userId || c.userId == session.canonicalUserId)) {
           return c;
         }
       }
     }
 
-    if (_problemService.allClinics.isNotEmpty) {
+    // NEVER leak another clinic's profile to a non-admin Clinic account!
+    final isAdmin = (session?.role.toLowerCase().contains('admin') ?? false) || _problemService.isAdminMode;
+    if (isAdmin && _problemService.allClinics.isNotEmpty) {
       return _problemService.allClinics.first;
     }
 
@@ -434,11 +439,42 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
     final initDeptIds = (clinic?.departmentIds.isNotEmpty == true) ? clinic!.departmentIds : metaDeptIds;
     final initDeptNames = (clinic?.services.isNotEmpty == true) ? clinic!.services : metaDepts;
 
+    final initCity = (clinic?.city.trim().isNotEmpty == true)
+        ? clinic!.city.trim()
+        : (sessionMeta['city'] ?? '').toString().trim();
+    final initDistrict = (clinic?.district.trim().isNotEmpty == true)
+        ? clinic!.district.trim()
+        : (sessionMeta['district'] ?? '').toString().trim();
+    final initState = (clinic?.state.trim().isNotEmpty == true)
+        ? clinic!.state.trim()
+        : (sessionMeta['state'] ?? '').toString().trim();
+    final initPincode = (clinic?.pincode.trim().isNotEmpty == true)
+        ? clinic!.pincode.trim()
+        : (sessionMeta['pincode'] ?? '').toString().trim();
+    final initCountry = (clinic?.country.trim().isNotEmpty == true)
+        ? clinic!.country.trim()
+        : ((sessionMeta['country'] ?? 'India').toString().trim().isNotEmpty
+            ? (sessionMeta['country'] ?? 'India').toString().trim()
+            : 'India');
+    final initPlaceId = (clinic?.placeId.trim().isNotEmpty == true)
+        ? clinic!.placeId.trim()
+        : (sessionMeta['placeId'] ?? sessionMeta['place_id'] ?? '').toString().trim();
+    final double? initLat = clinic?.latitude ?? double.tryParse((sessionMeta['latitude'] ?? '').toString());
+    final double? initLng = clinic?.longitude ?? double.tryParse((sessionMeta['longitude'] ?? '').toString());
+
     await showEditClinicDetailsSheet(
       context: context,
       clinicId: cId,
       initialName: cName,
       initialLocation: cLoc,
+      initialCity: initCity,
+      initialDistrict: initDistrict,
+      initialState: initState,
+      initialPincode: initPincode,
+      initialCountry: initCountry,
+      initialLatitude: initLat,
+      initialLongitude: initLng,
+      initialPlaceId: initPlaceId,
       initialCoverUrl: cCover,
       initialCoverBytes: cCoverBytes,
       availableDepartments: _problemService.activeSpecialties,
@@ -453,11 +489,48 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
         List<String> departmentIds = const [],
         List<String> departmentNames = const [],
       }) async {
+        await _problemService.updateClinicDetails(
+          clinicId: cId,
+          clinicName: name,
+          location: location,
+          previousClinicName: cName,
+          coverImageUrl: removeCoverPhoto ? '' : coverUrl,
+          coverImageBytes: removeCoverPhoto ? null : coverBytes,
+          removeCoverPhoto: removeCoverPhoto,
+          departmentIds: departmentIds,
+          departments: departmentNames,
+        );
+      },
+      onSaveWithLocation: ({
+        required String name,
+        required String location,
+        required String city,
+        required String district,
+        required String state,
+        required String pincode,
+        required String country,
+        double? latitude,
+        double? longitude,
+        required String placeId,
+        required String coverUrl,
+        Uint8List? coverBytes,
+        bool removeCoverPhoto = false,
+        List<String> departmentIds = const [],
+        List<String> departmentNames = const [],
+      }) async {
         final messenger = ScaffoldMessenger.maybeOf(context);
         await _problemService.updateClinicDetails(
           clinicId: cId,
           clinicName: name,
           location: location,
+          city: city,
+          district: district,
+          state: state,
+          pincode: pincode,
+          country: country,
+          latitude: latitude,
+          longitude: longitude,
+          placeId: placeId,
           previousClinicName: cName,
           coverImageUrl: removeCoverPhoto ? '' : coverUrl,
           coverImageBytes: removeCoverPhoto ? null : coverBytes,
@@ -471,7 +544,16 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
             additionalMetadata: {
               'clinicName': name,
               'clinic_name': name,
+              'clinicAddress': location,
               'location': location,
+              'city': city,
+              'district': district,
+              'state': state,
+              'pincode': pincode,
+              'country': country,
+              if (latitude != null) 'latitude': latitude,
+              if (longitude != null) 'longitude': longitude,
+              'placeId': placeId,
               'coverImageUrl': removeCoverPhoto ? '' : coverUrl,
               'departmentIds': departmentIds,
               'departments': departmentNames,
@@ -482,7 +564,7 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
           setState(() {});
           messenger?.showSnackBar(
             const SnackBar(
-              content: Text('Clinic details saved.'),
+              content: Text('Clinic details & location saved.'),
               backgroundColor: AppTheme.gsNavy,
             ),
           );

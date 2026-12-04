@@ -14,17 +14,22 @@ import 'translations/ta.dart';
 import 'translations/te.dart';
 import 'translations/ur.dart';
 
-/// Centralized Dynamic Localization Service strictly scoped to the GS HEALTH Patient App.
-/// - Supports all 12 languages in the Patient App language list.
-/// - Updates the entire Patient App immediately via ChangeNotifier / [PatientLocaleScope].
-/// - Persists selected language per logged-in Patient ID in SharedPreferences and restores
-///   automatically on login without affecting Doctor, Clinic, or Admin dashboards.
+/// Centralized Patient Localization & Communication Language Service.
+///
+/// Product requirement:
+/// - The entire Patient App UI MUST remain in English (`en`, LTR) regardless of the
+///   patient's selected preferred communication language (Telugu, Hindi, Urdu, etc.).
+/// - The patient's selected language(s) are preserved separately as their preferred
+///   communication language (`preferredCommunicationLanguage`) for storage, profile
+///   settings, and display to authorized doctors in Doctor Dashboard → Patient Details.
+/// - Doctor, Clinic, Coordinator, and Admin dashboards remain unaffected.
 class PatientLocaleService extends ChangeNotifier {
   static final PatientLocaleService _instance = PatientLocaleService._internal();
   factory PatientLocaleService() => _instance;
   PatientLocaleService._internal();
 
   static const String _perPatientPrefix = 'dentaguru_patient_app_lang_';
+  static final PatientLanguageOption _englishUiLocale = kPatientSupportedLanguages.first;
 
   static const Map<String, Map<String, String>> _dictionaries = <String, Map<String, String>>{
     'en': kPatientTranslationsEn,
@@ -41,15 +46,23 @@ class PatientLocaleService extends ChangeNotifier {
     'or': kPatientTranslationsOr,
   };
 
-  PatientLanguageOption _current = kPatientSupportedLanguages.first;
+  /// Patient's saved preferred communication language (SEPARATE from UI display locale).
+  PatientLanguageOption _preferredCommunicationLanguage = kPatientSupportedLanguages.first;
   String _activePatientId = '';
 
-  PatientLanguageOption get currentLanguage => _current;
-  String get languageCode => _current.code;
-  String get languageName => _current.englishName;
-  String get nativeLanguageName => _current.nativeName;
-  bool get isRtl => _current.isRtl;
-  List<String> get fontFallback => _current.fontFallback;
+  /// UI display locale is permanently English (`en`, LTR).
+  PatientLanguageOption get uiLanguage => _englishUiLocale;
+  PatientLanguageOption get currentLanguage => _englishUiLocale;
+  String get languageCode => 'en';
+  String get languageName => 'English';
+  String get nativeLanguageName => 'English';
+  bool get isRtl => false;
+  List<String> get fontFallback => const <String>[];
+
+  /// Patient's preferred communication language (preserved for profile & Doctor Dashboard).
+  PatientLanguageOption get preferredCommunicationLanguage => _preferredCommunicationLanguage;
+  String get preferredCommunicationLanguageName => _preferredCommunicationLanguage.englishName;
+  String get preferredCommunicationNativeName => _preferredCommunicationLanguage.nativeName;
   String get activePatientId => _activePatientId;
 
   static List<PatientLanguageOption> get supportedLanguages => kPatientSupportedLanguages;
@@ -57,11 +70,10 @@ class PatientLocaleService extends ChangeNotifier {
   static Map<String, String> dictionaryForCode(String code) =>
       _dictionaries[code.trim().toLowerCase()] ?? kPatientTranslationsEn;
 
-  /// Translate a key into the active Patient App language, with optional `{param}` interpolation.
-  /// Never translates dynamic medical/entity values passed inside [params].
+  /// Always resolves UI keys from the English dictionary (`kPatientTranslationsEn`),
+  /// with optional `{param}` interpolation, so the Patient App UI always stays in English.
   String t(String key, {Map<String, String>? params}) {
-    final dict = _dictionaries[_current.code] ?? kPatientTranslationsEn;
-    String value = dict[key] ?? kPatientTranslationsEn[key] ?? key;
+    String value = kPatientTranslationsEn[key] ?? key;
     if (params != null && params.isNotEmpty) {
       params.forEach((k, v) {
         value = value.replaceAll('{$k}', v);
@@ -70,24 +82,11 @@ class PatientLocaleService extends ChangeNotifier {
     return value;
   }
 
-  /// Convenience alias for localized lookup.
+  /// Convenience alias for English UI lookup.
   String translate(String key, {Map<String, String>? params}) => t(key, params: params);
 
-  static Map<String, String>? _englishToKeyIndex;
-
-  /// Translates a known English UI label/message into the active Patient App language
-  /// using the centralized dictionary (falls back to [englishText] if no UI key matches).
-  String tr(String englishText) {
-    if (_current.code == 'en') return englishText;
-    final clean = englishText.trim();
-    if (clean.isEmpty) return englishText;
-    _englishToKeyIndex ??= <String, String>{
-      for (final e in kPatientTranslationsEn.entries) e.value.trim().toLowerCase(): e.key,
-    };
-    final key = _englishToKeyIndex![clean.toLowerCase()];
-    if (key != null) return t(key);
-    return englishText;
-  }
+  /// Always preserves English UI text (automatic UI translation is disabled).
+  String tr(String englishText) => englishText;
 
   /// Formats consultation mode labels (`Online`, `In-Person`, `In-Clinic`).
   String formatConsultationMode(String rawMode) {
@@ -194,17 +193,11 @@ class PatientLocaleService extends ChangeNotifier {
     return formatDate(parsed, includeWeekday: includeWeekday);
   }
 
-  /// Formats a clock slot (e.g. "10:30 AM") replacing AM/PM with the localized marker.
-  String formatTimeSlot(String rawSlot) {
-    final clean = rawSlot.trim();
-    if (clean.isEmpty) return clean;
-    if (_current.code == 'en') return clean;
-    return clean
-        .replaceAll(RegExp(r'\bAM\b', caseSensitive: false), t('am'))
-        .replaceAll(RegExp(r'\bPM\b', caseSensitive: false), t('pm'));
-  }
+  /// Formats a clock slot (e.g. "10:30 AM") always in English.
+  String formatTimeSlot(String rawSlot) => rawSlot.trim();
 
-  /// Immediately updates the active Patient App language and persists it against [patientId].
+  /// Updates and persists the patient's preferred communication language against [patientId]
+  /// WITHOUT changing the Patient App UI locale (which always remains English).
   Future<void> setLanguage(
     String languageNameOrCode, {
     String? patientId,
@@ -215,8 +208,7 @@ class PatientLocaleService extends ChangeNotifier {
       _activePatientId = cleanPid;
     }
 
-    final changed = _current.code != resolved.code;
-    _current = resolved;
+    _preferredCommunicationLanguage = resolved;
 
     if (_activePatientId.isNotEmpty) {
       try {
@@ -225,19 +217,11 @@ class PatientLocaleService extends ChangeNotifier {
       } catch (_) {}
     }
 
-    if (changed) {
-      notifyListeners();
-    } else {
-      notifyListeners();
-    }
+    notifyListeners();
   }
 
-  /// Restores the saved preferred language for a logged-in Patient ID automatically after login.
-  /// Priority:
-  /// 1. Explicit backend [serverPreferredLanguage] (if non-empty)
-  /// 2. Per-Patient ID local SharedPreferences (`dentaguru_patient_app_lang_<patientId>`)
-  /// 3. First preferred language in [fallbackLanguages] (preferring non-English if patient explicitly chose one)
-  /// 4. English default
+  /// Restores the saved preferred communication language for a logged-in Patient ID
+  /// while keeping the Patient App UI locale permanently English.
   Future<PatientLanguageOption> restoreLanguageForPatient({
     required String patientId,
     String? serverPreferredLanguage,
@@ -265,14 +249,13 @@ class PatientLocaleService extends ChangeNotifier {
     if ((chosen == null || chosen.isEmpty) && fallbackLanguages != null && fallbackLanguages.isNotEmpty) {
       final nonEmpty = fallbackLanguages.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
       if (nonEmpty.isNotEmpty) {
-        // If patient registered with e.g. ['Telugu'] or ['English', 'Telugu'], pick their primary language
         final nonEnglish = nonEmpty.where((l) => l.toLowerCase() != 'english').toList();
         chosen = nonEnglish.isNotEmpty ? nonEnglish.first : nonEmpty.first;
       }
     }
 
     final resolved = resolvePatientLanguageOption(chosen);
-    _current = resolved;
+    _preferredCommunicationLanguage = resolved;
 
     if (cleanPid.isNotEmpty) {
       try {
@@ -285,12 +268,12 @@ class PatientLocaleService extends ChangeNotifier {
     return resolved;
   }
 
-  /// Resets ONLY the in-memory active language back to English on logout
-  /// (preserves saved per-Patient ID language preferences so they restore on next login!).
+  /// Resets ONLY the in-memory communication preference on logout
+  /// (preserves saved per-Patient ID language preferences; UI locale stays English).
   void resetInMemoryOnLogout() {
     _activePatientId = '';
-    if (_current.code != 'en') {
-      _current = kPatientSupportedLanguages.first;
+    if (_preferredCommunicationLanguage.code != 'en') {
+      _preferredCommunicationLanguage = _englishUiLocale;
       notifyListeners();
     }
   }

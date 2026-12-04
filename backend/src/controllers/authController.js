@@ -18,6 +18,40 @@ const {
     storePrivateCertificate,
     persistVerificationState,
 } = require('../utils/certificateVerificationHelper');
+const {
+    resolveAuthenticatedAccountByPhone,
+    evaluateClinicProfileCompleteness,
+} = require('../utils/clinicLoginLookupHelper');
+const {
+    sanitizeDisplayEmail,
+    buildContactFieldsForViewer,
+} = require('../utils/doctorContactPrivacyHelper');
+const {
+    extractPatientLanguageInfo,
+    parseLanguageList,
+} = require('../utils/patientLanguageHelper');
+
+// Helper: detect an uncompleted auto-created OTP Patient stub (`name: 'Patient'`, internal email, profileCompleted: false)
+// so a user who accidentally tapped OTP on the default Patient tab can still complete Clinic/Doctor registration cleanly
+// without creating duplicate rows or displaying "Patient" on the Clinic Dashboard.
+function isAutoCreatedEmptyPatientStub(userRecord) {
+    if (!userRecord || typeof userRecord !== 'object') return false;
+    const roleLower = String(userRecord.role || '').trim().toLowerCase();
+    if (roleLower !== 'patient') return false;
+    const nameLower = String(userRecord.name || '').trim().toLowerCase();
+    if (nameLower !== 'patient' && nameLower !== '') return false;
+    const emailLower = String(userRecord.email || '').trim().toLowerCase();
+    if (!emailLower.endsWith('@dentaguru.internal')) return false;
+    const meta = parseUserTokenMeta(userRecord);
+    if (meta.profileCompleted === true) return false;
+    const hasPersonalDetails = Boolean(
+        String(userRecord.age || meta.age || '').trim() ||
+        String(userRecord.gender || meta.gender || '').trim() ||
+        String(userRecord.city || meta.city || '').trim() ||
+        String(userRecord.pincode || meta.pincode || '').trim()
+    );
+    return !hasPersonalDetails;
+}
 
 // Helper: Generate JWT tokens
 const generateTokens = (user) => {
@@ -182,17 +216,9 @@ const buildPatientUserPayload = (user, overrideMeta = null) => {
     const rawAge = user.age || user.patient_age || tokenMeta.age || '';
     const rawGender = user.gender || tokenMeta.gender || '';
     const rawPincode = user.pincode || tokenMeta.pincode || '';
-    const resolvedLanguages = Array.isArray(user.languages) && user.languages.length > 0
-        ? user.languages
-        : (Array.isArray(tokenMeta.languages) && tokenMeta.languages.length > 0 ? tokenMeta.languages : ['English']);
-    const resolvedPreferredLanguage = String(
-        user.preferred_language ||
-        user.preferredLanguage ||
-        tokenMeta.preferredLanguage ||
-        resolvedLanguages.find((l) => String(l).trim().toLowerCase() !== 'english') ||
-        resolvedLanguages[0] ||
-        'English'
-    ).trim();
+    const langInfo = extractPatientLanguageInfo(user, { overrideMeta: tokenMeta });
+    const resolvedLanguages = langInfo.languages;
+    const resolvedPreferredLanguage = langInfo.preferredLanguage;
 
     const distInfo = District.resolvePatientDistrictStrict({
         ...user,
@@ -206,7 +232,7 @@ const buildPatientUserPayload = (user, overrideMeta = null) => {
     return {
         id: user.id,
         name: user.name || 'Patient',
-        email: user.email || '',
+        email: sanitizeDisplayEmail(tokenMeta.emailCleared === true ? '' : (tokenMeta.contactEmail ?? user.email ?? '')),
         role: user.role || 'Patient',
         phone: user.phone || '',
         city: user.city || tokenMeta.city || '',
@@ -223,6 +249,7 @@ const buildPatientUserPayload = (user, overrideMeta = null) => {
         emergencyContact: user.emergency_contact || tokenMeta.emergencyContact || '',
         languages: resolvedLanguages,
         preferredLanguage: resolvedPreferredLanguage,
+        preferred_language: resolvedPreferredLanguage,
         profilePhoto: user.biometric_token || tokenMeta.profilePhoto || null,
         isProfileComplete: isPatientProfileComplete(user, tokenMeta),
     };
@@ -362,13 +389,22 @@ const getAuthorizedAdminPhone = async () => {
 
 // 1. REGISTER
 exports.register = async (req, res) => {
-    const { name, email, password, phone, role, fcmToken, specialty, licenseNumber, clinicName, clinicAddress, location, state, city, pincode, latitude, longitude, qualification, experienceYears, profilePhoto, age, gender, bloodGroup, emergencyContact, languages, languagesKnown, referralCode, ref, departmentIds, department_ids, departments, services } = req.body;
+    const {
+        name, email, password, phone, role, fcmToken, specialty, licenseNumber, clinicName, clinicAddress, location, state, district, city, pincode, country, placeId, place_id, latitude, longitude, qualification, experienceYears, profilePhoto, age, gender, bloodGroup, emergencyContact, languages, languagesKnown, preferredLanguage, preferred_language, referralCode, ref, departmentIds, department_ids, departments, services,
+        personalPhone, personal_phone, personalPhoneCountryCode, personal_phone_country_code,
+        clinicPhone, clinic_phone, clinicPhoneCountryCode, clinic_phone_country_code,
+        useSameContactNumber, use_same_contact_number
+    } = req.body;
     try {
         const {
             validateCoordinates,
             validateDoctorRegistrationClinicFields,
             validateOptionalDoctorRegistrationFields
         } = require('../utils/doctorClinicLocationHelper');
+        const {
+            validateContactPhone,
+            buildStoredDoctorContactsObject
+        } = require('../utils/doctorContactPrivacyHelper');
         const normalizedRole = (role || 'Patient').toString().trim();
         const rawPhone = (phone || '').toString().trim();
         const canonical10 = canonicalPhone10(rawPhone);
@@ -411,28 +447,37 @@ exports.register = async (req, res) => {
 
         // Canonical mobile uniqueness check across +91 / 91 / 0 / spaced variants
         const existingPhone = await User.findByMobile(normalizedPhone);
+        let upgradablePatientStub = null;
         if (existingPhone) {
-            const existingDentist = await Dentist.findOne({ user_id: existingPhone.id }).catch(() => null);
-            return res.status(400).json({
-                success: false,
-                code: 'MOBILE_ALREADY_REGISTERED',
-                existingRole: existingPhone.role || 'Patient',
-                ...(existingDentist || ['doctor', 'dentist'].includes(String(existingPhone.role || '').trim().toLowerCase()) ? {
-                    existingDoctor: {
-                        id: existingDentist?.id || existingPhone.id,
-                        userId: existingPhone.id,
-                        name: existingPhone.name || existingDentist?.name || 'Doctor',
-                        phone: existingPhone.phone || normalizedPhone,
-                        email: existingPhone.email || '',
-                        specialty: existingDentist?.speciality || existingDentist?.specialty || 'General Medicine',
-                        qualification: existingDentist?.qualifications || '',
-                        experienceYears: existingDentist?.experience_years || 5,
-                        clinicId: existingDentist?.clinic_id || null,
-                        clinicName: existingDentist?.clinic_name || ''
-                    }
-                } : {}),
-                message: 'Phone number already registered. Please sign in with OTP.'
-            });
+            const canUpgradeStub = (normalizedRole.toLowerCase().includes('clinic') ||
+                normalizedRole.toLowerCase().includes('dentist') ||
+                normalizedRole.toLowerCase().includes('doctor')) &&
+                isAutoCreatedEmptyPatientStub(existingPhone);
+            if (canUpgradeStub) {
+                upgradablePatientStub = existingPhone;
+            } else {
+                const existingDentist = await Dentist.findOne({ user_id: existingPhone.id }).catch(() => null);
+                return res.status(400).json({
+                    success: false,
+                    code: 'MOBILE_ALREADY_REGISTERED',
+                    existingRole: existingPhone.role || 'Patient',
+                    ...(existingDentist || ['doctor', 'dentist'].includes(String(existingPhone.role || '').trim().toLowerCase()) ? {
+                        existingDoctor: {
+                            id: existingDentist?.id || existingPhone.id,
+                            userId: existingPhone.id,
+                            name: existingPhone.name || existingDentist?.name || 'Doctor',
+                            phone: existingPhone.phone || normalizedPhone,
+                            email: existingPhone.email || '',
+                            specialty: existingDentist?.speciality || existingDentist?.specialty || 'General Medicine',
+                            qualification: existingDentist?.qualifications || '',
+                            experienceYears: existingDentist?.experience_years || 5,
+                            clinicId: existingDentist?.clinic_id || null,
+                            clinicName: existingDentist?.clinic_name || ''
+                        }
+                    } : {}),
+                    message: 'Phone number already registered. Please sign in with OTP.'
+                });
+            }
         }
 
         // 2. Mandatory Field Validation: City & Doctor Clinic Location Fields
@@ -460,13 +505,12 @@ exports.register = async (req, res) => {
 
         const rawSpecInput = (specialty || req.body.speciality || req.body.specialtyName || req.body.medicalSpecialty || '').toString().trim();
         const rawQualificationInput = (qualification || req.body.qualifications || '').toString().trim();
-        const rawLanguages = languages || languagesKnown;
-        let cleanLanguages = [];
-        if (Array.isArray(rawLanguages)) {
-            cleanLanguages = rawLanguages.map(l => (l || '').toString().trim()).filter(Boolean);
-        } else if (typeof rawLanguages === 'string' && rawLanguages.trim().length > 0) {
-            cleanLanguages = rawLanguages.split(',').map(s => s.trim()).filter(Boolean);
-        }
+        const rawLanguages = languages !== undefined
+            ? languages
+            : (languagesKnown !== undefined
+                ? languagesKnown
+                : (preferredLanguage !== undefined ? preferredLanguage : preferred_language));
+        let cleanLanguages = parseLanguageList(rawLanguages);
 
         let validatedDoctorName = (name || '').toString().trim();
         let validatedDoctorSpecialty = rawSpecInput;
@@ -525,6 +569,56 @@ exports.register = async (req, res) => {
             effectiveLongitude = coordValidation.hasUpdate ? coordValidation.longitude : null;
         }
 
+        // Validate Individual Doctor Separate Personal & Clinic Contact Numbers
+        // Strictly preserve separation from login/OTP mobile (`normalizedPhone`):
+        // NEVER auto-populate `personal_phone` or `clinic_phone` from login phone when left empty.
+        let validatedDoctorContacts = null;
+        if (isDoctorReg) {
+            const rawPersonalInput = personalPhone !== undefined
+                ? personalPhone
+                : (personal_phone !== undefined ? personal_phone : '');
+            const rawPersonalCc = personalPhoneCountryCode ?? personal_phone_country_code ?? '+91';
+            const personalCheck = validateContactPhone(rawPersonalInput, rawPersonalCc, {
+                required: false,
+                fieldLabel: 'Personal Contact Number',
+            });
+            if (!personalCheck.ok) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_PERSONAL_PHONE',
+                    message: personalCheck.message,
+                });
+            }
+
+            const sameFlag = useSameContactNumber === true || use_same_contact_number === true ||
+                String(useSameContactNumber ?? use_same_contact_number ?? '').trim().toLowerCase() === 'true';
+            const rawClinicInput = sameFlag
+                ? personalCheck.number
+                : (clinicPhone ?? clinic_phone ?? '');
+            const rawClinicCc = sameFlag
+                ? (personalCheck.countryCode || '+91')
+                : (clinicPhoneCountryCode ?? clinic_phone_country_code ?? '+91');
+            const clinicCheck = validateContactPhone(rawClinicInput, rawClinicCc, {
+                required: false,
+                fieldLabel: 'Clinic Contact Number',
+            });
+            if (!clinicCheck.ok) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_CLINIC_PHONE',
+                    message: clinicCheck.message,
+                });
+            }
+
+            validatedDoctorContacts = buildStoredDoctorContactsObject({
+                personalPhone: personalCheck.number,
+                personalPhoneCountryCode: personalCheck.number ? (personalCheck.countryCode || '+91') : '',
+                clinicPhone: clinicCheck.number,
+                clinicPhoneCountryCode: clinicCheck.number ? (clinicCheck.countryCode || personalCheck.countryCode || '+91') : '',
+                useSameContactNumber: Boolean(sameFlag && personalCheck.number),
+            });
+        }
+
         // Mandatory Certificate Validation for Individual Doctor and Clinic Registrations
         let validatedRegistrationCert = null;
         if (isDoctorReg || isClinicReg) {
@@ -581,9 +675,11 @@ exports.register = async (req, res) => {
             ? password.trim()
             : (`OTP_SECURE_${require('crypto').randomBytes(12).toString('hex')}`);
 
-        const finalLanguages = isDoctorReg
+        const isPatientReg = !isDoctorReg && !isClinicReg && String(effectiveAssignedRole || '').trim().toLowerCase() === 'patient';
+        const finalLanguages = (isDoctorReg || isPatientReg)
             ? cleanLanguages
             : (cleanLanguages.length > 0 ? cleanLanguages : ['English']);
+        const finalPreferredLanguage = finalLanguages.length > 0 ? finalLanguages.join(', ') : '';
 
         if (isDoctorReg) {
             effectiveAssignedRole = 'DOCTOR';
@@ -640,11 +736,24 @@ exports.register = async (req, res) => {
             district_id: effectiveDistrictId,
             districtIdentificationStatus: patientDistResolution.isVerified ? 'VERIFIED' : 'UNVERIFIED',
             pincode: effectivePincode,
+            country: String(country || 'India').trim() || 'India',
+            placeId: String(placeId || place_id || '').trim(),
+            place_id: String(placeId || place_id || '').trim(),
             location: normalizedLocation,
             address: normalizedClinicAddress || normalizedLocation,
             languages: finalLanguages,
+            preferredLanguage: finalPreferredLanguage,
             referral_code: userReferralCode,
             ...(resolvedProfilePhotoUrl ? { profilePhoto: resolvedProfilePhotoUrl } : {}),
+            ...(isClinicReg ? {
+                clinicName: String(clinicName || name || '').trim(),
+                clinicAddress: normalizedClinicAddress || normalizedLocation,
+                city: normalizedCity,
+                state: effectiveState,
+                pincode: effectivePincode,
+                latitude: effectiveLatitude,
+                longitude: effectiveLongitude,
+            } : {}),
             ...(isDoctorReg ? {
                 specialty: resolvedDocSpecialty,
                 specialtyId: specResolution.specialty_id || null,
@@ -656,40 +765,25 @@ exports.register = async (req, res) => {
                 clinicAddress: effectiveClinicAddress,
                 latitude: effectiveLatitude,
                 longitude: effectiveLongitude,
-                licenseNumber: licenseNumber || ''
+                licenseNumber: licenseNumber || '',
+                contactEmail: sanitizeDisplayEmail(normalizedEmail),
+                emailCleared: !sanitizeDisplayEmail(normalizedEmail),
+                ...(validatedDoctorContacts ? { doctorContacts: validatedDoctorContacts } : {})
             } : {})
         };
         const metaDeviceToken = fcmToken
             ? JSON.stringify({ ...profileMetaObj, fcmToken })
             : JSON.stringify(profileMetaObj);
 
-        try {
-            user = await User.create({
-                name: isDoctorReg ? validatedDoctorName : (name || (effectiveAssignedRole === 'Sub-Admin' ? 'Sub-Admin' : 'Patient')),
-                email: effectiveEmail,
-                password: effectivePassword,
-                phone: normalizedPhone,
-                role: effectiveAssignedRole,
-                state: effectiveState,
-                district: effectiveDistrictName || undefined,
-                district_id: effectiveDistrictId || undefined,
-                city: normalizedCity,
-                pincode: effectivePincode,
-                age: normalizedAge,
-                gender: gender || '',
-                blood_group: bloodGroup || '',
-                emergency_contact: emergencyContact || '',
-                languages: finalLanguages,
-                referral_code: userReferralCode,
-                latitude: effectiveLatitude,
-                longitude: effectiveLongitude,
-                device_token: metaDeviceToken,
-                biometric_token: resolvedProfilePhotoUrl
-            });
-        } catch (createErr) {
-            // Schema fallback: if DB table lacks age/gender/blood_group/languages/district_id columns
-            user = await User.create({
-                name: isDoctorReg ? validatedDoctorName : (name || (effectiveAssignedRole === 'Sub-Admin' ? 'Sub-Admin' : 'Patient')),
+        const resolvedAccountName = isDoctorReg
+            ? validatedDoctorName
+            : (isClinicReg
+                ? (String(clinicName || '').trim() || String(name || '').trim() || 'Clinic')
+                : (String(name || '').trim() || (effectiveAssignedRole === 'Sub-Admin' ? 'Sub-Admin' : 'Patient')));
+
+        if (upgradablePatientStub) {
+            const upgradedPatch = {
+                name: resolvedAccountName,
                 email: effectiveEmail,
                 password: effectivePassword,
                 phone: normalizedPhone,
@@ -700,8 +794,51 @@ exports.register = async (req, res) => {
                 latitude: effectiveLatitude,
                 longitude: effectiveLongitude,
                 device_token: metaDeviceToken,
-                biometric_token: resolvedProfilePhotoUrl
-            });
+                ...(resolvedProfilePhotoUrl ? { biometric_token: resolvedProfilePhotoUrl } : {}),
+            };
+            user = await User.findByIdAndUpdate(upgradablePatientStub.id, upgradedPatch)
+                || { ...upgradablePatientStub, ...upgradedPatch };
+        } else {
+            try {
+                user = await User.create({
+                    name: resolvedAccountName,
+                    email: effectiveEmail,
+                    password: effectivePassword,
+                    phone: normalizedPhone,
+                    role: effectiveAssignedRole,
+                    state: effectiveState,
+                    district: effectiveDistrictName || undefined,
+                    district_id: effectiveDistrictId || undefined,
+                    city: normalizedCity,
+                    pincode: effectivePincode,
+                    age: normalizedAge,
+                    gender: gender || '',
+                    blood_group: bloodGroup || '',
+                    emergency_contact: emergencyContact || '',
+                    languages: finalLanguages,
+                    referral_code: userReferralCode,
+                    latitude: effectiveLatitude,
+                    longitude: effectiveLongitude,
+                    device_token: metaDeviceToken,
+                    biometric_token: resolvedProfilePhotoUrl
+                });
+            } catch (createErr) {
+                // Schema fallback: if DB table lacks age/gender/blood_group/languages/district_id columns
+                user = await User.create({
+                    name: resolvedAccountName,
+                    email: effectiveEmail,
+                    password: effectivePassword,
+                    phone: normalizedPhone,
+                    role: effectiveAssignedRole,
+                    state: effectiveState,
+                    city: normalizedCity,
+                    pincode: effectivePincode,
+                    latitude: effectiveLatitude,
+                    longitude: effectiveLongitude,
+                    device_token: metaDeviceToken,
+                    biometric_token: resolvedProfilePhotoUrl
+                });
+            }
         }
 
         // Assign default RBAC permissions for Sub-Admin
@@ -928,16 +1065,23 @@ exports.register = async (req, res) => {
             const clinicServices = resolvedClinicDeptBundle ? resolvedClinicDeptBundle.departments : ['General Consultation'];
             const clinicDeptIds = resolvedClinicDeptBundle ? resolvedClinicDeptBundle.departmentIds : [];
             try {
+                const effectiveCountry = String(country || 'India').trim() || 'India';
+                const effectivePlaceId = String(placeId || place_id || '').trim();
+                const effectiveClinicDistrict = String(district || effectiveDistrictName || '').trim();
                 let existingClinic = await Clinic.findOne({ clinic_name: cName });
                 if (!existingClinic) {
                     existingClinic = await Clinic.create({
                         user_id: user.id,
                         clinic_name: cName,
+                        phone: canonicalPhone10(phone) || String(phone || '').trim(),
                         clinic_address: cAddr,
                         location: cAddr,
                         city: normalizedCity,
+                        district: effectiveClinicDistrict,
                         state: effectiveState,
                         pincode: effectivePincode,
+                        country: effectiveCountry,
+                        place_id: effectivePlaceId,
                         latitude: effectiveLatitude,
                         longitude: effectiveLongitude,
                         verified: false,
@@ -948,12 +1092,26 @@ exports.register = async (req, res) => {
                         department_ids: clinicDeptIds
                     });
                 } else {
+                    // Link existing clinic record to this standalone Clinic account (avoiding duplicates)
+                    // while preserving any Doctor-to-Clinic association via dentists.clinic_id.
+                    let shouldTransferOwnership = !existingClinic.user_id;
+                    if (!shouldTransferOwnership && existingClinic.user_id && String(existingClinic.user_id) !== String(user.id)) {
+                        const existingOwner = await User.findById(existingClinic.user_id).catch(() => null);
+                        const existingOwnerRole = String(existingOwner?.role || '').trim().toLowerCase();
+                        if (!existingOwner || !existingOwnerRole.includes('clinic')) {
+                            shouldTransferOwnership = true;
+                        }
+                    }
                     const clinicPatch = {
-                        ...(!existingClinic.user_id ? { user_id: user.id } : {}),
+                        ...(shouldTransferOwnership ? { user_id: user.id } : {}),
+                        ...(phone ? { phone: canonicalPhone10(phone) || String(phone).trim() } : {}),
                         ...(cAddr ? { clinic_address: cAddr, location: cAddr } : {}),
                         ...(normalizedCity ? { city: normalizedCity } : {}),
+                        ...(effectiveClinicDistrict ? { district: effectiveClinicDistrict } : {}),
                         ...(effectiveState ? { state: effectiveState } : {}),
                         ...(effectivePincode ? { pincode: effectivePincode } : {}),
+                        ...(effectiveCountry ? { country: effectiveCountry } : {}),
+                        ...(effectivePlaceId ? { place_id: effectivePlaceId } : {}),
                         ...(effectiveLatitude !== null && effectiveLongitude !== null ? { latitude: effectiveLatitude, longitude: effectiveLongitude } : {}),
                         ...(resolvedClinicDeptBundle ? { services: clinicServices, department_ids: clinicDeptIds } : {})
                     };
@@ -1090,7 +1248,17 @@ exports.register = async (req, res) => {
                     pincode: pincode || '',
                     state: state || '',
                     languages: finalLanguages,
+                    preferredLanguage: finalPreferredLanguage,
                     referral_code: userReferralCode,
+                    ...(isClinicReg ? {
+                        clinicName: String(clinicName || name || '').trim(),
+                        clinicAddress: normalizedClinicAddress || normalizedLocation,
+                        city: normalizedCity,
+                        state: effectiveState,
+                        pincode: effectivePincode,
+                        latitude: effectiveLatitude,
+                        longitude: effectiveLongitude,
+                    } : {}),
                     ...(isDoctorReg ? {
                         specialty: resolvedDocSpecialty,
                         qualification: resolvedDocQualification,
@@ -1112,7 +1280,7 @@ exports.register = async (req, res) => {
             user: {
                 id: user.id,
                 name: user.name,
-                email: user.email,
+                email: sanitizeDisplayEmail(user.email),
                 phone: user.phone,
                 role: user.role,
                 age: age || user.age || '',
@@ -1127,8 +1295,19 @@ exports.register = async (req, res) => {
                 districtIdentificationStatus: patientDistResolution.isVerified ? 'VERIFIED' : 'UNVERIFIED',
                 pincode: user.pincode || '',
                 languages: finalLanguages,
+                preferredLanguage: finalPreferredLanguage,
+                preferred_language: finalPreferredLanguage,
                 referralCode: userReferralCode,
                 profilePhoto: user.biometric_token,
+                ...(isClinicReg ? {
+                    clinicName: String(clinicName || name || '').trim(),
+                    clinicAddress: normalizedClinicAddress || normalizedLocation,
+                    city: normalizedCity,
+                    state: effectiveState,
+                    pincode: effectivePincode,
+                    latitude: effectiveLatitude,
+                    longitude: effectiveLongitude,
+                } : {}),
                 ...(isDoctorReg ? {
                     dentistId: createdDentistRecord?.id || user.id,
                     userId: user.id,
@@ -1145,6 +1324,13 @@ exports.register = async (req, res) => {
                     latitude: effectiveLatitude,
                     longitude: effectiveLongitude,
                     licenseNumber: createdDentistRecord?.license_number || licenseNumber || '',
+                    personalPhone: validatedDoctorContacts?.personal_phone || '',
+                    personalPhoneCountryCode: validatedDoctorContacts?.personal_phone_country_code || '+91',
+                    clinicPhone: validatedDoctorContacts?.clinic_phone || '',
+                    clinicPhoneCountryCode: validatedDoctorContacts?.clinic_phone_country_code || '+91',
+                    useSameContactNumber: validatedDoctorContacts?.use_same_contact_number === true,
+                    hasExplicitContactConfig: true,
+                    canViewPersonalPhone: true,
                     availability_status: 'Available',
                     isAvailable: true,
                     verificationStatus: VERIFICATION_STATUS.PENDING,
@@ -1159,8 +1345,12 @@ exports.register = async (req, res) => {
                     clinicAddress: createdClinicRecord.clinic_address || effectiveClinicAddress || normalizedLocation,
                     clinicLocation: createdClinicRecord.location || effectiveClinicAddress || normalizedLocation,
                     city: createdClinicRecord.city || normalizedCity,
+                    district: createdClinicRecord.district || String(district || effectiveDistrictName || '').trim(),
                     state: createdClinicRecord.state || effectiveState,
                     pincode: createdClinicRecord.pincode || effectivePincode,
+                    country: createdClinicRecord.country || String(country || 'India').trim() || 'India',
+                    placeId: createdClinicRecord.placeId || createdClinicRecord.place_id || String(placeId || place_id || '').trim(),
+                    place_id: createdClinicRecord.place_id || createdClinicRecord.placeId || String(placeId || place_id || '').trim(),
                     latitude: createdClinicRecord.latitude ?? effectiveLatitude,
                     longitude: createdClinicRecord.longitude ?? effectiveLongitude,
                     coverImageUrl: createdClinicRecord.coverImageUrl || createdClinicRecord.cover_image_url || '',
@@ -1211,19 +1401,52 @@ exports.login = async (req, res) => {
         }
 
         let user = null;
+        let resolvedClinicRecordFromLookup = null;
         if (identifier.includes('@')) {
             user = await User.findOne({ email: identifier.toLowerCase() });
             if (!user && identifier !== identifier.toLowerCase()) {
                 user = await User.findOne({ email: identifier });
             }
         } else {
-            user = await User.findByMobile(rawIdentifier)
-                || await User.findOne({ phone: identifier })
-                || (rawIdentifier !== identifier ? await User.findOne({ phone: rawIdentifier }) : null)
-                || await User.findOne({ email: identifier.toLowerCase() });
+            const lookupResult = await resolveAuthenticatedAccountByPhone({
+                rawPhone: rawIdentifier,
+                requestedRole: role || '',
+                User,
+                Clinic,
+                supabaseAdmin,
+            });
+            if (lookupResult.status === 'AMBIGUOUS') {
+                return res.status(409).json({
+                    success: false,
+                    code: lookupResult.code,
+                    message: lookupResult.message,
+                });
+            }
+            if (lookupResult.status === 'ROLE_MISMATCH') {
+                return res.status(403).json({
+                    success: false,
+                    code: lookupResult.code,
+                    matchedRole: lookupResult.matchedRoleLabel,
+                    message: lookupResult.message,
+                });
+            }
+            if (lookupResult.status === 'PUBLIC_CONTACT_ONLY') {
+                return res.status(400).json({
+                    success: false,
+                    code: lookupResult.code,
+                    message: lookupResult.message,
+                });
+            }
+            if (lookupResult.status === 'MATCHED') {
+                user = lookupResult.user;
+                resolvedClinicRecordFromLookup = lookupResult.clinicRecord || null;
+            }
+            if (!user) {
+                user = await User.findOne({ email: identifier.toLowerCase() });
+            }
         }
         if (!user) {
-            return res.status(400).json({ success: false, message: 'Invalid credentials. User not registered.' });
+            return res.status(400).json({ success: false, code: 'ACCOUNT_NOT_FOUND', accountExists: false, message: 'Invalid credentials. User not registered.' });
         }
 
         // 1. Passwordless Mobile OTP Login Verification (if provided)
@@ -1305,19 +1528,24 @@ exports.login = async (req, res) => {
         if (role && role.trim().length > 0) {
             const isReqDentist = requestedRole.includes('dentist') || requestedRole.includes('doctor');
             const isReqPatient = requestedRole.includes('patient');
+            const isReqClinic = requestedRole.includes('clinic');
 
             const isUserDentist = userRole.includes('dentist') || userRole.includes('doctor');
             const isUserPatient = userRole.includes('patient');
+            const isUserClinic = userRole.includes('clinic');
 
             if ((isReqAdmin || isReqSubAdmin) && !isUserAdmin && !isSubAdminUser) {
-                return res.status(403).json({ success: false, message: `Role Mismatch: Your account is registered as '${user.role}'. Cannot log into Admin Portal.` });
+                return res.status(403).json({ success: false, code: 'ROLE_MISMATCH', message: `Role Mismatch: Your account is registered as '${user.role}'. Cannot log into Admin Portal.` });
             }
             if (!isUserAdmin && !isSubAdminUser) {
+                if (isReqClinic && !isUserClinic) {
+                    return res.status(403).json({ success: false, code: 'ROLE_MISMATCH', message: `Role Mismatch: Your account is registered as '${user.role}'. Cannot log into Clinic Portal.` });
+                }
                 if (isReqDentist && !isUserDentist) {
-                    return res.status(403).json({ success: false, message: `Role Mismatch: Your account is registered as '${user.role}'. Cannot log into Doctor Portal.` });
+                    return res.status(403).json({ success: false, code: 'ROLE_MISMATCH', message: `Role Mismatch: Your account is registered as '${user.role}'. Cannot log into Doctor Portal.` });
                 }
                 if (isReqPatient && !isUserPatient) {
-                    return res.status(403).json({ success: false, message: `Role Mismatch: Your account is registered as '${user.role}'. Cannot log into Patient Portal.` });
+                    return res.status(403).json({ success: false, code: 'ROLE_MISMATCH', message: `Role Mismatch: Your account is registered as '${user.role}'. Cannot log into Patient Portal.` });
                 }
             }
         }
@@ -1346,9 +1574,18 @@ exports.login = async (req, res) => {
             refresh_tokens: existingTokens.slice(-20)
         }).catch(() => { });
 
-        let userLanguages = (Array.isArray(user.languages) && user.languages.length > 0)
-            ? user.languages
-            : (Array.isArray(tokenMeta.languages) && tokenMeta.languages.length > 0 ? tokenMeta.languages : ['English']);
+        const isPatientLogin = userRoleStr === 'patient';
+        const patientLoginLangInfo = isPatientLogin
+            ? extractPatientLanguageInfo(user, { overrideMeta: tokenMeta })
+            : null;
+        let userLanguages = isPatientLogin
+            ? patientLoginLangInfo.languages
+            : ((Array.isArray(user.languages) && user.languages.length > 0)
+                ? user.languages
+                : (Array.isArray(tokenMeta.languages) && tokenMeta.languages.length > 0 ? tokenMeta.languages : ['English']));
+        const resolvedLoginPreferredLanguage = isPatientLogin
+            ? patientLoginLangInfo.preferredLanguage
+            : (Array.isArray(userLanguages) && userLanguages.length > 0 ? userLanguages.join(', ') : '');
 
         let doctorExtra = {};
         if (userRoleStr.includes('dentist') || userRoleStr.includes('doctor')) {
@@ -1361,6 +1598,10 @@ exports.login = async (req, res) => {
                 const rawDocLng = docRec?.longitude ?? docRec?.clinics?.longitude ?? user.longitude ?? tokenMeta.longitude ?? null;
                 const parsedDocLat = rawDocLat !== null && rawDocLat !== '' && Number.isFinite(Number(rawDocLat)) ? Number(rawDocLat) : null;
                 const parsedDocLng = rawDocLng !== null && rawDocLng !== '' && Number.isFinite(Number(rawDocLng)) ? Number(rawDocLng) : null;
+                const docContactFields = buildContactFieldsForViewer(
+                    { ...(docRec || {}), users: user },
+                    { canViewPersonal: true }
+                );
                 doctorExtra = {
                     dentistId: docRec?.id || user.id,
                     userId: user.id,
@@ -1379,7 +1620,15 @@ exports.login = async (req, res) => {
                     languages: docLanguages,
                     verificationStatus: docRec?.verification_status || 'VERIFIED',
                     availability_status: docRec?.availability_status || 'Available',
-                    isAvailable: docRec ? isDoctorRecordAvailable(docRec) : true
+                    isAvailable: docRec ? isDoctorRecordAvailable(docRec) : true,
+                    personalPhone: docContactFields.personalPhone || '',
+                    personalPhoneCountryCode: docContactFields.personalPhoneCountryCode || '+91',
+                    personalPhoneFormatted: docContactFields.personalPhoneFormatted || '',
+                    clinicPhone: docContactFields.clinicPhone || '',
+                    clinicPhoneCountryCode: docContactFields.clinicPhoneCountryCode || '+91',
+                    clinicPhoneFormatted: docContactFields.clinicPhoneFormatted || '',
+                    useSameContactNumber: docContactFields.useSameContactNumber === true,
+                    canViewPersonalPhone: true,
                 };
             } catch (_) { }
         }
@@ -1388,14 +1637,17 @@ exports.login = async (req, res) => {
         if (userRoleStr.includes('clinic')) {
             try {
                 const cName = (tokenMeta.clinicName || user.name || '').toString().trim();
-                const clinicRec = await Clinic.findOne({ user_id: user.id })
+                const clinicRec = resolvedClinicRecordFromLookup
+                    || await Clinic.findOne({ user_id: user.id })
                     || (cName ? await Clinic.findOne({ clinic_name: cName }) : null);
                 const resolvedClinicAddr = clinicRec?.clinic_address || clinicRec?.location || tokenMeta.clinicAddress || tokenMeta.location || '';
                 const resolvedClinicLat = clinicRec?.latitude ?? user.latitude ?? tokenMeta.latitude ?? null;
                 const resolvedClinicLng = clinicRec?.longitude ?? user.longitude ?? tokenMeta.longitude ?? null;
+                const completeness = evaluateClinicProfileCompleteness(clinicRec, user, tokenMeta);
                 clinicExtra = {
                     clinicId: clinicRec?.id || null,
                     clinicName: clinicRec?.clinic_name || cName,
+                    clinicPhone: clinicRec?.phone || user.phone || '',
                     clinicAddress: resolvedClinicAddr,
                     clinicLocation: resolvedClinicAddr,
                     city: clinicRec?.city || user.city || tokenMeta.city || '',
@@ -1407,6 +1659,9 @@ exports.login = async (req, res) => {
                     departments: Array.isArray(clinicRec?.departments) ? clinicRec.departments : (Array.isArray(clinicRec?.services) ? clinicRec.services : (Array.isArray(tokenMeta.departments) ? tokenMeta.departments : [])),
                     services: Array.isArray(clinicRec?.services) ? clinicRec.services : (Array.isArray(tokenMeta.departments) ? tokenMeta.departments : []),
                     departmentIds: Array.isArray(clinicRec?.departmentIds) ? clinicRec.departmentIds : (Array.isArray(clinicRec?.department_ids) ? clinicRec.department_ids : (Array.isArray(tokenMeta.departmentIds) ? tokenMeta.departmentIds : [])),
+                    hasClinicProfile: completeness.hasClinicProfile,
+                    isClinicProfileComplete: completeness.isClinicProfileComplete,
+                    missingClinicProfileFields: completeness.missingClinicProfileFields,
                 };
             } catch (_) { }
         }
@@ -1446,7 +1701,7 @@ exports.login = async (req, res) => {
             user: {
                 id: user.id,
                 name: user.name,
-                email: user.email,
+                email: sanitizeDisplayEmail(user.email),
                 phone: user.phone,
                 role: user.role,
                 status: effectiveStatus,
@@ -1458,6 +1713,8 @@ exports.login = async (req, res) => {
                 city: user.city || tokenMeta.city || '',
                 pincode: user.pincode || tokenMeta.pincode || '',
                 languages: userLanguages,
+                preferredLanguage: resolvedLoginPreferredLanguage,
+                preferred_language: resolvedLoginPreferredLanguage,
                 profilePhoto: user.biometric_token,
                 ...doctorExtra,
                 ...clinicExtra,
@@ -1599,9 +1856,8 @@ const buildEnrichedPatientRecord = (p) => {
         ? String(p.name).trim()
         : (p.email ? String(p.email).split('@')[0] : 'Patient');
 
-    let userLanguages = Array.isArray(p.languages) && p.languages.length > 0
-        ? p.languages
-        : (Array.isArray(tokenMeta.languages) && tokenMeta.languages.length > 0 ? tokenMeta.languages : ['English']);
+    const langInfo = extractPatientLanguageInfo(p, { overrideMeta: tokenMeta });
+    const userLanguages = langInfo.languages;
 
     const distInfo = District.resolvePatientDistrictStrict(p);
     const resolvedState = distInfo.state || p.state || tokenMeta.state || '';
@@ -1630,6 +1886,8 @@ const buildEnrichedPatientRecord = (p) => {
         pincode: resolvedPincode,
         address: p.address || p.location || tokenMeta.address || tokenMeta.location || '',
         languages: userLanguages,
+        preferredLanguage: langInfo.preferredLanguage,
+        preferred_language: langInfo.preferredLanguage,
         profilePhoto: p.biometric_token || tokenMeta.profilePhoto || null,
         created_at: p.created_at
     };
@@ -2957,14 +3215,89 @@ exports.verifyOTP = async (req, res) => {
         }
 
         const requestedRoleLower = (req.body.role || '').toString().trim().toLowerCase();
+        const isForRegistration = req.body.forRegistration === true;
         const isReqSubAdmin = isSubAdminRole(requestedRoleLower);
         const isReqMainAdmin = requestedRoleLower.includes('admin') && !isReqSubAdmin;
 
-        const user = (pNum ? await User.findByMobile(pNum) : null)
-            || (pNum ? await User.findOne({ phone: pNum }) : null)
-            || (normalizedPhone ? await User.findOne({ phone: normalizedPhone }) : null)
-            || (eMail ? await User.findOne({ email: eMail.toLowerCase() }) : null)
-            || (eMail ? await User.findOne({ email: eMail }) : null);
+        let user = null;
+        let resolvedClinicRecordFromOtp = null;
+        if (pNum) {
+            const lookupResult = await resolveAuthenticatedAccountByPhone({
+                rawPhone: pNum,
+                requestedRole: requestedRoleLower,
+                User,
+                Clinic,
+                supabaseAdmin,
+            });
+            if (lookupResult.status === 'AMBIGUOUS') {
+                return res.status(409).json({
+                    success: false,
+                    code: lookupResult.code,
+                    message: lookupResult.message,
+                });
+            }
+            if (lookupResult.status === 'ROLE_MISMATCH') {
+                // During Clinic/Doctor registration, allow upgrading an auto-created empty Patient stub cleanly
+                if (isForRegistration && (requestedRoleLower.includes('clinic') || requestedRoleLower.includes('dentist') || requestedRoleLower.includes('doctor'))) {
+                    const rawMatch = await User.findByMobile(pNum).catch(() => null);
+                    if (rawMatch && isAutoCreatedEmptyPatientStub(rawMatch)) {
+                        return res.json({
+                            success: true,
+                            verified: true,
+                            accountExists: false,
+                            isNewUser: true,
+                            canUpgradePatientStub: true,
+                            message: 'OTP verified successfully. You can complete registration.',
+                            isAdmin: false,
+                        });
+                    }
+                }
+                return res.status(403).json({
+                    success: false,
+                    code: lookupResult.code,
+                    matchedRole: lookupResult.matchedRoleLabel,
+                    message: lookupResult.message,
+                });
+            }
+            if (lookupResult.status === 'PUBLIC_CONTACT_ONLY') {
+                if (isForRegistration && requestedRoleLower.includes('clinic')) {
+                    return res.json({
+                        success: true,
+                        verified: true,
+                        accountExists: false,
+                        isNewUser: true,
+                        message: 'OTP verified successfully. You can complete clinic registration.',
+                        isAdmin: false,
+                    });
+                }
+                return res.status(400).json({
+                    success: false,
+                    code: lookupResult.code,
+                    message: lookupResult.message,
+                });
+            }
+            if (lookupResult.status === 'MATCHED') {
+                if (isForRegistration &&
+                    (requestedRoleLower.includes('clinic') || requestedRoleLower.includes('dentist') || requestedRoleLower.includes('doctor')) &&
+                    isAutoCreatedEmptyPatientStub(lookupResult.user)) {
+                    return res.json({
+                        success: true,
+                        verified: true,
+                        accountExists: false,
+                        isNewUser: true,
+                        canUpgradePatientStub: true,
+                        message: 'OTP verified successfully. You can complete registration.',
+                        isAdmin: false,
+                    });
+                }
+                user = lookupResult.user;
+                resolvedClinicRecordFromOtp = lookupResult.clinicRecord || null;
+            }
+        }
+        if (!user && eMail) {
+            user = (await User.findOne({ email: eMail.toLowerCase() }))
+                || (await User.findOne({ email: eMail }));
+        }
 
         if (user) {
             const roleLower = (user.role || '').toString().trim().toLowerCase();
@@ -3037,7 +3370,13 @@ exports.verifyOTP = async (req, res) => {
             await User.findByIdAndUpdate(user.id, { refresh_tokens: existingTokens.slice(-20) });
 
             const userRoleStr = roleLower;
-            let resolvedUserLanguages = Array.isArray(user.languages) && user.languages.length > 0 ? user.languages : (tokenMeta.languages || ['English']);
+            const isPatientOtpUser = userRoleStr === 'patient';
+            const patientOtpLangInfo = isPatientOtpUser
+                ? extractPatientLanguageInfo(user, { overrideMeta: tokenMeta })
+                : null;
+            let resolvedUserLanguages = isPatientOtpUser
+                ? patientOtpLangInfo.languages
+                : (Array.isArray(user.languages) && user.languages.length > 0 ? user.languages : (tokenMeta.languages || ['English']));
             let doctorExtra = {};
             if (userRoleStr.includes('dentist') || userRoleStr.includes('doctor')) {
                 try {
@@ -3045,6 +3384,10 @@ exports.verifyOTP = async (req, res) => {
                     const resolvedSpec = docRec?.speciality || docRec?.specialty || tokenMeta.specialty || 'General Medicine';
                     const docLanguages = docRec ? extractDoctorLanguages({ ...docRec, users: user }) : resolvedUserLanguages;
                     resolvedUserLanguages = docLanguages;
+                    const docContactFields = buildContactFieldsForViewer(
+                        { ...(docRec || {}), users: user },
+                        { canViewPersonal: true }
+                    );
                     doctorExtra = {
                         dentistId: docRec?.id || user.id,
                         userId: user.id,
@@ -3057,7 +3400,15 @@ exports.verifyOTP = async (req, res) => {
                         languages: docLanguages,
                         verificationStatus: docRec?.verification_status || 'VERIFIED',
                         availability_status: docRec?.availability_status || 'Available',
-                        isAvailable: docRec ? isDoctorRecordAvailable(docRec) : true
+                        isAvailable: docRec ? isDoctorRecordAvailable(docRec) : true,
+                        personalPhone: docContactFields.personalPhone || '',
+                        personalPhoneCountryCode: docContactFields.personalPhoneCountryCode || '+91',
+                        personalPhoneFormatted: docContactFields.personalPhoneFormatted || '',
+                        clinicPhone: docContactFields.clinicPhone || '',
+                        clinicPhoneCountryCode: docContactFields.clinicPhoneCountryCode || '+91',
+                        clinicPhoneFormatted: docContactFields.clinicPhoneFormatted || '',
+                        useSameContactNumber: docContactFields.useSameContactNumber === true,
+                        canViewPersonalPhone: true,
                     };
                 } catch (_) { }
             }
@@ -3066,14 +3417,17 @@ exports.verifyOTP = async (req, res) => {
             if (userRoleStr.includes('clinic')) {
                 try {
                     const cName = (tokenMeta.clinicName || user.name || '').toString().trim();
-                    const clinicRec = await Clinic.findOne({ user_id: user.id })
+                    const clinicRec = resolvedClinicRecordFromOtp
+                        || await Clinic.findOne({ user_id: user.id })
                         || (cName ? await Clinic.findOne({ clinic_name: cName }) : null);
                     const resolvedClinicAddr = clinicRec?.clinic_address || clinicRec?.location || tokenMeta.clinicAddress || tokenMeta.location || '';
                     const resolvedClinicLat = clinicRec?.latitude ?? user.latitude ?? tokenMeta.latitude ?? null;
                     const resolvedClinicLng = clinicRec?.longitude ?? user.longitude ?? tokenMeta.longitude ?? null;
+                    const completeness = evaluateClinicProfileCompleteness(clinicRec, user, tokenMeta);
                     clinicExtra = {
                         clinicId: clinicRec?.id || null,
                         clinicName: clinicRec?.clinic_name || cName,
+                        clinicPhone: clinicRec?.phone || user.phone || '',
                         clinicAddress: resolvedClinicAddr,
                         clinicLocation: resolvedClinicAddr,
                         city: clinicRec?.city || user.city || tokenMeta.city || '',
@@ -3085,6 +3439,9 @@ exports.verifyOTP = async (req, res) => {
                         departments: Array.isArray(clinicRec?.departments) ? clinicRec.departments : (Array.isArray(clinicRec?.services) ? clinicRec.services : (Array.isArray(tokenMeta.departments) ? tokenMeta.departments : [])),
                         services: Array.isArray(clinicRec?.services) ? clinicRec.services : (Array.isArray(tokenMeta.departments) ? tokenMeta.departments : []),
                         departmentIds: Array.isArray(clinicRec?.departmentIds) ? clinicRec.departmentIds : (Array.isArray(clinicRec?.department_ids) ? clinicRec.department_ids : (Array.isArray(tokenMeta.departmentIds) ? tokenMeta.departmentIds : [])),
+                        hasClinicProfile: completeness.hasClinicProfile,
+                        isClinicProfileComplete: completeness.isClinicProfileComplete,
+                        missingClinicProfileFields: completeness.missingClinicProfileFields,
                     };
                 } catch (_) { }
             }
@@ -3105,7 +3462,7 @@ exports.verifyOTP = async (req, res) => {
                 user: {
                     id: user.id,
                     name: user.name,
-                    email: user.email,
+                    email: sanitizeDisplayEmail(tokenMeta.emailCleared === true ? '' : (tokenMeta.contactEmail ?? user.email ?? '')),
                     role: user.role,
                     phone: user.phone,
                     city: user.city || tokenMeta.city || '',
@@ -3115,13 +3472,22 @@ exports.verifyOTP = async (req, res) => {
                     bloodGroup: user.blood_group || tokenMeta.bloodGroup || '',
                     emergencyContact: user.emergency_contact || tokenMeta.emergencyContact || '',
                     languages: resolvedUserLanguages,
-                    preferredLanguage: String(
-                        user.preferred_language ||
-                        tokenMeta.preferredLanguage ||
-                        resolvedUserLanguages.find((l) => String(l).trim().toLowerCase() !== 'english') ||
-                        resolvedUserLanguages[0] ||
-                        'English'
-                    ).trim(),
+                    preferredLanguage: isPatientOtpUser
+                        ? patientOtpLangInfo.preferredLanguage
+                        : String(
+                            user.preferred_language ||
+                            tokenMeta.preferredLanguage ||
+                            resolvedUserLanguages[0] ||
+                            ''
+                        ).trim(),
+                    preferred_language: isPatientOtpUser
+                        ? patientOtpLangInfo.preferredLanguage
+                        : String(
+                            user.preferred_language ||
+                            tokenMeta.preferredLanguage ||
+                            resolvedUserLanguages[0] ||
+                            ''
+                        ).trim(),
                     profilePhoto: user.biometric_token || null,
                     isProfileComplete: isPatientProfileComplete(user, tokenMeta),
                     permissions: resolvedPermissions,
@@ -3173,7 +3539,8 @@ exports.verifyOTP = async (req, res) => {
                         emergencyContact: '',
                         city: '',
                         pincode: '',
-                        languages: ['English'],
+                        languages: [],
+                        preferredLanguage: '',
                         referral_code: generatedRefCode,
                         profileCompleted: false
                     };
@@ -3189,7 +3556,7 @@ exports.verifyOTP = async (req, res) => {
                         pincode: '',
                         age: '',
                         gender: '',
-                        languages: ['English'],
+                        languages: [],
                         referral_code: generatedRefCode,
                         device_token: JSON.stringify(metaObj),
                         biometric_token: null
@@ -3226,6 +3593,8 @@ exports.verifyOTP = async (req, res) => {
         res.json({
             success: true,
             verified: true,
+            accountExists: false,
+            isNewUser: true,
             message: 'OTP verified successfully.',
             isAdmin: false
         });
@@ -3318,11 +3687,18 @@ exports.updatePatientProfile = async (req, res) => {
         const nextBloodGroup = bloodGroup !== undefined
             ? String(bloodGroup || '').trim()
             : String(existingUser.blood_group || existingMeta.bloodGroup || '').trim();
-        const nextLanguages = Array.isArray(languages)
-            ? languages.map(l => String(l || '').trim()).filter(Boolean)
-            : (Array.isArray(existingUser.languages) && existingUser.languages.length > 0
-                ? existingUser.languages
-                : (Array.isArray(existingMeta.languages) ? existingMeta.languages : []));
+        const hasIncomingLanguageUpdate = languages !== undefined || preferredLanguage !== undefined;
+        let nextLanguages;
+        if (languages !== undefined) {
+            nextLanguages = parseLanguageList(languages);
+        } else if (preferredLanguage !== undefined) {
+            nextLanguages = parseLanguageList(preferredLanguage);
+        } else {
+            nextLanguages = extractPatientLanguageInfo(existingUser, { overrideMeta: existingMeta }).languages;
+        }
+        const nextPreferredLanguage = hasIncomingLanguageUpdate
+            ? (nextLanguages.length > 0 ? nextLanguages.join(', ') : '')
+            : extractPatientLanguageInfo(existingUser, { overrideMeta: existingMeta }).preferredLanguage;
 
         if (requireComplete) {
             if (PATIENT_PROFILE_REQUIREMENTS.requireProfileImage && (!nextPhoto || nextPhoto.toLowerCase() === 'null')) {
@@ -3394,13 +3770,7 @@ exports.updatePatientProfile = async (req, res) => {
             address: nextAddress,
             bloodGroup: nextBloodGroup,
             languages: nextLanguages,
-            preferredLanguage: String(
-                preferredLanguage ||
-                existingMeta.preferredLanguage ||
-                nextLanguages.find((l) => String(l).trim().toLowerCase() !== 'english') ||
-                nextLanguages[0] ||
-                'English'
-            ).trim(),
+            preferredLanguage: nextPreferredLanguage,
             ...(nextPhoto ? { profilePhoto: nextPhoto } : {})
         };
 
@@ -3431,8 +3801,8 @@ exports.updatePatientProfile = async (req, res) => {
         if (emergencyContact !== undefined && emergencyContact !== null && String(emergencyContact).trim().length > 0) {
             updatePayload.emergency_contact = String(emergencyContact).trim();
         }
-        if (Array.isArray(languages) && languages.length > 0) {
-            updatePayload.languages = languages.map(l => String(l || '').trim()).filter(Boolean);
+        if (hasIncomingLanguageUpdate) {
+            updatePayload.languages = nextLanguages;
         }
 
         let updatedUser = null;

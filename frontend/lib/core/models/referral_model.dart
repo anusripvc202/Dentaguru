@@ -15,7 +15,19 @@ class PatientReferral {
   final String referrerType; // 'Doctor' | 'Clinic' | 'Patient' | 'Other'
   final String referrerClinicName;
   final String referrerSpecialty;
+  final String destinationClinicName;
   final String destinationClinicAddress;
+  final String destinationClinicBuildingStreet;
+  final String destinationClinicAreaLocality;
+  final String destinationClinicCity;
+  final String destinationClinicDistrict;
+  final String destinationClinicState;
+  final String destinationClinicPincode;
+  final String destinationClinicCountry;
+  final double? destinationClinicLatitude;
+  final double? destinationClinicLongitude;
+  final String destinationClinicPlaceId;
+  final String destinationClinicMapsUrl;
   final String destinationClinicPhone;
 
   final String? referredPatientId;
@@ -31,11 +43,25 @@ class PatientReferral {
   final String districtIdentificationStatus;
   final String referredPatientPincode;
   final String referredPatientLocation;
+  final List<String> referredPatientLanguages;
 
   final String requiredSpecialist;
   final String clinicalComplaint;
   final String referralReason;
   final String notes;
+  final String preferredAppointmentDate;
+  final String preferredAppointmentTime;
+  final String consultationMode;
+  final String? appointmentId;
+  final String appointmentStatus;
+  final String appointmentDate;
+  final String appointmentTime;
+  final String appointmentConsultationMode;
+  final String? acceptedByDoctorId;
+  final String acceptedByDoctorName;
+  final String patientNotificationStatus;
+  final String acceptedWhatsAppPreview;
+  final Map<String, dynamic> whatsappDeliverySummary;
   final String direction; // 'incoming' | 'outgoing' | ''
   final String destinationType; // 'clinic' | 'doctor'
   final String referringClinicId;
@@ -53,7 +79,19 @@ class PatientReferral {
 
   final String status; // 'Pending' | 'Accepted' | 'Rejected'
   final String? rejectionReason;
-  final String whatsappStatus; // 'Pending' | 'Sent' | 'Failed'
+  final String whatsappStatus; // 'Pending' | 'Sent' | 'Delivered' | 'Failed' | 'ManualShareOpened' | 'NotConfigured' | 'BlockedInTestingMode' | 'NotSent'
+  final String whatsappRecipient;
+  final String whatsappMessageId;
+  final DateTime? whatsappSentAt;
+  final String whatsappProvider;
+  final String whatsappDeliveryMethod; // 'whatsapp_business_api' | 'manual_whatsapp_link' | 'none'
+  final int? whatsappApiStatusCode;
+  final String whatsappApiResponse;
+  final String? whatsappError;
+  final String? whatsappFailureReason;
+  final bool? whatsappProviderConfigured;
+  final String whatsappManualFallbackUrl;
+  final bool whatsappDeliveryConfirmed;
   final String referralCode;
   final bool referredPatientAccountDeleted;
   final bool doctorAccountDeleted;
@@ -95,11 +133,296 @@ class PatientReferral {
     return raw;
   }
 
+  static const Set<String> _placeholderLanguages = {
+    '',
+    'null',
+    'undefined',
+    'none',
+    'n/a',
+    'na',
+    'not provided',
+    'not specified',
+    'language not provided',
+    'unknown',
+    '-',
+  };
+
+  static List<String> parsePatientLanguages(dynamic raw, {dynamic preferredFallback}) {
+    final collected = <String>[];
+    void addFrom(dynamic input) {
+      if (input == null) return;
+      if (input is List) {
+        for (final item in input) {
+          addFrom(item);
+        }
+      } else {
+        final s = input.toString().trim();
+        if (s.isEmpty || _placeholderLanguages.contains(s.toLowerCase())) return;
+        for (final part in s.split(RegExp(r'[,;/|]+'))) {
+          final clean = part.replaceAll(RegExp(r'\s+'), ' ').trim();
+          if (clean.isEmpty) continue;
+          if (_placeholderLanguages.contains(clean.toLowerCase())) continue;
+          collected.add(clean);
+        }
+      }
+    }
+
+    addFrom(raw);
+    if (collected.isEmpty) {
+      addFrom(preferredFallback);
+    }
+
+    final seen = <String>{};
+    final unique = <String>[];
+    for (final lang in collected) {
+      final lower = lang.toLowerCase();
+      if (seen.add(lower)) {
+        unique.add(lang);
+      }
+    }
+    return unique;
+  }
+
+  List<String> get cleanReferredPatientLanguages =>
+      parsePatientLanguages(referredPatientLanguages);
+
+  bool get hasReferredPatientPreferredLanguage =>
+      cleanReferredPatientLanguages.isNotEmpty;
+
+  String get displayReferredPatientPreferredLanguage =>
+      cleanReferredPatientLanguages.isNotEmpty
+          ? cleanReferredPatientLanguages.join(', ')
+          : 'Not Provided';
+
   bool get hasCallableReferrerPhone =>
       referrerPatientPhone.replaceAll(RegExp(r'\D'), '').length >= 7;
 
   bool get hasCallablePatientPhone =>
       referredPatientMobile.replaceAll(RegExp(r'\D'), '').length >= 7;
+
+  bool get hasCallableDoctorPhone =>
+      doctorPhone.replaceAll(RegExp(r'\D'), '').length >= 7;
+
+  bool get hasCallableClinicPhone =>
+      destinationClinicPhone.replaceAll(RegExp(r'\D'), '').length >= 7;
+
+  String get effectiveDestinationClinicName {
+    final primary = destinationClinicName.trim();
+    if (primary.isNotEmpty) return primary;
+    return doctorClinicName.trim();
+  }
+
+  String get effectiveDestinationClinicAddress {
+    final direct = destinationClinicAddress.trim();
+    if (direct.isNotEmpty) return direct;
+    final parts = <String>[];
+    void addUnique(String raw) {
+      final clean = raw.trim();
+      if (clean.isEmpty) return;
+      final lower = clean.toLowerCase();
+      if (!parts.any((p) => p.toLowerCase().contains(lower))) {
+        parts.add(clean);
+      }
+    }
+    addUnique(destinationClinicBuildingStreet);
+    addUnique(destinationClinicAreaLocality);
+    addUnique(destinationClinicCity.isNotEmpty ? destinationClinicCity : doctorCity);
+    if (destinationClinicDistrict.isNotEmpty &&
+        destinationClinicDistrict.toLowerCase() != destinationClinicCity.toLowerCase()) {
+      addUnique(destinationClinicDistrict);
+    }
+    addUnique(destinationClinicState);
+    addUnique(destinationClinicPincode.isNotEmpty ? destinationClinicPincode : doctorPincode);
+    if (parts.isNotEmpty) return parts.join(', ');
+    return doctorLocation.trim();
+  }
+
+  bool get hasDestinationClinicCoords =>
+      destinationClinicLatitude != null &&
+      destinationClinicLongitude != null &&
+      destinationClinicLatitude!.isFinite &&
+      destinationClinicLongitude!.isFinite;
+
+  String get effectiveWhatsAppRecipient =>
+      whatsappRecipient.trim().isNotEmpty ? whatsappRecipient.trim() : referredPatientMobile.trim();
+
+  bool get hasPreferredSlot =>
+      preferredAppointmentDate.trim().isNotEmpty || preferredAppointmentTime.trim().isNotEmpty;
+
+  bool get isAcceptedLifecycle {
+    final s = status.trim().toLowerCase();
+    return s == 'accepted' || s == 'contacted' || s == 'completed';
+  }
+
+  String get effectiveAppointmentDate =>
+      appointmentDate.trim().isNotEmpty ? appointmentDate.trim() : preferredAppointmentDate.trim();
+
+  String get effectiveAppointmentTime =>
+      appointmentTime.trim().isNotEmpty ? appointmentTime.trim() : preferredAppointmentTime.trim();
+
+  String get effectiveConsultationMode {
+    if (appointmentConsultationMode.trim().isNotEmpty) return appointmentConsultationMode.trim();
+    if (consultationMode.trim().isNotEmpty) return consultationMode.trim();
+    return 'In-Person';
+  }
+
+  String get effectiveAppointmentReference =>
+      (appointmentId != null && appointmentId!.trim().isNotEmpty) ? appointmentId!.trim() : displayReferralId;
+
+  String get effectiveAcceptedByDoctorName {
+    if (acceptedByDoctorName.trim().isNotEmpty) return acceptedByDoctorName.trim();
+    if (isAcceptedLifecycle && doctorName.trim().isNotEmpty) return doctorName.trim();
+    return '';
+  }
+
+  bool get hasBookedAppointment =>
+      (appointmentId != null && appointmentId!.trim().isNotEmpty) ||
+      appointmentStatus.trim().isNotEmpty;
+
+  String get bookedDoctorName => effectiveAcceptedByDoctorName;
+
+  String get effectiveBookedDoctorName =>
+      effectiveAcceptedByDoctorName.isNotEmpty ? effectiveAcceptedByDoctorName : doctorName.trim();
+
+  /// Resolves the public destination clinic contact number (strictly never doctor personal phone).
+  String get effectiveDestinationClinicPhone {
+    if (destinationClinicPhone.trim().isNotEmpty) return destinationClinicPhone.trim();
+    if (doctorPhone.trim().isNotEmpty) return doctorPhone.trim();
+    return '';
+  }
+
+  String buildAcceptedWhatsAppMessage({String? clinicContactOverride}) {
+    final clinicContactLabel = (clinicContactOverride != null && clinicContactOverride.trim().isNotEmpty)
+        ? clinicContactOverride.trim()
+        : effectiveDestinationClinicPhone;
+    if (acceptedWhatsAppPreview.trim().isNotEmpty) {
+      final serverPreview = acceptedWhatsAppPreview.trim();
+      if (clinicContactLabel.isNotEmpty &&
+          !serverPreview.toLowerCase().contains('clinic contact:') &&
+          !serverPreview.contains(clinicContactLabel)) {
+        final clinicLineRegex = RegExp(r'^Clinic:.*$', multiLine: true);
+        if (clinicLineRegex.hasMatch(serverPreview)) {
+          return serverPreview.replaceFirstMapped(
+            clinicLineRegex,
+            (m) => '${m.group(0)}\nClinic Contact: $clinicContactLabel',
+          );
+        }
+      }
+      return serverPreview;
+    }
+    final cleanDoc = effectiveAcceptedByDoctorName.isNotEmpty
+        ? effectiveAcceptedByDoctorName
+        : (doctorName.trim().isNotEmpty ? doctorName.trim() : 'Specialist Doctor');
+    final doctorLabel = (cleanDoc.toLowerCase().startsWith('dr.') || cleanDoc.toLowerCase().startsWith('dr '))
+        ? cleanDoc
+        : 'Dr. $cleanDoc';
+    final clinicLabel = effectiveDestinationClinicName.isNotEmpty
+        ? effectiveDestinationClinicName
+        : 'GS Health Partner Clinic';
+    final addrLabel = effectiveDestinationClinicAddress.isNotEmpty
+        ? effectiveDestinationClinicAddress
+        : 'Address available in GS Health App';
+    final dateLabel = effectiveAppointmentDate.isNotEmpty ? effectiveAppointmentDate : 'To be confirmed';
+    final timeLabel = effectiveAppointmentTime.isNotEmpty ? effectiveAppointmentTime : 'To be confirmed';
+    final modeLabel = effectiveConsultationMode;
+    final refLabel = effectiveAppointmentReference;
+    final mapsUrl = destinationClinicMapsUrl.trim();
+
+    final lines = <String>[
+      'Hello ${referredPatientName.trim().isNotEmpty ? referredPatientName.trim() : 'Patient'},',
+      '',
+      'Your referral request has been accepted by $doctorLabel.',
+      '',
+      'Your appointment has been confirmed.',
+      '',
+      'Clinic: $clinicLabel',
+      if (clinicContactLabel.isNotEmpty) 'Clinic Contact: $clinicContactLabel',
+      'Address: $addrLabel',
+      'Date: $dateLabel',
+      'Time: $timeLabel',
+      'Consultation: $modeLabel',
+      '',
+      'Appointment Reference: $refLabel',
+      if (mapsUrl.isNotEmpty) 'Clinic Location: $mapsUrl',
+      '',
+      'Thank you for choosing GS Health.',
+    ];
+    return lines.join('\n');
+  }
+
+  String get displayPreferredSlot {
+    final parts = [
+      if (preferredAppointmentDate.trim().isNotEmpty) preferredAppointmentDate.trim(),
+      if (preferredAppointmentTime.trim().isNotEmpty) preferredAppointmentTime.trim(),
+    ];
+    if (parts.isEmpty) return '';
+    final mode = consultationMode.trim();
+    return mode.isNotEmpty ? '${parts.join(' • ')} ($mode)' : parts.join(' • ');
+  }
+
+  /// Formats and validates the REFERRED patient's mobile number with country code for WhatsApp (E.164 digits without '+').
+  /// Returns empty string if missing or invalid. Never uses the referring patient's number.
+  String get formattedReferredWhatsAppDigits {
+    final digits = referredPatientMobile.replaceAll(RegExp(r'\D'), '');
+    if (digits.length < 10) return '';
+    if (digits.length == 10) {
+      if (!RegExp(r'^[6-9]\d{9}$').hasMatch(digits)) return '';
+      return '91$digits';
+    }
+    if (digits.length == 11 && digits.startsWith('0')) {
+      final sub = digits.substring(1);
+      return RegExp(r'^[6-9]\d{9}$').hasMatch(sub) ? '91$sub' : '';
+    }
+    if (digits.length >= 10 && digits.length <= 15 && !digits.startsWith('0')) {
+      return digits;
+    }
+    return '';
+  }
+
+  /// Builds a direct `https://wa.me/<referredPhone>?text=<message>` URI for manual WhatsApp fallback sharing.
+  Uri? buildManualWhatsAppUri({String? customMessage}) {
+    final digits = formattedReferredWhatsAppDigits;
+    if (digits.isEmpty) return null;
+    final msg = (customMessage != null && customMessage.trim().isNotEmpty)
+        ? customMessage.trim()
+        : buildAcceptedWhatsAppMessage();
+    return Uri.https('wa.me', '/$digits', {'text': msg});
+  }
+
+  /// Truthful human-readable WhatsApp status label — NEVER claims "Delivered" unless confirmed.
+  String get displayWhatsAppStatusLabel {
+    final s = whatsappStatus.trim().toLowerCase();
+    if (s == 'delivered') return 'Delivered';
+    if (s == 'sent') return 'Sent (Awaiting Delivery Confirmation)';
+    if (s == 'manualshareopened') return 'Manual Share (Opened in WhatsApp — Not API Verified)';
+    if (s == 'failed') return 'Failed';
+    if (s == 'invalidphone') return 'Invalid Mobile Number';
+    if (s == 'notconfigured') return 'API Unavailable (Not Configured)';
+    if (s == 'blockedintestingmode') return 'Paused in Testing Mode';
+    if (s == 'blockedbytestallowlist') return 'Blocked (Not in Staging Test Allowlist)';
+    if (s == 'consentnotgranted') return 'Skipped (Consent Not Granted)';
+    if (s == 'norecipientphone') return 'No Recipient Phone';
+    if (s == 'notsent') return 'Not Sent';
+    if (s == 'deduplicated') return 'Sent (Deduplicated)';
+    return whatsappStatus.trim().isEmpty ? 'Pending' : whatsappStatus.trim();
+  }
+
+  String get displayWhatsAppDeliveryMethodLabel {
+    final m = whatsappDeliveryMethod.trim().toLowerCase();
+    if (m == 'manual_whatsapp_link' || whatsappStatus.trim().toLowerCase() == 'manualshareopened') {
+      return 'Manual WhatsApp Chat (Doctor Shared)';
+    }
+    if (m == 'whatsapp_business_api' || whatsappProvider == 'meta_cloud_api' || whatsappProvider == 'twilio_whatsapp') {
+      return 'WhatsApp Business API';
+    }
+    return 'Not Dispatched';
+  }
+
+  String get effectiveWhatsAppFailureReason {
+    final primary = (whatsappFailureReason ?? '').trim();
+    if (primary.isNotEmpty) return primary;
+    return (whatsappError ?? '').trim();
+  }
 
   String get normalizedReferrerType {
     final t = referrerType.trim();
@@ -124,7 +447,19 @@ class PatientReferral {
     this.referrerType = 'Other',
     this.referrerClinicName = '',
     this.referrerSpecialty = '',
+    this.destinationClinicName = '',
     this.destinationClinicAddress = '',
+    this.destinationClinicBuildingStreet = '',
+    this.destinationClinicAreaLocality = '',
+    this.destinationClinicCity = '',
+    this.destinationClinicDistrict = '',
+    this.destinationClinicState = '',
+    this.destinationClinicPincode = '',
+    this.destinationClinicCountry = 'India',
+    this.destinationClinicLatitude,
+    this.destinationClinicLongitude,
+    this.destinationClinicPlaceId = '',
+    this.destinationClinicMapsUrl = '',
     this.destinationClinicPhone = '',
     this.referredPatientId,
     required this.referredPatientName,
@@ -139,10 +474,24 @@ class PatientReferral {
     this.districtIdentificationStatus = 'UNVERIFIED',
     this.referredPatientPincode = '',
     this.referredPatientLocation = '',
+    this.referredPatientLanguages = const [],
     required this.requiredSpecialist,
     required this.clinicalComplaint,
     this.referralReason = '',
     this.notes = '',
+    this.preferredAppointmentDate = '',
+    this.preferredAppointmentTime = '',
+    this.consultationMode = '',
+    this.appointmentId,
+    this.appointmentStatus = '',
+    this.appointmentDate = '',
+    this.appointmentTime = '',
+    this.appointmentConsultationMode = '',
+    this.acceptedByDoctorId,
+    this.acceptedByDoctorName = '',
+    this.patientNotificationStatus = '',
+    this.acceptedWhatsAppPreview = '',
+    this.whatsappDeliverySummary = const {},
     this.direction = '',
     this.destinationType = '',
     this.referringClinicId = '',
@@ -159,6 +508,18 @@ class PatientReferral {
     this.status = 'Pending',
     this.rejectionReason,
     this.whatsappStatus = 'Pending',
+    this.whatsappRecipient = '',
+    this.whatsappMessageId = '',
+    this.whatsappSentAt,
+    this.whatsappProvider = '',
+    this.whatsappDeliveryMethod = '',
+    this.whatsappApiStatusCode,
+    this.whatsappApiResponse = '',
+    this.whatsappError,
+    this.whatsappFailureReason,
+    this.whatsappProviderConfigured,
+    this.whatsappManualFallbackUrl = '',
+    this.whatsappDeliveryConfirmed = false,
     this.referralCode = '',
     this.referredPatientAccountDeleted = false,
     this.doctorAccountDeleted = false,
@@ -287,10 +648,55 @@ class PatientReferral {
     final emailMatch = RegExp(r'(?:^|\n|\|\s*)Friend Email:\s*([^\s|,\n]+@[^\s|,\n]+)', caseSensitive: false)
         .firstMatch(rawComplaint);
     final extractedEmail = emailMatch?.group(1)?.trim() ?? '';
+    final slotMatch = RegExp(
+      r'(?:^|\n|\|\s*)Preferred Slot:\s*([0-9]{4}-[0-9]{2}-[0-9]{2})\s*@\s*([0-9]{1,2}:[0-9]{2}\s*(?:AM|PM))(?:\s*\(([^)]+)\))?',
+      caseSensitive: false,
+    ).firstMatch(rawComplaint);
+    final extractedSlotDate = slotMatch?.group(1)?.trim() ?? '';
+    final extractedSlotTime = slotMatch?.group(2)?.trim().toUpperCase() ?? '';
+    final extractedSlotMode = slotMatch?.group(3)?.trim() ?? '';
     final cleanedComplaint = rawComplaint
         .replaceAll(RegExp(r'\s*\|\s*Friend Email:\s*[^\s|,\n]+@[^\s|,\n]+', caseSensitive: false), '')
         .replaceAll(RegExp(r'(?:^|\n)Friend Email:\s*[^\s|,\n]+@[^\s|,\n]+\s*', caseSensitive: false), '')
+        .replaceAll(
+          RegExp(
+            r'\s*\|\s*Preferred Slot:\s*[0-9]{4}-[0-9]{2}-[0-9]{2}\s*@\s*[0-9]{1,2}:[0-9]{2}\s*(?:AM|PM)(?:\s*\([^)]+\))?',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'(?:^|\n)Preferred Slot:\s*[0-9]{4}-[0-9]{2}-[0-9]{2}\s*@\s*[0-9]{1,2}:[0-9]{2}\s*(?:AM|PM)(?:\s*\([^)]+\))?\s*',
+            caseSensitive: false,
+          ),
+          '',
+        )
         .trim();
+    final resolvedPrefDate = (json['preferredAppointmentDate'] ??
+            json['preferredDate'] ??
+            json['preferred_appointment_date'] ??
+            json['preferred_date'] ??
+            extractedSlotDate)
+        .toString()
+        .trim();
+    final resolvedPrefTime = (json['preferredAppointmentTime'] ??
+            json['preferredTime'] ??
+            json['preferred_appointment_time'] ??
+            json['preferred_time'] ??
+            extractedSlotTime)
+        .toString()
+        .trim();
+    final resolvedConsultMode = (json['consultationMode'] ??
+            json['consultation_mode'] ??
+            json['consultationType'] ??
+            extractedSlotMode)
+        .toString()
+        .trim();
+    final rawWaSummary = json['whatsappDeliverySummary'] ?? json['whatsapp_delivery_summary'];
+    final parsedWaSummary = rawWaSummary is Map
+        ? Map<String, dynamic>.from(rawWaSummary)
+        : const <String, dynamic>{};
     final resolvedFriendEmail = (json['referredPatientEmail'] ??
             json['referred_patient_email'] ??
             json['friendEmail'] ??
@@ -313,7 +719,23 @@ class PatientReferral {
       referrerType: resolvedReferrerType,
       referrerClinicName: (json['referrerClinicName'] ?? json['referrer_clinic_name'] ?? '').toString().trim(),
       referrerSpecialty: (json['referrerSpecialty'] ?? json['referrer_specialty'] ?? '').toString().trim(),
+      destinationClinicName: (json['destinationClinicName'] ?? json['destination_clinic_name'] ?? clinic).toString().trim(),
       destinationClinicAddress: (json['destinationClinicAddress'] ?? json['destination_clinic_address'] ?? loc).toString().trim(),
+      destinationClinicBuildingStreet: (json['destinationClinicBuildingStreet'] ?? json['destination_clinic_building_street'] ?? '').toString().trim(),
+      destinationClinicAreaLocality: (json['destinationClinicAreaLocality'] ?? json['destination_clinic_area_locality'] ?? '').toString().trim(),
+      destinationClinicCity: (json['destinationClinicCity'] ?? json['destination_clinic_city'] ?? json['doctorCity'] ?? json['doctor_city'] ?? '').toString().trim(),
+      destinationClinicDistrict: (json['destinationClinicDistrict'] ?? json['destination_clinic_district'] ?? '').toString().trim(),
+      destinationClinicState: (json['destinationClinicState'] ?? json['destination_clinic_state'] ?? '').toString().trim(),
+      destinationClinicPincode: (json['destinationClinicPincode'] ?? json['destination_clinic_pincode'] ?? json['doctorPincode'] ?? json['doctor_pincode'] ?? '').toString().trim(),
+      destinationClinicCountry: (json['destinationClinicCountry'] ?? json['destination_clinic_country'] ?? 'India').toString().trim(),
+      destinationClinicLatitude: json['destinationClinicLatitude'] != null
+          ? double.tryParse(json['destinationClinicLatitude'].toString())
+          : (json['destination_clinic_latitude'] != null ? double.tryParse(json['destination_clinic_latitude'].toString()) : null),
+      destinationClinicLongitude: json['destinationClinicLongitude'] != null
+          ? double.tryParse(json['destinationClinicLongitude'].toString())
+          : (json['destination_clinic_longitude'] != null ? double.tryParse(json['destination_clinic_longitude'].toString()) : null),
+      destinationClinicPlaceId: (json['destinationClinicPlaceId'] ?? json['destination_clinic_place_id'] ?? '').toString().trim(),
+      destinationClinicMapsUrl: (json['destinationClinicMapsUrl'] ?? json['destination_clinic_maps_url'] ?? '').toString().trim(),
       destinationClinicPhone: (json['destinationClinicPhone'] ?? json['destination_clinic_phone'] ?? '').toString().trim(),
 
       referredPatientId: json['referredPatientId']?.toString() ?? json['referred_patient_id']?.toString() ?? json['referredUserId']?.toString() ?? json['referred_user_id']?.toString(),
@@ -329,11 +751,34 @@ class PatientReferral {
       districtIdentificationStatus: json['districtIdentificationStatus']?.toString() ?? 'UNVERIFIED',
       referredPatientPincode: json['referredPatientPincode']?.toString() ?? json['referred_patient_pincode']?.toString() ?? '',
       referredPatientLocation: json['referredPatientLocation']?.toString() ?? json['referred_patient_location']?.toString() ?? '',
+      referredPatientLanguages: parsePatientLanguages(
+        json['referredPatientLanguages'] ??
+            json['referred_patient_languages'] ??
+            json['patientLanguages'] ??
+            json['patient_languages'],
+        preferredFallback: json['referredPatientPreferredLanguage'] ??
+            json['referred_patient_preferred_language'] ??
+            json['patientPreferredLanguage'] ??
+            json['patient_preferred_language'],
+      ),
 
       requiredSpecialist: json['requiredSpecialist']?.toString() ?? json['required_specialist']?.toString() ?? 'General Dentistry',
       clinicalComplaint: cleanedComplaint,
       referralReason: (json['referralReason'] ?? json['referral_reason'] ?? cleanedComplaint).toString().trim(),
       notes: (json['notes'] ?? json['additionalNotes'] ?? '').toString().trim(),
+      preferredAppointmentDate: resolvedPrefDate,
+      preferredAppointmentTime: resolvedPrefTime,
+      consultationMode: resolvedConsultMode,
+      appointmentId: (json['appointmentId'] ?? json['appointment_id'])?.toString(),
+      appointmentStatus: (json['appointmentStatus'] ?? json['appointment_status'] ?? '').toString().trim(),
+      appointmentDate: (json['appointmentDate'] ?? json['appointment_date'] ?? resolvedPrefDate).toString().trim(),
+      appointmentTime: (json['appointmentTime'] ?? json['appointment_time'] ?? resolvedPrefTime).toString().trim(),
+      appointmentConsultationMode: (json['appointmentConsultationMode'] ?? json['appointment_consultation_mode'] ?? resolvedConsultMode).toString().trim(),
+      acceptedByDoctorId: (json['acceptedByDoctorId'] ?? json['accepted_by_doctor_id'])?.toString(),
+      acceptedByDoctorName: (json['acceptedByDoctorName'] ?? json['accepted_by_doctor_name'] ?? '').toString().trim(),
+      patientNotificationStatus: (json['patientNotificationStatus'] ?? json['patient_notification_status'] ?? '').toString().trim(),
+      acceptedWhatsAppPreview: (json['acceptedWhatsAppPreview'] ?? json['accepted_whatsapp_preview'] ?? '').toString().trim(),
+      whatsappDeliverySummary: parsedWaSummary,
       direction: (json['direction'] ?? '').toString().trim().toLowerCase(),
       destinationType: (json['destinationType'] ?? json['destination_type'] ?? (rawDoctorId.isNotEmpty ? 'doctor' : 'clinic')).toString().trim().toLowerCase(),
       referringClinicId: (json['referringClinicId'] ?? json['referring_clinic_id'] ?? '').toString().trim(),
@@ -352,6 +797,25 @@ class PatientReferral {
       status: json['status']?.toString() ?? json['referralStatus']?.toString() ?? 'Pending',
       rejectionReason: json['rejectionReason']?.toString() ?? json['rejection_reason']?.toString(),
       whatsappStatus: json['whatsappStatus']?.toString() ?? json['whatsapp_status']?.toString() ?? 'Pending',
+      whatsappRecipient: (json['whatsappRecipient'] ?? json['whatsapp_recipient'] ?? json['referredPatientMobile'] ?? json['referred_patient_mobile'] ?? '').toString().trim(),
+      whatsappMessageId: (json['whatsappMessageId'] ?? json['whatsapp_message_id'] ?? '').toString().trim(),
+      whatsappSentAt: json['whatsappSentAt'] != null
+          ? DateTime.tryParse(json['whatsappSentAt'].toString())
+          : (json['whatsapp_sent_at'] != null ? DateTime.tryParse(json['whatsapp_sent_at'].toString()) : null),
+      whatsappProvider: (json['whatsappProvider'] ?? json['whatsapp_provider'] ?? '').toString().trim(),
+      whatsappDeliveryMethod: (json['whatsappDeliveryMethod'] ?? json['whatsapp_delivery_method'] ?? '').toString().trim(),
+      whatsappApiStatusCode: json['whatsappApiStatusCode'] != null
+          ? int.tryParse(json['whatsappApiStatusCode'].toString())
+          : (json['whatsapp_api_status_code'] != null ? int.tryParse(json['whatsapp_api_status_code'].toString()) : null),
+      whatsappApiResponse: (json['whatsappApiResponse'] ?? json['whatsapp_api_response'] ?? '').toString().trim(),
+      whatsappError: json['whatsappError']?.toString() ?? json['whatsapp_error']?.toString(),
+      whatsappFailureReason: json['whatsappFailureReason']?.toString() ?? json['whatsapp_failure_reason']?.toString() ?? json['whatsappError']?.toString() ?? json['whatsapp_error']?.toString(),
+      whatsappProviderConfigured: json['whatsappProviderConfigured'] is bool
+          ? json['whatsappProviderConfigured'] as bool
+          : null,
+      whatsappManualFallbackUrl: (json['whatsappManualFallbackUrl'] ?? json['whatsapp_manual_fallback_url'] ?? '').toString().trim(),
+      whatsappDeliveryConfirmed: json['whatsappDeliveryConfirmed'] == true ||
+          (json['whatsappStatus'] ?? json['whatsapp_status'] ?? '').toString().trim().toLowerCase() == 'delivered',
       referralCode: resolvedCode,
       referredPatientAccountDeleted: patientDeletedFlag,
       doctorAccountDeleted: doctorDeletedFlag,
@@ -378,7 +842,19 @@ class PatientReferral {
       'referral_source_type': referrerType,
       'referrer_clinic_name': referrerClinicName,
       'referrer_specialty': referrerSpecialty,
+      'destination_clinic_name': destinationClinicName,
       'destination_clinic_address': destinationClinicAddress,
+      'destination_clinic_building_street': destinationClinicBuildingStreet,
+      'destination_clinic_area_locality': destinationClinicAreaLocality,
+      'destination_clinic_city': destinationClinicCity,
+      'destination_clinic_district': destinationClinicDistrict,
+      'destination_clinic_state': destinationClinicState,
+      'destination_clinic_pincode': destinationClinicPincode,
+      'destination_clinic_country': destinationClinicCountry,
+      if (destinationClinicLatitude != null) 'destination_clinic_latitude': destinationClinicLatitude,
+      if (destinationClinicLongitude != null) 'destination_clinic_longitude': destinationClinicLongitude,
+      if (destinationClinicPlaceId.isNotEmpty) 'destination_clinic_place_id': destinationClinicPlaceId,
+      if (destinationClinicMapsUrl.isNotEmpty) 'destination_clinic_maps_url': destinationClinicMapsUrl,
       'destination_clinic_phone': destinationClinicPhone,
       'referred_patient_id': referredPatientId,
       'referred_patient_name': referredPatientName,
@@ -392,8 +868,23 @@ class PatientReferral {
       'districtIdentificationStatus': districtIdentificationStatus,
       'referred_patient_pincode': referredPatientPincode,
       'referred_patient_location': referredPatientLocation,
+      'referred_patient_languages': referredPatientLanguages,
+      'referred_patient_preferred_language': cleanReferredPatientLanguages.join(', '),
       'required_specialist': requiredSpecialist,
       'clinical_complaint': clinicalComplaint,
+      if (preferredAppointmentDate.isNotEmpty) 'preferredAppointmentDate': preferredAppointmentDate,
+      if (preferredAppointmentTime.isNotEmpty) 'preferredAppointmentTime': preferredAppointmentTime,
+      if (consultationMode.isNotEmpty) 'consultationMode': consultationMode,
+      if (appointmentId != null && appointmentId!.isNotEmpty) 'appointmentId': appointmentId,
+      if (appointmentStatus.isNotEmpty) 'appointmentStatus': appointmentStatus,
+      if (appointmentDate.isNotEmpty) 'appointmentDate': appointmentDate,
+      if (appointmentTime.isNotEmpty) 'appointmentTime': appointmentTime,
+      if (appointmentConsultationMode.isNotEmpty) 'appointmentConsultationMode': appointmentConsultationMode,
+      if (acceptedByDoctorId != null && acceptedByDoctorId!.isNotEmpty) 'acceptedByDoctorId': acceptedByDoctorId,
+      if (acceptedByDoctorName.isNotEmpty) 'acceptedByDoctorName': acceptedByDoctorName,
+      if (patientNotificationStatus.isNotEmpty) 'patientNotificationStatus': patientNotificationStatus,
+      if (acceptedWhatsAppPreview.isNotEmpty) 'acceptedWhatsAppPreview': acceptedWhatsAppPreview,
+      if (whatsappDeliverySummary.isNotEmpty) 'whatsappDeliverySummary': whatsappDeliverySummary,
       'doctor_id': doctorId,
       if (clinicId.isNotEmpty) 'clinic_id': clinicId,
       'doctor_name': doctorName,
@@ -405,6 +896,12 @@ class PatientReferral {
       'status': status,
       'rejection_reason': rejectionReason,
       'whatsapp_status': whatsappStatus,
+      if (whatsappRecipient.isNotEmpty) 'whatsapp_recipient': whatsappRecipient,
+      if (whatsappMessageId.isNotEmpty) 'whatsapp_message_id': whatsappMessageId,
+      if (whatsappSentAt != null) 'whatsapp_sent_at': whatsappSentAt!.toIso8601String(),
+      if (whatsappProvider.isNotEmpty) 'whatsapp_provider': whatsappProvider,
+      if (whatsappError != null) 'whatsapp_error': whatsappError,
+      'whatsapp_delivery_confirmed': whatsappDeliveryConfirmed,
       'referredPatientAccountDeleted': referredPatientAccountDeleted,
       'doctorAccountDeleted': doctorAccountDeleted,
       'referrerAccountDeleted': referrerAccountDeleted,

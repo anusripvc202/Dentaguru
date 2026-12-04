@@ -38,6 +38,15 @@ const {
     isClinicPubliclyApproved,
     hasVerificationStatusTamperingAttempt,
 } = require('../utils/certificateVerificationHelper');
+const {
+    sanitizeDisplayEmail,
+    validateContactPhone,
+    canViewDoctorPersonalPhone,
+    extractDoctorContactInfo,
+    buildContactFieldsForViewer,
+    sanitizeNestedDoctorUserForViewer,
+    buildStoredDoctorContactsObject,
+} = require('../utils/doctorContactPrivacyHelper');
 
 function isAdminFeeViewer(req) {
     const role = (req?.user?.role || '').toString().trim().toLowerCase();
@@ -80,8 +89,11 @@ function formatClinicRecord(c, associatedDoctorsCount = null, options = {}) {
     const uMeta = parseUserDeviceMeta(uObj.device_token);
     const clinicAddress = String(c.clinic_address || c.clinicAddress || c.location || uMeta.clinicAddress || '').trim();
     const city = String(c.city || uObj.city || uMeta.city || '').trim();
+    const district = String(c.district || uObj.district || uMeta.district || '').trim();
     const state = String(c.state || uObj.state || uMeta.state || '').trim();
     const pincode = String(c.pincode || uObj.pincode || uMeta.pincode || '').trim();
+    const country = String(c.country || uMeta.country || 'India').trim() || 'India';
+    const placeId = String(c.place_id || c.placeId || uMeta.placeId || uMeta.place_id || '').trim();
     const rawLat = c.latitude ?? uObj.latitude ?? uMeta.latitude ?? null;
     const rawLng = c.longitude ?? uObj.longitude ?? uMeta.longitude ?? null;
     const latitude = rawLat !== null && rawLat !== '' && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
@@ -105,8 +117,12 @@ function formatClinicRecord(c, associatedDoctorsCount = null, options = {}) {
         clinicAddress,
         location: c.location || clinicAddress,
         city,
+        district,
         state,
         pincode,
+        country,
+        place_id: placeId,
+        placeId,
         latitude,
         longitude,
         cover_image_url: coverImageUrl,
@@ -220,10 +236,13 @@ function resolveDoctorFullName(d = {}, uObjInput = null) {
 
 function formatDentistRecord(d, options = {}) {
     const includeFees = Boolean(options?.includeFees);
+    const canViewPersonal = Boolean(options?.canViewPersonal);
     const uObj = Array.isArray(d.users) ? (d.users[0] || {}) : (d.users || d.user || {});
     const rawClinicObj = Array.isArray(d.clinics) ? (d.clinics[0] || {}) : (d.clinics || d.clinic || {});
     const cObj = includeFees ? rawClinicObj : stripFeeAndPricingFields(rawClinicObj);
     const formattedName = resolveDoctorFullName(d, uObj);
+    const contactFields = buildContactFieldsForViewer(d, { canViewPersonal });
+    const safeUserObj = sanitizeNestedDoctorUserForViewer(uObj, { canViewPersonal });
 
     const doctorLangs = extractDoctorLanguages(d);
 
@@ -268,8 +287,8 @@ function formatDentistRecord(d, options = {}) {
         name: formattedName,
         fullName: formattedName,
         full_name: formattedName,
-        email: d.email || uObj.email || '',
-        phone: d.phone || uObj.phone || '',
+        email: sanitizeDisplayEmail(uMeta.emailCleared === true ? '' : (uMeta.contactEmail ?? d.email ?? uObj.email ?? '')),
+        ...contactFields,
         speciality: resolvedSpec,
         specialty: resolvedSpec,
         specialty_id: d.specialty_id || d.medical_specialties?.id || null,
@@ -288,10 +307,11 @@ function formatDentistRecord(d, options = {}) {
         rating: reviewCountVal > 0 ? (Number(d.rating) || 0) : 0,
         reviews_count: reviewCountVal,
         clinicName: d.clinic_name || cObj.clinic_name || d.clinicName || uMeta.clinicName || '',
-        clinicAddress: d.clinic_address || cObj.location || d.clinicAddress || d.location || uMeta.clinicAddress || '',
-        state: d.state || uObj.state || uMeta.state || '',
-        city: d.city || uObj.city || uMeta.city || '',
-        pincode: d.pincode || uObj.pincode || uMeta.pincode || '',
+        clinicAddress: d.clinic_address || cObj.address || cObj.location || d.clinicAddress || d.location || uMeta.clinicAddress || '',
+        district: d.district || cObj.district || uObj.district || uMeta.district || '',
+        state: d.state || cObj.state || uObj.state || uMeta.state || '',
+        city: d.city || cObj.city || uObj.city || uMeta.city || '',
+        pincode: d.pincode || cObj.pincode || uObj.pincode || uMeta.pincode || '',
         languages: doctorLangs,
         latitude: resolvedLat,
         longitude: resolvedLng,
@@ -316,7 +336,7 @@ function formatDentistRecord(d, options = {}) {
         hasCertificate: certInfo.hasCertificate,
         rejectionReason: certInfo.rejectionReason,
         profilePhoto: uObj.biometric_token || d.profilePhoto || null,
-        users: uObj,
+        users: safeUserObj,
         clinics: cObj
     };
 }
@@ -399,8 +419,12 @@ exports.registerClinicProfile = async (req, res) => {
         clinicAddress,
         location,
         city,
+        district,
         state,
         pincode,
+        country,
+        place_id: rawRegPlaceIdSnake,
+        placeId: rawRegPlaceId,
         latitude,
         longitude,
         departmentIds,
@@ -415,8 +439,11 @@ exports.registerClinicProfile = async (req, res) => {
         const cleanName = String(clinicName || '').trim();
         const cleanAddress = String(clinicAddress || location || '').trim();
         const cleanCity = String(city || '').trim();
+        const cleanDistrict = String(district || '').trim();
         const cleanState = String(state || '').trim();
         const cleanPincode = String(pincode || '').trim();
+        const cleanCountry = String(country || 'India').trim() || 'India';
+        const cleanPlaceId = String(rawRegPlaceId ?? rawRegPlaceIdSnake ?? '').trim();
 
         const rawLat = latitude !== undefined ? latitude : (coordinates?.[1] ?? undefined);
         const rawLng = longitude !== undefined ? longitude : (coordinates?.[0] ?? undefined);
@@ -459,8 +486,11 @@ exports.registerClinicProfile = async (req, res) => {
                     ...(!byName.user_id && req.user?.id ? { user_id: req.user.id } : {}),
                     ...(cleanAddress ? { clinic_address: cleanAddress, location: cleanAddress } : {}),
                     ...(cleanCity ? { city: cleanCity } : {}),
+                    ...(cleanDistrict ? { district: cleanDistrict } : {}),
                     ...(cleanState ? { state: cleanState } : {}),
                     ...(cleanPincode ? { pincode: cleanPincode } : {}),
+                    ...(cleanCountry ? { country: cleanCountry } : {}),
+                    ...(cleanPlaceId ? { place_id: cleanPlaceId } : {}),
                     ...(resolvedLat !== null && resolvedLng !== null ? { latitude: resolvedLat, longitude: resolvedLng } : {}),
                 };
                 const updated = Object.keys(patch).length > 0
@@ -504,8 +534,11 @@ exports.registerClinicProfile = async (req, res) => {
             clinicAddress: cleanAddress,
             location: cleanAddress,
             city: cleanCity,
+            district: cleanDistrict,
             state: cleanState,
             pincode: cleanPincode,
+            country: cleanCountry,
+            place_id: cleanPlaceId,
             latitude: resolvedLat,
             longitude: resolvedLng,
             verified: false,
@@ -772,7 +805,10 @@ exports.getClinicDentists = async (req, res) => {
             });
         }
 
-        const formattedDentists = rawDentists.map((d) => formatDentistRecord(d, { includeFees }));
+        const formattedDentists = rawDentists.map((d) => formatDentistRecord(d, {
+            includeFees,
+            canViewPersonal: canViewDoctorPersonalPhone(req, d),
+        }));
         let visibleDentists = allowUnavailable
             ? formattedDentists
             : formattedDentists.filter(d => d.isAvailable);
@@ -889,7 +925,30 @@ const isClinicRowDeletedWithUsers = (clinicRow, userLookup) => {
 // - Admin / Sub-Admin / Clinic / Doctor callers may view unavailable doctors with includeUnavailable=true (or by default for Admin/Clinic/Doctor).
 exports.getAllDentists = async (req, res) => {
     try {
-        const { state, city, pincode, specialty, speciality, search, availability, language, languages, includeUnavailable } = req.query;
+        if (typeof res.set === 'function') {
+            res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.set('Pragma', 'no-cache');
+            res.set('Expires', '0');
+        }
+
+        const {
+            state,
+            city,
+            pincode,
+            specialty,
+            speciality,
+            search,
+            availability,
+            language,
+            languages,
+            includeUnavailable,
+            patientLat,
+            patientLng,
+            lat,
+            lng,
+            page: rawPage,
+            limit: rawLimit
+        } = req.query;
         const effectiveSpecialty = (specialty || speciality || '').trim();
         const searchKw = (search || '').trim().toLowerCase();
         const explicitIncludeUnavailable = String(includeUnavailable || '').trim().toLowerCase() === 'true';
@@ -918,7 +977,7 @@ exports.getAllDentists = async (req, res) => {
         const existingPhones = new Set((rawDentists || []).map(d => normPhone10(d.phone || d.users?.phone)).filter(Boolean));
 
         // Also fetch user-based dentists / doctors and merge (those not yet in dentists table, excluding deleted accounts)
-        const dentistUsers = (await User.find({ role: { $in: ['DOCTOR', 'Doctor', 'Dentist'] } }))
+        const dentistUsers = (await User.find({ role: { $in: ['DOCTOR', 'Doctor', 'doctor', 'Dentist', 'DENTIST', 'dentist'] } }))
             .filter((u) => u && !isRecordDeleted(u));
 
         for (const u of dentistUsers) {
@@ -942,6 +1001,7 @@ exports.getAllDentists = async (req, res) => {
                 dentists.push({
                     id: u.id,
                     user_id: u.id,
+                    role: u.role || 'DOCTOR',
                     name: u.name.startsWith('Dr.') ? u.name : `Dr. ${u.name}`,
                     speciality: uSpec,
                     specialty: uSpec,
@@ -959,8 +1019,10 @@ exports.getAllDentists = async (req, res) => {
                     latitude: u.latitude || null,
                     longitude: u.longitude || null,
                     availability_status: 'Available',
+                    verification_status: u.verification_status || userMeta.verificationStatus || 'PENDING_VERIFICATION',
+                    created_at: u.created_at || u.updated_at || null,
                     license_number: userMeta.licenseNumber || 'MED-LIC-REG',
-                    users: { id: u.id, name: u.name, email: u.email, phone: u.phone, state: u.state || '', city: u.city || '', pincode: u.pincode || '', languages: userLangs, latitude: u.latitude, longitude: u.longitude, device_token: u.device_token, biometric_token: u.biometric_token }
+                    users: { id: u.id, role: u.role, name: u.name, email: u.email, phone: u.phone, state: u.state || '', city: u.city || '', pincode: u.pincode || '', languages: userLangs, latitude: u.latitude, longitude: u.longitude, device_token: u.device_token, biometric_token: u.biometric_token, created_at: u.created_at }
                 });
                 if (emailClean) existingEmails.add(emailClean);
                 if (userIdClean) existingUserIds.add(userIdClean);
@@ -973,16 +1035,36 @@ exports.getAllDentists = async (req, res) => {
         const callerId = String(req.user?.id || '').trim();
         const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
         const isDoctorRoleCaller = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
-        let formattedDentists = dentists
+        let pendingApprovalCount = 0;
+        const rawApprovedFormatted = dentists
             .filter((d) => {
                 if (isAdminCaller) return true;
                 if (isDoctorPubliclyApproved(d)) return true;
                 if (isDoctorRoleCaller && callerId && (callerId === String(d.user_id || '').trim() || callerId === String(d.id || '').trim())) {
                     return true;
                 }
+                pendingApprovalCount++;
                 return false;
             })
-            .map((d) => formatDentistRecord(d, { includeFees }));
+            .map((d) => formatDentistRecord(d, {
+                includeFees,
+                canViewPersonal: canViewDoctorPersonalPhone(req, d),
+            }));
+
+        // Deduplicate by canonical doctor id & user_id so no doctor is ever returned twice
+        const seenDocIds = new Set();
+        const seenDocUserIds = new Set();
+        let formattedDentists = [];
+        for (const doc of rawApprovedFormatted) {
+            const dId = String(doc.id || '').trim();
+            const uId = String(doc.user_id || '').trim();
+            if (dId && seenDocIds.has(dId)) continue;
+            if (uId && seenDocUserIds.has(uId)) continue;
+            if (dId) seenDocIds.add(dId);
+            if (uId) seenDocUserIds.add(uId);
+            formattedDentists.push(doc);
+        }
+        const totalEligibleDoctors = formattedDentists.length;
 
         // Enforce Availability ON/OFF & Online presence visibility on backend
         const onlineOnlyRequested = String(req.query.onlineOnly || '').trim().toLowerCase() === 'true';
@@ -1026,11 +1108,12 @@ exports.getAllDentists = async (req, res) => {
             formattedDentists.flatMap(d => d.languages || [])
         );
 
-        // Apply combined State, City, Pincode, Specialty, Search, and Language filters at backend level
+        // Apply combined State, City, Pincode, Specialty, Search, and Language filters at backend level (AND logic)
         if (state && state.trim()) {
             const stateKw = state.trim().toLowerCase();
             formattedDentists = formattedDentists.filter(d =>
                 (d.state || '').toLowerCase().includes(stateKw) ||
+                (d.clinicAddress || '').toLowerCase().includes(stateKw) ||
                 (d.location || '').toLowerCase().includes(stateKw)
             );
         }
@@ -1038,7 +1121,9 @@ exports.getAllDentists = async (req, res) => {
             const cityKw = city.trim().toLowerCase();
             formattedDentists = formattedDentists.filter(d =>
                 (d.city || '').toLowerCase().includes(cityKw) ||
+                (d.district || '').toLowerCase().includes(cityKw) ||
                 (d.state || '').toLowerCase().includes(cityKw) ||
+                (d.clinicAddress || '').toLowerCase().includes(cityKw) ||
                 (d.location || '').toLowerCase().includes(cityKw) ||
                 (d.clinicName || '').toLowerCase().includes(cityKw)
             );
@@ -1047,6 +1132,7 @@ exports.getAllDentists = async (req, res) => {
             const pinKw = pincode.trim().toLowerCase();
             formattedDentists = formattedDentists.filter(d =>
                 (d.pincode || '').toLowerCase().includes(pinKw) ||
+                (d.clinicAddress || '').toLowerCase().includes(pinKw) ||
                 (d.location || '').toLowerCase().includes(pinKw)
             );
         }
@@ -1057,12 +1143,16 @@ exports.getAllDentists = async (req, res) => {
         if (searchKw) {
             formattedDentists = formattedDentists.filter(d => {
                 return (d.name || '').toLowerCase().includes(searchKw) ||
+                    (d.fullName || '').toLowerCase().includes(searchKw) ||
                     (d.specialty || '').toLowerCase().includes(searchKw) ||
+                    (d.speciality || '').toLowerCase().includes(searchKw) ||
                     (d.qualification || '').toLowerCase().includes(searchKw) ||
                     (d.clinicName || '').toLowerCase().includes(searchKw) ||
                     (d.clinicAddress || '').toLowerCase().includes(searchKw) ||
                     (d.location || '').toLowerCase().includes(searchKw) ||
                     (d.city || '').toLowerCase().includes(searchKw) ||
+                    (d.district || '').toLowerCase().includes(searchKw) ||
+                    (d.state || '').toLowerCase().includes(searchKw) ||
                     (d.pincode || '').toLowerCase().includes(searchKw) ||
                     (d.languages || []).some(l => (l || '').toLowerCase().includes(searchKw));
             });
@@ -1129,8 +1219,40 @@ exports.getAllDentists = async (req, res) => {
 
         const pCity = (req.query.patientCity || req.query.city || '').trim().toLowerCase();
         const pPin = (req.query.patientPincode || req.query.pincode || '').trim();
+        const parsedPatientLat = Number(patientLat ?? lat);
+        const parsedPatientLng = Number(patientLng ?? lng);
+        const hasPatientCoords =
+            (patientLat !== undefined || lat !== undefined) &&
+            (patientLng !== undefined || lng !== undefined) &&
+            Number.isFinite(parsedPatientLat) &&
+            Number.isFinite(parsedPatientLng) &&
+            parsedPatientLat >= -90 && parsedPatientLat <= 90 &&
+            parsedPatientLng >= -180 && parsedPatientLng <= 180;
 
-        if (pCity || pPin) {
+        if (hasPatientCoords) {
+            const toRad = (deg) => (deg * Math.PI) / 180;
+            const haversineKm = (lat1, lng1, lat2, lng2) => {
+                const R = 6371;
+                const dLat = toRad(lat2 - lat1);
+                const dLng = toRad(lng2 - lng1);
+                const a = Math.sin(dLat / 2) ** 2 +
+                    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+                return Number((R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
+            };
+            for (const doc of formattedDentists) {
+                if (Number.isFinite(Number(doc.latitude)) && Number.isFinite(Number(doc.longitude))) {
+                    doc.distanceKm = haversineKm(parsedPatientLat, parsedPatientLng, Number(doc.latitude), Number(doc.longitude));
+                } else {
+                    doc.distanceKm = null;
+                }
+            }
+            formattedDentists.sort((a, b) => {
+                const da = typeof a.distanceKm === 'number' ? a.distanceKm : Number.POSITIVE_INFINITY;
+                const db = typeof b.distanceKm === 'number' ? b.distanceKm : Number.POSITIVE_INFINITY;
+                if (da !== db) return da - db;
+                return (b.rating || 0) - (a.rating || 0);
+            });
+        } else if (pCity || pPin) {
             formattedDentists.sort((a, b) => {
                 const aCity = (a.city || '').trim().toLowerCase();
                 const aPin = (a.pincode || '').trim();
@@ -1148,19 +1270,84 @@ exports.getAllDentists = async (req, res) => {
                 if (scoreA !== scoreB) return scoreA - scoreB;
                 return (b.rating || 5.0) - (a.rating || 5.0);
             });
+        } else {
+            // Deterministic sort for Admin & unfiltered directory views (created_at DESC, name ASC, id ASC)
+            formattedDentists.sort((a, b) => {
+                const tA = Date.parse(a.created_at || a.createdAt || '') || 0;
+                const tB = Date.parse(b.created_at || b.createdAt || '') || 0;
+                if (tA !== tB) return tB - tA;
+                const nA = String(a.name || '').trim().toLowerCase();
+                const nB = String(b.name || '').trim().toLowerCase();
+                if (nA !== nB) return nA.localeCompare(nB);
+                return String(a.id || '').localeCompare(String(b.id || ''));
+            });
+        }
+
+        const totalMatched = formattedDentists.length;
+        const parsedLimit = rawLimit !== undefined && rawLimit !== '' ? parseInt(String(rawLimit), 10) : null;
+        const parsedPage = rawPage !== undefined && rawPage !== '' ? parseInt(String(rawPage), 10) : 1;
+        const validLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : null;
+        const validPage = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+
+        let pagedDentists = formattedDentists;
+        let hasMore = false;
+        if (validLimit !== null) {
+            const startIdx = (validPage - 1) * validLimit;
+            pagedDentists = formattedDentists.slice(startIdx, startIdx + validLimit);
+            hasMore = startIdx + pagedDentists.length < totalMatched;
         }
 
         res.json({
             success: true,
-            count: formattedDentists.length,
-            dentists: formattedDentists,
-            doctors: formattedDentists,
+            scope: isAdminCaller ? 'admin_all' : 'public_approved',
+            isAdminView: isAdminCaller,
+            count: pagedDentists.length,
+            total: totalMatched,
+            totalEligibleDoctors,
+            pendingApprovalCount,
+            page: validPage,
+            limit: validLimit || totalMatched,
+            hasMore,
+            dentists: pagedDentists,
+            doctors: pagedDentists,
             availableLanguages
         });
     } catch (err) {
         console.error('Get All Doctors Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to fetch all doctors.' });
     }
+};
+
+// 4b. STRICTLY AUTHENTICATED ADMIN DOCTORS DIRECTORY
+// Never silently downgrades to Patient public filters when JWT is missing/expired:
+// returns 401/403 so the client refreshes the token and retries cleanly.
+exports.getAdminDentists = async (req, res) => {
+    if (typeof res.set === 'function') {
+        res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.set('Pragma', 'no-cache');
+        res.set('Expires', '0');
+    }
+
+    if (!req.user || !req.user.id) {
+        return res.status(401).json({
+            success: false,
+            code: 'AUTH_REQUIRED',
+            message: 'Admin authentication required to view all doctors.'
+        });
+    }
+    if (!isAdminVerifier(req)) {
+        return res.status(403).json({
+            success: false,
+            code: 'ADMIN_ROLE_REQUIRED',
+            message: 'Access denied: Admin or Coordinator role required.'
+        });
+    }
+
+    req.query = {
+        ...(req.query || {}),
+        includeUnavailable: req.query?.includeUnavailable ?? 'true',
+    };
+    return exports.getAllDentists(req, res);
 };
 
 // 4a. GET DISTINCT AVAILABLE LANGUAGES FROM REGISTERED DOCTORS
@@ -1246,7 +1433,10 @@ exports.getDoctorById = async (req, res) => {
             });
         }
 
-        const formatted = formatDentistRecord(doctor, { includeFees: isAdminFeeViewer(req) });
+        const formatted = formatDentistRecord(doctor, {
+            includeFees: isAdminFeeViewer(req),
+            canViewPersonal: canViewDoctorPersonalPhone(req, doctor),
+        });
         res.json({
             success: true,
             isAvailable: formatted.isAvailable,
@@ -1347,6 +1537,9 @@ exports.updateDoctorAvailability = async (req, res) => {
             ...refreshed,
             availability_status: normalizedStatus,
             ...(resolvedOnlinePresence ? { onlineStatus: resolvedOnlinePresence } : {})
+        }, {
+            includeFees: isAdminFeeViewer(req),
+            canViewPersonal: canViewDoctorPersonalPhone(req, refreshed),
         });
         const isAvailable = normalizedStatus !== 'Unavailable';
 
@@ -1711,7 +1904,9 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
             const city = String(d.city || cObj?.city || uObj.city || '').trim();
             const state = String(d.state || cObj?.state || uObj.state || '').trim();
             const pincode = String(d.pincode || cObj?.pincode || uObj.pincode || '').trim();
-            const phone = String(d.phone || uObj.phone || cObj?.phone || '').trim();
+            const docContactInfo = extractDoctorContactInfo(d);
+            // Public patient referral search ONLY exposes the doctor's Clinic Contact Number (never personal phone)
+            const phone = docContactInfo.clinicPhoneFormatted;
 
             const docItem = {
                 id: String(d.id || d.user_id || '').trim(),
@@ -1728,7 +1923,11 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
                 state,
                 pincode,
                 phone,
-                email: String(d.email || uObj.email || '').trim(),
+                clinicPhone: docContactInfo.clinicPhone,
+                clinicPhoneCountryCode: docContactInfo.clinicPhone ? docContactInfo.clinicPhoneCountryCode : '',
+                clinicPhoneFormatted: docContactInfo.clinicPhoneFormatted,
+                clinicContactAvailable: docContactInfo.clinicContactAvailable,
+                email: sanitizeDisplayEmail(d.email || uObj.email || ''),
                 status: 'Available',
                 isAvailable: true,
                 resultType: 'doctor',
@@ -1878,9 +2077,14 @@ const resolveAuthorizedDoctorForReferrals = async (req) => {
     };
 };
 
-// Safe specialist card serializer (omits unnecessary personal doctor contact data like private email/phone,
-// and strictly excludes soft-deleted or permanently-deleted doctor accounts)
-const buildSafeSpecialistRecords = async ({ excludeDoctorIds = new Set(), favouriteIdSet = new Set() } = {}) => {
+// Safe specialist card serializer (omits private personal doctor phone/email,
+// exposes ONLY public clinic contact + consultation modes + photo + verification status,
+// and strictly excludes soft-deleted, unapproved, or inactive doctor accounts)
+const buildSafeSpecialistRecords = async ({
+    excludeDoctorIds = new Set(),
+    favouriteIdSet = new Set(),
+    favouriteRecordByDocId = new Map(),
+} = {}) => {
     const [rawDentists, rawClinics, userLookup] = await Promise.all([
         Dentist.find({}).catch(() => []),
         Clinic.find({}).catch(() => []),
@@ -1916,7 +2120,9 @@ const buildSafeSpecialistRecords = async ({ excludeDoctorIds = new Set(), favour
             || (d.clinics?.id && clinicById.get(String(d.clinics.id).trim()))
             || (d.clinic_name && clinicByName.get(String(d.clinic_name).trim().toLowerCase()))
             || null;
-        const uObj = d.users && typeof d.users === 'object' ? d.users : {};
+        const uObj = (d.users && typeof d.users === 'object' ? d.users : null)
+            || (dUserId ? userLookup.get(dUserId) : null)
+            || {};
         const name = String(d.name || uObj.name || '').trim();
         if (!name) continue;
 
@@ -1929,6 +2135,17 @@ const buildSafeSpecialistRecords = async ({ excludeDoctorIds = new Set(), favour
         const state = String(d.state || cObj?.state || uObj.state || '').trim();
         const pincode = String(d.pincode || cObj?.pincode || uObj.pincode || '').trim();
         const isFav = (dId && favouriteIdSet.has(dId)) || (dUserId && favouriteIdSet.has(dUserId));
+        const favMeta = favouriteRecordByDocId.get(dId) || favouriteRecordByDocId.get(dUserId) || null;
+
+        // Strictly public clinic contact ONLY — NEVER expose doctor's private personal phone!
+        const contactInfo = extractDoctorContactInfo(d, uObj);
+        const publicClinicPhoneFormatted = contactInfo.clinicPhoneFormatted || cObj?.phone || '';
+        const publicClinicPhoneDigits = contactInfo.clinicPhone || '';
+        const consultModes = resolveDoctorConsultationModes(d);
+        const rawPhoto = String(uObj.biometric_token || d.profile_photo || d.profileImageUrl || '').trim();
+        const profileImageUrl = rawPhoto && rawPhoto.toLowerCase() !== 'null' ? rawPhoto : null;
+        const verificationStatus = String(d.verification_status || d.verificationStatus || 'VERIFIED').trim().toUpperCase();
+        const languages = extractDoctorLanguages ? extractDoctorLanguages(d, uObj) : [];
 
         specialists.push({
             id: canonicalId,
@@ -1938,15 +2155,31 @@ const buildSafeSpecialistRecords = async ({ excludeDoctorIds = new Set(), favour
             specialty,
             qualification,
             experienceYears: Number(d.experience_years || d.experienceYears || 0),
+            rating: Number(d.rating || 0),
+            reviewCount: Number(d.reviews_count || d.reviewCount || 0),
             clinicName,
             clinicAddress,
             location: clinicAddress || city,
             city,
             state,
             pincode,
+            phone: publicClinicPhoneFormatted,
+            clinicPhone: publicClinicPhoneDigits,
+            clinicPhoneFormatted: publicClinicPhoneFormatted,
+            clinicPhoneCountryCode: contactInfo.clinicPhoneCountryCode || '+91',
+            clinicContactAvailable: Boolean(publicClinicPhoneFormatted),
+            onlineConsultationEnabled: Boolean(consultModes.onlineConsultationEnabled),
+            inPersonConsultationEnabled: Boolean(consultModes.inPersonConsultationEnabled),
+            verificationStatus,
+            profileImageUrl,
+            languages,
             status: 'Available',
             isAvailable: true,
             isFavourite: Boolean(isFav),
+            ...(favMeta ? {
+                favouriteRecordId: favMeta.id,
+                favouriteCreatedAt: favMeta.created_at,
+            } : {}),
         });
     }
 
@@ -2029,21 +2262,90 @@ exports.getDoctorFavouriteDoctors = async (req, res) => {
         }
 
         const { DoctorFavouriteDoctor } = require('../models/Schemas');
-        const favIds = await DoctorFavouriteDoctor.getFavouriteDoctorsForDoctor(authCheck.doctorUserId);
-        const favSet = new Set(favIds);
+        const favRecords = typeof DoctorFavouriteDoctor.getFavouriteRecordsForDoctor === 'function'
+            ? await DoctorFavouriteDoctor.getFavouriteRecordsForDoctor(authCheck.doctorUserId)
+            : (await DoctorFavouriteDoctor.getFavouriteDoctorsForDoctor(authCheck.doctorUserId)).map((id) => ({
+                id: `dfd_${authCheck.doctorUserId}_${id}`,
+                owner_doctor_user_id: authCheck.doctorUserId,
+                favourite_doctor_id: id,
+                created_at: new Date().toISOString(),
+            }));
+        const favSet = new Set(favRecords.map((r) => r.favourite_doctor_id));
+        const favRecordByDocId = new Map(favRecords.map((r) => [r.favourite_doctor_id, r]));
+
         const allSpecialists = await buildSafeSpecialistRecords({
             excludeDoctorIds: authCheck.ownDoctorIds,
-            favouriteIdSet: favSet
+            favouriteIdSet: favSet,
+            favouriteRecordByDocId: favRecordByDocId,
         });
-        const favouriteDoctors = allSpecialists.filter((d) => d.isFavourite);
+        let favouriteDoctors = allSpecialists.filter((d) => d.isFavourite);
+
+        // Preserve saved order (most recently added first)
+        const orderIndex = new Map(favRecords.map((r, idx) => [r.favourite_doctor_id, idx]));
+        favouriteDoctors.sort((a, b) => {
+            const ia = orderIndex.has(a.id) ? orderIndex.get(a.id) : (orderIndex.get(a.userId) ?? 999999);
+            const ib = orderIndex.has(b.id) ? orderIndex.get(b.id) : (orderIndex.get(b.userId) ?? 999999);
+            return ia - ib;
+        });
+
+        // Optional server-side filtering & pagination
+        const qSearch = String(req.query?.search || req.query?.q || '').trim().toLowerCase();
+        const qSpecialty = String(req.query?.specialty || req.query?.specialization || '').trim().toLowerCase();
+        const qCity = String(req.query?.city || '').trim().toLowerCase();
+        const qClinic = String(req.query?.clinic || '').trim().toLowerCase();
+        const qMode = String(req.query?.consultationMode || req.query?.mode || '').trim().toLowerCase();
+
+        if (qSearch) {
+            favouriteDoctors = favouriteDoctors.filter((d) =>
+                [d.name, d.specialty, d.qualification, d.clinicName, d.city, d.location]
+                    .join(' ')
+                    .toLowerCase()
+                    .includes(qSearch)
+            );
+        }
+        if (qSpecialty && qSpecialty !== 'all') {
+            favouriteDoctors = favouriteDoctors.filter((d) =>
+                String(d.specialty || '').toLowerCase().includes(qSpecialty)
+            );
+        }
+        if (qCity && qCity !== 'all') {
+            favouriteDoctors = favouriteDoctors.filter((d) =>
+                String(d.city || '').toLowerCase().includes(qCity)
+            );
+        }
+        if (qClinic && qClinic !== 'all') {
+            favouriteDoctors = favouriteDoctors.filter((d) =>
+                String(d.clinicName || '').toLowerCase().includes(qClinic)
+            );
+        }
+        if (qMode && qMode !== 'all') {
+            if (qMode === 'online') {
+                favouriteDoctors = favouriteDoctors.filter((d) => d.onlineConsultationEnabled);
+            } else if (qMode === 'in-person' || qMode === 'in_person' || qMode === 'offline' || qMode === 'clinic') {
+                favouriteDoctors = favouriteDoctors.filter((d) => d.inPersonConsultationEnabled);
+            }
+        }
+
+        const totalCount = favouriteDoctors.length;
+        const parsedLimit = req.query?.limit !== undefined ? parseInt(String(req.query.limit), 10) : NaN;
+        const parsedOffset = req.query?.offset !== undefined ? parseInt(String(req.query.offset), 10) : 0;
+        const safeOffset = Number.isFinite(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0;
+        const pagedDoctors = Number.isFinite(parsedLimit) && parsedLimit > 0
+            ? favouriteDoctors.slice(safeOffset, safeOffset + parsedLimit)
+            : (safeOffset > 0 ? favouriteDoctors.slice(safeOffset) : favouriteDoctors);
+
+        const activeDocIdSet = new Set(favouriteDoctors.flatMap((d) => [d.id, d.userId].filter(Boolean)));
+        const activeRecords = favRecords.filter((r) => activeDocIdSet.has(r.favourite_doctor_id));
         const activeFavIds = favouriteDoctors.map((d) => d.id);
 
         return res.json({
             success: true,
             doctorUserId: authCheck.doctorUserId,
-            count: favouriteDoctors.length,
+            totalCount,
+            count: pagedDoctors.length,
+            favourites: activeRecords,
             doctorIds: activeFavIds,
-            doctors: favouriteDoctors
+            doctors: pagedDoctors
         });
     } catch (err) {
         console.error('Get Doctor Favourite Doctors Error:', err.message);
@@ -2073,7 +2375,7 @@ exports.addDoctorFavouriteDoctor = async (req, res) => {
             });
         }
 
-        // Verify target specialist exists, is NOT deleted (soft or permanent), and resolve canonical dentist ID
+        // Verify target specialist exists, is NOT deleted, is Admin-approved, and is active/available
         let targetDoc = await Dentist.findById(targetDoctorId).catch(() => null);
         if (!targetDoc) {
             targetDoc = await Dentist.findOne({ user_id: targetDoctorId }).catch(() => null);
@@ -2084,6 +2386,20 @@ exports.addDoctorFavouriteDoctor = async (req, res) => {
                 success: false,
                 code: 'DOCTOR_ACCOUNT_DELETED',
                 message: 'Selected specialist doctor account has been deleted and cannot be added to favourites.'
+            });
+        }
+        if (!isDoctorPubliclyApproved(targetDoc)) {
+            return res.status(400).json({
+                success: false,
+                code: 'DOCTOR_NOT_APPROVED',
+                message: 'Only active, verified doctors can be added to Favourite Doctors.'
+            });
+        }
+        if (!isDoctorRecordAvailable(targetDoc)) {
+            return res.status(400).json({
+                success: false,
+                code: 'DOCTOR_INACTIVE',
+                message: 'Inactive or unavailable doctors cannot be added to Favourite Doctors.'
             });
         }
         const canonicalTargetId = String(targetDoc.id || targetDoctorId).trim();
@@ -2097,11 +2413,18 @@ exports.addDoctorFavouriteDoctor = async (req, res) => {
             return res.status(400).json({ success: false, message: result.message || 'Unable to add favourite doctor.' });
         }
 
-        const favIds = await DoctorFavouriteDoctor.getFavouriteDoctorsForDoctor(authCheck.doctorUserId);
+        const favRecords = typeof DoctorFavouriteDoctor.getFavouriteRecordsForDoctor === 'function'
+            ? await DoctorFavouriteDoctor.getFavouriteRecordsForDoctor(authCheck.doctorUserId)
+            : [];
+        const favIds = favRecords.length > 0
+            ? favRecords.map((r) => r.favourite_doctor_id)
+            : await DoctorFavouriteDoctor.getFavouriteDoctorsForDoctor(authCheck.doctorUserId);
         const favSet = new Set(favIds);
+        const favRecordByDocId = new Map(favRecords.map((r) => [r.favourite_doctor_id, r]));
         const allSpecialists = await buildSafeSpecialistRecords({
             excludeDoctorIds: authCheck.ownDoctorIds,
-            favouriteIdSet: favSet
+            favouriteIdSet: favSet,
+            favouriteRecordByDocId: favRecordByDocId,
         });
         const favouriteDoctors = allSpecialists.filter((d) => d.isFavourite);
 
@@ -2109,9 +2432,11 @@ exports.addDoctorFavouriteDoctor = async (req, res) => {
             success: true,
             doctorUserId: authCheck.doctorUserId,
             doctorId: canonicalTargetId,
-            doctorIds: favIds,
+            favouriteRecord: result.data || null,
+            favourites: favRecords,
+            doctorIds: favouriteDoctors.map((d) => d.id),
             doctors: favouriteDoctors,
-            message: 'Specialist added to Favourite Doctors.'
+            message: 'Doctor added to My Favourite Doctors.'
         });
     } catch (err) {
         console.error('Add Doctor Favourite Doctor Error:', err.message);
@@ -2225,6 +2550,8 @@ exports.updateDoctorProfile = async (req, res) => {
     const { id } = req.params;
     const {
         name,
+        email,
+        clearEmail,
         specialty,
         speciality,
         specialtyId,
@@ -2256,6 +2583,16 @@ exports.updateDoctorProfile = async (req, res) => {
         languages,
         languagesKnown,
         phone,
+        personalPhone,
+        personal_phone,
+        personalPhoneCountryCode,
+        personal_phone_country_code,
+        clinicPhone,
+        clinic_phone,
+        clinicPhoneCountryCode,
+        clinic_phone_country_code,
+        useSameContactNumber,
+        use_same_contact_number,
         profilePhoto,
         removeProfilePhoto,
         onlineConsultationEnabled,
@@ -2422,8 +2759,9 @@ exports.updateDoctorProfile = async (req, res) => {
 
         const targetUserId = updatedDentist?.user_id || id;
         let existingUserMeta = {};
+        let existingUserRow = null;
         try {
-            const existingUserRow = await User.findById(targetUserId).catch(() => null);
+            existingUserRow = await User.findById(targetUserId).catch(() => null);
             if (existingUserRow?.device_token && typeof existingUserRow.device_token === 'string' && existingUserRow.device_token.trim().startsWith('{')) {
                 existingUserMeta = JSON.parse(existingUserRow.device_token);
             }
@@ -2445,6 +2783,116 @@ exports.updateDoctorProfile = async (req, res) => {
             metaPatch.inPersonConsultationEnabled = requestedInPersonFlag;
             metaPatch.in_person_consultation_enabled = requestedInPersonFlag;
         }
+
+        // Separate Personal & Clinic Contact Number update (strictly preserving login/OTP users.phone!)
+        const hasPersonalPhoneUpdate =
+            personalPhone !== undefined ||
+            personal_phone !== undefined ||
+            personalPhoneCountryCode !== undefined ||
+            personal_phone_country_code !== undefined;
+        const hasClinicPhoneUpdate =
+            clinicPhone !== undefined ||
+            clinic_phone !== undefined ||
+            clinicPhoneCountryCode !== undefined ||
+            clinic_phone_country_code !== undefined;
+        const hasSameFlagUpdate =
+            useSameContactNumber !== undefined || use_same_contact_number !== undefined;
+        const hasContactFieldsUpdate = hasPersonalPhoneUpdate || hasClinicPhoneUpdate || hasSameFlagUpdate;
+
+        if (hasContactFieldsUpdate) {
+            const existingContacts = extractDoctorContactInfo({
+                users: { phone: existingUserRow?.phone || '', device_token: JSON.stringify(existingUserMeta) }
+            });
+            const nextSameFlag = hasSameFlagUpdate
+                ? (useSameContactNumber === true || use_same_contact_number === true ||
+                    String(useSameContactNumber ?? use_same_contact_number ?? '').trim().toLowerCase() === 'true')
+                : existingContacts.useSameContactNumber;
+
+            const targetPersonalRaw = (personalPhone !== undefined || personal_phone !== undefined)
+                ? (personalPhone ?? personal_phone ?? '')
+                : existingContacts.personalPhone;
+            const targetPersonalCc = (personalPhoneCountryCode !== undefined || personal_phone_country_code !== undefined)
+                ? (personalPhoneCountryCode ?? personal_phone_country_code ?? '+91')
+                : existingContacts.personalPhoneCountryCode;
+            const personalCheck = validateContactPhone(targetPersonalRaw, targetPersonalCc, {
+                required: Boolean(targetPersonalRaw),
+                fieldLabel: 'Personal Contact Number',
+            });
+            if (!personalCheck.ok) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_PERSONAL_PHONE',
+                    message: personalCheck.message,
+                });
+            }
+
+            const targetClinicRaw = nextSameFlag
+                ? personalCheck.number
+                : ((clinicPhone !== undefined || clinic_phone !== undefined)
+                    ? (clinicPhone ?? clinic_phone ?? '')
+                    : existingContacts.clinicPhone);
+            const targetClinicCc = nextSameFlag
+                ? personalCheck.countryCode
+                : ((clinicPhoneCountryCode !== undefined || clinic_phone_country_code !== undefined)
+                    ? (clinicPhoneCountryCode ?? clinic_phone_country_code ?? '+91')
+                    : existingContacts.clinicPhoneCountryCode);
+            const clinicCheck = validateContactPhone(targetClinicRaw, targetClinicCc, {
+                required: false,
+                fieldLabel: 'Clinic Contact Number',
+            });
+            if (!clinicCheck.ok) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_CLINIC_PHONE',
+                    message: clinicCheck.message,
+                });
+            }
+
+            metaPatch.doctorContacts = buildStoredDoctorContactsObject({
+                personalPhone: personalCheck.number,
+                personalPhoneCountryCode: personalCheck.countryCode || '+91',
+                clinicPhone: clinicCheck.number,
+                clinicPhoneCountryCode: clinicCheck.countryCode || '+91',
+                useSameContactNumber: nextSameFlag,
+            });
+        }
+
+        // Optional Email update / clear (keeps internal auth placeholder in DB when cleared so NOT NULL/UNIQUE never breaks)
+        const hasEmailUpdate = email !== undefined || clearEmail === true;
+        let nextDbEmail = undefined;
+        let nextDisplayEmail = undefined;
+        if (hasEmailUpdate) {
+            const rawEmailStr = clearEmail === true ? '' : String(email ?? '').trim().toLowerCase();
+            const sanitizedInputEmail = sanitizeDisplayEmail(rawEmailStr);
+            if (rawEmailStr.length === 0 || sanitizedInputEmail.length === 0) {
+                const loginDigits = String(existingUserRow?.phone || targetUserId || '').replace(/[^0-9]/g, '') || String(targetUserId || Date.now());
+                nextDbEmail = `user_${loginDigits}@dentaguru.internal`;
+                nextDisplayEmail = '';
+                metaPatch.contactEmail = '';
+                metaPatch.emailCleared = true;
+            } else {
+                if (!/^\S+@\S+\.\S+$/.test(sanitizedInputEmail)) {
+                    return res.status(400).json({
+                        success: false,
+                        code: 'INVALID_EMAIL',
+                        message: 'Please enter a valid email address.',
+                    });
+                }
+                const existingOwner = await User.findOne({ email: sanitizedInputEmail }).catch(() => null);
+                if (existingOwner && String(existingOwner.id) !== String(targetUserId)) {
+                    return res.status(400).json({
+                        success: false,
+                        code: 'EMAIL_ALREADY_REGISTERED',
+                        message: 'An account with this email already exists.',
+                    });
+                }
+                nextDbEmail = sanitizedInputEmail;
+                nextDisplayEmail = sanitizedInputEmail;
+                metaPatch.contactEmail = sanitizedInputEmail;
+                metaPatch.emailCleared = false;
+            }
+        }
+
         const hasMetaChanges =
             cleanClinicName !== undefined ||
             cleanClinicAddress !== undefined ||
@@ -2452,10 +2900,14 @@ exports.updateDoctorProfile = async (req, res) => {
             cleanPincode !== undefined ||
             coordValidation.hasUpdate ||
             requestedOnlineFlag !== undefined ||
-            requestedInPersonFlag !== undefined;
+            requestedInPersonFlag !== undefined ||
+            hasContactFieldsUpdate ||
+            hasEmailUpdate;
         const userUpdates = {
             ...(name ? { name } : {}),
-            ...(phone ? { phone } : {}),
+            ...(nextDbEmail !== undefined ? { email: nextDbEmail } : {}),
+            // Preserve existing login/OTP phone untouched when updating separate doctor contact fields
+            ...(!hasContactFieldsUpdate && phone ? { phone } : {}),
             ...(cleanCity !== undefined ? { city: cleanCity } : {}),
             ...(cleanPincode !== undefined ? { pincode: cleanPincode } : {}),
             ...(cleanState !== undefined ? { state: cleanState } : {}),
@@ -2485,8 +2937,12 @@ exports.updateDoctorProfile = async (req, res) => {
 
         const refreshed = await Dentist.findById(updatedDentist?.id || id) || updatedDentist;
         const includeFees = isAdminFeeViewer(req);
-        const formattedDoctor = refreshed ? formatDentistRecord(refreshed, { includeFees }) : (includeFees ? updatedDentist : stripFeeAndPricingFields(updatedDentist));
+        const canViewPersonal = canViewDoctorPersonalPhone(req, refreshed || updatedDentist);
+        const formattedDoctor = refreshed
+            ? formatDentistRecord(refreshed, { includeFees, canViewPersonal })
+            : (includeFees ? updatedDentist : stripFeeAndPricingFields(updatedDentist));
         if (formattedDoctor) {
+            if (nextDisplayEmail !== undefined) formattedDoctor.email = nextDisplayEmail;
             if (uploadedPhotoUrl !== undefined) formattedDoctor.profilePhoto = uploadedPhotoUrl;
             if (cleanClinicName !== undefined) formattedDoctor.clinicName = cleanClinicName;
             if (cleanClinicAddress !== undefined) formattedDoctor.clinicAddress = cleanClinicAddress;
@@ -2870,8 +3326,12 @@ exports.updateClinicDepartments = async (req, res) => {
         clinic_address: rawClinicAddressSnake,
         location,
         city,
+        district,
         state,
         pincode,
+        country,
+        place_id: rawPlaceIdSnake,
+        placeId: rawPlaceId,
         latitude,
         longitude,
         departmentIds: rawDepartmentIds,
@@ -2934,7 +3394,11 @@ exports.updateClinicDepartments = async (req, res) => {
             ? String(clinicAddress || '').trim()
             : (location !== undefined ? String(location || '').trim() : undefined);
         const cleanCity = city !== undefined ? String(city || '').trim() : undefined;
+        const cleanDistrict = district !== undefined ? String(district || '').trim() : undefined;
         const cleanState = state !== undefined ? String(state || '').trim() : undefined;
+        const cleanCountry = country !== undefined ? (String(country || '').trim() || 'India') : undefined;
+        const resolvedPlaceIdInput = rawPlaceId !== undefined ? rawPlaceId : rawPlaceIdSnake;
+        const cleanPlaceId = resolvedPlaceIdInput !== undefined ? String(resolvedPlaceIdInput || '').trim() : undefined;
 
         const updatePayload = {};
         if (clinicName !== undefined && String(clinicName).trim()) updatePayload.clinic_name = String(clinicName).trim();
@@ -2943,8 +3407,11 @@ exports.updateClinicDepartments = async (req, res) => {
             updatePayload.location = cleanAddress;
         }
         if (cleanCity !== undefined) updatePayload.city = cleanCity;
+        if (cleanDistrict !== undefined) updatePayload.district = cleanDistrict;
         if (cleanState !== undefined) updatePayload.state = cleanState;
         if (cleanPincode !== undefined) updatePayload.pincode = cleanPincode;
+        if (cleanCountry !== undefined) updatePayload.country = cleanCountry;
+        if (cleanPlaceId !== undefined) updatePayload.place_id = cleanPlaceId;
         if (coordCheck.hasUpdate) {
             updatePayload.latitude = coordCheck.latitude;
             updatePayload.longitude = coordCheck.longitude;
@@ -2971,8 +3438,11 @@ exports.updateClinicDepartments = async (req, res) => {
                     clinic_address: cleanAddress || 'GS HEALTH Multi-Specialty Center',
                     location: cleanAddress || 'GS HEALTH Multi-Specialty Center',
                     city: cleanCity || '',
+                    district: cleanDistrict || '',
                     state: cleanState || '',
                     pincode: cleanPincode || '',
+                    country: cleanCountry || 'India',
+                    place_id: cleanPlaceId || '',
                     latitude: coordCheck.hasUpdate ? coordCheck.latitude : null,
                     longitude: coordCheck.hasUpdate ? coordCheck.longitude : null,
                     services: resolvedDeptSelection ? resolvedDeptSelection.departments : ['General Medicine', 'Dentistry'],
@@ -2987,8 +3457,11 @@ exports.updateClinicDepartments = async (req, res) => {
             ...(updatePayload.clinic_name ? { clinicName: updatePayload.clinic_name } : {}),
             ...(cleanAddress !== undefined ? { clinicAddress: cleanAddress, location: cleanAddress } : {}),
             ...(cleanCity !== undefined ? { city: cleanCity } : {}),
+            ...(cleanDistrict !== undefined ? { district: cleanDistrict } : {}),
             ...(cleanState !== undefined ? { state: cleanState } : {}),
             ...(cleanPincode !== undefined ? { pincode: cleanPincode } : {}),
+            ...(cleanCountry !== undefined ? { country: cleanCountry } : {}),
+            ...(cleanPlaceId !== undefined ? { placeId: cleanPlaceId, place_id: cleanPlaceId } : {}),
             ...(coordCheck.hasUpdate ? { latitude: coordCheck.latitude, longitude: coordCheck.longitude } : {}),
             ...(hasCoverUpdate ? { coverImageUrl: resolvedCoverInput } : {}),
             ...(resolvedDeptSelection ? {

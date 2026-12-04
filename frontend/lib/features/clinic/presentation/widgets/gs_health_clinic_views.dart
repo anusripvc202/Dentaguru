@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -8,10 +9,12 @@ import '../../../../core/models/referral_model.dart';
 import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
+import '../../../../core/utils/clinic_directions_helper.dart';
 import 'clinic_department_selector.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/dental_ads_banner.dart';
+import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 
@@ -42,8 +45,13 @@ class GsHealthClinicHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final displayClinic =
-        clinicName.trim().isNotEmpty ? clinicName.trim() : 'Clinic Workspace';
+    final trimmedClinic = clinicName.trim();
+    final lowerClinic = trimmedClinic.toLowerCase();
+    final isGeneric = trimmedClinic.isEmpty ||
+        lowerClinic == 'patient' ||
+        lowerClinic == 'user' ||
+        lowerClinic == 'clinic';
+    final displayClinic = isGeneric ? 'Clinic Workspace' : trimmedClinic;
     final canPop = Navigator.of(context).canPop();
 
     return Container(
@@ -1872,6 +1880,9 @@ class _ClinicBookingCard extends StatelessWidget {
     final doctorDisplay = (doctorName.isNotEmpty && doctorSpec.isNotEmpty && !doctorName.toLowerCase().contains(doctorSpec.toLowerCase()))
         ? '$doctorName • $doctorSpec'
         : (doctorName.isNotEmpty ? doctorName : doctorSpec);
+    final clinicContactNumber = booking.displayClinicPhone.isNotEmpty
+        ? booking.displayClinicPhone
+        : (PatientProblemService().resolveClinic(explicitClinicName: booking.displayDoctorClinic)?.phone.trim() ?? '');
     final modeLabel = _extractModeLabel();
     final rawPatient = booking.patientName.trim().isNotEmpty
         ? booking.patientName.trim()
@@ -2046,6 +2057,32 @@ class _ClinicBookingCard extends StatelessWidget {
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w600,
                                 color: AppTheme.textDark,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (clinicContactNumber.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.phone_outlined,
+                            size: 13.5,
+                            color: Color(0xFF047857),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Clinic Contact: $clinicContactNumber',
+                              key: Key('clinic_booking_clinic_phone_${booking.id}'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF047857),
                               ),
                             ),
                           ),
@@ -2501,6 +2538,14 @@ Future<void> showEditClinicDetailsSheet({
   required String clinicId,
   required String initialName,
   required String initialLocation,
+  String initialCity = '',
+  String initialDistrict = '',
+  String initialState = '',
+  String initialPincode = '',
+  String initialCountry = 'India',
+  double? initialLatitude,
+  double? initialLongitude,
+  String initialPlaceId = '',
   required String initialCoverUrl,
   Uint8List? initialCoverBytes,
   List<MedicalSpecialtyModel>? availableDepartments,
@@ -2516,6 +2561,23 @@ Future<void> showEditClinicDetailsSheet({
     List<String> departmentIds,
     List<String> departmentNames,
   }) onSave,
+  Future<void> Function({
+    required String name,
+    required String location,
+    required String city,
+    required String district,
+    required String state,
+    required String pincode,
+    required String country,
+    double? latitude,
+    double? longitude,
+    required String placeId,
+    required String coverUrl,
+    Uint8List? coverBytes,
+    bool removeCoverPhoto,
+    List<String> departmentIds,
+    List<String> departmentNames,
+  })? onSaveWithLocation,
 }) {
   final effectiveDepartments = availableDepartments ?? PatientProblemService().activeSpecialties;
   return showModalBottomSheet<void>(
@@ -2530,6 +2592,14 @@ Future<void> showEditClinicDetailsSheet({
         clinicId: clinicId,
         initialName: initialName,
         initialLocation: initialLocation,
+        initialCity: initialCity,
+        initialDistrict: initialDistrict,
+        initialState: initialState,
+        initialPincode: initialPincode,
+        initialCountry: initialCountry,
+        initialLatitude: initialLatitude,
+        initialLongitude: initialLongitude,
+        initialPlaceId: initialPlaceId,
         initialCoverUrl: initialCoverUrl,
         initialCoverBytes: initialCoverBytes,
         availableDepartments: effectiveDepartments,
@@ -2542,6 +2612,7 @@ Future<void> showEditClinicDetailsSheet({
                 onOpenProcedureRates();
               },
         onSave: onSave,
+        onSaveWithLocation: onSaveWithLocation,
       );
     },
   );
@@ -2551,6 +2622,14 @@ class _EditClinicDetailsBody extends StatefulWidget {
   final String clinicId;
   final String initialName;
   final String initialLocation;
+  final String initialCity;
+  final String initialDistrict;
+  final String initialState;
+  final String initialPincode;
+  final String initialCountry;
+  final double? initialLatitude;
+  final double? initialLongitude;
+  final String initialPlaceId;
   final String initialCoverUrl;
   final Uint8List? initialCoverBytes;
   final List<MedicalSpecialtyModel> availableDepartments;
@@ -2566,11 +2645,36 @@ class _EditClinicDetailsBody extends StatefulWidget {
     List<String> departmentIds,
     List<String> departmentNames,
   }) onSave;
+  final Future<void> Function({
+    required String name,
+    required String location,
+    required String city,
+    required String district,
+    required String state,
+    required String pincode,
+    required String country,
+    double? latitude,
+    double? longitude,
+    required String placeId,
+    required String coverUrl,
+    Uint8List? coverBytes,
+    bool removeCoverPhoto,
+    List<String> departmentIds,
+    List<String> departmentNames,
+  })? onSaveWithLocation;
 
   const _EditClinicDetailsBody({
     required this.clinicId,
     required this.initialName,
     required this.initialLocation,
+    this.initialCity = '',
+    this.initialDistrict = '',
+    this.initialState = '',
+    this.initialPincode = '',
+    this.initialCountry = 'India',
+    this.initialLatitude,
+    this.initialLongitude,
+    this.initialPlaceId = '',
     required this.initialCoverUrl,
     this.initialCoverBytes,
     this.availableDepartments = const [],
@@ -2578,6 +2682,7 @@ class _EditClinicDetailsBody extends StatefulWidget {
     this.initialDepartmentNames = const [],
     this.onOpenProcedureRates,
     required this.onSave,
+    this.onSaveWithLocation,
   });
 
   @override
@@ -2587,6 +2692,14 @@ class _EditClinicDetailsBody extends StatefulWidget {
 class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
   late final TextEditingController _nameCtrl;
   late final TextEditingController _locCtrl;
+  late final TextEditingController _cityCtrl;
+  late final TextEditingController _districtCtrl;
+  late final TextEditingController _stateCtrl;
+  late final TextEditingController _pincodeCtrl;
+  late final TextEditingController _countryCtrl;
+  double? _latitude;
+  double? _longitude;
+  String _placeId = '';
 
   String _existingCoverUrl = '';
   Uint8List? _existingCoverBytes;
@@ -2608,6 +2721,16 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.initialName);
     _locCtrl = TextEditingController(text: widget.initialLocation);
+    _cityCtrl = TextEditingController(text: widget.initialCity);
+    _districtCtrl = TextEditingController(text: widget.initialDistrict);
+    _stateCtrl = TextEditingController(text: widget.initialState);
+    _pincodeCtrl = TextEditingController(text: widget.initialPincode);
+    _countryCtrl = TextEditingController(
+      text: widget.initialCountry.trim().isNotEmpty ? widget.initialCountry.trim() : 'India',
+    );
+    _latitude = widget.initialLatitude;
+    _longitude = widget.initialLongitude;
+    _placeId = widget.initialPlaceId.trim();
     _existingCoverUrl = widget.initialCoverUrl.trim();
     _existingCoverBytes = widget.initialCoverBytes;
     final normalizedDepts = ClinicDepartmentSelector.normalizeSelection(
@@ -2623,7 +2746,41 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
   void dispose() {
     _nameCtrl.dispose();
     _locCtrl.dispose();
+    _cityCtrl.dispose();
+    _districtCtrl.dispose();
+    _stateCtrl.dispose();
+    _pincodeCtrl.dispose();
+    _countryCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _openIndiaLocationPicker() async {
+    if (_isSaving) return;
+    final picked = await MapLocationPickerDialog.show(
+      context: context,
+      initialAddress: _locCtrl.text.trim(),
+      initialCity: _cityCtrl.text.trim(),
+      initialDistrict: _districtCtrl.text.trim(),
+      initialState: _stateCtrl.text.trim(),
+      initialPincode: _pincodeCtrl.text.trim(),
+      initialCountry: _countryCtrl.text.trim().isNotEmpty ? _countryCtrl.text.trim() : 'India',
+      initialPlaceId: _placeId,
+      initialLat: _latitude,
+      initialLng: _longitude,
+      isDentist: false,
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (picked.address.isNotEmpty) _locCtrl.text = picked.address;
+      if (picked.city.isNotEmpty) _cityCtrl.text = picked.city;
+      if (picked.district.isNotEmpty) _districtCtrl.text = picked.district;
+      if (picked.state.isNotEmpty) _stateCtrl.text = picked.state;
+      if (picked.pincode.isNotEmpty) _pincodeCtrl.text = picked.pincode;
+      if (picked.country.isNotEmpty) _countryCtrl.text = picked.country;
+      _latitude = picked.latitude;
+      _longitude = picked.longitude;
+      _placeId = picked.placeId;
+    });
   }
 
   bool get _hasVisiblePhoto =>
@@ -2780,15 +2937,35 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
       if (!mounted) return;
       setState(() => _statusMessage = 'Saving clinic details...');
 
-      await widget.onSave(
-        name: cleanName,
-        location: _locCtrl.text.trim(),
-        coverUrl: finalCoverUrl,
-        coverBytes: finalCoverBytes,
-        removeCoverPhoto: removeFlag,
-        departmentIds: List<String>.from(_selectedDepartmentIds),
-        departmentNames: List<String>.from(_selectedDepartmentNames),
-      );
+      if (widget.onSaveWithLocation != null) {
+        await widget.onSaveWithLocation!(
+          name: cleanName,
+          location: _locCtrl.text.trim(),
+          city: _cityCtrl.text.trim(),
+          district: _districtCtrl.text.trim(),
+          state: _stateCtrl.text.trim(),
+          pincode: _pincodeCtrl.text.trim(),
+          country: _countryCtrl.text.trim().isNotEmpty ? _countryCtrl.text.trim() : 'India',
+          latitude: _latitude,
+          longitude: _longitude,
+          placeId: _placeId.trim(),
+          coverUrl: finalCoverUrl,
+          coverBytes: finalCoverBytes,
+          removeCoverPhoto: removeFlag,
+          departmentIds: List<String>.from(_selectedDepartmentIds),
+          departmentNames: List<String>.from(_selectedDepartmentNames),
+        );
+      } else {
+        await widget.onSave(
+          name: cleanName,
+          location: _locCtrl.text.trim(),
+          coverUrl: finalCoverUrl,
+          coverBytes: finalCoverBytes,
+          removeCoverPhoto: removeFlag,
+          departmentIds: List<String>.from(_selectedDepartmentIds),
+          departmentNames: List<String>.from(_selectedDepartmentNames),
+        );
+      }
 
       if (mounted) {
         Navigator.pop(context);
@@ -2849,10 +3026,183 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
               controller: _locCtrl,
               maxLines: 2,
               decoration: InputDecoration(
-                labelText: 'Address / Location',
+                labelText: 'Complete Address / Location',
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                 ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('edit_clinic_city_field'),
+                    controller: _cityCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'City',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    key: const Key('edit_clinic_district_field'),
+                    controller: _districtCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'District',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: TextField(
+                    key: const Key('edit_clinic_state_field'),
+                    controller: _stateCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'State',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 96,
+                  child: TextField(
+                    key: const Key('edit_clinic_pincode_field'),
+                    controller: _pincodeCtrl,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(6),
+                    ],
+                    decoration: InputDecoration(
+                      labelText: 'Pincode',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 1,
+                  child: TextField(
+                    key: const Key('edit_clinic_country_field'),
+                    controller: _countryCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Country',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: _kSurfaceBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: _kBorder),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.location_on_outlined, size: 16, color: AppTheme.gsNavy),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          ClinicDirectionsHelper.hasValidCoordinates(_latitude, _longitude)
+                              ? 'Pinned: ${_latitude!.toStringAsFixed(5)}, ${_longitude!.toStringAsFixed(5)}'
+                              : 'No map pin set yet — search any location across India',
+                          key: const Key('edit_clinic_coords_label'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF334155),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const Key('edit_clinic_open_map_picker_btn'),
+                        onPressed: _isSaving ? null : _openIndiaLocationPicker,
+                        icon: const Icon(Icons.map_outlined, size: 16),
+                        label: const Text(
+                          'Search & Pin Location (India)',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppTheme.gsNavy,
+                          side: const BorderSide(color: AppTheme.gsNavy),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                      if (ClinicDirectionsHelper.hasValidCoordinates(_latitude, _longitude) ||
+                          _locCtrl.text.trim().isNotEmpty)
+                        OutlinedButton.icon(
+                          key: const Key('edit_clinic_open_google_maps_btn'),
+                          onPressed: _isSaving
+                              ? null
+                              : () => ClinicDirectionsHelper.launchGoogleMaps(
+                                    context: context,
+                                    latitude: _latitude,
+                                    longitude: _longitude,
+                                    placeId: _placeId,
+                                    clinicName: _nameCtrl.text.trim(),
+                                    clinicAddress: _locCtrl.text.trim(),
+                                    city: _cityCtrl.text.trim(),
+                                    district: _districtCtrl.text.trim(),
+                                    state: _stateCtrl.text.trim(),
+                                    pincode: _pincodeCtrl.text.trim(),
+                                  ),
+                          icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                          label: const Text(
+                            'Open in Google Maps',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF1D4ED8),
+                            side: const BorderSide(color: Color(0xFF93C5FD)),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 16),
@@ -4582,6 +4932,31 @@ Future<void> showClinicReferralsSheet({
                                     color: AppTheme.textMedium,
                                   ),
                                 ),
+                                if (ref.hasPreferredSlot) ...[
+                                  const SizedBox(height: 6),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.gsNavy.withValues(alpha: 0.06),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.18)),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.schedule_rounded, size: 13.5, color: AppTheme.gsNavy),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            'Preferred Slot: ${ref.displayPreferredSlot}',
+                                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppTheme.gsNavy),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 if (ref.notes.trim().isNotEmpty) ...[
                                   const SizedBox(height: 2),
                                   Text(
@@ -4775,6 +5150,18 @@ Future<void> showClinicReferralsSheet({
                                                         }
                                                       }
                                                     });
+                                                    if (!ok) {
+                                                      ScaffoldMessenger.of(ctx).showSnackBar(
+                                                        SnackBar(
+                                                          content: Text(
+                                                            PatientProblemService().lastReferralAcceptError ??
+                                                                'Could not accept referral. Preferred slot may no longer be available.',
+                                                          ),
+                                                          backgroundColor: AppTheme.gsRed,
+                                                          behavior: SnackBarBehavior.floating,
+                                                        ),
+                                                      );
+                                                    }
                                                   },
                                             style: ElevatedButton.styleFrom(
                                               backgroundColor: AppTheme.gsNavy,
@@ -5145,16 +5532,82 @@ Future<void> showClinicReferralDetailsSheet({
                           buildSectionCard(
                             cardKey: const Key('clinic_referral_details_destination_card'),
                             icon: Icons.local_hospital_outlined,
-                            title: 'Destination Clinic Information',
+                            title: 'Destination Clinic Details',
                             children: [
                               buildDetailRow('Destination Clinic', destinationClinicTitle),
-                              if (ref.destinationClinicAddress.trim().isNotEmpty)
-                                buildDetailRow('Clinic Address', ref.destinationClinicAddress.trim()),
-                              if (ref.destinationClinicPhone.trim().isNotEmpty)
-                                buildDetailRow('Clinic Contact', ref.destinationClinicPhone.trim()),
+                              buildDetailRow(
+                                'Clinic Address',
+                                ref.effectiveDestinationClinicAddress.isNotEmpty
+                                    ? ref.effectiveDestinationClinicAddress
+                                    : 'Clinic Address Not Available',
+                              ),
+                              if (ref.destinationClinicBuildingStreet.trim().isNotEmpty)
+                                buildDetailRow('Building / Street', ref.destinationClinicBuildingStreet.trim()),
+                              if (ref.destinationClinicAreaLocality.trim().isNotEmpty)
+                                buildDetailRow('Area / Locality', ref.destinationClinicAreaLocality.trim()),
+                              if (ref.destinationClinicCity.trim().isNotEmpty)
+                                buildDetailRow('City', ref.destinationClinicCity.trim()),
+                              if (ref.destinationClinicDistrict.trim().isNotEmpty)
+                                buildDetailRow('District', ref.destinationClinicDistrict.trim()),
+                              if (ref.destinationClinicState.trim().isNotEmpty)
+                                buildDetailRow('State', ref.destinationClinicState.trim()),
+                              if (ref.destinationClinicPincode.trim().isNotEmpty)
+                                buildDetailRow('Pincode', ref.destinationClinicPincode.trim()),
+                              buildDetailRow(
+                                'Clinic Contact',
+                                ref.destinationClinicPhone.trim().isNotEmpty
+                                    ? ref.destinationClinicPhone.trim()
+                                    : 'Not Available',
+                                trailing: ref.hasCallableClinicPhone
+                                    ? InkWell(
+                                        onTap: () => launchClinicReferralPhoneCall(ctx, ref.destinationClinicPhone),
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFECFDF5),
+                                            borderRadius: BorderRadius.circular(8),
+                                            border: Border.all(color: const Color(0xFFA7F3D0)),
+                                          ),
+                                          child: const Text(
+                                            'Call Clinic',
+                                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF047857)),
+                                          ),
+                                        ),
+                                      )
+                                    : null,
+                              ),
                               if (hasAssignedDoctor)
-                                buildDetailRow('Assigned Doctor', ref.doctorName.trim()),
-                              buildDetailRow('Category', ref.requiredSpecialist),
+                                buildDetailRow(
+                                  'Receiving Doctor',
+                                  '${ref.doctorName.trim()} (${ref.doctorSpecialty.isNotEmpty ? ref.doctorSpecialty : ref.requiredSpecialist})',
+                                ),
+                              if (ref.hasDestinationClinicCoords || ref.effectiveDestinationClinicAddress.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: OutlinedButton.icon(
+                                    onPressed: () => ClinicDirectionsHelper.launchGoogleMaps(
+                                      context: ctx,
+                                      latitude: ref.destinationClinicLatitude,
+                                      longitude: ref.destinationClinicLongitude,
+                                      placeId: ref.destinationClinicPlaceId,
+                                      clinicName: destinationClinicTitle,
+                                      clinicAddress: ref.effectiveDestinationClinicAddress,
+                                      city: ref.destinationClinicCity,
+                                      district: ref.destinationClinicDistrict,
+                                      state: ref.destinationClinicState,
+                                      pincode: ref.destinationClinicPincode,
+                                    ),
+                                    icon: const Icon(Icons.map_outlined, size: 15),
+                                    label: const Text('Open in Maps', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: AppTheme.gsNavy,
+                                      side: const BorderSide(color: AppTheme.gsNavy),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      minimumSize: const Size(0, 32),
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
 
@@ -5162,13 +5615,31 @@ Future<void> showClinicReferralDetailsSheet({
                           buildSectionCard(
                             cardKey: const Key('clinic_referral_details_summary_card'),
                             icon: Icons.description_outlined,
-                            title: 'Referral Reason & Notes',
+                            title: 'Clinical Notes & Status',
                             children: [
                               buildDetailRow('Referral Reason', reasonText),
                               if (ref.notes.trim().isNotEmpty)
                                 buildDetailRow('Notes', ref.notes.trim()),
                               buildDetailRow('Referral Date', dateStr),
                               buildDetailRow('Current Status', currentStatus),
+                            ],
+                          ),
+
+                          // 5. WhatsApp Notification Status
+                          buildSectionCard(
+                            cardKey: const Key('clinic_referral_details_whatsapp_card'),
+                            icon: Icons.chat_outlined,
+                            title: 'WhatsApp Notification Status',
+                            children: [
+                              buildDetailRow('Status', ref.displayWhatsAppStatusLabel),
+                              buildDetailRow(
+                                'Recipient Number',
+                                ref.effectiveWhatsAppRecipient.isNotEmpty
+                                    ? ref.effectiveWhatsAppRecipient
+                                    : 'Not Available',
+                              ),
+                              if (ref.whatsappMessageId.trim().isNotEmpty)
+                                buildDetailRow('Message ID', ref.whatsappMessageId.trim()),
                             ],
                           ),
 

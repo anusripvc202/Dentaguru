@@ -369,6 +369,10 @@ class _DoctorVisitsCalendarSectionState extends State<DoctorVisitsCalendarSectio
         'referredPatientId': ref.referredPatientId,
         'referredPatientName': ref.referredPatientName,
         'referredPatientMobile': ref.referredPatientMobile,
+        'referredPatientLanguages': ref.cleanReferredPatientLanguages,
+        'referredPatientPreferredLanguage': ref.hasReferredPatientPreferredLanguage
+            ? ref.displayReferredPatientPreferredLanguage
+            : '',
         'referringPatientId': ref.referrerPatientId,
         'referringPatientName': ref.referrerPatientName,
         'referringPatientPhone': ref.referrerPatientPhone,
@@ -559,6 +563,10 @@ class _DoctorVisitsCalendarSectionState extends State<DoctorVisitsCalendarSectio
         'patientProfileImage': _lookupPatientProfileImage(req),
         'patientPhone': widget.canViewPatientContact ? req.patientPhone : null,
         'patientCity': req.city,
+        'patientPreferredLanguage': req.getDisplayPatientPreferredLanguage([
+          ...PatientProblemService().doctorOwnedPatients,
+          ...PatientProblemService().allPatients,
+        ]),
         'consultationDate': targetYmd,
         'consultationTime': (req.confirmedTimeSlot != null && req.confirmedTimeSlot!.trim().isNotEmpty)
             ? req.confirmedTimeSlot!.trim()
@@ -1463,13 +1471,27 @@ class _DoctorVisitsCalendarSectionState extends State<DoctorVisitsCalendarSectio
     final statusLabel = _formatCalendarStatusDisplay(statusRaw);
     final actuallyVisited = visit['actuallyVisited'] == true;
     final phone = (visit['patientPhone'] ?? '').toString().trim();
+    final rawReq = visit['_rawRequest'] is PatientConsultationRequest
+        ? visit['_rawRequest'] as PatientConsultationRequest
+        : null;
+    final parsedVisitLangs = PatientProfile.parseLanguages(
+      visit['patientLanguages'] ?? visit['patient_languages'],
+      preferredFallback: visit['patientPreferredLanguage'] ?? visit['patient_preferred_language'],
+    );
+    final String patientPreferredLanguage = parsedVisitLangs.isNotEmpty
+        ? parsedVisitLangs.join(', ')
+        : (rawReq != null
+            ? rawReq.getDisplayPatientPreferredLanguage([
+                ...PatientProblemService().doctorOwnedPatients,
+                ...PatientProblemService().allPatients,
+              ])
+            : PatientProfile.languageNotProvidedLabel);
+    final bool hasPatientPreferredLanguage =
+        patientPreferredLanguage != PatientProfile.languageNotProvidedLabel;
     final problemText = (visit['problemDescription'] ?? visit['treatment'] ?? '').toString().trim();
     final symptomsText = (visit['symptoms'] ?? '').toString().trim();
     final refSource = visit['referralSource'] is Map
         ? Map<String, dynamic>.from(visit['referralSource'] as Map)
-        : null;
-    final rawReq = visit['_rawRequest'] is PatientConsultationRequest
-        ? visit['_rawRequest'] as PatientConsultationRequest
         : null;
 
     final timeDisplay = endTime.isNotEmpty ? '$consultDate • $consultTime – $endTime' : '$consultDate • $consultTime';
@@ -1573,6 +1595,11 @@ class _DoctorVisitsCalendarSectionState extends State<DoctorVisitsCalendarSectio
                 _infoPill(Icons.verified_user_outlined, 'Visited', const Color(0xFF0F766E)),
               if (widget.canViewPatientContact && phone.isNotEmpty)
                 _infoPill(Icons.phone_outlined, phone, const Color(0xFF334155)),
+              _infoPill(
+                Icons.translate_rounded,
+                'Preferred Language: $patientPreferredLanguage',
+                hasPatientPreferredLanguage ? AppTheme.gsNavy : const Color(0xFF64748B),
+              ),
             ],
           ),
 
@@ -1739,6 +1766,15 @@ class _DoctorVisitsCalendarSectionState extends State<DoctorVisitsCalendarSectio
     final refStatus = (ref['referralStatus'] ?? 'Pending').toString();
     final hasBooked = ref['hasBookedAppointment'] == true;
     final hasCompleted = ref['hasCompletedConsultation'] == true;
+    final parsedRefLangs = PatientProfile.parseLanguages(
+      ref['referredPatientLanguages'] ?? ref['referred_patient_languages'],
+      preferredFallback:
+          ref['referredPatientPreferredLanguage'] ?? ref['referred_patient_preferred_language'],
+    );
+    final String refPatientLang = parsedRefLangs.isNotEmpty
+        ? parsedRefLangs.join(', ')
+        : PatientProfile.languageNotProvidedLabel;
+    final bool hasRefPatientLang = refPatientLang != PatientProfile.languageNotProvidedLabel;
 
     return Container(
       key: Key('doctor_calendar_referral_card_$refId'),
@@ -1789,6 +1825,11 @@ class _DoctorVisitsCalendarSectionState extends State<DoctorVisitsCalendarSectio
                 hasCompleted ? Icons.check_circle_outline_rounded : Icons.hourglass_bottom_rounded,
                 hasCompleted ? 'Completed Visit: Yes' : 'Completed Visit: No',
                 hasCompleted ? const Color(0xFF16A34A) : const Color(0xFFD97706),
+              ),
+              _infoPill(
+                Icons.translate_rounded,
+                'Preferred Language: $refPatientLang',
+                hasRefPatientLang ? AppTheme.gsNavy : const Color(0xFF64748B),
               ),
             ],
           ),

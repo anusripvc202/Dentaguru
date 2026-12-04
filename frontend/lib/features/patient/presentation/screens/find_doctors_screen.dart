@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
@@ -213,15 +214,83 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     }
   }
 
-  bool get _hasActiveBackendFilters {
+  bool get _hasAnyActiveFilter {
     final specClean = _selectedSpecialty.trim().toLowerCase();
     final hasSpec = specClean.isNotEmpty && specClean != 'all' && specClean != 'all specialties';
     return _selectedLanguages.isNotEmpty ||
         _cityFilter.trim().isNotEmpty ||
         _pincodeFilter.trim().isNotEmpty ||
+        _isUsingMyLocation ||
+        _selectedDateFilter != null ||
+        _selectedSlotFilter != 'Any Slot' ||
         hasSpec ||
         _onlineOnlyFilter ||
+        _selectedConsultationMode != 'All' ||
         _searchQuery.trim().isNotEmpty;
+  }
+
+  bool get _hasActiveBackendFilters => _hasAnyActiveFilter;
+
+  String? get _formattedSelectedDateYmd {
+    if (_selectedDateFilter == null) return null;
+    final d = _selectedDateFilter!;
+    return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  }
+
+  void _resetAllFilters() {
+    _filterDebounce?.cancel();
+    _searchController.clear();
+    _cityFilterController.clear();
+    _pincodeFilterController.clear();
+    setState(() {
+      _searchQuery = '';
+      _cityFilter = '';
+      _pincodeFilter = '';
+      _isUsingMyLocation = false;
+      _selectedDateFilter = null;
+      _selectedSlotFilter = 'Any Slot';
+      _selectedSpecialty = 'All';
+      _selectedLanguages.clear();
+      _onlineOnlyFilter = false;
+      _selectedConsultationMode = 'All';
+      _backendFilteredDoctors = null;
+      _visibleCount = _pageSize;
+      _filterRequestSeq++;
+    });
+  }
+
+  static double? _computeHaversineKm(
+    double? lat1,
+    double? lng1,
+    double? lat2,
+    double? lng2,
+  ) {
+    if (lat1 == null || lng1 == null || lat2 == null || lng2 == null) return null;
+    if (!lat1.isFinite || !lng1.isFinite || !lat2.isFinite || !lng2.isFinite) return null;
+    const double r = 6371.0;
+    final dLat = (lat2 - lat1) * math.pi / 180.0;
+    final dLng = (lng2 - lng1) * math.pi / 180.0;
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1 * math.pi / 180.0) *
+            math.cos(lat2 * math.pi / 180.0) *
+            math.sin(dLng / 2) *
+            math.sin(dLng / 2);
+    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+    return double.parse((r * c).toStringAsFixed(1));
+  }
+
+  double? _resolveDoctorDistanceKm(DoctorModel doc) {
+    if (!_isUsingMyLocation) return null;
+    if (doc.distanceKm != null && doc.distanceKm!.isFinite) {
+      return double.parse(doc.distanceKm!.toStringAsFixed(1));
+    }
+    final patient = _patientService.currentPatient;
+    return _computeHaversineKm(
+      patient.latitude,
+      patient.longitude,
+      doc.latitude,
+      doc.longitude,
+    );
   }
 
   void _triggerBackendFilterFetch({bool debounce = false}) {
@@ -259,6 +328,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
             specClean.toLowerCase() == 'all specialties')
         ? null
         : specClean;
+    final patient = _patientService.currentPatient;
+    final useCoords = _isUsingMyLocation &&
+        patient.latitude != null &&
+        patient.longitude != null;
 
     try {
       final api = ApiService();
@@ -267,8 +340,13 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         pincode: _pincodeFilter.trim().isNotEmpty ? _pincodeFilter.trim() : null,
         specialty: effectiveSpec,
         availability: _onlineOnlyFilter ? 'Online' : null,
+        consultationMode: _selectedConsultationMode != 'All' ? _selectedConsultationMode : null,
+        date: _formattedSelectedDateYmd,
+        timeSlot: _selectedSlotFilter != 'Any Slot' ? _selectedSlotFilter : null,
         languages: _selectedLanguages.isNotEmpty ? _selectedLanguages.toList() : null,
         search: _searchQuery.trim().isNotEmpty ? _searchQuery.trim() : null,
+        patientLat: useCoords ? patient.latitude : null,
+        patientLng: useCoords ? patient.longitude : null,
         includeUnavailable: !_onlineOnlyFilter,
       );
       if (!mounted || seq != _filterRequestSeq) return;
@@ -295,7 +373,11 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     try {
       final api = ApiService();
       await _patientService.syncDoctorsFromApi(includeUnavailable: true);
-      await _patientService.syncMyDoctorsFromApi();
+      if (_patientService.isCurrentSessionDoctor) {
+        await _patientService.syncDoctorFavouriteDoctorsFromApi();
+      } else {
+        await _patientService.syncMyDoctorsFromApi();
+      }
       final fetchedLangs = await api.fetchAvailableDoctorLanguages(
         includeUnavailable: true,
       );
@@ -401,22 +483,31 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
   void _toggleUseMyLocation() {
     setState(() {
       _isUsingMyLocation = !_isUsingMyLocation;
+      _visibleCount = _pageSize;
       final patient = _patientService.currentPatient;
+      final hasCoords = patient.latitude != null && patient.longitude != null;
       if (_isUsingMyLocation) {
-        if (patient.city.trim().isNotEmpty && _cityFilter.trim().isEmpty) {
-          _cityFilter = patient.city.trim();
-          _cityFilterController.text = _cityFilter;
-        }
-        if (patient.pincode.trim().isNotEmpty && _pincodeFilter.trim().isEmpty) {
-          _pincodeFilter = patient.pincode.trim();
-          _pincodeFilterController.text = _pincodeFilter;
+        // When patient has coordinates, sort doctors across India by true Haversine distance
+        // without restricting to a single pincode. Otherwise, fall back to saved city (or pincode if city is empty).
+        if (!hasCoords) {
+          if (patient.city.trim().isNotEmpty && _cityFilter.trim().isEmpty) {
+            _cityFilter = patient.city.trim();
+            _cityFilterController.text = _cityFilter;
+          } else if (patient.city.trim().isEmpty &&
+              patient.pincode.trim().isNotEmpty &&
+              _pincodeFilter.trim().isEmpty) {
+            _pincodeFilter = patient.pincode.trim();
+            _pincodeFilterController.text = _pincodeFilter;
+          }
         }
       } else {
-        if (patient.city.trim().isNotEmpty && _cityFilter.trim().toLowerCase() == patient.city.trim().toLowerCase()) {
+        if (patient.city.trim().isNotEmpty &&
+            _cityFilter.trim().toLowerCase() == patient.city.trim().toLowerCase()) {
           _cityFilter = '';
           _cityFilterController.clear();
         }
-        if (patient.pincode.trim().isNotEmpty && _pincodeFilter.trim().toLowerCase() == patient.pincode.trim().toLowerCase()) {
+        if (patient.pincode.trim().isNotEmpty &&
+            _pincodeFilter.trim().toLowerCase() == patient.pincode.trim().toLowerCase()) {
           _pincodeFilter = '';
           _pincodeFilterController.clear();
         }
@@ -536,14 +627,32 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     return _buildScaffold(context);
   }
 
+  List<DoctorModel> _dedupeAndFilterEligible(List<DoctorModel> docs) {
+    final seen = <String>{};
+    final out = <DoctorModel>[];
+    for (final d in docs) {
+      if (!widget.isAdminView && !d.isPubliclyEligible) continue;
+      final key = d.id.trim().isNotEmpty
+          ? d.id.trim()
+          : (d.userId.trim().isNotEmpty ? d.userId.trim() : d.name.trim().toLowerCase());
+      if (key.isNotEmpty && !seen.add(key)) continue;
+      out.add(d);
+    }
+    return out;
+  }
+
   Widget _buildScaffold(BuildContext context) {
-    final allDocs = _patientService.allDoctors;
-    final myDocs = _patientService.myDoctors;
+    final allDocs = _dedupeAndFilterEligible(_patientService.allDoctors);
+    final myDocs = _dedupeAndFilterEligible(
+      _patientService.isCurrentSessionDoctor
+          ? _patientService.doctorFavouriteDoctors
+          : _patientService.myDoctors,
+    );
     final isFavTab = !widget.isAdminView && _doctorTabFilter == 1;
     final useBackendFiltered = !isFavTab && _hasActiveBackendFilters && _backendFilteredDoctors != null;
     final baseDocs = isFavTab
         ? myDocs
-        : (useBackendFiltered ? _backendFilteredDoctors! : allDocs);
+        : (useBackendFiltered ? _dedupeAndFilterEligible(_backendFilteredDoctors!) : allDocs);
 
     final filteredDocs = baseDocs.where((d) {
       if (_selectedConsultationMode == 'Online') {
@@ -567,6 +676,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
           d.name.toLowerCase().contains(q) ||
           d.specialty.toLowerCase().contains(q) ||
           d.clinicName.toLowerCase().contains(q) ||
+          d.clinicAddress.toLowerCase().contains(q) ||
           d.city.toLowerCase().contains(q) ||
           d.state.toLowerCase().contains(q) ||
           d.pincode.toLowerCase().contains(q) ||
@@ -584,6 +694,17 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
           d.clinicAddress.toLowerCase().contains(pinQ);
       return matchesSearch && matchesCity && matchesPincode;
     }).toList();
+
+    if (_isUsingMyLocation) {
+      filteredDocs.sort((a, b) {
+        final da = _resolveDoctorDistanceKm(a);
+        final db = _resolveDoctorDistanceKm(b);
+        if (da == null && db == null) return 0;
+        if (da == null) return 1;
+        if (db == null) return -1;
+        return da.compareTo(db);
+      });
+    }
 
     final visibleDocs = filteredDocs.length > _visibleCount
         ? filteredDocs.take(_visibleCount).toList()
@@ -979,6 +1100,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                   _selectedDateFilter = picked;
                   _visibleCount = _pageSize;
                 });
+                _triggerBackendFilterFetch();
               }
             },
             child: Container(
@@ -1014,6 +1136,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                           _selectedDateFilter = null;
                           _visibleCount = _pageSize;
                         });
+                        _triggerBackendFilterFetch();
                       },
                       child: const Icon(Icons.close_rounded, size: 16, color: AppTheme.gsRed),
                     ),
@@ -1059,6 +1182,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                     _selectedSlotFilter = val;
                     _visibleCount = _pageSize;
                   });
+                  _triggerBackendFilterFetch();
                 },
               ),
             ),
@@ -1147,11 +1271,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         children: [
           Expanded(
             child: GestureDetector(
+              key: const Key('find_doctors_all_tab'),
               onTap: () {
+                _resetAllFilters();
                 setState(() => _doctorTabFilter = 0);
-                if (_hasActiveBackendFilters) {
-                  _triggerBackendFilterFetch();
-                }
               },
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
@@ -1187,7 +1310,11 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
           ),
           Expanded(
             child: GestureDetector(
-              onTap: () => setState(() => _doctorTabFilter = 1),
+              key: const Key('find_doctors_favourites_tab'),
+              onTap: () => setState(() {
+                _doctorTabFilter = 1;
+                _visibleCount = _pageSize;
+              }),
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
                 decoration: BoxDecoration(
@@ -1236,11 +1363,14 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         key: const ValueKey('find_doctors_search_input'),
         controller: _searchController,
         onChanged: (v) {
-          setState(() => _searchQuery = v);
+          setState(() {
+            _searchQuery = v;
+            _visibleCount = _pageSize;
+          });
           _triggerBackendFilterFetch(debounce: true);
         },
         decoration: InputDecoration(
-          hintText: _tr('search_doctor_hint', 'Name, speciality, clinic or pincode...'),
+          hintText: _tr('search_doctor_hint', 'Name, speciality, city, clinic, address or pincode...'),
           hintStyle: const TextStyle(color: AppTheme.textMuted, fontSize: 13.5),
           prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.gsNavy, size: 20),
           suffixIcon: _searchQuery.isNotEmpty
@@ -1248,7 +1378,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                   icon: const Icon(Icons.clear_rounded, size: 18),
                   onPressed: () {
                     _searchController.clear();
-                    setState(() => _searchQuery = '');
+                    setState(() {
+                      _searchQuery = '';
+                      _visibleCount = _pageSize;
+                    });
                     _triggerBackendFilterFetch();
                   },
                 )
@@ -1331,7 +1464,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
               key: const Key('filter_city_input'),
               controller: _cityFilterController,
               onChanged: (v) {
-                setState(() => _cityFilter = v);
+                setState(() {
+                  _cityFilter = v;
+                  _visibleCount = _pageSize;
+                });
                 _triggerBackendFilterFetch(debounce: true);
               },
               decoration: InputDecoration(
@@ -1343,7 +1479,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                         icon: const Icon(Icons.clear_rounded, size: 16),
                         onPressed: () {
                           _cityFilterController.clear();
-                          setState(() => _cityFilter = '');
+                          setState(() {
+                            _cityFilter = '';
+                            _visibleCount = _pageSize;
+                          });
                           _triggerBackendFilterFetch();
                         },
                       )
@@ -1366,7 +1505,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
               key: const Key('filter_pincode_input'),
               controller: _pincodeFilterController,
               onChanged: (v) {
-                setState(() => _pincodeFilter = v);
+                setState(() {
+                  _pincodeFilter = v;
+                  _visibleCount = _pageSize;
+                });
                 _triggerBackendFilterFetch(debounce: true);
               },
               decoration: InputDecoration(
@@ -1378,7 +1520,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                         icon: const Icon(Icons.clear_rounded, size: 16),
                         onPressed: () {
                           _pincodeFilterController.clear();
-                          setState(() => _pincodeFilter = '');
+                          setState(() {
+                            _pincodeFilter = '';
+                            _visibleCount = _pageSize;
+                          });
                           _triggerBackendFilterFetch();
                         },
                       )
@@ -1877,59 +2022,90 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
   }
 
   Widget _buildOnlineAvailabilityFilterRow() {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    return Row(
       children: [
-        InkWell(
-          key: const Key('online_availability_filter_chip'),
-          borderRadius: BorderRadius.circular(24),
-          onTap: () {
-            setState(() {
-              _onlineOnlyFilter = !_onlineOnlyFilter;
-              _visibleCount = _pageSize;
-            });
-            _triggerBackendFilterFetch();
-          },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: _onlineOnlyFilter ? const Color(0xFF047857) : Colors.white,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(
-                color: _onlineOnlyFilter ? const Color(0xFF047857) : const Color(0xFFCBD5E1),
-                width: 1.1,
+        Flexible(
+          child: InkWell(
+            key: const Key('online_availability_filter_chip'),
+            borderRadius: BorderRadius.circular(24),
+            onTap: () {
+              setState(() {
+                _onlineOnlyFilter = !_onlineOnlyFilter;
+                _visibleCount = _pageSize;
+              });
+              _triggerBackendFilterFetch();
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: _onlineOnlyFilter ? const Color(0xFF047857) : Colors.white,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: _onlineOnlyFilter ? const Color(0xFF047857) : const Color(0xFFCBD5E1),
+                  width: 1.1,
+                ),
               ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: _onlineOnlyFilter ? Colors.white : const Color(0xFF10B981),
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(_tr('available_online', 'Available Online'),
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: _onlineOnlyFilter ? Colors.white : AppTheme.textDark,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: _onlineOnlyFilter ? Colors.white : const Color(0xFF10B981),
+                      shape: BoxShape.circle,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      _tr('available_online', 'Available Online'),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: _onlineOnlyFilter ? Colors.white : AppTheme.textDark,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
+        if (_hasAnyActiveFilter && (widget.isAdminView || _doctorTabFilter == 0)) ...[
+          const SizedBox(width: 8),
+          InkWell(
+            key: const Key('find_doctors_clear_filters_btn'),
+            borderRadius: BorderRadius.circular(24),
+            onTap: _resetAllFilters,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: const Color(0xFFFCA5A5), width: 1.1),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: const [
+                  Icon(Icons.filter_alt_off_rounded, size: 14, color: AppTheme.gsRed),
+                  SizedBox(width: 4),
+                  Text(
+                    'Clear Filters',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.gsRed,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -2015,7 +2191,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
           if (_doctorTabFilter == 1) ...[
             const SizedBox(height: 14),
             ElevatedButton.icon(
-              onPressed: () => setState(() => _doctorTabFilter = 0),
+              onPressed: () {
+                _resetAllFilters();
+                setState(() => _doctorTabFilter = 0);
+              },
               icon: const Icon(Icons.people_alt_rounded, size: 16),
               label: Text(_tr('browse_all_doctors', 'Browse All Doctors')),
               style: ElevatedButton.styleFrom(
@@ -2031,6 +2210,19 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
               onPressed: _clearLanguageFilter,
               icon: const Icon(Icons.filter_alt_off_rounded, size: 16),
               label: Text(_tr('reset_language_filter', 'Reset Language Filter')),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.gsNavy,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ] else if (hasActiveFilters) ...[
+            const SizedBox(height: 14),
+            ElevatedButton.icon(
+              key: const Key('empty_state_clear_all_filters_button'),
+              onPressed: _resetAllFilters,
+              icon: const Icon(Icons.filter_alt_off_rounded, size: 16),
+              label: const Text('Clear All Filters'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.gsNavy,
                 foregroundColor: Colors.white,
@@ -2107,6 +2299,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     final isDocBusy = doc.isBusy;
     final expText = doc.experienceYears > 0 ? '${doc.experienceYears} yrs exp' : '';
     final nextSlot = doc.nextAvailableSlots.isNotEmpty ? doc.nextAvailableSlots.first.trim() : '';
+    final distanceKm = _resolveDoctorDistanceKm(doc);
 
     return Container(
       key: Key('doctor_card_${doc.id}'),
@@ -2289,16 +2482,41 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          locationSummary.isNotEmpty ? '$clinicText • $locationSummary' : clinicText,
-                          key: Key('doctor_clinic_location_${doc.id}'),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Color(0xFF64748B),
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                locationSummary.isNotEmpty ? '$clinicText • $locationSummary' : clinicText,
+                                key: Key('doctor_clinic_location_${doc.id}'),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: Color(0xFF64748B),
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (distanceKm != null) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                key: Key('doctor_distance_badge_${doc.id}'),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEFF6FF),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  '${distanceKm.toStringAsFixed(1)} km',
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.gsNavy,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                         if (clinicAddrText.isNotEmpty) ...[
                           const SizedBox(height: 2),
@@ -2553,20 +2771,43 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                 Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (!widget.isAdminView)
+                    if (!widget.isAdminView &&
+                        !(_patientService.isCurrentSessionDoctor && _patientService.isDoctorOwnProfile(doc)))
                       Builder(
                         builder: (context) {
-                          final isFav = _patientService.isDoctorAdded(doc.id);
+                          final isDoctorSession = _patientService.isCurrentSessionDoctor;
+                          final isFav = isDoctorSession
+                              ? _patientService.isDoctorFavouriteSpecialist(doc)
+                              : _patientService.isDoctorAdded(doc.id);
                           return IconButton(
                             key: Key('find_doctor_heart_btn_${doc.id}'),
                             tooltip: isFav ? 'Remove from Favourites' : 'Add to Favourites',
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                             onPressed: () async {
-                              if (isFav) {
-                                await _patientService.removeDoctorFromMyDoctors(doc);
+                              if (isDoctorSession) {
+                                final ok = await _patientService.toggleDoctorFavouriteSpecialist(doc);
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      ok
+                                          ? (isFav
+                                              ? 'Removed ${doc.displayFullName} from My Favourite Doctors.'
+                                              : 'Added ${doc.displayFullName} to My Favourite Doctors.')
+                                          : (_patientService.lastDoctorFavouriteActionError ??
+                                              'Could not update My Favourite Doctors. Please try again.'),
+                                    ),
+                                    backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
                               } else {
-                                await _patientService.addDoctorToMyDoctors(doc);
+                                if (isFav) {
+                                  await _patientService.removeDoctorFromMyDoctors(doc);
+                                } else {
+                                  await _patientService.addDoctorToMyDoctors(doc);
+                                }
                               }
                             },
                             icon: Icon(

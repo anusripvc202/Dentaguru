@@ -40,7 +40,67 @@ class _AdminCertificateVerificationPanelState
   Map<String, dynamic> _clinicSummary = {};
   String? _errorMessage;
   String? _busyItemId;
+  String? _busyAction; // 'APPROVE' | 'REJECT' | 'VIEW' | 'DOWNLOAD' | 'REQUEST_UPLOAD'
+  int _doctorsLoadEpoch = 0;
+  int _clinicsLoadEpoch = 0;
   final Set<String> _inspectedCertKeys = <String>{};
+
+  Map<String, dynamic> _computeSummary(List<Map<String, dynamic>> items) {
+    int pending = 0;
+    int resubmitted = 0;
+    int approved = 0;
+    int rejected = 0;
+    int missingCertificate = 0;
+    for (final item in items) {
+      final st = (item['verificationStatus'] ?? 'PENDING_VERIFICATION').toString().trim().toUpperCase();
+      if (st == 'APPROVED') {
+        approved++;
+      } else if (st == 'REJECTED') {
+        rejected++;
+      } else if (st == 'RESUBMITTED') {
+        resubmitted++;
+      } else {
+        pending++;
+      }
+      if (item['hasCertificate'] != true) {
+        missingCertificate++;
+      }
+    }
+    return {
+      'total': items.length,
+      'pending': pending,
+      'resubmitted': resubmitted,
+      'approved': approved,
+      'rejected': rejected,
+      'missingCertificate': missingCertificate,
+    };
+  }
+
+  void _applyConfirmedItemUpdate(
+    String entityType,
+    String entityId,
+    Map<String, dynamic> updatedItem,
+  ) {
+    if (entityType == 'clinic') {
+      final nextList = _clinics.map((c) {
+        if ((c['id'] ?? '').toString() == entityId) {
+          return {...c, ...updatedItem};
+        }
+        return c;
+      }).toList();
+      _clinics = nextList;
+      _clinicSummary = _computeSummary(nextList);
+    } else {
+      final nextList = _doctors.map((d) {
+        if ((d['id'] ?? '').toString() == entityId) {
+          return {...d, ...updatedItem};
+        }
+        return d;
+      }).toList();
+      _doctors = nextList;
+      _doctorSummary = _computeSummary(nextList);
+    }
+  }
 
   String _certKey(String entityType, String entityId) => '$entityType:$entityId';
 
@@ -64,12 +124,13 @@ class _AdminCertificateVerificationPanelState
   }
 
   Future<void> _loadDoctors() async {
+    final epoch = ++_doctorsLoadEpoch;
     setState(() {
       _isLoadingDoctors = true;
       _errorMessage = null;
     });
     final res = await ApiService().fetchAdminDoctorsForVerification();
-    if (!mounted) return;
+    if (!mounted || epoch != _doctorsLoadEpoch) return;
     setState(() {
       _isLoadingDoctors = false;
       if (res['success'] == true) {
@@ -77,7 +138,7 @@ class _AdminCertificateVerificationPanelState
         _doctors = raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
         _doctorSummary = res['summary'] is Map
             ? Map<String, dynamic>.from(res['summary'] as Map)
-            : <String, dynamic>{};
+            : _computeSummary(_doctors);
       } else {
         _errorMessage = (res['message'] ?? 'Failed to load doctor certificates.').toString();
       }
@@ -85,12 +146,13 @@ class _AdminCertificateVerificationPanelState
   }
 
   Future<void> _loadClinics() async {
+    final epoch = ++_clinicsLoadEpoch;
     setState(() {
       _isLoadingClinics = true;
       _errorMessage = null;
     });
     final res = await ApiService().fetchAdminClinicsForVerification();
-    if (!mounted) return;
+    if (!mounted || epoch != _clinicsLoadEpoch) return;
     setState(() {
       _isLoadingClinics = false;
       if (res['success'] == true) {
@@ -98,7 +160,7 @@ class _AdminCertificateVerificationPanelState
         _clinics = raw.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
         _clinicSummary = res['summary'] is Map
             ? Map<String, dynamic>.from(res['summary'] as Map)
-            : <String, dynamic>{};
+            : _computeSummary(_clinics);
       } else {
         _errorMessage = (res['message'] ?? 'Failed to load clinic certificates.').toString();
       }
@@ -344,16 +406,59 @@ class _AdminCertificateVerificationPanelState
 
   Future<void> _executeApprove(String entityType, Map<String, dynamic> item) async {
     final entityId = (item['id'] ?? '').toString();
-    setState(() => _busyItemId = entityId);
-    final res = await ApiService().adminReviewVerification(
-      entityType: entityType,
-      entityId: entityId,
-      status: 'APPROVED',
-    );
-    if (!mounted) return;
-    setState(() => _busyItemId = null);
+    if (entityId.isEmpty || _busyItemId == entityId) return;
 
-    if (res['success'] == true) {
+    setState(() {
+      _busyItemId = entityId;
+      _busyAction = 'APPROVE';
+    });
+
+    Map<String, dynamic> res;
+    try {
+      res = await ApiService().adminReviewVerification(
+        entityType: entityType,
+        entityId: entityId,
+        status: 'APPROVED',
+      );
+    } catch (e) {
+      res = {'success': false, 'message': 'Failed to approve certificate: $e'};
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _busyItemId = null;
+      _busyAction = null;
+    });
+
+    final returnedRecord = (res['doctor'] ?? res['dentist'] ?? res['clinic']);
+    final Map<String, dynamic>? updatedMap = returnedRecord is Map
+        ? Map<String, dynamic>.from(returnedRecord)
+        : null;
+    final confirmedStatus = (res['verificationStatus'] ??
+            updatedMap?['verificationStatus'] ??
+            updatedMap?['verification_status'] ??
+            '')
+        .toString()
+        .trim()
+        .toUpperCase();
+    final isConfirmedApproved = res['success'] == true &&
+        (confirmedStatus.isEmpty || confirmedStatus == 'APPROVED');
+
+    if (isConfirmedApproved) {
+      setState(() {
+        _applyConfirmedItemUpdate(
+          entityType,
+          entityId,
+          updatedMap ??
+              {
+                'verificationStatus': 'APPROVED',
+                'verification_status': 'APPROVED',
+                'statusLabel': 'Approved',
+                'isApproved': true,
+                'rejectionReason': '',
+              },
+        );
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text((res['message'] ?? 'Verification approved successfully.').toString()),
@@ -363,9 +468,12 @@ class _AdminCertificateVerificationPanelState
       widget.onVerificationChanged?.call();
       await _loadAll();
     } else {
+      final errMsg = res['success'] == true && confirmedStatus.isNotEmpty && confirmedStatus != 'APPROVED'
+          ? 'Approval was not persisted by the server (status remained $confirmedStatus). Please retry.'
+          : (res['message'] ?? 'Failed to approve certificate.').toString();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text((res['message'] ?? 'Failed to approve certificate.').toString()),
+          content: Text(errMsg),
           backgroundColor: AppTheme.gsRed,
         ),
       );
@@ -534,18 +642,60 @@ class _AdminCertificateVerificationPanelState
     );
 
     if (confirmedReason == null || confirmedReason.isEmpty || !mounted) return;
+    if (entityId.isEmpty || _busyItemId == entityId) return;
 
-    setState(() => _busyItemId = entityId);
-    final res = await ApiService().adminReviewVerification(
-      entityType: entityType,
-      entityId: entityId,
-      status: 'REJECTED',
-      rejectionReason: confirmedReason,
-    );
+    setState(() {
+      _busyItemId = entityId;
+      _busyAction = 'REJECT';
+    });
+
+    Map<String, dynamic> res;
+    try {
+      res = await ApiService().adminReviewVerification(
+        entityType: entityType,
+        entityId: entityId,
+        status: 'REJECTED',
+        rejectionReason: confirmedReason,
+      );
+    } catch (e) {
+      res = {'success': false, 'message': 'Failed to reject certificate: $e'};
+    }
+
     if (!mounted) return;
-    setState(() => _busyItemId = null);
+    setState(() {
+      _busyItemId = null;
+      _busyAction = null;
+    });
 
-    if (res['success'] == true) {
+    final returnedRecord = (res['doctor'] ?? res['dentist'] ?? res['clinic']);
+    final Map<String, dynamic>? updatedMap = returnedRecord is Map
+        ? Map<String, dynamic>.from(returnedRecord)
+        : null;
+    final confirmedStatus = (res['verificationStatus'] ??
+            updatedMap?['verificationStatus'] ??
+            updatedMap?['verification_status'] ??
+            '')
+        .toString()
+        .trim()
+        .toUpperCase();
+    final isConfirmedRejected = res['success'] == true &&
+        (confirmedStatus.isEmpty || confirmedStatus == 'REJECTED');
+
+    if (isConfirmedRejected) {
+      setState(() {
+        _applyConfirmedItemUpdate(
+          entityType,
+          entityId,
+          updatedMap ??
+              {
+                'verificationStatus': 'REJECTED',
+                'verification_status': 'REJECTED',
+                'statusLabel': 'Rejected',
+                'isApproved': false,
+                'rejectionReason': confirmedReason,
+              },
+        );
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text((res['message'] ?? 'Certificate rejected and applicant notified.').toString()),
@@ -598,9 +748,14 @@ class _AdminCertificateVerificationPanelState
         key: const Key('admin_audit_history_dialog'),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: const Text('Verification Audit History', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-        content: SizedBox(
-          width: 460,
-          child: history.isEmpty
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 460,
+            maxHeight: MediaQuery.of(dialogCtx).size.height * 0.65,
+          ),
+          child: SizedBox(
+            width: double.maxFinite,
+            child: history.isEmpty
               ? const Text('No verification audit entries recorded yet.')
               : ListView.separated(
                   shrinkWrap: true,
@@ -659,6 +814,7 @@ class _AdminCertificateVerificationPanelState
                     );
                   },
                 ),
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.of(dialogCtx).pop(), child: const Text('Close')),
@@ -925,7 +1081,8 @@ class _AdminCertificateVerificationPanelState
     final specialty = (doc['specialty'] ?? '').toString();
     final qualification = (doc['qualification'] ?? '').toString();
     final license = (doc['licenseNumber'] ?? doc['license_number'] ?? doc['councilRegistrationNumber'] ?? '').toString();
-    final phone = (doc['phone'] ?? '').toString();
+    final clinicPhone = (doc['clinicPhoneFormatted'] ?? doc['clinicPhone'] ?? doc['phone'] ?? '').toString().trim();
+    final personalPhone = (doc['personalPhoneFormatted'] ?? doc['personalPhone'] ?? '').toString().trim();
     final status = (doc['verificationStatus'] ?? 'PENDING_VERIFICATION').toString();
     final statusLabel = (doc['statusLabel'] ?? 'Pending Verification').toString();
     final hasCert = doc['hasCertificate'] == true;
@@ -979,7 +1136,12 @@ class _AdminCertificateVerificationPanelState
             runSpacing: 6,
             children: [
               if (license.isNotEmpty) _infoTag(Icons.badge_outlined, 'Council Reg: $license'),
-              if (phone.isNotEmpty) _infoTag(Icons.phone_outlined, phone),
+              _infoTag(
+                Icons.local_hospital_outlined,
+                clinicPhone.isNotEmpty ? 'Clinic: $clinicPhone' : 'Clinic Contact Number Not Available',
+              ),
+              if (personalPhone.isNotEmpty)
+                _infoTag(Icons.lock_outline_rounded, 'Personal (Private): $personalPhone'),
               if (submittedAt.isNotEmpty)
                 _infoTag(Icons.calendar_today_outlined, 'Submitted: ${submittedAt.length >= 10 ? submittedAt.substring(0, 10) : submittedAt}'),
             ],
@@ -1230,13 +1392,31 @@ class _AdminCertificateVerificationPanelState
             onPressed: (isBusy || !hasCert || isApproved)
                 ? null
                 : () => _handleApprove(entityType, item),
-            icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
-            label: const Text('Approve', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+            icon: (isBusy && _busyAction == 'APPROVE')
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.check_circle_outline_rounded, size: 15),
+            label: Text(
+              (isBusy && _busyAction == 'APPROVE')
+                  ? 'Approving...'
+                  : (isApproved ? 'Approved' : 'Approve'),
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF047857),
               foregroundColor: Colors.white,
-              disabledBackgroundColor: const Color(0xFFCBD5E1),
-              disabledForegroundColor: const Color(0xFF64748B),
+              disabledBackgroundColor: isApproved
+                  ? const Color(0xFFD1FAE5)
+                  : const Color(0xFFCBD5E1),
+              disabledForegroundColor: isApproved
+                  ? const Color(0xFF047857)
+                  : const Color(0xFF64748B),
               elevation: 0,
             ),
           ),
@@ -1244,8 +1424,20 @@ class _AdminCertificateVerificationPanelState
         ElevatedButton.icon(
           key: Key('admin_reject_${entityType}_$id'),
           onPressed: isBusy ? null : () => _handleReject(entityType, item),
-          icon: const Icon(Icons.cancel_outlined, size: 15),
-          label: const Text('Reject', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+          icon: (isBusy && _busyAction == 'REJECT')
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.cancel_outlined, size: 15),
+          label: Text(
+            (isBusy && _busyAction == 'REJECT') ? 'Rejecting...' : 'Reject',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+          ),
           style: ElevatedButton.styleFrom(
             backgroundColor: AppTheme.gsRed,
             foregroundColor: Colors.white,

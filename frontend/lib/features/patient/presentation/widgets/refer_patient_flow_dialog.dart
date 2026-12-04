@@ -279,8 +279,12 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
     final isDark = theme.brightness == Brightness.dark;
     const primaryColor = Color(0xFFFE3434);
 
+    final mq = MediaQuery.of(context);
+    final kbBottom = mq.viewInsets.bottom;
+    final availHeight = (mq.size.height - kbBottom).clamp(320.0, mq.size.height * 0.92);
     return Container(
-      height: MediaQuery.of(context).size.height * 0.92,
+      margin: EdgeInsets.only(bottom: kbBottom),
+      height: availHeight,
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF0F172A) : Colors.white,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),

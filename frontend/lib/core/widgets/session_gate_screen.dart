@@ -152,17 +152,7 @@ class _SessionGateScreenState extends State<SessionGateScreen> with SingleTicker
                       ),
                     ),
                   ),
-                  const SizedBox(height: 24),
-                  const Text(
-                    'GS HEALTH',
-                    style: TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.white,
-                      letterSpacing: 0.6,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 18),
                   const Text(
                     'Multi-Specialty Healthcare Platform',
                     style: TextStyle(

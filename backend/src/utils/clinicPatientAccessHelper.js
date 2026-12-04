@@ -29,6 +29,7 @@ const {
     isPatientAccountDeleted,
     getAccountDeletionState
 } = require('./accountStatusHelper');
+const { extractPatientLanguageInfo } = require('./patientLanguageHelper');
 
 const normalizePhone10 = (raw) => {
     const c = canonicalPhone10 ? canonicalPhone10(raw) : '';
@@ -375,6 +376,7 @@ async function getAssociatedPatientDescriptorsForClinic(clinicOrUserId) {
 function sanitizePatientRecordForClinic(userRow, sources = []) {
     const meta = parseTokenMeta(userRow.device_token || userRow.biometric_token);
     const phone10 = normalizePhone10(userRow.phone);
+    const langInfo = extractPatientLanguageInfo(userRow, { overrideMeta: meta });
     return {
         id: String(userRow.id || '').trim(),
         patientId: String(userRow.id || '').trim(),
@@ -386,6 +388,9 @@ function sanitizePatientRecordForClinic(userRow, sources = []) {
         state: String(userRow.state || meta.state || '').trim(),
         pincode: String(userRow.pincode || meta.pincode || '').trim(),
         address: String(userRow.address || meta.address || meta.location || '').trim(),
+        languages: langInfo.languages,
+        preferredLanguage: langInfo.preferredLanguage,
+        preferred_language: langInfo.preferredLanguage,
         accountStatus: getAccountDeletionState(userRow),
         relationshipSources: Array.from(new Set(sources))
     };

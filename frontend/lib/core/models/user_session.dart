@@ -3,6 +3,7 @@ import 'dart:convert';
 /// Model representing an authenticated user session in DentaGuru.
 class UserSession {
   final String token;
+  final String? refreshToken;
   final String userId;
   final String role;
   final String? email;
@@ -16,6 +17,7 @@ class UserSession {
 
   const UserSession({
     required this.token,
+    this.refreshToken,
     required this.userId,
     required this.role,
     this.email,
@@ -27,6 +29,32 @@ class UserSession {
     this.realtimeTokenExpiresAt,
     this.metadata = const {},
   });
+
+  bool get isAdminOrSubAdmin {
+    final normalized = role.trim().toLowerCase();
+    return normalized.contains('admin') || normalized.contains('coordinator');
+  }
+
+  /// Decodes the JWT `exp` claim locally (if `token` is a standard JWT) to check
+  /// whether the access token is expired or expiring within [minRemaining].
+  bool isAccessTokenExpiringSoon({Duration minRemaining = const Duration(minutes: 2)}) {
+    final raw = token.trim();
+    if (raw.isEmpty) return true;
+    final parts = raw.split('.');
+    if (parts.length != 3) return false;
+    try {
+      final normalized = base64Url.normalize(parts[1]);
+      final decoded = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+      if (decoded is Map && decoded['exp'] != null) {
+        final expSeconds = int.tryParse(decoded['exp'].toString());
+        if (expSeconds != null && expSeconds > 0) {
+          final expTime = DateTime.fromMillisecondsSinceEpoch(expSeconds * 1000, isUtc: true);
+          return DateTime.now().toUtc().add(minRemaining).isAfter(expTime);
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
 
   /// Canonical `public.users.id` across all roles (resolves Doctor dual-ID where `userId` may hold `dentists.id`).
   String get canonicalUserId {
@@ -111,6 +139,7 @@ class UserSession {
   Map<String, dynamic> toJson() {
     return {
       'token': token,
+      if (refreshToken != null && refreshToken!.isNotEmpty) 'refreshToken': refreshToken,
       'userId': userId,
       'role': role,
       'email': email,
@@ -127,6 +156,7 @@ class UserSession {
   factory UserSession.fromJson(Map<String, dynamic> json) {
     return UserSession(
       token: (json['token'] ?? '').toString(),
+      refreshToken: json['refreshToken']?.toString(),
       userId: (json['userId'] ?? '').toString(),
       role: (json['role'] ?? 'Patient').toString(),
       email: json['email']?.toString(),
@@ -163,6 +193,7 @@ class UserSession {
 
   UserSession copyWith({
     String? token,
+    String? refreshToken,
     String? userId,
     String? role,
     String? email,
@@ -176,6 +207,7 @@ class UserSession {
   }) {
     return UserSession(
       token: token ?? this.token,
+      refreshToken: refreshToken ?? this.refreshToken,
       userId: userId ?? this.userId,
       role: role ?? this.role,
       email: email ?? this.email,

@@ -38,10 +38,17 @@ function requireAuthorizedAdmin(req, res) {
     return true;
 }
 
-function buildDoctorVerificationItem(d) {
+const {
+    canViewDoctorPersonalPhone,
+    buildContactFieldsForViewer,
+} = require('../utils/doctorContactPrivacyHelper');
+
+function buildDoctorVerificationItem(d, req = null) {
     const uObj = Array.isArray(d.users) ? (d.users[0] || {}) : (d.users || d.user || {});
     const cObj = Array.isArray(d.clinics) ? (d.clinics[0] || {}) : (d.clinics || d.clinic || {});
     const info = resolveCertificateInfo(d, 'doctor');
+    const canViewPersonal = req ? canViewDoctorPersonalPhone(req, d) : false;
+    const contactFields = buildContactFieldsForViewer(d, { canViewPersonal });
     const rawName = String(d.name || uObj.name || 'Doctor').trim();
     const displayName = rawName.toLowerCase().startsWith('dr.') || rawName.toLowerCase().startsWith('dr ')
         ? rawName
@@ -57,7 +64,7 @@ function buildDoctorVerificationItem(d) {
         speciality: specialty,
         qualification: String(d.qualifications || d.qualification || '').trim(),
         licenseNumber: String(d.license_number || d.licenseNumber || '').trim(),
-        phone: String(d.phone || uObj.phone || '').trim(),
+        ...contactFields,
         email: String(d.email || uObj.email || '').trim(),
         clinicName: String(d.clinic_name || cObj.clinic_name || '').trim(),
         city: String(d.city || uObj.city || '').trim(),
@@ -151,9 +158,12 @@ function filterVerificationItems(items, rawStatus) {
 exports.getDentistsForVerification = async (req, res) => {
     if (!requireAuthorizedAdmin(req, res)) return;
     try {
+        if (typeof res.setHeader === 'function') {
+            res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+        }
         const rawDentists = await Dentist.find({}).catch(() => []);
         const activeDentists = (rawDentists || []).filter((d) => d && !isRecordDeleted(d) && !(d.users && isRecordDeleted(d.users)));
-        const items = activeDentists.map(buildDoctorVerificationItem);
+        const items = activeDentists.map((d) => buildDoctorVerificationItem(d, req));
         const summary = computeSummaryCounts(items);
         const filtered = filterVerificationItems(items, req.query?.status);
 
@@ -273,18 +283,42 @@ exports.verifyDentist = async (req, res) => {
             }
         }
 
-        const updatedItem = buildDoctorVerificationItem({
+        // Re-read authoritative updated doctor record from database to confirm persistence before returning success
+        const refreshedDoctor = await Dentist.findById(doctor.id).catch(() => null);
+        if (refreshedDoctor) {
+            const persistedInfo = resolveCertificateInfo(refreshedDoctor, 'doctor');
+            if (persistedInfo.verificationStatus !== normalizedTarget) {
+                console.error(
+                    `[Verification] Persistence mismatch for doctor ${doctor.id}: expected ${normalizedTarget}, got ${persistedInfo.verificationStatus}`
+                );
+                return res.status(500).json({
+                    success: false,
+                    code: 'VERIFICATION_PERSISTENCE_MISMATCH',
+                    message: 'Database did not persist the updated doctor verification status. Please retry.'
+                });
+            }
+        }
+
+        const authoritativeDoctor = refreshedDoctor || {
             ...doctor,
             verification_status: normalizedTarget,
             certificate_reviewed_at: nowIso,
             certificate_reviewed_by: reviewerId,
             certificate_rejection_reason: normalizedTarget === VERIFICATION_STATUS.REJECTED ? reason : '',
             verification_audit_history: [auditEntry, ...(prevInfo.auditHistory || [])],
-        });
+        };
+        const updatedItem = buildDoctorVerificationItem(authoritativeDoctor, req);
 
+        if (typeof res.setHeader === 'function') {
+            res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+        }
         res.json({
             success: true,
             message: `Doctor verification status updated to ${getVerificationStatusLabel(normalizedTarget)}.`,
+            verificationStatus: updatedItem.verificationStatus,
+            statusLabel: updatedItem.statusLabel,
+            reviewedAt: updatedItem.reviewedAt || nowIso,
+            reviewedBy: updatedItem.reviewedBy || reviewerId,
             dentist: updatedItem,
             doctor: updatedItem,
             auditEntry,
@@ -299,6 +333,9 @@ exports.verifyDentist = async (req, res) => {
 exports.getClinicsForVerification = async (req, res) => {
     if (!requireAuthorizedAdmin(req, res)) return;
     try {
+        if (typeof res.setHeader === 'function') {
+            res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+        }
         const rawClinics = await Clinic.find({}).catch(() => []);
         const activeClinics = (rawClinics || []).filter((c) => c && !isRecordDeleted(c) && !(c.users && isRecordDeleted(c.users)));
         const items = activeClinics.map(buildClinicVerificationItem);
@@ -420,7 +457,23 @@ exports.verifyClinic = async (req, res) => {
             }
         }
 
-        const updatedItem = buildClinicVerificationItem({
+        // Re-read authoritative updated clinic record from database to confirm persistence before returning success
+        const refreshedClinic = await Clinic.findById(clinic.id).catch(() => null);
+        if (refreshedClinic) {
+            const persistedInfo = resolveCertificateInfo(refreshedClinic, 'clinic');
+            if (persistedInfo.verificationStatus !== normalizedTarget) {
+                console.error(
+                    `[Verification] Persistence mismatch for clinic ${clinic.id}: expected ${normalizedTarget}, got ${persistedInfo.verificationStatus}`
+                );
+                return res.status(500).json({
+                    success: false,
+                    code: 'VERIFICATION_PERSISTENCE_MISMATCH',
+                    message: 'Database did not persist the updated clinic verification status. Please retry.'
+                });
+            }
+        }
+
+        const authoritativeClinic = refreshedClinic || {
             ...clinic,
             verified: normalizedTarget === VERIFICATION_STATUS.APPROVED,
             verification_status: normalizedTarget,
@@ -428,11 +481,19 @@ exports.verifyClinic = async (req, res) => {
             certificate_reviewed_by: reviewerId,
             certificate_rejection_reason: normalizedTarget === VERIFICATION_STATUS.REJECTED ? reason : '',
             verification_audit_history: [auditEntry, ...(prevInfo.auditHistory || [])],
-        });
+        };
+        const updatedItem = buildClinicVerificationItem(authoritativeClinic);
 
+        if (typeof res.setHeader === 'function') {
+            res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+        }
         res.json({
             success: true,
             message: `Clinic verification status updated to ${getVerificationStatusLabel(normalizedTarget)}.`,
+            verificationStatus: updatedItem.verificationStatus,
+            statusLabel: updatedItem.statusLabel,
+            reviewedAt: updatedItem.reviewedAt || nowIso,
+            reviewedBy: updatedItem.reviewedBy || reviewerId,
             clinic: updatedItem,
             auditEntry,
         });
@@ -650,7 +711,10 @@ exports.getMyVerificationStatus = async (req, res) => {
             if (!doctor) {
                 return res.status(404).json({ success: false, message: 'Doctor profile not found.' });
             }
-            const item = buildDoctorVerificationItem(doctor);
+            const item = buildDoctorVerificationItem(doctor, req);
+            if (typeof res.setHeader === 'function') {
+                res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+            }
             return res.json({ success: true, entityType: 'doctor', verification: item });
         }
 

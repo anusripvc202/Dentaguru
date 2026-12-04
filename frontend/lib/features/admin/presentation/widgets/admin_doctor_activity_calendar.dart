@@ -229,9 +229,13 @@ class _AdminDoctorActivityCalendarSectionState
                 ),
               ],
             ),
-              content: SizedBox(
-                width: 320,
-                child: Column(
+              content: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 320,
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.65,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Row(
@@ -288,6 +292,7 @@ class _AdminDoctorActivityCalendarSectionState
                       }),
                     ),
                   ],
+                ),
                 ),
               ),
               actions: [
@@ -1557,8 +1562,11 @@ class _AdminDoctorActivityCalendarSectionState
               ),
             ],
           ),
-          content: SizedBox(
-            width: 420,
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 420,
+              maxHeight: MediaQuery.of(dialogCtx).size.height * 0.65,
+            ),
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

@@ -5,6 +5,7 @@ import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
+import '../../../../core/widgets/referral_details_sheet.dart';
 
 class AdminReferralsScreen extends StatefulWidget {
   const AdminReferralsScreen({super.key});
@@ -74,9 +75,11 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
     switch (status.toLowerCase()) {
       case 'accepted':
       case 'completed':
-        return const Color(0xFFFE3434);
+        return const Color(0xFF047857);
       case 'pending':
-        return const Color(0xFFFE3434);
+        return const Color(0xFFB45309);
+      case 'contacted':
+        return AppTheme.gsNavy;
       case 'rejected':
       case 'cancelled':
         return const Color(0xFFFE3434);
@@ -89,9 +92,11 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
     switch (status.toLowerCase()) {
       case 'accepted':
       case 'completed':
-        return const Color(0x14012A58);
+        return const Color(0xFFECFDF5);
       case 'pending':
-        return const Color(0x14FE3434);
+        return const Color(0xFFFEF3C7);
+      case 'contacted':
+        return const Color(0x14012A58);
       case 'rejected':
       case 'cancelled':
         return const Color(0x14FE3434);
@@ -105,121 +110,19 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
     return '${dt.day} ${months[dt.month - 1]}, ${dt.year}';
   }
 
-  void _showReferralDetailsSheet(BuildContext context, PatientReferral ref) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetCtx) {
-        final statusColor = _getStatusColor(ref.status);
-        final statusBg = _getStatusBg(ref.status);
-
-        return Padding(
-          padding: EdgeInsets.only(
-            left: 20,
-            right: 20,
-            top: 16,
-            bottom: MediaQuery.of(sheetCtx).viewInsets.bottom + 24,
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 44,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFCBD5E1),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: const Text(
-                        'Referral Details',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFF0F172A),
-                        ),
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: statusBg,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        ref.status.toUpperCase(),
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: statusColor,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                // Patient Info
-                _detailTile('Referral ID', ref.displayReferralId),
-                _detailTile('Referred Patient / Friend', ref.referredPatientName),
-                if (ref.referredPatientMobile.isNotEmpty)
-                  _detailTile('Mobile Number', ref.referredPatientMobile),
-                if (ref.referredPatientEmail.isNotEmpty)
-                  _detailTile('Email Address', ref.referredPatientEmail),
-                if (ref.referredPatientCity.isNotEmpty && ref.referredPatientCity.toLowerCase() != 'not specified')
-                  _detailTile('City / Location', ref.referredPatientCity),
-                if (ref.doctorName.isNotEmpty)
-                  _detailTile('Referred Doctor', '${ref.doctorName} (${ref.doctorSpecialty.isNotEmpty ? ref.doctorSpecialty : ref.requiredSpecialist})'),
-                if (ref.doctorClinicName.isNotEmpty)
-                  _detailTile('Clinic Facility', ref.doctorClinicName),
-                if (ref.clinicalComplaint.isNotEmpty)
-                  _detailTile('Chief Complaint', ref.clinicalComplaint),
-                if (ref.referrerPatientName.isNotEmpty)
-                  _detailTile('Referred By', '${ref.referrerPatientName} (${ref.referrerPatientPhone})'),
-                _detailTile('Date', _formatDate(ref.createdAt)),
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  height: 46,
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(sheetCtx),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.gsNavy,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    ),
-                    child: const Text('Close', style: TextStyle(fontWeight: FontWeight.w700, color: Colors.white)),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
+  String _formatDateTime(DateTime dt) {
+    final h = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+    final m = dt.minute.toString().padLeft(2, '0');
+    final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+    return '${_formatDate(dt)} • $h:$m $ampm';
   }
 
-  Widget _detailTile(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF64748B))),
-          const SizedBox(height: 2),
-          Text(value, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: Color(0xFF0F172A))),
-        ],
-      ),
+  void _showReferralDetailsSheet(BuildContext context, PatientReferral ref) {
+    ReferralDetailsSheet.show(
+      context: context,
+      referral: ref,
+      scrollKey: Key('admin_referral_details_sheet_${ref.id}'),
+      isAdminView: true,
     );
   }
 
@@ -439,15 +342,19 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
                       if (totalPages > 1)
                         Padding(
                           padding: const EdgeInsets.only(top: 8),
-                          child: Row(
+                          child: Wrap(
                             key: const Key('admin_referrals_pagination_bar'),
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 8,
+                            runSpacing: 6,
                             children: [
                               Text(
                                 'Showing ${startIndex + 1}–$endIndex of ${filtered.length}',
                                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
                               ),
                               Row(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
                                   TextButton.icon(
                                     key: const Key('admin_referrals_prev_page_btn'),
@@ -623,6 +530,127 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
                   ),
                 ],
               ),
+              if (ref.effectiveDestinationClinicName.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    const Icon(Icons.local_hospital_outlined, size: 15, color: Color(0xFF64748B)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Receiving Clinic: ${ref.effectiveDestinationClinicName}',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (ref.isAcceptedLifecycle && ref.effectiveAcceptedByDoctorName.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    const Icon(Icons.verified_rounded, size: 15, color: Color(0xFF047857)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Accepted By: ${ref.effectiveAcceptedByDoctorName}',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF047857)),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (ref.hasPreferredSlot || ref.effectiveAppointmentDate.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    const Icon(Icons.schedule_rounded, size: 15, color: AppTheme.gsNavy),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '${ref.isAcceptedLifecycle ? 'Appointment' : 'Preferred Slot'}: ${ref.hasPreferredSlot ? ref.displayPreferredSlot : '${ref.effectiveAppointmentDate} • ${ref.effectiveAppointmentTime} (${ref.effectiveConsultationMode})'}'
+                        '${ref.appointmentStatus.isNotEmpty ? ' • ${ref.appointmentStatus}' : ''}',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.gsNavy),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (ref.appointmentId != null && ref.appointmentId!.trim().isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Text(
+                  'Appointment ID: ${ref.appointmentId!.trim()} · Referral ID: ${ref.displayReferralId}',
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ] else ...[
+                const SizedBox(height: 3),
+                Text(
+                  'Referral ID: ${ref.displayReferralId}',
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.chat_outlined, size: 12, color: AppTheme.gsNavy),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            'WhatsApp: ${ref.displayWhatsAppStatusLabel}',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF334155)),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (ref.effectiveWhatsAppRecipient.isNotEmpty)
+                    Text(
+                      'Recipient: ${ref.effectiveWhatsAppRecipient}',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                    ),
+                  if (ref.whatsappSentAt != null)
+                    Text(
+                      'Notified: ${_formatDateTime(ref.whatsappSentAt!)}',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
+                    ),
+                ],
+              ),
+              if (ref.whatsappApiResponse.trim().isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'API Response: ${ref.whatsappApiResponse.trim()}',
+                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+              if (ref.effectiveWhatsAppFailureReason.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Text(
+                  'Failure Reason: ${ref.effectiveWhatsAppFailureReason}',
+                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.gsRed),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
               if (ref.clinicalComplaint.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Row(

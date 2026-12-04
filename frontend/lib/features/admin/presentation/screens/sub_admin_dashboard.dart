@@ -30,6 +30,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
   List<AdminAppointmentItem> _overviewAppointments = const [];
   Timer? _autoSyncTimer;
   RealtimeChannel? _realtimeChannel;
+  bool _isBackgroundSyncing = false;
 
   late AnimationController _entryController;
   late Animation<double> _fadeAnimation;
@@ -56,9 +57,16 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
     ).animate(CurvedAnimation(parent: _entryController, curve: Curves.easeOutCubic));
     _entryController.forward();
 
-    // Auto-sync every 5 seconds
-    _autoSyncTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (mounted) _service.syncAllDataFromApi();
+    // Auto-sync every 20 seconds (non-overlapping fallback alongside Supabase Realtime)
+    _autoSyncTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
+      if (!mounted || _isBackgroundSyncing) return;
+      if (SessionService().currentSession == null) return;
+      _isBackgroundSyncing = true;
+      try {
+        await _service.syncAllDataFromApi();
+      } finally {
+        _isBackgroundSyncing = false;
+      }
     });
 
     // Supabase Realtime Listener
@@ -87,7 +95,9 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
       });
     }
     try {
-      await _service.syncAllDataFromApi();
+      await SessionService().ensureAuthenticatedSession();
+      await _service.ensureStorageLoaded();
+      await _service.syncAllDataFromApi(forceRefresh: true);
       List<AdminAppointmentItem> items = const [];
       if (_service.hasPermission(AppPermissions.appointmentView)) {
         final rows = await ApiService().fetchAllAppointmentsForAdmin();

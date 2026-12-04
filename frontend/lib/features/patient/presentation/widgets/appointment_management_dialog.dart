@@ -253,6 +253,10 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
 
         _buildDetailItem(Icons.calendar_today_rounded, PatientLocaleService().t('date'), _formatDate(req.confirmedDate)),
         const SizedBox(height: 10),
+        if (req.displayClinicPhone.isNotEmpty) ...[
+          _buildDetailItem(Icons.phone_in_talk_rounded, 'Clinic Contact', req.displayClinicPhone),
+          const SizedBox(height: 10),
+        ],
         _buildDetailItem(
           Icons.access_time_rounded,
           PatientLocaleService().t('time_slot'),

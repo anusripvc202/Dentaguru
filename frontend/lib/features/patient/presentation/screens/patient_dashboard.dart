@@ -3929,6 +3929,12 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     ? matchedDoctor!.clinicName.trim()
                     : req.preferredLocation.trim())));
 
+    final clinicContactNumber = req.displayClinicPhone.isNotEmpty
+        ? req.displayClinicPhone
+        : (matchedDoctor != null && matchedDoctor.hasClinicContact
+            ? matchedDoctor.formattedClinicContact
+            : '');
+
     final combinedTypeCheck =
         '${req.preferredLocation} ${req.problemDescription} ${req.problemCategory}'
             .toLowerCase();
@@ -4203,6 +4209,35 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                 fontWeight: FontWeight.w500,
                               ),
                               maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+
+                    // Clinic Contact Number (strictly public clinic phone — never doctor personal phone)
+                    if (clinicContactNumber.isNotEmpty) ...[
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.phone_outlined,
+                            size: 15,
+                            color: Color(0xFF047857),
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              'Clinic Contact: $clinicContactNumber',
+                              key: Key('visit_card_clinic_phone_${req.id}'),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: Color(0xFF047857),
+                                fontWeight: FontWeight.w700,
+                              ),
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
@@ -7968,35 +8003,14 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   Future<void> _togglePreferredLanguage(String language) async {
     final l10n = PatientLocaleService();
     final opt = resolvePatientLanguageOption(language);
-    final current = List<String>.from(_patientService.currentPatient.languages);
+    final current = List<String>.from(_patientService.currentPatient.cleanLanguages);
     final existingIdx = current.indexWhere(
-      (l) => l.trim().toLowerCase() == language.trim().toLowerCase(),
+      (l) => l.trim().toLowerCase() == opt.englishName.trim().toLowerCase(),
     );
-    final isCurrentlyActiveAppLang =
-        l10n.languageName.trim().toLowerCase() == opt.englishName.trim().toLowerCase();
 
-    if (existingIdx != -1 && isCurrentlyActiveAppLang) {
-      // Already the active app language: keep it active or allow deselect if multiple languages exist
+    if (existingIdx != -1) {
       if (current.length > 1) {
         current.removeAt(existingIdx);
-        final nextLang = current.first;
-        final nextOpt = resolvePatientLanguageOption(nextLang);
-        await _patientService.updatePatientLanguages(current, preferredLanguage: nextOpt.englishName);
-        if (!mounted) return;
-        setState(() {});
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              PatientLocaleService().t(
-                'language_updated_msg',
-                params: {'language': nextOpt.nativeName},
-              ),
-            ),
-            backgroundColor: AppTheme.gsNavy,
-            duration: const Duration(seconds: 2),
-          ),
-        );
-        return;
       } else {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -8008,25 +8022,23 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         );
         return;
       }
-    }
-
-    if (existingIdx == -1) {
+    } else {
       current.add(opt.englishName);
     }
 
-    // Immediately switch the entire Patient App to the selected language & persist against Patient ID
+    // Save preferred communication language(s) for doctor visibility while keeping Patient App UI in English
     await _patientService.updatePatientLanguages(
       current,
-      preferredLanguage: opt.englishName,
+      preferredLanguage: current.join(', '),
     );
     if (!mounted) return;
     setState(() {});
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          PatientLocaleService().t(
+          l10n.t(
             'language_updated_msg',
-            params: {'language': opt.nativeName},
+            params: {'language': current.join(', ')},
           ),
         ),
         backgroundColor: AppTheme.gsNavy,
@@ -8041,9 +8053,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     final displayName = _resolveProfileDisplayName(patient);
     final displayPhone = _resolveProfilePhone(patient);
     final displayCity = _resolveProfileCity(patient);
-    final selectedLanguages = patient.languages.isNotEmpty
-        ? patient.languages
-        : const <String>['English'];
+    final selectedLanguages = patient.cleanLanguages;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -8359,21 +8369,24 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             ),
                           ),
                           const SizedBox(width: 8),
-                          Container(
-                            key: const Key('active_app_language_badge'),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: AppTheme.gsNavy.withValues(alpha: 0.08),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              '${l10n.t('active_app_language')}: ${l10n.nativeLanguageName}',
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.gsNavy,
+                          Flexible(
+                            child: Container(
+                              key: const Key('active_app_language_badge'),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(12),
                               ),
-                              overflow: TextOverflow.ellipsis,
+                              child: Text(
+                                '${l10n.t('active_app_language')}: ${selectedLanguages.isNotEmpty ? selectedLanguages.join(', ') : 'Not Set'}',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.gsNavy,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ),
                         ],
@@ -8384,15 +8397,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         runSpacing: 10,
                         children: _profileLanguageOptions.map((lang) {
                           final opt = resolvePatientLanguageOption(lang);
-                          final isActiveAppLang =
-                              l10n.languageName.trim().toLowerCase() ==
-                                  opt.englishName.trim().toLowerCase();
-                          final isSelected = isActiveAppLang ||
-                              selectedLanguages.any(
-                                (l) =>
-                                    l.trim().toLowerCase() ==
-                                    lang.trim().toLowerCase(),
-                              );
+                          final isSelected = selectedLanguages.any(
+                            (l) =>
+                                l.trim().toLowerCase() ==
+                                lang.trim().toLowerCase(),
+                          );
                           final chipLabel = opt.code == 'en'
                               ? opt.englishName
                               : '${opt.nativeName} · ${opt.englishName}';
@@ -8407,25 +8416,19 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                 vertical: 9,
                               ),
                               decoration: BoxDecoration(
-                                color: isActiveAppLang
-                                    ? AppTheme.gsNavy
-                                    : (isSelected
-                                        ? AppTheme.gsNavy.withValues(alpha: 0.12)
-                                        : Colors.white),
+                                color: isSelected ? AppTheme.gsNavy : Colors.white,
                                 borderRadius: BorderRadius.circular(24),
                                 border: Border.all(
-                                  color: isActiveAppLang
+                                  color: isSelected
                                       ? AppTheme.gsNavy
-                                      : (isSelected
-                                          ? AppTheme.gsNavy.withValues(alpha: 0.45)
-                                          : const Color(0xFFCBD5E1)),
-                                  width: isActiveAppLang ? 1.6 : 1.2,
+                                      : const Color(0xFFCBD5E1),
+                                  width: isSelected ? 1.6 : 1.2,
                                 ),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  if (isActiveAppLang) ...[
+                                  if (isSelected) ...[
                                     const Icon(
                                       Icons.check_circle_rounded,
                                       size: 15,
@@ -8437,14 +8440,12 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                     chipLabel,
                                     style: TextStyle(
                                       fontSize: 13.5,
-                                      fontWeight: isActiveAppLang || isSelected
+                                      fontWeight: isSelected
                                           ? FontWeight.w700
                                           : FontWeight.w600,
-                                      color: isActiveAppLang
+                                      color: isSelected
                                           ? Colors.white
-                                          : (isSelected
-                                              ? AppTheme.gsNavy
-                                              : AppTheme.textDark),
+                                          : AppTheme.textDark,
                                     ),
                                   ),
                                 ],

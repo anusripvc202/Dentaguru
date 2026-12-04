@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/services/session_service.dart';
 import '../../../../core/models/prescription_template_model.dart';
 
 /// GS HEALTH – Patient Record Screen (Doctor view)
@@ -39,6 +41,7 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
   final PatientProblemService _patientService = PatientProblemService();
   int _selectedTabIndex = 0; // 0: Tooth chart & notes, 1: Visits, 2: Treatments
   late Set<int> _plannedTeeth;
+  List<String>? _liveLanguages;
 
   @override
   void initState() {
@@ -46,6 +49,74 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
     _plannedTeeth = widget.plannedTeethOverride != null
         ? Set<int>.from(widget.plannedTeethOverride!)
         : <int>{};
+    _patientService.addListener(_onServiceUpdated);
+    unawaited(_refreshLatestPatientDetails());
+  }
+
+  @override
+  void dispose() {
+    _patientService.removeListener(_onServiceUpdated);
+    super.dispose();
+  }
+
+  void _onServiceUpdated() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _refreshLatestPatientDetails() async {
+    final pid = widget.patient.id.trim();
+    if (pid.isEmpty ||
+        pid.startsWith('pat_') ||
+        pid.startsWith('assoc_') ||
+        SessionService().currentSession == null) {
+      return;
+    }
+    try {
+      final res = await ApiService().fetchDoctorPatientById(pid);
+      if (res['success'] == true && res['patient'] is Map) {
+        final pMap = Map<String, dynamic>.from(res['patient'] as Map);
+        final freshLangs = PatientProfile.parseLanguages(
+          pMap['languages'],
+          preferredFallback: pMap['preferredLanguage'] ?? pMap['preferred_language'],
+        );
+        _patientService.upsertPatientLanguagesInCache(
+          patientId: pid,
+          phone: (pMap['phone'] ?? widget.patient.phone).toString(),
+          languages: freshLangs,
+        );
+        if (mounted) {
+          setState(() {
+            _liveLanguages = freshLangs;
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  PatientProfile _resolveEffectivePatient() {
+    final pid = widget.patient.id.trim();
+    final pDigits = widget.patient.phone.replaceAll(RegExp(r'\D'), '');
+    final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
+
+    PatientProfile? matchIn(List<PatientProfile> pool) {
+      if (pid.isNotEmpty) {
+        for (final p in pool) {
+          if (p.id.trim() == pid) return p;
+        }
+      }
+      if (p10.length >= 10) {
+        for (final p in pool) {
+          final d = p.phone.replaceAll(RegExp(r'\D'), '');
+          final d10 = d.length >= 10 ? d.substring(d.length - 10) : d;
+          if (d10 == p10) return p;
+        }
+      }
+      return null;
+    }
+
+    return matchIn(_patientService.doctorOwnedPatients) ??
+        matchIn(_patientService.allPatients) ??
+        widget.patient;
   }
 
   String _formatPhone(String raw) {
@@ -420,11 +491,24 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
             ? patientRequests.where((r) => r.problemCategory.toLowerCase().contains('consult')).length
             : (patientRequests.isNotEmpty ? patientRequests.length : 0));
 
-    final languagesStr = widget.patient.languages.isNotEmpty
-        ? widget.patient.languages.join(', ')
-        : 'English, Hindi';
-    final cityStr = widget.patient.city.isNotEmpty ? widget.patient.city : 'Mumbai';
-    final phoneStr = _formatPhone(widget.patient.phone);
+    final effectivePatient = _resolveEffectivePatient();
+    final resolvedLangList = _liveLanguages ??
+        (effectivePatient.hasPreferredLanguage
+            ? effectivePatient.cleanLanguages
+            : widget.patient.cleanLanguages);
+    final hasPreferredLanguages = resolvedLangList.isNotEmpty;
+    final languagesStr = hasPreferredLanguages
+        ? resolvedLangList.join(', ')
+        : PatientProfile.languageNotProvidedLabel;
+    final cityStr = effectivePatient.city.trim().isNotEmpty
+        ? effectivePatient.city.trim()
+        : widget.patient.city.trim();
+    final phoneStr = _formatPhone(
+      effectivePatient.phone.trim().isNotEmpty ? effectivePatient.phone : widget.patient.phone,
+    );
+    final displayPatientName = widget.patient.name.trim().isNotEmpty
+        ? widget.patient.name.trim()
+        : (effectivePatient.name.trim().isNotEmpty ? effectivePatient.name.trim() : 'Patient');
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -478,7 +562,7 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          widget.patient.name.isNotEmpty ? widget.patient.name : 'Riya Sharma',
+                          displayPatientName,
                           style: const TextStyle(
                             fontSize: 24,
                             fontWeight: FontWeight.w800,
@@ -538,7 +622,7 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                widget.patient.name.isNotEmpty ? widget.patient.name : 'Riya Sharma',
+                                displayPatientName,
                                 style: const TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w800,
@@ -565,38 +649,66 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 4),
-                              Row(
-                                children: [
-                                  const Icon(Icons.location_on_outlined, size: 14, color: Color(0xFF64748B)),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      cityStr,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        color: Color(0xFF64748B),
-                                        fontWeight: FontWeight.w500,
+                              if (cityStr.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    const Icon(Icons.location_on_outlined, size: 14, color: Color(0xFF64748B)),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        cityStr,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          color: Color(0xFF64748B),
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      overflow: TextOverflow.ellipsis,
                                     ),
-                                  ),
-                                ],
-                              ),
+                                  ],
+                                ),
+                              ],
                               const SizedBox(height: 4),
                               Row(
+                                key: const Key('patient_record_preferred_language_row'),
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Icon(Icons.translate_rounded, size: 14, color: Color(0xFF64748B)),
+                                  const Padding(
+                                    padding: EdgeInsets.only(top: 1.5),
+                                    child: Icon(Icons.translate_rounded, size: 14, color: Color(0xFF64748B)),
+                                  ),
                                   const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      languagesStr,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        color: Color(0xFF64748B),
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                      overflow: TextOverflow.ellipsis,
+                                  Expanded(
+                                    child: Wrap(
+                                      spacing: 4,
+                                      runSpacing: 2,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        const Text(
+                                          'Patient Preferred Language:',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: Color(0xFF475569),
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        Text(
+                                          languagesStr,
+                                          key: const Key('patient_record_preferred_language_value'),
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: hasPreferredLanguages
+                                                ? const Color(0xFF0F172A)
+                                                : const Color(0xFF94A3B8),
+                                            fontWeight: hasPreferredLanguages
+                                                ? FontWeight.w600
+                                                : FontWeight.w500,
+                                          ),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ],

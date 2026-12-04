@@ -16,6 +16,8 @@ class WhatsAppChatModal extends StatefulWidget {
   final String currentUserRole; // 'Patient' | 'Dentist' | 'Clinic' | 'Admin'
   final String? patientId;
   final String? doctorId;
+  final String? clinicName;
+  final String? clinicPhone;
   final String? roomIdOverride;
 
   const WhatsAppChatModal({
@@ -25,6 +27,8 @@ class WhatsAppChatModal extends StatefulWidget {
     required this.currentUserRole,
     this.patientId,
     this.doctorId,
+    this.clinicName,
+    this.clinicPhone,
     this.roomIdOverride,
   });
 
@@ -35,6 +39,8 @@ class WhatsAppChatModal extends StatefulWidget {
     required String currentUserRole,
     String? patientId,
     String? doctorId,
+    String? clinicName,
+    String? clinicPhone,
     String? roomIdOverride,
   }) {
     showModalBottomSheet(
@@ -47,6 +53,8 @@ class WhatsAppChatModal extends StatefulWidget {
         currentUserRole: currentUserRole,
         patientId: patientId,
         doctorId: doctorId,
+        clinicName: clinicName,
+        clinicPhone: clinicPhone,
         roomIdOverride: roomIdOverride,
       ),
     );
@@ -85,6 +93,43 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
   String get _counterpartName => _isDentist
       ? (widget.patientName.isNotEmpty ? widget.patientName : 'Patient')
       : (widget.doctorName.isNotEmpty ? widget.doctorName : 'Doctor');
+
+  /// Resolves the public Clinic Contact Number for this consultation chat.
+  /// Strictly NEVER falls back to an individual doctor's personal phone.
+  String get _resolvedClinicPhone {
+    final explicit = (widget.clinicPhone ?? '').trim();
+    if (explicit.isNotEmpty) return explicit;
+    final targetDocId = (widget.doctorId ?? '').trim();
+    final cleanDocName = widget.doctorName
+        .replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '')
+        .trim()
+        .toLowerCase();
+    for (final d in _problemService.allDoctors) {
+      final idMatches = targetDocId.isNotEmpty && (d.id == targetDocId || d.userId == targetDocId);
+      final nameMatches = cleanDocName.isNotEmpty &&
+          d.name.replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '').trim().toLowerCase() == cleanDocName;
+      if (idMatches || nameMatches) {
+        if (d.hasClinicContact) return d.formattedClinicContact;
+        final cName = d.clinicName.trim().toLowerCase();
+        if (cName.isNotEmpty) {
+          for (final c in _problemService.allClinics) {
+            if (c.clinicName.trim().toLowerCase() == cName && c.phone.trim().isNotEmpty) {
+              return c.phone.trim();
+            }
+          }
+        }
+      }
+    }
+    final explicitClinic = (widget.clinicName ?? '').trim().toLowerCase();
+    if (explicitClinic.isNotEmpty) {
+      for (final c in _problemService.allClinics) {
+        if (c.clinicName.trim().toLowerCase() == explicitClinic && c.phone.trim().isNotEmpty) {
+          return c.phone.trim();
+        }
+      }
+    }
+    return '';
+  }
 
   @override
   void initState() {
@@ -366,8 +411,11 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
     final avatarLetter = _counterpartName.replaceAll('Dr. ', '').replaceAll('Dr.', '').trim();
     final letter = avatarLetter.isNotEmpty ? avatarLetter[0].toUpperCase() : 'U';
 
+    final mq = MediaQuery.of(context);
+    final kbBottom = mq.viewInsets.bottom;
     return Container(
-      height: MediaQuery.of(context).size.height * 0.9,
+      margin: EdgeInsets.only(bottom: kbBottom),
+      height: (mq.size.height - kbBottom).clamp(320.0, mq.size.height * 0.9),
       decoration: const BoxDecoration(
         color: Color(0xFFF1F5F9), // Authentic WhatsApp Doodle Beige
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -436,6 +484,29 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                           style: const TextStyle(fontSize: 11, color: Color(0xFFCBD5E1), fontWeight: FontWeight.w500),
                           overflow: TextOverflow.ellipsis,
                         ),
+                        if (_resolvedClinicPhone.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.phone_outlined, size: 11, color: Color(0xFF86EFAC)),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    'Clinic Contact: $_resolvedClinicPhone',
+                                    key: const Key('whatsapp_chat_clinic_phone'),
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Color(0xFF86EFAC),
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                       ],
                     ),
                   ),

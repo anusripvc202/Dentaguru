@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
+import '../../../../core/widgets/referral_details_sheet.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/session_service.dart';
@@ -10069,9 +10070,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                 final docClinic = assignedDoc?.clinicName.trim().isNotEmpty == true
                                                     ? assignedDoc!.clinicName.trim()
                                                     : (req.assignedDoctorClinic?.trim() ?? (req.preferredDoctorClinic?.trim() ?? ''));
-                                                final docPhone = assignedDoc?.phone.trim().isNotEmpty == true
+                                                final docPhone = req.displayClinicPhone.isNotEmpty ? req.displayClinicPhone : (assignedDoc != null && assignedDoc.hasClinicContact ? assignedDoc.formattedClinicContact : (assignedDoc?.phone.trim().isNotEmpty == true
                                                     ? assignedDoc!.phone.trim()
-                                                    : (req.assignedDoctorPhone?.trim() ?? '');
+                                                    : (req.assignedDoctorPhone?.trim() ?? '')));
                                                 final docEmail = assignedDoc?.email.trim().isNotEmpty == true
                                                     ? assignedDoc!.email.trim()
                                                     : '';
@@ -10265,7 +10266,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                           children: [
                                                             const Icon(Icons.phone_in_talk_rounded, size: 13, color: Color(0xFF012A58)),
                                                             const SizedBox(width: 6),
-                                                            const Text('Contact: ', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF012A58))),
+                                                            const Text('Clinic Contact: ', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF012A58))),
                                                             Expanded(
                                                               child: Text(
                                                                 docPhone,
@@ -11346,7 +11347,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
     final filtered = allPatientRefs.where((r) {
       // 1. Status Filter
-      if (_adminReferralStatusFilter != 'All' && r.status.toLowerCase() != _adminReferralStatusFilter.toLowerCase()) {
+      if (_adminReferralStatusFilter == 'Appointment Booked') {
+        if (!r.hasBookedAppointment) return false;
+      } else if (_adminReferralStatusFilter != 'All' && r.status.toLowerCase() != _adminReferralStatusFilter.toLowerCase()) {
         return false;
       }
       // 2. Search Query
@@ -11365,6 +11368,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           r.doctorSpecialty.toLowerCase().contains(q) ||
           r.doctorClinicName.toLowerCase().contains(q) ||
           r.requiredSpecialist.toLowerCase().contains(q) ||
+          r.displayReferralId.toLowerCase().contains(q) ||
+          (r.appointmentId ?? '').toLowerCase().contains(q) ||
+          r.bookedDoctorName.toLowerCase().contains(q) ||
+          r.effectiveDestinationClinicName.toLowerCase().contains(q) ||
+          r.effectiveDestinationClinicAddress.toLowerCase().contains(q) ||
+          r.appointmentStatus.toLowerCase().contains(q) ||
           r.clinicalComplaint.toLowerCase().contains(q) ||
           r.status.toLowerCase().contains(q);
     }).toList();
@@ -11495,7 +11504,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   ),
                   _KpiCard(
                     title: 'WhatsApp Delivered',
-                    value: '${allPatientRefs.where((r) => r.whatsappStatus == 'Sent').length}',
+                    value: '${allPatientRefs.where((r) => r.whatsappStatus == 'Sent' || r.whatsappStatus == 'Delivered').length}',
                     growth: 'Mobile Alerts',
                     accentColor: const Color(0xFFFE3434),
                     icon: Icons.chat_bubble_rounded,
@@ -11521,6 +11530,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                     _buildReferralFilterChip('Accepted', acceptedCount),
                     const SizedBox(width: 8),
                     _buildReferralFilterChip('Rejected', rejectedCount),
+                    const SizedBox(width: 8),
+                    _buildReferralFilterChip('Appointment Booked', allPatientRefs.where((r) => r.hasBookedAppointment).length),
                   ],
                 ),
               );
@@ -11659,9 +11670,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           cells: [
                             // 0. Referral ID
                             DataCell(
-                              Text(
-                                ref.id,
-                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 11.5, color: Color(0xFF012A58)),
+                              Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    ref.displayReferralId,
+                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 11.5, color: Color(0xFF012A58)),
+                                  ),
+                                  if (ref.hasBookedAppointment)
+                                    Text(
+                                      'Appt: ${ref.appointmentId} (${ref.appointmentStatus})',
+                                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFF047857)),
+                                    ),
+                                ],
                               ),
                             ),
                             // 1. Referring Patient / Doctor
@@ -11747,7 +11769,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   const Icon(Icons.medical_services_outlined, size: 13, color: Color(0xFF012A58)),
                                   const SizedBox(width: 4),
                                   Text(
-                                    ref.doctorName.isNotEmpty ? ref.doctorName : 'Dr. Specialist',
+                                    ref.effectiveBookedDoctorName.isNotEmpty ? ref.effectiveBookedDoctorName : (ref.doctorName.isNotEmpty ? ref.doctorName : 'Clinic Referral'),
                                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF0F172A)),
                                   ),
                                 ],
@@ -11812,7 +11834,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                               const Icon(Icons.chat_bubble_outline_rounded, size: 12, color: Color(0xFFFE3434)),
                               const SizedBox(width: 4),
                               Text(
-                                ref.whatsappStatus == 'Sent' ? 'Delivered' : 'Queued',
+                                ref.displayWhatsAppStatusLabel,
                                 style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFFE3434)),
                               ),
                             ],
@@ -11973,144 +11995,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   void _showAdminReferralDetailsModal(BuildContext context, PatientReferral ref) {
-    final isAccepted = ref.status == 'Accepted';
-    final isRejected = ref.status == 'Rejected';
-    final statusColor = isAccepted
-        ? const Color(0xFF012A58)
-        : (isRejected ? const Color(0xFFFE3434) : const Color(0xFFFE3434));
-    final statusBg = isAccepted
-        ? const Color(0x14012A58)
-        : (isRejected ? const Color(0x14FE3434) : const Color(0x14FE3434));
-
-    showModalBottomSheet(
+    ReferralDetailsSheet.show(
       context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return Container(
-          padding: const EdgeInsets.all(20),
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.88,
-          ),
-          child: SingleChildScrollView(
-            physics: const BouncingScrollPhysics(),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Top Grab Bar
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade300,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // Header
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Referral Details',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textDark),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: statusBg,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        ref.status,
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: statusColor),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-
-                // Section 1: Referring Patient
-                _buildDetailCard(
-                  title: '1. REFERRING PATIENT',
-                  icon: Icons.person_pin_rounded,
-                  color: const Color(0xFFFE3434),
-                  items: [
-                    {'label': 'Referrer Name', 'value': ref.referrerPatientName},
-                    {'label': 'Referrer Mobile', 'value': '+91 ${ref.referrerPatientPhone}'},
-                    if (ref.referrerPatientEmail.isNotEmpty)
-                      {'label': 'Referrer Email', 'value': ref.referrerPatientEmail},
-                  ],
-                ),
-                const SizedBox(height: 12),
-
-                // Section 2: Referred Patient
-                _buildDetailCard(
-                  title: '2. REFERRED PATIENT',
-                  icon: Icons.person_rounded,
-                  color: const Color(0xFFFE3434),
-                  items: [
-                    {'label': 'Patient Name', 'value': ref.referredPatientName},
-                    {'label': 'Mobile Number', 'value': '+91 ${ref.referredPatientMobile}'},
-                    {'label': 'Age & Gender', 'value': '${ref.referredPatientAge} Years • ${ref.referredPatientGender}'},
-                    {'label': 'Location', 'value': '${ref.referredPatientLocation}, ${ref.referredPatientCity} (${ref.referredPatientPincode})'},
-                  ],
-                ),
-                const SizedBox(height: 12),
-
-                // Section 3: Consulting Doctor & Clinic
-                _buildDetailCard(
-                  title: '3. CONSULTING DOCTOR & CLINIC',
-                  icon: Icons.medical_services_rounded,
-                  color: const Color(0xFF012A58),
-                  items: [
-                    {'label': 'Doctor Name', 'value': ref.doctorName},
-                    {'label': 'Specialty', 'value': ref.doctorSpecialty.isNotEmpty ? ref.doctorSpecialty : ref.requiredSpecialist},
-                    {'label': 'Clinic Name', 'value': ref.doctorClinicName.isNotEmpty ? ref.doctorClinicName : 'Independent Practice'},
-                    if (ref.doctorLocation.isNotEmpty)
-                      {'label': 'Clinic Address', 'value': ref.doctorLocation},
-                  ],
-                ),
-                const SizedBox(height: 12),
-
-                // Section 4: Clinical Complaint & Notifications
-                _buildDetailCard(
-                  title: '4. CLINICAL COMPLAINT & NOTIFICATIONS',
-                  icon: Icons.notes_rounded,
-                  color: const Color(0xFFFE3434),
-                  items: [
-                    {'label': 'Specialist Category', 'value': ref.requiredSpecialist},
-                    {'label': 'Clinical Complaint', 'value': ref.clinicalComplaint.isNotEmpty ? ref.clinicalComplaint : 'Not specified'},
-                    {'label': 'Referral Date', 'value': '${ref.referralDate.day}/${ref.referralDate.month}/${ref.referralDate.year}'},
-                    {'label': 'WhatsApp Status', 'value': ref.whatsappStatus == 'Sent' ? 'Delivered (+91 ${ref.referredPatientMobile})' : 'Queued'},
-                    if (isRejected && ref.rejectionReason != null)
-                      {'label': 'Rejection Reason', 'value': ref.rejectionReason!},
-                  ],
-                ),
-                const SizedBox(height: 16),
-
-                SizedBox(
-                  width: double.infinity,
-                  height: 44,
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.primaryBlue,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: const Text('Close Details', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+      referral: ref,
+      scrollKey: Key('admin_referral_details_sheet_${ref.id}'),
+      isAdminView: true,
     );
   }
 

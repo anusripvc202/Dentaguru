@@ -19,6 +19,7 @@ class SessionService {
 
   static const String _sessionKey = 'dentaguru_secure_auth_session';
   static const String _tokenKey = 'dentaguru_secure_auth_token';
+  static const String _refreshTokenKey = 'dentaguru_secure_refresh_token';
   static const String _roleKey = 'dentaguru_secure_user_role';
   static const String _userIdKey = 'dentaguru_secure_user_id';
 
@@ -27,20 +28,27 @@ class SessionService {
   );
 
   UserSession? _cachedSession;
+  Future<UserSession?>? _restoreInFlight;
+  Future<UserSession?>? _refreshInFlight;
 
   /// Get current in-memory cached session
   UserSession? get currentSession => _cachedSession;
+
+  bool get isCurrentSessionAdminOrSubAdmin => _cachedSession?.isAdminOrSubAdmin == true;
 
   /// Clears only the in-memory cached session so tests can simulate cold app restarts
   /// while preserving persistent FlutterSecureStorage credentials.
   @visibleForTesting
   void resetInMemoryCacheForTest() {
     _cachedSession = null;
+    _restoreInFlight = null;
+    _refreshInFlight = null;
   }
 
   /// Save an authenticated user session securely
   Future<UserSession> saveSession({
     required String token,
+    String? refreshToken,
     required String role,
     required String userId,
     String? email,
@@ -52,8 +60,12 @@ class SessionService {
     Duration validDuration = const Duration(days: 30),
   }) async {
     final now = DateTime.now();
+    final effectiveRefreshToken = (refreshToken ?? '').trim().isNotEmpty
+        ? refreshToken!.trim()
+        : (_cachedSession?.userId == userId ? _cachedSession?.refreshToken : null);
     final session = UserSession(
       token: token,
+      refreshToken: effectiveRefreshToken,
       userId: userId,
       role: role,
       email: email,
@@ -83,6 +95,9 @@ class SessionService {
       final serialized = session.serialize();
       await _secureStorage.write(key: _sessionKey, value: serialized);
       await _secureStorage.write(key: _tokenKey, value: token);
+      if (effectiveRefreshToken != null && effectiveRefreshToken.isNotEmpty) {
+        await _secureStorage.write(key: _refreshTokenKey, value: effectiveRefreshToken);
+      }
       await _secureStorage.write(key: _roleKey, value: role);
       await _secureStorage.write(key: _userIdKey, value: userId);
 
@@ -178,9 +193,18 @@ class SessionService {
           await clearSession();
           return null;
         }
-        _cachedSession = session;
-        ApiService().setAuthToken(session.token);
-        return session;
+        String? storedRefresh = session.refreshToken;
+        if (storedRefresh == null || storedRefresh.trim().isEmpty) {
+          try {
+            storedRefresh = await _secureStorage.read(key: _refreshTokenKey);
+          } catch (_) {}
+        }
+        final hydrated = (storedRefresh != null && storedRefresh.trim().isNotEmpty && storedRefresh != session.refreshToken)
+            ? session.copyWith(refreshToken: storedRefresh.trim())
+            : session;
+        _cachedSession = hydrated;
+        ApiService().setAuthToken(hydrated.token);
+        return hydrated;
       }
     } on PlatformException catch (e) {
       debugPrint('⚠️ Android secure storage decryption/keystore error, clearing corrupted session: $e');
@@ -212,9 +236,118 @@ class SessionService {
     }
   }
 
-  /// Restore user session, bind services, and sync live Supabase records
-  Future<UserSession?> restoreAppSession() async {
+  /// Refreshes the JWT access token using the stored refresh token (or active Supabase session)
+  /// without unnecessarily clearing a valid admin/user session on transient network failure.
+  Future<UserSession?> refreshAccessTokenIfNeeded({bool force = false}) {
+    if (_refreshInFlight != null) return _refreshInFlight!;
+    final future = _runRefreshAccessTokenIfNeeded(force: force);
+    _refreshInFlight = future;
+    future.whenComplete(() {
+      if (identical(_refreshInFlight, future)) {
+        _refreshInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<UserSession?> _runRefreshAccessTokenIfNeeded({bool force = false}) async {
     final session = await getSession();
+    if (session == null) return null;
+
+    final needsRefresh = force || session.isAccessTokenExpiringSoon();
+    if (!needsRefresh) {
+      ApiService().setAuthToken(session.token);
+      return session;
+    }
+
+    final rt = (session.refreshToken ?? '').trim();
+    if (rt.isNotEmpty) {
+      try {
+        final res = await ApiService().refreshAuthToken(rt);
+        if (res['success'] == true && (res['accessToken']?.toString().trim().isNotEmpty == true)) {
+          final newAccess = res['accessToken'].toString().trim();
+          final newRefresh = (res['refreshToken']?.toString().trim().isNotEmpty == true)
+              ? res['refreshToken'].toString().trim()
+              : rt;
+          final newRtToken = res['realtimeToken']?.toString().trim();
+          final newRtExp = res['realtimeTokenExpiresAt'] != null
+              ? DateTime.tryParse(res['realtimeTokenExpiresAt'].toString())
+              : session.realtimeTokenExpiresAt;
+          final updated = session.copyWith(
+            token: newAccess,
+            refreshToken: newRefresh,
+            realtimeToken: (newRtToken != null && newRtToken.isNotEmpty) ? newRtToken : session.realtimeToken,
+            realtimeTokenExpiresAt: newRtExp,
+          );
+          _cachedSession = updated;
+          ApiService().setAuthToken(newAccess);
+          try {
+            await _secureStorage.write(key: _sessionKey, value: updated.serialize());
+            await _secureStorage.write(key: _tokenKey, value: newAccess);
+            await _secureStorage.write(key: _refreshTokenKey, value: newRefresh);
+          } catch (_) {}
+          debugPrint('🔄 Access token refreshed cleanly for ${updated.displayRole}.');
+          return updated;
+        }
+      } catch (e) {
+        debugPrint('⚠️ Access token refresh notice (preserving session): $e');
+      }
+    }
+
+    // Also try Supabase session refresh if Supabase holds a live session for the same user
+    try {
+      final sbClient = SupabaseService.safeClient;
+      final sbSession = sbClient?.auth.currentSession;
+      if (sbSession != null && sbSession.accessToken.trim().isNotEmpty) {
+        final refreshedSb = await sbClient!.auth.refreshSession();
+        final freshSbToken = refreshedSb.session?.accessToken.trim() ?? sbSession.accessToken.trim();
+        if (freshSbToken.isNotEmpty && freshSbToken != session.token) {
+          final updated = session.copyWith(token: freshSbToken);
+          _cachedSession = updated;
+          ApiService().setAuthToken(freshSbToken);
+          try {
+            await _secureStorage.write(key: _sessionKey, value: updated.serialize());
+            await _secureStorage.write(key: _tokenKey, value: freshSbToken);
+          } catch (_) {}
+          return updated;
+        }
+      }
+    } catch (_) {}
+
+    ApiService().setAuthToken(session.token);
+    return session;
+  }
+
+  /// Ensures persistent session is restored, access token is fresh/set in ApiService,
+  /// and role flags are synchronized BEFORE dashboard API calls run.
+  Future<UserSession?> ensureAuthenticatedSession({bool forceRefresh = false}) async {
+    UserSession? session = _cachedSession;
+    if (session == null) {
+      session = await restoreAppSession();
+    }
+    if (session == null || session.isExpired) return null;
+    if (forceRefresh || session.isAccessTokenExpiringSoon()) {
+      session = await refreshAccessTokenIfNeeded(force: forceRefresh) ?? session;
+    }
+    ApiService().setAuthToken(session.token);
+    return session;
+  }
+
+  /// Restore user session, bind services, and sync live Supabase records (single-flight safe).
+  Future<UserSession?> restoreAppSession() {
+    if (_restoreInFlight != null) return _restoreInFlight!;
+    final future = _runRestoreAppSession();
+    _restoreInFlight = future;
+    future.whenComplete(() {
+      if (identical(_restoreInFlight, future)) {
+        _restoreInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<UserSession?> _runRestoreAppSession() async {
+    var session = await getSession();
     if (session == null) {
       debugPrint('ℹ️ No active saved session found on app launch.');
       return null;
@@ -222,23 +355,56 @@ class SessionService {
 
     debugPrint('⚡ Restoring session for ${session.displayRole} (${session.name ?? session.email ?? session.phone})');
     ApiService().setAuthToken(session.token);
+
+    // Refresh access token proactively if expired/expiring BEFORE issuing any role-gated API calls
+    if (session.isAccessTokenExpiringSoon()) {
+      session = await refreshAccessTokenIfNeeded(force: true) ?? session;
+      ApiService().setAuthToken(session.token);
+    }
+
+    // Ensure local storage hydration finishes BEFORE applying authoritative restored session role flags
+    // so stale SharedPreferences keys (e.g. sub-admin / clinic session) can never overwrite Admin mode.
+    await PatientProblemService().ensureStorageLoaded();
+
     await bindRealtimeSession(session);
 
     final normalizedRole = session.role.trim().toLowerCase();
 
-    // 1. Restore Dentist State
+    // 1. Restore Dentist State (never fall back to login phone or synthetic internal email)
     if (normalizedRole.contains('dentist') || normalizedRole.contains('doctor')) {
       final meta = session.metadata;
       final restoredDentistId = (meta['dentistId'] ?? session.userId).toString().trim();
       final restoredUserId = (meta['userId'] ?? session.userId).toString().trim();
       final metaSpec = (meta['specialty'] ?? meta['speciality'] ?? '').toString().trim();
       final effectiveSpec = metaSpec.isNotEmpty ? metaSpec : 'General Medicine';
+      final restoredEmail = DoctorModel.sanitizeDisplayEmail(
+        meta.containsKey('email') ? meta['email'] : (session.email ?? ''),
+      );
+      final restoredPersonalPhone = (meta['personalPhone'] ?? meta['personal_phone'] ?? '').toString().trim();
+      final restoredPersonalCc = (meta['personalPhoneCountryCode'] ?? meta['personal_phone_country_code'] ?? '+91').toString().trim();
+      final restoredClinicPhone = (meta['clinicPhone'] ?? meta['clinic_phone'] ?? '').toString().trim();
+      final restoredClinicCc = (meta['clinicPhoneCountryCode'] ?? meta['clinic_phone_country_code'] ?? '+91').toString().trim();
+      final restoredClinicFormatted = (meta['clinicPhoneFormatted'] ??
+              (restoredClinicPhone.isNotEmpty
+                  ? '${restoredClinicCc.isNotEmpty ? restoredClinicCc : '+91'} $restoredClinicPhone'
+                  : ''))
+          .toString()
+          .trim();
+      final restoredUseSame = meta['useSameContactNumber'] == true || meta['use_same_contact_number'] == true;
       PatientProblemService().registerDoctor(
         id: restoredDentistId,
         userId: restoredUserId,
-        name: session.name ?? (session.email?.split('@').first ?? 'Doctor'),
-        email: session.email ?? '',
-        phone: session.phone ?? '',
+        name: (session.name != null && session.name!.trim().isNotEmpty)
+            ? session.name!.trim()
+            : (restoredEmail.isNotEmpty ? restoredEmail.split('@').first : 'Doctor'),
+        email: restoredEmail,
+        phone: restoredClinicFormatted,
+        personalPhone: restoredPersonalPhone,
+        personalPhoneCountryCode: restoredPersonalCc.isNotEmpty ? restoredPersonalCc : '+91',
+        clinicPhone: restoredClinicPhone,
+        clinicPhoneCountryCode: restoredClinicCc.isNotEmpty ? restoredClinicCc : '+91',
+        useSameContactNumber: restoredUseSame,
+        canViewPersonalPhone: true,
         licenseNumber: meta['licenseNumber']?.toString() ?? '',
         specialty: effectiveSpec,
         clinicId: (meta['clinicId'] ?? meta['clinic_id'] ?? '').toString(),
@@ -248,21 +414,31 @@ class SessionService {
         skipApiRegister: true,
       );
     }
-    // 1b. Restore Clinic State
+    // 1b. Restore Clinic State (always bind Clinic session even if profile fields are incomplete)
     else if (normalizedRole.contains('clinic')) {
       final meta = session.metadata;
-      final clinicName = (meta['clinicName'] ?? session.name ?? '').toString().trim();
-      final clinicAddr = (meta['clinicAddress'] ?? meta['location'] ?? '').toString().trim();
-      final clinicId = (meta['clinicId'] ?? session.userId).toString().trim();
-      if (clinicName.isNotEmpty) {
-        PatientProblemService().setAuthenticatedClinicSession(
-          id: clinicId,
-          clinicName: clinicName,
-          location: clinicAddr,
-          isFeatured: meta['isFeatured'] == true || meta['is_featured'] == true,
-          coverImageUrl: (meta['coverImageUrl'] ?? meta['cover_image_url'] ?? '')?.toString(),
-        );
-      }
+      final clinicName = (meta['clinicName'] ?? meta['clinic_name'] ?? session.name ?? '').toString().trim();
+      final clinicAddr = (meta['clinicAddress'] ?? meta['clinicLocation'] ?? meta['location'] ?? '').toString().trim();
+      final clinicId = (meta['clinicId'] ?? meta['clinic_id'] ?? session.userId).toString().trim();
+      final clinicPhone = (meta['clinicPhone'] ?? session.phone ?? '').toString().trim();
+      final clinicEmail = (meta['email'] ?? session.email ?? '').toString().trim();
+      final List<String> depts = (meta['departments'] is List)
+          ? (meta['departments'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+          : const <String>[];
+      final List<String> deptIds = (meta['departmentIds'] is List)
+          ? (meta['departmentIds'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+          : const <String>[];
+      PatientProblemService().setAuthenticatedClinicSession(
+        id: clinicId,
+        clinicName: clinicName,
+        location: clinicAddr,
+        phone: clinicPhone.isNotEmpty ? clinicPhone : null,
+        email: clinicEmail.isNotEmpty ? clinicEmail : null,
+        isFeatured: meta['isFeatured'] == true || meta['is_featured'] == true,
+        coverImageUrl: (meta['coverImageUrl'] ?? meta['cover_image_url'] ?? '')?.toString(),
+        departments: depts.isNotEmpty ? depts : null,
+        departmentIds: deptIds.isNotEmpty ? deptIds : null,
+      );
     }
     // 2. Restore Coordinator (Sub-Admin) or Admin State
     else if (normalizedRole.contains('sub-admin') ||
@@ -321,9 +497,9 @@ class SessionService {
       PatientProblemService().syncCurrentPatientProfileFromApi();
     }
 
-    // Always trigger background sync from Supabase DB to ensure fresh state
+    // Always trigger background sync from Supabase DB AFTER auth token & role flags are fully restored
     try {
-      PatientProblemService().syncAllDataFromApi();
+      PatientProblemService().syncAllDataFromApi(forceRefresh: true);
     } catch (e) {
       debugPrint('⚠️ Background data sync error during session restore: $e');
     }
@@ -369,6 +545,7 @@ class SessionService {
     try {
       await _secureStorage.delete(key: _sessionKey);
       await _secureStorage.delete(key: _tokenKey);
+      await _secureStorage.delete(key: _refreshTokenKey);
       await _secureStorage.delete(key: _roleKey);
       await _secureStorage.delete(key: _userIdKey);
     } catch (e) {

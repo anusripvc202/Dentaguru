@@ -470,15 +470,32 @@ class _CertificateDocumentViewerDialogState
                       onPressed: _isSubmittingDecision
                           ? null
                           : () async {
+                              final navigator = Navigator.of(context);
                               setState(() => _isSubmittingDecision = true);
-                              Navigator.of(context).pop(true);
-                              await widget.onApprove!();
+                              try {
+                                await widget.onApprove!();
+                              } finally {
+                                if (mounted) {
+                                  navigator.pop(true);
+                                }
+                              }
                             },
-                      icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
-                      label: const Text('Approve'),
+                      icon: _isSubmittingDecision
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.check_circle_outline_rounded, size: 16),
+                      label: Text(_isSubmittingDecision ? 'Approving...' : 'Approve'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF047857),
                         foregroundColor: Colors.white,
+                        disabledBackgroundColor: const Color(0xFF047857).withValues(alpha: 0.65),
+                        disabledForegroundColor: Colors.white,
                         elevation: 0,
                       ),
                     ),

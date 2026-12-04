@@ -361,8 +361,11 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
               complaint.contains(q);
         }).toList();
 
+        final mq = MediaQuery.of(context);
+        final kbBottom = mq.viewInsets.bottom;
         return Container(
-          height: MediaQuery.of(context).size.height * 0.9,
+          margin: EdgeInsets.only(bottom: kbBottom),
+          height: (mq.size.height - kbBottom).clamp(320.0, mq.size.height * 0.9),
           decoration: BoxDecoration(
             color: isDark ? const Color(0xFF0F172A) : Colors.white,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),

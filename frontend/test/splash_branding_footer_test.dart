@@ -67,9 +67,11 @@ void main() {
         // so FittedBox may scale it slightly on 320px; real devices render at full 11.5px.
         expect(brandingRect.height, greaterThanOrEqualTo(8));
 
-        // No overlap with logo, title, tagline, loader or status text.
+        // Logo already contains GS HEALTH branding; do not render duplicate GS HEALTH text below it.
+        expect(find.text('GS HEALTH'), findsNothing);
+
+        // No overlap with logo, tagline, loader or status text.
         for (final f in <Finder>[
-          find.text('GS HEALTH'),
           find.text('Multi-Specialty Healthcare Platform'),
           find.byType(CircularProgressIndicator),
           find.textContaining('session'),

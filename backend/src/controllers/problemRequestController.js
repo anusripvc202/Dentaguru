@@ -1,6 +1,7 @@
 const { PatientProblemRequest, DentistSuggestion, Dentist, User, Notification, PatientAssignmentHistory, District, SubAdminDistrict, ASSIGNMENT_SOURCES, isDoctorRecordAvailable } = require('../models/Schemas');
 const { sendPushNotification } = require('../services/notificationService');
 const { resolveCallerAccessContext } = require('../middleware/auth');
+const { extractPatientLanguageInfo } = require('../utils/patientLanguageHelper');
 
 /**
  * Resolves a consultation request's patient district strictly from the PATIENT'S registered location
@@ -137,7 +138,7 @@ exports.createProblemRequest = async (req, res) => {
                         break;
                     }
                 }
-            } catch (_) {}
+            } catch (_) { }
         }
 
         const initialStatus = isDirectReferral
@@ -201,7 +202,7 @@ exports.createProblemRequest = async (req, res) => {
                     status: 'SUGGESTED',
                     notes: `Direct referral consultation with ${req.body.preferredDoctorName || 'Doctor'}`
                 });
-            } catch (_) {}
+            } catch (_) { }
         }
 
         // 🔔 Dispatch Notification to Doctor, District Coordinator / Sub-Admin, and Admin
@@ -224,7 +225,7 @@ exports.createProblemRequest = async (req, res) => {
                 title: '📞 District Coordinator Assistance Assigned',
                 message: `Please contact ${realName}${realPhone ? ` (${realPhone})` : ''} for ${resolvedSpecialty || effectiveCategory} in ${resolvedDistrictName}.`,
                 type: 'coordinator_escalation'
-            }).catch(() => {});
+            }).catch(() => { });
         }
 
         res.status(201).json({
@@ -296,6 +297,7 @@ exports.getPatientProblemRequests = async (req, res) => {
             let realCity = r.city || (u ? u.city : '') || '';
             let realPincode = r.pincode || (u ? u.pincode : '') || '';
             let realState = r.state || (u ? u.state : '') || '';
+            const patientLangInfo = extractPatientLanguageInfo(u);
 
             return {
                 ...reqObj,
@@ -303,6 +305,10 @@ exports.getPatientProblemRequests = async (req, res) => {
                 patient_id: r.patient_id || (u ? u.id : targetId),
                 patientName: realName,
                 patientPhone: realPhone || (u ? u.phone : ''),
+                patientLanguages: patientLangInfo.languages,
+                patient_languages: patientLangInfo.languages,
+                patientPreferredLanguage: patientLangInfo.preferredLanguage,
+                patient_preferred_language: patientLangInfo.preferredLanguage,
                 city: realCity,
                 pincode: realPincode,
                 state: realState,
@@ -314,6 +320,8 @@ exports.getPatientProblemRequests = async (req, res) => {
                     city: realCity,
                     pincode: realPincode,
                     state: realState,
+                    languages: patientLangInfo.languages,
+                    preferredLanguage: patientLangInfo.preferredLanguage,
                 }
             };
         });
@@ -406,10 +414,15 @@ exports.getAdminProblemRequests = async (req, res) => {
             const docClinic = dClinic.clinic_name || r.assigned_doctor_clinic || 'GS HEALTH Care Center';
 
             const parsedCoord = parseCoordinatorMeta(r.admin_notes);
+            const patientLangInfo = extractPatientLanguageInfo(u);
             requests.push({
                 ...reqObj,
                 patientName: realName,
                 patientPhone: realPhone || (u ? u.phone : ''),
+                patientLanguages: patientLangInfo.languages,
+                patient_languages: patientLangInfo.languages,
+                patientPreferredLanguage: patientLangInfo.preferredLanguage,
+                patient_preferred_language: patientLangInfo.preferredLanguage,
                 city: realCity,
                 pincode: realPincode,
                 state: realState,
@@ -441,6 +454,8 @@ exports.getAdminProblemRequests = async (req, res) => {
                     district: distInfo.districtName || '',
                     districtId: distInfo.districtId || null,
                     districtIdentificationStatus: distInfo.isVerified ? 'VERIFIED' : 'UNVERIFIED',
+                    languages: patientLangInfo.languages,
+                    preferredLanguage: patientLangInfo.preferredLanguage,
                 }
             });
         }
@@ -758,10 +773,10 @@ exports.getDentistAssignedRequests = async (req, res) => {
             return res.json({ success: true, count: 0, requests: [] });
         }
         const dentistId = String(rawDentistId).trim();
-        
+
         let docUser = null;
         let docDentistRec = null;
-        
+
         // Lookup User by ID, email, or name
         docUser = await User.findOne({
             $or: [
@@ -772,11 +787,11 @@ exports.getDentistAssignedRequests = async (req, res) => {
                 { name: `Dr. ${dentistId}` }
             ]
         }).catch(() => null);
-        
+
         if (!docUser && req.user && req.user.id === dentistId) {
             docUser = req.user;
         }
-        
+
         // Lookup Dentist record by ID, user_id, or docUser.id
         docDentistRec = await Dentist.findOne({
             $or: [
@@ -840,11 +855,16 @@ exports.getDentistAssignedRequests = async (req, res) => {
             let realCity = r.city || (u ? u.city : '') || '';
             let realPincode = r.pincode || (u ? u.pincode : '') || '';
             let realState = r.state || (u ? u.state : '') || '';
+            const patientLangInfo = extractPatientLanguageInfo(u);
 
             return {
                 ...reqObj,
                 patientName: realName,
                 patientPhone: realPhone || (u ? u.phone : ''),
+                patientLanguages: patientLangInfo.languages,
+                patient_languages: patientLangInfo.languages,
+                patientPreferredLanguage: patientLangInfo.preferredLanguage,
+                patient_preferred_language: patientLangInfo.preferredLanguage,
                 city: realCity,
                 pincode: realPincode,
                 state: realState,
@@ -856,6 +876,8 @@ exports.getDentistAssignedRequests = async (req, res) => {
                     city: realCity,
                     pincode: realPincode,
                     state: realState,
+                    languages: patientLangInfo.languages,
+                    preferredLanguage: patientLangInfo.preferredLanguage,
                 }
             };
         });
@@ -914,7 +936,7 @@ exports.acceptProblemRequest = async (req, res) => {
         }
 
         const { supabaseAdmin } = require('../config/supabase');
-        
+
         // 1. Update status in Supabase patient_problem_requests
         try {
             await supabaseAdmin.from('patient_problem_requests').update({
@@ -930,14 +952,14 @@ exports.acceptProblemRequest = async (req, res) => {
                 confirmed_time_slot: slotText,
                 ...(date ? { confirmed_date: date } : {})
             }).eq('id', id);
-        } catch (_) {}
+        } catch (_) { }
 
         // 3. Update dentist_suggestions
         try {
             await supabaseAdmin.from('dentist_suggestions').update({
                 status: 'ACCEPTED'
             }).eq('request_id', id);
-        } catch (_) {}
+        } catch (_) { }
 
         // 4. Notifications
         try {
@@ -957,7 +979,7 @@ exports.acceptProblemRequest = async (req, res) => {
                 message: `Consultation referral was accepted by dentist. Time Slot: ${slotText}`,
                 type: 'referral_accepted'
             });
-        } catch (_) {}
+        } catch (_) { }
 
         res.json({
             success: true,
@@ -1039,7 +1061,7 @@ exports.updateCoordinatorStatus = async (req, res) => {
                     ? `Your consultation assistance status is now "${stageLabel}": ${noteText}`
                     : `Your consultation assistance request status has been updated to "${stageLabel}".`,
                 type: 'coordinator_status_update'
-            }).catch(() => {});
+            }).catch(() => { });
         }
 
         return res.json({

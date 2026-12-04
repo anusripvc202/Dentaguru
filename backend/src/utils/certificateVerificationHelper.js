@@ -483,7 +483,10 @@ async function persistVerificationState({
         createdAt: nowIso,
     };
 
-    // 1. Update dedicated table columns if present (gracefully falls back to minimal columns if unmigrated)
+    // 1. Update dedicated table columns if present (gracefully falls back to legacy columns if unmigrated).
+    // IMPORTANT: @supabase/postgrest-js PostgrestFilterBuilder is a PromiseLike (.then) without .catch(),
+    // so NEVER chain .catch() onto supabaseAdmin.from(...).update(...).eq(...). Always await inside try/catch
+    // and verify the returned { error } explicitly so failed DB writes never return fake 200 OK responses.
     const tableName = entityType === 'clinic' ? 'clinics' : 'dentists';
     const fullUpdate = {
         verification_status: status,
@@ -500,22 +503,35 @@ async function persistVerificationState({
         updated_at: nowIso,
     };
 
+    let primaryPersistError = null;
     try {
         const res = await supabaseAdmin.from(tableName).update(fullUpdate).eq('id', entityId);
         if (res?.error) {
-            // Retry with legacy columns only (verification_status + verified)
+            // Retry with canonical base columns guaranteed to exist on pre-migration tables
             const minimalUpdate = {
                 verification_status: status,
                 ...(entityType === 'clinic' ? { verified: status === VERIFICATION_STATUS.APPROVED } : {}),
                 updated_at: nowIso,
             };
-            await supabaseAdmin.from(tableName).update(minimalUpdate).eq('id', entityId).catch(() => null);
+            const fallbackRes = await supabaseAdmin
+                .from(tableName)
+                .update(minimalUpdate)
+                .eq('id', entityId);
+            if (fallbackRes?.error) {
+                primaryPersistError = fallbackRes.error;
+            }
         }
-    } catch (_) {
-        // Silently handled by metadata persistence below
+    } catch (err) {
+        primaryPersistError = err;
     }
 
-    // 2. Append to verification_audit_logs table if migrated
+    if (primaryPersistError) {
+        const errMsg = primaryPersistError?.message || String(primaryPersistError);
+        console.error(`[Verification] Failed to update ${tableName}.verification_status for ${entityId}:`, errMsg);
+        throw new Error(`Failed to persist ${entityType} verification status to database: ${errMsg}`);
+    }
+
+    // 2. Append to verification_audit_logs table if migrated (best-effort; primary audit trail also stored in user metadata)
     try {
         await supabaseAdmin.from('verification_audit_logs').insert([{
             entity_type: entityType,
@@ -532,7 +548,7 @@ async function persistVerificationState({
         }]);
     } catch (_) { }
 
-    // 3. Mirror verification state + audit trail into users.device_token metadata so pre-migration environments retain 100% fidelity
+    // 3. Mirror verification state + review metadata + audit trail into users.device_token
     if (userId) {
         try {
             const { data: userRow } = await supabaseAdmin
@@ -566,11 +582,16 @@ async function persistVerificationState({
                 updatedAt: nowIso,
             };
 
-            await supabaseAdmin
+            const metaRes = await supabaseAdmin
                 .from('users')
                 .update({ device_token: JSON.stringify(meta) })
                 .eq('id', userId);
-        } catch (_) { }
+            if (metaRes?.error) {
+                console.warn(`[Verification] Warning updating users.device_token metadata for ${userId}:`, metaRes.error.message);
+            }
+        } catch (metaErr) {
+            console.warn(`[Verification] Warning mirroring metadata for ${userId}:`, metaErr?.message || metaErr);
+        }
     }
 
     return auditEntry;

@@ -137,6 +137,111 @@ class ClinicDirectionsHelper {
     );
   }
 
+  /// Builds an official "Open in Google Maps" search/place URI.
+  /// - Uses `query=<lat>,<lng>` and includes `query_place_id=<placeId>` when a Google Place ID is present.
+  /// - Falls back to the composed clinic address when coordinates are absent.
+  static Uri? buildGoogleMapsPlaceUri({
+    double? latitude,
+    double? longitude,
+    String? placeId,
+    String clinicName = '',
+    String clinicAddress = '',
+    String city = '',
+    String district = '',
+    String state = '',
+    String pincode = '',
+  }) {
+    final cleanPlaceId = (placeId ?? '').trim();
+    final isGooglePlaceId = cleanPlaceId.isNotEmpty && !cleanPlaceId.toLowerCase().startsWith('osm:');
+
+    if (hasValidCoordinates(latitude, longitude)) {
+      final latStr = latitude!.toStringAsFixed(6);
+      final lngStr = longitude!.toStringAsFixed(6);
+      final queryValue = clinicName.trim().isNotEmpty && isGooglePlaceId
+          ? clinicName.trim()
+          : '$latStr,$lngStr';
+      final params = <String, String>{
+        'api': '1',
+        'query': queryValue,
+        if (isGooglePlaceId) 'query_place_id': cleanPlaceId,
+      };
+      return Uri.https('www.google.com', '/maps/search/', params);
+    }
+
+    final query = composeAddressQuery(
+      clinicName: clinicName,
+      clinicAddress: clinicAddress,
+      city: city.isNotEmpty ? city : district,
+      state: state,
+      pincode: pincode,
+    );
+    if (query.isEmpty) return null;
+
+    final params = <String, String>{
+      'api': '1',
+      'query': query,
+      if (isGooglePlaceId) 'query_place_id': cleanPlaceId,
+    };
+    return Uri.https('www.google.com', '/maps/search/', params);
+  }
+
+  static Future<bool> launchGoogleMaps({
+    required BuildContext context,
+    double? latitude,
+    double? longitude,
+    String? placeId,
+    String clinicName = '',
+    String clinicAddress = '',
+    String city = '',
+    String district = '',
+    String state = '',
+    String pincode = '',
+  }) async {
+    final uri = buildGoogleMapsPlaceUri(
+      latitude: latitude,
+      longitude: longitude,
+      placeId: placeId,
+      clinicName: clinicName,
+      clinicAddress: clinicAddress,
+      city: city,
+      district: district,
+      state: state,
+      pincode: pincode,
+    );
+    if (uri == null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Select or enter a clinic location first to open in Google Maps.'),
+            backgroundColor: AppTheme.gsNavy,
+          ),
+        );
+      }
+      return false;
+    }
+
+    final testOverride = debugLaunchUriOverride;
+    if (testOverride != null) {
+      return testOverride(uri);
+    }
+
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        return true;
+      }
+    } catch (_) {}
+
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to open Google Maps on this device.'),
+          backgroundColor: AppTheme.gsRed,
+        ),
+      );
+    }
+    return false;
+  }
+
   /// OpenStreetMap web fallback URI when coordinates or address are available.
   static Uri? buildOsmFallbackUri({
     double? latitude,
@@ -244,6 +349,7 @@ class OsmLocationPreviewCard extends StatefulWidget {
   final VoidCallback? onChangeLocation;
   final VoidCallback? onRemoveLocation;
   final VoidCallback? onOpenDirections;
+  final VoidCallback? onOpenGoogleMaps;
   final double mapHeight;
 
   const OsmLocationPreviewCard({
@@ -255,6 +361,7 @@ class OsmLocationPreviewCard extends StatefulWidget {
     this.onChangeLocation,
     this.onRemoveLocation,
     this.onOpenDirections,
+    this.onOpenGoogleMaps,
     this.mapHeight = 136,
   });
 
@@ -409,7 +516,8 @@ class _OsmLocationPreviewCardState extends State<OsmLocationPreviewCard> {
                 ),
                 if (widget.onChangeLocation != null ||
                     widget.onRemoveLocation != null ||
-                    widget.onOpenDirections != null) ...[
+                    widget.onOpenDirections != null ||
+                    widget.onOpenGoogleMaps != null) ...[
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
@@ -427,6 +535,23 @@ class _OsmLocationPreviewCardState extends State<OsmLocationPreviewCard> {
                           style: OutlinedButton.styleFrom(
                             foregroundColor: AppTheme.gsNavy,
                             side: const BorderSide(color: AppTheme.gsNavy),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            minimumSize: const Size(0, 32),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        ),
+                      if (widget.onOpenGoogleMaps != null)
+                        OutlinedButton.icon(
+                          key: const Key('osm_preview_open_google_maps_btn'),
+                          onPressed: widget.onOpenGoogleMaps,
+                          icon: const Icon(Icons.open_in_new_rounded, size: 14),
+                          label: const Text(
+                            'Open in Google Maps',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF1D4ED8),
+                            side: const BorderSide(color: Color(0xFF93C5FD)),
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                             minimumSize: const Size(0, 32),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),

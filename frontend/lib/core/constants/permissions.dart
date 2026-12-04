@@ -10,6 +10,7 @@ class AppPermissions {
   static const String dentistView = 'DENTIST_VIEW';
   static const String dentistVerify = 'DENTIST_VERIFY';
   static const String dentistManage = 'DENTIST_MANAGE';
+  static const String doctorPersonalContactView = 'DOCTOR_PERSONAL_CONTACT_VIEW';
   static const String dentistCreate = 'DENTIST_CREATE'; // Alias
   static const String dentistEdit = 'DENTIST_EDIT'; // Alias
 
@@ -68,6 +69,7 @@ class AppPermissions {
         PermissionItem(key: dentistView, label: 'View Doctors & Availability', isDefault: false),
         PermissionItem(key: dentistVerify, label: 'Verify Doctor License & Credentials', isDefault: false),
         PermissionItem(key: dentistManage, label: 'Manage Doctor Profiles & Status', isDefault: false),
+        PermissionItem(key: doctorPersonalContactView, label: 'View Doctor Personal Contact Numbers (GS Health Internal)', isDefault: false),
       ],
     ),
     PermissionGroup(

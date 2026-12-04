@@ -24,6 +24,7 @@ const {
     canonicalPhone10
 } = require('../models/Schemas');
 const { isPatientAccountDeleted, getAccountDeletionState } = require('./accountStatusHelper');
+const { extractPatientLanguageInfo } = require('./patientLanguageHelper');
 
 const normalizePhone10 = (raw) => {
     const c = canonicalPhone10 ? canonicalPhone10(raw) : '';
@@ -289,6 +290,7 @@ async function getAssociatedPatientDescriptorsForDoctor(doctorOrUserId) {
 function sanitizePatientRecordForDoctor(userRow, sources = []) {
     const meta = parseTokenMeta(userRow.device_token || userRow.biometric_token);
     const phone10 = normalizePhone10(userRow.phone);
+    const langInfo = extractPatientLanguageInfo(userRow, { overrideMeta: meta });
     return {
         id: String(userRow.id || '').trim(),
         name: String(userRow.name || '').trim(),
@@ -305,6 +307,9 @@ function sanitizePatientRecordForDoctor(userRow, sources = []) {
         pincode: String(userRow.pincode || meta.pincode || '').trim(),
         address: String(userRow.address || meta.address || meta.location || '').trim(),
         emergencyContact: String(userRow.emergency_contact || userRow.emergencyContact || meta.emergencyContact || '').trim(),
+        languages: langInfo.languages,
+        preferredLanguage: langInfo.preferredLanguage,
+        preferred_language: langInfo.preferredLanguage,
         relationshipSources: Array.from(new Set(sources)),
         created_at: userRow.created_at || null
     };
@@ -398,6 +403,9 @@ async function getAuthorizedPatientsForDoctor(doctorOrUserId, { search = '' } = 
                 pincode: fb.pincode || '',
                 address: fb.address || '',
                 emergencyContact: '',
+                languages: [],
+                preferredLanguage: '',
+                preferred_language: '',
                 relationshipSources: [fb.source],
                 created_at: null
             });
@@ -533,5 +541,6 @@ module.exports = {
     resolveStrictDoctorIds,
     getAssociatedPatientDescriptorsForDoctor,
     getAuthorizedPatientsForDoctor,
-    isPatientAuthorizedForDoctor
+    isPatientAuthorizedForDoctor,
+    sanitizePatientRecordForDoctor
 };

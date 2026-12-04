@@ -12,6 +12,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
+import '../../../../core/widgets/doctor_contact_numbers_section.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
@@ -84,15 +85,17 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
     final session = SessionService().currentSession;
     final fallbackId = supaUser?.id ?? session?.userId ?? '';
     final fallbackName = (supaUser?.userMetadata?['name'] ?? session?.name ?? 'Doctor').toString().trim();
-    final fallbackPhone = (supaUser?.phone ?? session?.phone ?? '').toString().trim();
-    final fallbackEmail = (supaUser?.email ?? session?.email ?? '').toString().trim();
+    final sessionPhone = (supaUser?.phone ?? session?.phone ?? '').toString().trim();
+    final sanitizedFallbackEmail = DoctorModel.sanitizeDisplayEmail(
+      supaUser?.email ?? session?.email ?? '',
+    );
 
     // Check if doc exists in allDoctors
     for (final d in _patientService.allDoctors) {
       if (fallbackId.isNotEmpty && (d.id == fallbackId || (d.userId.isNotEmpty && d.userId == fallbackId))) {
         return d;
       }
-      if (d.phone.isNotEmpty && fallbackPhone.isNotEmpty && d.phone.replaceAll(RegExp(r'\D'), '') == fallbackPhone.replaceAll(RegExp(r'\D'), '')) {
+      if (d.phone.isNotEmpty && sessionPhone.isNotEmpty && d.phone.replaceAll(RegExp(r'\D'), '') == sessionPhone.replaceAll(RegExp(r'\D'), '')) {
         return d;
       }
     }
@@ -111,8 +114,10 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
       rating: 0.0,
       reviewCount: 0,
       clinicName: (meta['clinicName'] ?? meta['clinic_name'] ?? '').toString(),
-      phone: fallbackPhone,
-      email: fallbackEmail,
+      phone: '',
+      personalPhone: '',
+      clinicPhone: '',
+      email: sanitizedFallbackEmail,
       status: 'Available',
       verificationStatus: 'VERIFIED',
       nextAvailableSlots: const [],
@@ -187,7 +192,17 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
 
   Future<void> _showEditProfileDialog(BuildContext context, DoctorModel doc) async {
     final nameCtrl = TextEditingController(text: doc.name);
-    final phoneCtrl = TextEditingController(text: doc.phone);
+    final emailCtrl = TextEditingController(text: doc.displayEmail);
+    final personalPhoneCtrl = TextEditingController(text: doc.personalPhone);
+    final clinicPhoneCtrl = TextEditingController(text: doc.clinicPhone);
+    String personalCc = doc.personalPhoneCountryCode.isNotEmpty ? doc.personalPhoneCountryCode : '+91';
+    String clinicCc = doc.clinicPhoneCountryCode.isNotEmpty ? doc.clinicPhoneCountryCode : '+91';
+    bool useSameContactNumber = doc.useSameContactNumber;
+    personalPhoneCtrl.addListener(() {
+      if (useSameContactNumber && clinicPhoneCtrl.text != personalPhoneCtrl.text) {
+        clinicPhoneCtrl.text = personalPhoneCtrl.text;
+      }
+    });
     final specialtyOptions = MedicalSpecialtyModel.buildCanonicalDoctorSpecialties(
       activeSpecialtyNames: _patientService.activeSpecialtyNames,
       extraSpecialties: [if (doc.specialty.trim().isNotEmpty) doc.specialty.trim()],
@@ -519,16 +534,66 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       ),
                       const SizedBox(height: 12),
                       TextFormField(
-                        controller: phoneCtrl,
-                        keyboardType: TextInputType.phone,
+                        key: const Key('edit_doctor_email_field'),
+                        controller: emailCtrl,
+                        keyboardType: TextInputType.emailAddress,
                         decoration: InputDecoration(
-                          labelText: 'Registered Mobile Number',
-                          prefixIcon: const Icon(Icons.phone_outlined),
+                          labelText: 'Email Address (Optional)',
+                          hintText: 'Leave blank to hide email',
+                          prefixIcon: const Icon(Icons.email_outlined),
+                          suffixIcon: emailCtrl.text.trim().isNotEmpty
+                              ? IconButton(
+                                  key: const Key('edit_doctor_clear_email_btn'),
+                                  tooltip: 'Clear email',
+                                  icon: const Icon(Icons.clear_rounded, size: 18),
+                                  onPressed: () {
+                                    emailCtrl.clear();
+                                    setSheetState(() {});
+                                  },
+                                )
+                              : null,
                           filled: true,
                           fillColor: const Color(0xFFF8FAFC),
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                         ),
-                        validator: (v) => (v == null || v.trim().isEmpty) ? 'Please enter phone number' : null,
+                        onChanged: (_) => setSheetState(() {}),
+                        validator: (v) {
+                          final trimmed = (v ?? '').trim();
+                          if (trimmed.isEmpty) return null;
+                          if (!RegExp(r'^\S+@\S+\.\S+$').hasMatch(trimmed)) {
+                            return 'Please enter a valid email address';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      DoctorContactNumbersSection(
+                        keyPrefix: 'edit_doctor',
+                        personalPhoneController: personalPhoneCtrl,
+                        clinicPhoneController: clinicPhoneCtrl,
+                        personalCountryCode: personalCc,
+                        clinicCountryCode: clinicCc,
+                        useSameContactNumber: useSameContactNumber,
+                        personalRequired: false,
+                        clinicRequired: false,
+                        onPersonalCountryCodeChanged: (cc) {
+                          setSheetState(() {
+                            personalCc = cc;
+                            if (useSameContactNumber) clinicCc = cc;
+                          });
+                        },
+                        onClinicCountryCodeChanged: (cc) {
+                          setSheetState(() => clinicCc = cc);
+                        },
+                        onUseSameChanged: (checked) {
+                          setSheetState(() {
+                            useSameContactNumber = checked;
+                            if (checked) {
+                              clinicCc = personalCc;
+                              clinicPhoneCtrl.text = personalPhoneCtrl.text;
+                            }
+                          });
+                        },
                       ),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<String>(
@@ -866,7 +931,14 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                   final result = await _patientService.updateDoctorProfessionalProfile(
                                     doctorId: doc.id,
                                     name: nameCtrl.text.trim(),
-                                    phone: phoneCtrl.text.trim(),
+                                    email: emailCtrl.text.trim(),
+                                    personalPhone: personalPhoneCtrl.text.trim(),
+                                    personalPhoneCountryCode: personalCc,
+                                    clinicPhone: useSameContactNumber
+                                        ? personalPhoneCtrl.text.trim()
+                                        : clinicPhoneCtrl.text.trim(),
+                                    clinicPhoneCountryCode: useSameContactNumber ? personalCc : clinicCc,
+                                    useSameContactNumber: useSameContactNumber,
                                     specialty: specialtyCtrl.text.trim(),
                                     qualification: qualCtrl.text.trim(),
                                     clinicName: clinicCtrl.text.trim(),
@@ -1455,32 +1527,98 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 10),
-
-                    // Registered Mobile Number with phone icon
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(
-                          Icons.phone_outlined,
-                          size: 16,
-                          color: Color(0xFF64748B),
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            doc.phone.isNotEmpty ? doc.phone : 'Not provided',
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF64748B),
+                    // Display ONLY actually entered & saved contact fields (no default/fallback email or phone)
+                    if (doc.displayEmail.isNotEmpty ||
+                        doc.formattedClinicContact.isNotEmpty ||
+                        doc.formattedPersonalContact.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Column(
+                        children: [
+                          if (doc.displayEmail.isNotEmpty) ...[
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(
+                                  Icons.email_outlined,
+                                  size: 14.5,
+                                  color: Color(0xFF475569),
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    doc.displayEmail,
+                                    key: const Key('doctor_own_email'),
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF334155),
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
                             ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
+                            if (doc.formattedClinicContact.isNotEmpty ||
+                                doc.formattedPersonalContact.isNotEmpty)
+                              const SizedBox(height: 4),
+                          ],
+                          if (doc.formattedClinicContact.isNotEmpty) ...[
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(
+                                  Icons.local_hospital_outlined,
+                                  size: 15,
+                                  color: Color(0xFF047857),
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    'Clinic: ${doc.formattedClinicContact}',
+                                    key: const Key('doctor_own_clinic_contact'),
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF047857),
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (doc.formattedPersonalContact.isNotEmpty)
+                              const SizedBox(height: 4),
+                          ],
+                          if (doc.formattedPersonalContact.isNotEmpty)
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(
+                                  Icons.lock_outline_rounded,
+                                  size: 14,
+                                  color: Color(0xFF64748B),
+                                ),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    'Personal (Private): ${doc.formattedPersonalContact}',
+                                    key: const Key('doctor_own_personal_contact'),
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF64748B),
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 16),
 
                     // Edit Profile Button
