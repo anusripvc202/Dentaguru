@@ -939,7 +939,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
           const SizedBox(height: 18),
           const Divider(height: 1),
           const SizedBox(height: 16),
-          // Key metrics strip: Experience, Rating
+          // Key metrics strip: Experience
           Wrap(
             spacing: 12,
             runSpacing: 12,
@@ -949,12 +949,6 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 iconColor: AppTheme.primaryBlue,
                 label: 'Experience',
                 value: '${doc.experienceYears}+ Years',
-              ),
-              _buildMetricPill(
-                icon: Icons.star_rounded,
-                iconColor: Color(0xFFFE3434),
-                label: 'Rating',
-                value: '${doc.rating.toStringAsFixed(1)} (${doc.reviewCount} reviews)',
               ),
               if (widget.isAdminView && doc.consultationFee.trim().isNotEmpty)
                 _buildMetricPill(

@@ -7109,17 +7109,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                       ],
                                     ),
                                   ),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(Icons.star_rounded, size: 15, color: Color(0xFFFE3434)),
-                                      const SizedBox(width: 2),
-                                      Text(
-                                        '${clinic.rating} (${clinic.reviewsCount} reviews)',
-                                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppTheme.textMuted),
-                                      ),
-                                    ],
-                                  ),
                                 ],
                               ),
                             ],
@@ -10070,9 +10059,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                 final docClinic = assignedDoc?.clinicName.trim().isNotEmpty == true
                                                     ? assignedDoc!.clinicName.trim()
                                                     : (req.assignedDoctorClinic?.trim() ?? (req.preferredDoctorClinic?.trim() ?? ''));
-                                                final docPhone = req.displayClinicPhone.isNotEmpty ? req.displayClinicPhone : (assignedDoc != null && assignedDoc.hasClinicContact ? assignedDoc.formattedClinicContact : (assignedDoc?.phone.trim().isNotEmpty == true
-                                                    ? assignedDoc!.phone.trim()
-                                                    : (req.assignedDoctorPhone?.trim() ?? '')));
+                                                final docPhone = req.displayClinicPhone.isNotEmpty
+                                                    ? req.displayClinicPhone
+                                                    : (assignedDoc != null && assignedDoc.hasClinicContact
+                                                        ? assignedDoc.formattedClinicContact
+                                                        : (assignedDoc?.phone.trim().isNotEmpty == true
+                                                            ? assignedDoc!.phone.trim()
+                                                            : (req.assignedDoctorPhone?.trim() ?? '')));
                                                 final docEmail = assignedDoc?.email.trim().isNotEmpty == true
                                                     ? assignedDoc!.email.trim()
                                                     : '';
@@ -10266,6 +10259,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                           children: [
                                                             const Icon(Icons.phone_in_talk_rounded, size: 13, color: Color(0xFF012A58)),
                                                             const SizedBox(width: 6),
+                                                            const Text('Contact: ', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF012A58))),
                                                             const Text('Clinic Contact: ', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF012A58))),
                                                             Expanded(
                                                               child: Text(

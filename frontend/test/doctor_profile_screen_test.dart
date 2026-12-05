@@ -180,13 +180,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      // Profile Menu Items
+      // Profile Menu Items (Patient reviews removed)
       expect(find.byKey(const Key('doctor_profile_referrals_button')), findsOneWidget);
       expect(find.text('Referrals'), findsOneWidget);
       expect(find.byKey(const Key('doctor_profile_refer_specialist_button')), findsOneWidget);
       expect(find.text('Refer to a specialist or clinic'), findsOneWidget);
-      expect(find.byKey(const Key('doctor_profile_reviews_button')), findsOneWidget);
-      expect(find.text('Patient reviews'), findsOneWidget);
+      expect(find.byKey(const Key('doctor_profile_reviews_button')), findsNothing);
+      expect(find.text('Patient reviews'), findsNothing);
+      expect(find.text('Patient Reviews'), findsNothing);
 
       // Need Help Card
       expect(find.text('NEED HELP?'), findsOneWidget);
@@ -213,7 +214,7 @@ void main() {
       );
     });
 
-    testWidgets('2. Interactive workflows: language chip toggling, edit profile modal, reviews modal, terms & logout', (tester) async {
+    testWidgets('2. Interactive workflows: language chip toggling, edit profile modal, terms & logout (no patient reviews)', (tester) async {
       final service = PatientProblemService();
 
       final testDoctor = DoctorModel(
@@ -280,25 +281,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      // C. Open Patient Reviews Modal
+      // C. Verify Patient Reviews menu item is removed
       await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -400));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      final reviewsBtn = find.byKey(const Key('doctor_profile_reviews_button'));
-      await tester.tap(reviewsBtn);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-
-      expect(find.text('Patient Reviews'), findsOneWidget);
-      expect(find.text('Verified feedback from consulted patients'), findsOneWidget);
-      expect(find.text('4.9'), findsOneWidget);
-
-      // Close Reviews Sheet
-      expect(find.byKey(const Key('close_reviews_dialog_button')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('close_reviews_dialog_button')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('doctor_profile_reviews_button')), findsNothing);
+      expect(find.text('Patient reviews'), findsNothing);
+      expect(find.text('Patient Reviews'), findsNothing);
 
       // D. Open Terms of Use Dialog
       final termsBtn = find.byKey(const Key('doctor_profile_terms_button'));
