@@ -1974,11 +1974,15 @@ Future<void> _showSheet(BuildContext context, Widget Function(BuildContext) buil
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: builder,
+    builder: (ctx) => SafeArea(
+      top: false,
+      child: builder(ctx),
+    ),
   );
 }
 

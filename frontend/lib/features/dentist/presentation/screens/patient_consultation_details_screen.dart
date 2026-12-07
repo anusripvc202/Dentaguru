@@ -169,8 +169,10 @@ class _PatientConsultationDetailsScreenState extends State<PatientConsultationDe
           ],
         ),
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -296,6 +298,7 @@ class _PatientConsultationDetailsScreenState extends State<PatientConsultationDe
             ),
           ],
         ),
+      ),
       ),
     );
   }

@@ -46,6 +46,7 @@ class WhatsAppChatModal extends StatefulWidget {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => WhatsAppChatModal(
         patientName: patientName,
@@ -650,25 +651,29 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                               onLongPress: () {
                                 showModalBottomSheet(
                                   context: context,
-                                  builder: (bCtx) => Container(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        ListTile(
-                                          leading: const Icon(Icons.delete_outline, color: Color(0xFFFE3434)),
-                                          title: Text(_tr('delete_message', 'Delete Message')),
-                                          onTap: () async {
-                                            Navigator.pop(bCtx);
-                                            final ok = await _apiService.clearChatMessages(roomId: _roomId, messageId: msgId);
-                                            if (ok && mounted) {
-                                              setState(() {
-                                                _messages.removeAt(index);
-                                              });
-                                            }
-                                          },
-                                        ),
-                                      ],
+                                  useSafeArea: true,
+                                  builder: (bCtx) => SafeArea(
+                                    top: false,
+                                    child: Container(
+                                      padding: const EdgeInsets.all(16),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          ListTile(
+                                            leading: const Icon(Icons.delete_outline, color: Color(0xFFFE3434)),
+                                            title: Text(_tr('delete_message', 'Delete Message')),
+                                            onTap: () async {
+                                              Navigator.pop(bCtx);
+                                              final ok = await _apiService.clearChatMessages(roomId: _roomId, messageId: msgId);
+                                              if (ok && mounted) {
+                                                setState(() {
+                                                  _messages.removeAt(index);
+                                                });
+                                              }
+                                            },
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 );
@@ -747,12 +752,7 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
           SafeArea(
             top: false,
             child: Container(
-              padding: EdgeInsets.only(
-                left: 8,
-                right: 8,
-                top: 8,
-                bottom: MediaQuery.of(context).viewInsets.bottom + 8,
-              ),
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
               color: const Color(0xFFF1F5F9),
               child: Row(
                 children: [

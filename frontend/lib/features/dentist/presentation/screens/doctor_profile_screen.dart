@@ -14,6 +14,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
 import '../../../../core/widgets/doctor_contact_numbers_section.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
+import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
 import 'dentist_timeline.dart';
@@ -236,6 +237,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -295,16 +297,74 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               }
             }
 
-            return ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(sheetCtx).size.height * 0.88,
-              ),
-              child: Padding(
+            const fieldTextStyle = TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF0F172A),
+            );
+            InputDecoration buildEditFieldDecoration({
+              required String labelText,
+              String? hintText,
+              required IconData prefixIcon,
+              Widget? suffixIcon,
+            }) {
+              return InputDecoration(
+                labelText: labelText,
+                hintText: hintText,
+                labelStyle: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF475569),
+                ),
+                floatingLabelStyle: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: AppTheme.gsNavy,
+                ),
+                hintStyle: const TextStyle(
+                  fontSize: 13.5,
+                  color: Color(0xFF64748B),
+                ),
+                prefixIcon: Icon(prefixIcon, color: AppTheme.gsNavy, size: 20),
+                suffixIcon: suffixIcon,
+                filled: true,
+                fillColor: const Color(0xFFF8FAFC),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: AppTheme.gsNavy, width: 1.8),
+                ),
+                errorBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: AppTheme.gsRed),
+                ),
+                focusedErrorBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: AppTheme.gsRed, width: 1.8),
+                ),
+              );
+            }
+
+            return Theme(
+              data: AppTheme.lightTheme,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: responsiveSheetMaxHeight(sheetCtx, factor: 0.90),
+                ),
+                child: Padding(
                 padding: EdgeInsets.only(
                   left: 20,
                   right: 20,
                   top: 16,
-                  bottom: MediaQuery.of(sheetCtx).viewInsets.bottom + 16,
+                  bottom: responsiveSheetBottomPadding(sheetCtx, extra: 20),
                 ),
                 child: Form(
                   key: formKey,
@@ -522,13 +582,15 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       const SizedBox(height: 16),
 
                       TextFormField(
+                        key: const Key('edit_doctor_name_field'),
                         controller: nameCtrl,
-                        decoration: InputDecoration(
+                        style: fieldTextStyle,
+                        cursorColor: AppTheme.gsNavy,
+                        scrollPadding: const EdgeInsets.only(bottom: 120),
+                        decoration: buildEditFieldDecoration(
                           labelText: 'Doctor Name',
-                          prefixIcon: const Icon(Icons.person_outline_rounded),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          hintText: 'Enter full name',
+                          prefixIcon: Icons.person_outline_rounded,
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty) ? 'Please enter doctor name' : null,
                       ),
@@ -536,25 +598,25 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       TextFormField(
                         key: const Key('edit_doctor_email_field'),
                         controller: emailCtrl,
+                        style: fieldTextStyle,
+                        cursorColor: AppTheme.gsNavy,
                         keyboardType: TextInputType.emailAddress,
-                        decoration: InputDecoration(
+                        scrollPadding: const EdgeInsets.only(bottom: 120),
+                        decoration: buildEditFieldDecoration(
                           labelText: 'Email Address (Optional)',
                           hintText: 'Leave blank to hide email',
-                          prefixIcon: const Icon(Icons.email_outlined),
+                          prefixIcon: Icons.email_outlined,
                           suffixIcon: emailCtrl.text.trim().isNotEmpty
                               ? IconButton(
                                   key: const Key('edit_doctor_clear_email_btn'),
                                   tooltip: 'Clear email',
-                                  icon: const Icon(Icons.clear_rounded, size: 18),
+                                  icon: const Icon(Icons.clear_rounded, size: 18, color: Color(0xFF475569)),
                                   onPressed: () {
                                     emailCtrl.clear();
                                     setSheetState(() {});
                                   },
                                 )
                               : null,
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                         ),
                         onChanged: (_) => setSheetState(() {}),
                         validator: (v) {
@@ -602,17 +664,16 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                             ? selectedSpecialty
                             : specialtyOptions.first,
                         isExpanded: true,
-                        decoration: InputDecoration(
+                        dropdownColor: Colors.white,
+                        style: fieldTextStyle,
+                        decoration: buildEditFieldDecoration(
                           labelText: 'Specialization',
-                          prefixIcon: const Icon(Icons.medical_services_outlined),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          prefixIcon: Icons.medical_services_outlined,
                         ),
                         items: specialtyOptions
                             .map((s) => DropdownMenuItem<String>(
                                   value: s,
-                                  child: Text(s, overflow: TextOverflow.ellipsis),
+                                  child: Text(s, style: fieldTextStyle, overflow: TextOverflow.ellipsis),
                                 ))
                             .toList(),
                         onChanged: (v) {
@@ -628,12 +689,12 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       const SizedBox(height: 12),
                       TextFormField(
                         controller: qualCtrl,
-                        decoration: InputDecoration(
+                        style: fieldTextStyle,
+                        cursorColor: AppTheme.gsNavy,
+                        scrollPadding: const EdgeInsets.only(bottom: 120),
+                        decoration: buildEditFieldDecoration(
                           labelText: 'Qualifications (e.g. BDS, MDS)',
-                          prefixIcon: const Icon(Icons.school_outlined),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          prefixIcon: Icons.school_outlined,
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty) ? 'Please enter qualification' : null,
                       ),
@@ -642,12 +703,12 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       TextFormField(
                         key: const Key('edit_doctor_clinic_name_field'),
                         controller: clinicCtrl,
-                        decoration: InputDecoration(
+                        style: fieldTextStyle,
+                        cursorColor: AppTheme.gsNavy,
+                        scrollPadding: const EdgeInsets.only(bottom: 120),
+                        decoration: buildEditFieldDecoration(
                           labelText: 'Clinic Name',
-                          prefixIcon: const Icon(Icons.apartment_rounded),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          prefixIcon: Icons.apartment_rounded,
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty) ? 'Please enter clinic name' : null,
                       ),
@@ -655,15 +716,15 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       TextFormField(
                         key: const Key('edit_doctor_clinic_address_field'),
                         controller: clinicAddressCtrl,
+                        style: fieldTextStyle,
+                        cursorColor: AppTheme.gsNavy,
                         minLines: 2,
                         maxLines: 3,
-                        decoration: InputDecoration(
+                        scrollPadding: const EdgeInsets.only(bottom: 120),
+                        decoration: buildEditFieldDecoration(
                           labelText: 'Clinic Address',
                           hintText: 'Building, street, area, landmark',
-                          prefixIcon: const Icon(Icons.place_outlined),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          prefixIcon: Icons.place_outlined,
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -673,12 +734,12 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                             child: TextFormField(
                               key: const Key('edit_doctor_state_field'),
                               controller: stateCtrl,
-                              decoration: InputDecoration(
+                              style: fieldTextStyle,
+                              cursorColor: AppTheme.gsNavy,
+                              scrollPadding: const EdgeInsets.only(bottom: 120),
+                              decoration: buildEditFieldDecoration(
                                 labelText: 'State',
-                                prefixIcon: const Icon(Icons.map_outlined),
-                                filled: true,
-                                fillColor: const Color(0xFFF8FAFC),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                prefixIcon: Icons.map_outlined,
                               ),
                             ),
                           ),
@@ -687,17 +748,17 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                             child: TextFormField(
                               key: const Key('edit_doctor_pincode_field'),
                               controller: pincodeCtrl,
+                              style: fieldTextStyle,
+                              cursorColor: AppTheme.gsNavy,
                               keyboardType: TextInputType.number,
+                              scrollPadding: const EdgeInsets.only(bottom: 120),
                               inputFormatters: [
                                 FilteringTextInputFormatter.digitsOnly,
                                 LengthLimitingTextInputFormatter(6),
                               ],
-                              decoration: InputDecoration(
+                              decoration: buildEditFieldDecoration(
                                 labelText: 'Pincode',
-                                prefixIcon: const Icon(Icons.pin_drop_outlined),
-                                filled: true,
-                                fillColor: const Color(0xFFF8FAFC),
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                                prefixIcon: Icons.pin_drop_outlined,
                               ),
                               validator: (v) {
                                 if (v == null || v.trim().isEmpty) return null;
@@ -800,12 +861,12 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
 
                       TextFormField(
                         controller: cityCtrl,
-                        decoration: InputDecoration(
+                        style: fieldTextStyle,
+                        cursorColor: AppTheme.gsNavy,
+                        scrollPadding: const EdgeInsets.only(bottom: 120),
+                        decoration: buildEditFieldDecoration(
                           labelText: 'City',
-                          prefixIcon: const Icon(Icons.location_city_rounded),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                          prefixIcon: Icons.location_city_rounded,
                         ),
                       ),
                       const SizedBox(height: 12),
@@ -1007,7 +1068,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                   ),
                 ),
               ),
-            );
+            ),
+          );
           },
         );
       },

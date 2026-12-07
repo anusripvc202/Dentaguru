@@ -14,6 +14,7 @@ class ReferredPatientsSheet extends StatefulWidget {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => const ReferredPatientsSheet(),
     );
@@ -377,10 +378,12 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
               ),
             ],
           ),
-          child: Column(
-            children: [
-              // Top Drag Handle
-              Container(
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                // Top Drag Handle
+                Container(
                 margin: const EdgeInsets.only(top: 12, bottom: 6),
                 width: 44,
                 height: 5,
@@ -669,6 +672,7 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                       ),
               ),
             ],
+          ),
           ),
         );
       },

@@ -10,6 +10,53 @@ final Uint8List _kGsLogoDarkBytes = base64Decode(kGsHealthLogoDarkBgBase64);
 final Uint8List _kGsIconLightBytes = base64Decode(kGsHealthAppIconBase64);
 final Uint8List _kGsIconDarkBytes = base64Decode(kGsHealthAppIconDarkBgBase64);
 
+Widget _buildGsLogoTextFallback({
+  required double height,
+  required bool useDarkSurface,
+}) {
+  final Color gColor = useDarkSurface ? Colors.white : AppTheme.gsNavy;
+  final double fontSize = (height * 0.44).clamp(18.0, 34.0);
+  return SizedBox(
+    height: height,
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'G',
+            style: TextStyle(
+              fontSize: fontSize,
+              fontWeight: FontWeight.w900,
+              color: gColor,
+              letterSpacing: 1.0,
+            ),
+          ),
+          Text(
+            'S',
+            style: TextStyle(
+              fontSize: fontSize,
+              fontWeight: FontWeight.w900,
+              color: AppTheme.gsRed,
+              letterSpacing: 1.0,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            'HEALTH',
+            style: TextStyle(
+              fontSize: (fontSize * 0.62).clamp(12.0, 22.0),
+              fontWeight: FontWeight.w800,
+              color: gColor,
+              letterSpacing: 1.4,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 Widget _buildGsFullLogoImage({
   required double height,
   required BoxFit fit,
@@ -20,6 +67,20 @@ Widget _buildGsFullLogoImage({
   final String assetPath = useDarkSurface
       ? 'assets/gs_health_full_logo_dark.png'
       : 'assets/gs_health_full_logo.png';
+  Widget buildAssetFallback() => Image.asset(
+        assetPath,
+        height: height,
+        fit: fit,
+        alignment: alignment,
+        filterQuality: FilterQuality.high,
+        isAntiAlias: true,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => _buildGsLogoTextFallback(
+          height: height,
+          useDarkSurface: useDarkSurface,
+        ),
+      );
+
   try {
     return Image.memory(
       bytes,
@@ -28,24 +89,11 @@ Widget _buildGsFullLogoImage({
       alignment: alignment,
       filterQuality: FilterQuality.high,
       isAntiAlias: true,
-      errorBuilder: (_, __, ___) => Image.asset(
-        assetPath,
-        height: height,
-        fit: fit,
-        alignment: alignment,
-        filterQuality: FilterQuality.high,
-        isAntiAlias: true,
-      ),
+      gaplessPlayback: true,
+      errorBuilder: (_, __, ___) => buildAssetFallback(),
     );
   } catch (_) {
-    return Image.asset(
-      assetPath,
-      height: height,
-      fit: fit,
-      alignment: alignment,
-      filterQuality: FilterQuality.high,
-      isAntiAlias: true,
-    );
+    return buildAssetFallback();
   }
 }
 
@@ -87,8 +135,9 @@ class GsHealthLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool useDarkSurface =
-        darkBg || Theme.of(context).brightness == Brightness.dark;
+    // Logo contrast must match the explicit surface behind it (`darkBg`),
+    // never OS dark mode (which would render white letters on a white header).
+    final bool useDarkSurface = darkBg;
     // Keep logo large enough so separated "G" and "S", "HEALTH", and tagline stay crisp & legible.
     final double baseHeight = height < 52.0 ? 52.0 : height;
     final double effectiveHeight = responsive
@@ -98,11 +147,15 @@ class GsHealthLogo extends StatelessWidget {
     final logoImage = Align(
       alignment: alignment,
       widthFactor: 1.0,
-      child: _buildGsFullLogoImage(
-        height: effectiveHeight,
-        fit: fit,
-        alignment: Alignment.center,
-        useDarkSurface: useDarkSurface,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: alignment,
+        child: _buildGsFullLogoImage(
+          height: effectiveHeight,
+          fit: fit,
+          alignment: Alignment.center,
+          useDarkSurface: useDarkSurface,
+        ),
       ),
     );
 
@@ -139,8 +192,7 @@ class DentaGuruLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool useDarkSurface =
-        darkBg || Theme.of(context).brightness == Brightness.dark;
+    final bool useDarkSurface = darkBg;
     final double effectiveHeight = height < 44.0 ? 44.0 : height;
     final logoImage = _buildGsFullLogoImage(
       height: effectiveHeight,
@@ -179,8 +231,7 @@ class DentaGuruToothIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool useDarkSurface =
-        darkBg || Theme.of(context).brightness == Brightness.dark;
+    final bool useDarkSurface = darkBg;
     final Uint8List bytes = useDarkSurface ? _kGsIconDarkBytes : _kGsIconLightBytes;
 
     try {
@@ -191,6 +242,7 @@ class DentaGuruToothIcon extends StatelessWidget {
         fit: BoxFit.contain,
         filterQuality: FilterQuality.high,
         isAntiAlias: true,
+        gaplessPlayback: true,
         errorBuilder: (context, error, stackTrace) =>
             _buildFallback(context, useDarkSurface),
       );

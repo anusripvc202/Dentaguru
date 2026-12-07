@@ -340,9 +340,11 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
               const SizedBox(width: 8),
             ],
           ),
-          body: SingleChildScrollView(
-            physics: const BouncingScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          body: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -377,6 +379,7 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                 const SizedBox(height: 32),
               ],
             ),
+          ),
           ),
         );
       },

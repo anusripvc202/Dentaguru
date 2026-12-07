@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../../../../core/utils/document_capture_processor.dart';
 import '../../../../core/utils/record_file_helper.dart';
 
@@ -40,6 +41,7 @@ class HealthLockerUploadSheet extends StatefulWidget {
     return showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (_) => HealthLockerUploadSheet(
         initialSection: initialSection,
@@ -687,16 +689,19 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
       child: Builder(
         builder: (context) {
           final l10n = context.pl10n;
-          return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-      child: Container(
+          return Container(
         key: const Key('health_locker_upload_sheet'),
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.92),
+        constraints: BoxConstraints(maxHeight: responsiveSheetMaxHeight(context, factor: 0.92)),
         decoration: const BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
-        padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
+        padding: EdgeInsets.fromLTRB(
+          18,
+          16,
+          18,
+          responsiveSheetBottomPadding(context, extra: 20),
+        ),
         child: SingleChildScrollView(
           physics: const BouncingScrollPhysics(),
           child: Column(
@@ -1292,10 +1297,9 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                       ),
                     ),
                   ),
-                ],
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
         ),
       ),
     );

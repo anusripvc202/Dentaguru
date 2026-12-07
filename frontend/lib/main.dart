@@ -80,10 +80,10 @@ class _DentaGuruAppState extends State<DentaGuruApp>
       title: 'GS HEALTH | Healthcare Platform',
       debugShowCheckedModeBanner: false,
 
-      // Themes configurations
+      // Themes configurations (GS Health brand UI is light-surface; keep light theme consistent across OS dark/light modes)
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
-      themeMode: ThemeMode.system,
+      themeMode: ThemeMode.light,
 
       // Router configuration
       routerConfig: appRouter,

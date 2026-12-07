@@ -266,8 +266,12 @@ class _DentalAdsBannerState extends State<DentalAdsBanner> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => _DentaGuruPlatformSheet(onLaunchUrl: _launch, isDentist: isDentist),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: _DentaGuruPlatformSheet(onLaunchUrl: _launch, isDentist: isDentist),
+      ),
     );
   }
 
@@ -275,8 +279,12 @@ class _DentalAdsBannerState extends State<DentalAdsBanner> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => _GsProductsSheet(onLaunchUrl: _launch),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: _GsProductsSheet(onLaunchUrl: _launch),
+      ),
     );
   }
 
@@ -1273,8 +1281,12 @@ class _GsProductsSheet extends StatelessWidget {
                       showModalBottomSheet(
                         context: context,
                         isScrollControlled: true,
+                        useSafeArea: true,
                         backgroundColor: Colors.transparent,
-                        builder: (ctx) => _GsCoursesSheet(onLaunchUrl: onLaunchUrl),
+                        builder: (ctx) => SafeArea(
+                          top: false,
+                          child: _GsCoursesSheet(onLaunchUrl: onLaunchUrl),
+                        ),
                       );
                     },
                     borderRadius: BorderRadius.circular(10),

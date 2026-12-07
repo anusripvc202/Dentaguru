@@ -8,6 +8,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
+import '../../../../core/widgets/responsive_modal_sheet.dart';
 import 'admin_referrals_screen.dart';
 
 class AdminProfileScreen extends StatefulWidget {
@@ -128,20 +129,27 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetCtx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                left: 20,
-                right: 20,
-                top: 16,
-                bottom: MediaQuery.of(sheetCtx).viewInsets.bottom + 24,
-              ),
+        return Theme(
+          data: AppTheme.lightTheme,
+          child: StatefulBuilder(
+            builder: (ctx, setSheetState) {
+              return ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: responsiveSheetMaxHeight(sheetCtx, factor: 0.90),
+                ),
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: 20,
+                    right: 20,
+                    top: 16,
+                    bottom: responsiveSheetBottomPadding(sheetCtx, extra: 24),
+                  ),
               child: SingleChildScrollView(
                 child: Form(
                   key: formKey,
@@ -351,8 +359,10 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                   ),
                 ),
               ),
+              ),
             );
           },
+        ),
         );
       },
     );

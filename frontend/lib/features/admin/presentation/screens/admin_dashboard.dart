@@ -3863,6 +3863,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
         return StatefulBuilder(
@@ -3873,10 +3874,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 color: Colors.white,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
               ),
-              child: Column(
-                children: [
-                  // Modal Header
-                  Container(
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  children: [
+                    // Modal Header
+                    Container(
                     padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
                     decoration: const BoxDecoration(
                       color: Color(0xFF0F172A),
@@ -4202,6 +4205,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   ),
                 ],
               ),
+              ),
             );
           },
         );
@@ -4213,6 +4217,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
         return Container(
@@ -4221,9 +4226,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             color: Colors.white,
             borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
           ),
-          child: Column(
-            children: [
-              Container(
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                Container(
                 padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
                 decoration: const BoxDecoration(
                   color: Color(0xFF0F172A),
@@ -4306,6 +4313,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 ),
               ),
             ],
+          ),
           ),
         );
       },

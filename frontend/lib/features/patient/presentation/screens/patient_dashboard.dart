@@ -8,6 +8,7 @@ import '../../../../core/l10n/patient_l10n_keys.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
+import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/session_service.dart';
@@ -1002,7 +1003,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             ),
           ],
         ),
-        child: BottomNavigationBar(
+        child: SafeArea(
+          top: false,
+          child: BottomNavigationBar(
           currentIndex: _currentIndex > 3 ? 0 : _currentIndex,
           backgroundColor: Colors.white,
           elevation: 0,
@@ -1065,6 +1068,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               label: l10n.t('nav_locker'),
             ),
           ],
+        ),
         ),
       ),
     );
@@ -6438,6 +6442,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
         return StatefulBuilder(
@@ -6542,19 +6547,20 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               }
             }
 
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(ctx).viewInsets.bottom,
-              ),
-              child: Container(
+            return Container(
                 constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(ctx).size.height * 0.88,
+                  maxHeight: responsiveSheetMaxHeight(ctx, factor: 0.88),
                 ),
                 decoration: const BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
                 ),
-                padding: const EdgeInsets.all(20),
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  20,
+                  20,
+                  responsiveSheetBottomPadding(ctx, extra: 20),
+                ),
                 child: SingleChildScrollView(
                   physics: const BouncingScrollPhysics(),
                   child: Column(
@@ -6937,7 +6943,6 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     ],
                   ),
                 ),
-              ),
             );
           },
         );
@@ -6970,6 +6975,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
         return StatefulBuilder(
@@ -7055,13 +7061,18 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
 
             return Container(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+                maxHeight: responsiveSheetMaxHeight(ctx, factor: 0.88),
               ),
               decoration: const BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
               ),
-              padding: const EdgeInsets.all(20),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                20,
+                20,
+                responsiveSheetBottomPadding(ctx, extra: 20),
+              ),
               child: SingleChildScrollView(
                 physics: const BouncingScrollPhysics(),
                 child: Column(
@@ -8789,41 +8800,43 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
         return PatientLocaleScope(
           child: StatefulBuilder(
           builder: (ctx, setModalState) {
             final l10n = ctx.pl10n;
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(ctx).viewInsets.bottom,
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: responsiveSheetMaxHeight(ctx, factor: 0.90),
               ),
-              child: Container(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(ctx).size.height * 0.88,
-                ),
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                ),
-                padding: const EdgeInsets.all(20),
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: AppTheme.gsNavy.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Icon(
-                              Icons.person_outline_rounded,
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                20,
+                20,
+                responsiveSheetBottomPadding(ctx, extra: 20),
+              ),
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppTheme.gsNavy.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.person_outline_rounded,
                               color: AppTheme.gsNavy,
                               size: 22,
                             ),
@@ -9017,7 +9030,6 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     ],
                   ),
                 ),
-              ),
             );
           },
         ),

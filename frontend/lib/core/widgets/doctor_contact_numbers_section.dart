@@ -151,6 +151,12 @@ class DoctorContactNumbersSection extends StatelessWidget {
                   key: Key('${keyPrefix}_personal_cc_dropdown'),
                   initialValue: safePersonalCc,
                   isExpanded: true,
+                  dropdownColor: Colors.white,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF0F172A),
+                  ),
                   decoration: InputDecoration(
                     filled: true,
                     fillColor: Colors.white,
@@ -171,7 +177,10 @@ class DoctorContactNumbersSection extends StatelessWidget {
                             child: Text(
                               cc,
                               style: const TextStyle(
-                                  fontSize: 13, fontWeight: FontWeight.w700),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF0F172A),
+                              ),
                             ),
                           ))
                       .toList(),
@@ -185,11 +194,24 @@ class DoctorContactNumbersSection extends StatelessWidget {
                 child: TextFormField(
                   key: Key('${keyPrefix}_personal_phone_field'),
                   controller: personalPhoneController,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF0F172A),
+                  ),
+                  cursorColor: AppTheme.gsNavy,
                   keyboardType: TextInputType.phone,
                   scrollPadding: const EdgeInsets.only(bottom: 120),
                   decoration: InputDecoration(
                     labelText: 'Personal Contact Number${personalRequired ? ' *' : ''}',
                     hintText: '9876543210',
+                    labelStyle: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
+                    floatingLabelStyle: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.gsNavy,
+                    ),
+                    hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF64748B)),
                     filled: true,
                     fillColor: Colors.white,
                     contentPadding: const EdgeInsets.symmetric(
@@ -201,6 +223,10 @@ class DoctorContactNumbersSection extends StatelessWidget {
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
                       borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppTheme.gsNavy, width: 1.8),
                     ),
                   ),
                   validator: (v) => validatePhone(
@@ -300,6 +326,12 @@ class DoctorContactNumbersSection extends StatelessWidget {
                   key: Key('${keyPrefix}_clinic_cc_dropdown'),
                   initialValue: useSameContactNumber ? safePersonalCc : safeClinicCc,
                   isExpanded: true,
+                  dropdownColor: Colors.white,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF0F172A),
+                  ),
                   decoration: InputDecoration(
                     filled: true,
                     fillColor: useSameContactNumber
@@ -322,7 +354,10 @@ class DoctorContactNumbersSection extends StatelessWidget {
                             child: Text(
                               cc,
                               style: const TextStyle(
-                                  fontSize: 13, fontWeight: FontWeight.w700),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF0F172A),
+                              ),
                             ),
                           ))
                       .toList(),
@@ -339,12 +374,25 @@ class DoctorContactNumbersSection extends StatelessWidget {
                   key: Key('${keyPrefix}_clinic_phone_field'),
                   controller: clinicPhoneController,
                   readOnly: useSameContactNumber,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF0F172A),
+                  ),
+                  cursorColor: AppTheme.gsNavy,
                   keyboardType: TextInputType.phone,
                   scrollPadding: const EdgeInsets.only(bottom: 120),
                   decoration: InputDecoration(
                     labelText:
                         'Clinic Contact Number${clinicRequired ? ' *' : ''}',
                     hintText: '9123456780',
+                    labelStyle: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
+                    floatingLabelStyle: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.gsNavy,
+                    ),
+                    hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF64748B)),
                     filled: true,
                     fillColor: useSameContactNumber
                         ? const Color(0xFFF1F5F9)
@@ -358,6 +406,10 @@ class DoctorContactNumbersSection extends StatelessWidget {
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
                       borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppTheme.gsNavy, width: 1.8),
                     ),
                   ),
                   validator: (v) => validatePhone(

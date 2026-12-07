@@ -4,6 +4,7 @@ import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/record_file_helper.dart';
 import 'certificate_upload_card.dart';
+import 'responsive_modal_sheet.dart';
 
 /// Displays certificate verification status (Pending Verification, Rejected with Reason,
 /// Resubmitted, or Legacy Missing Certificate) for logged-in Doctors and Clinics,
@@ -106,192 +107,207 @@ class _VerificationStatusBannerState extends State<VerificationStatusBanner> {
     final uploaded = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
-            return Container(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                18,
-                20,
-                MediaQuery.viewInsetsOf(ctx).bottom + 24,
-              ),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(9),
-                          decoration: BoxDecoration(
-                            color: AppTheme.gsNavy.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: const Icon(Icons.upload_file_rounded, color: AppTheme.gsNavy, size: 20),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _status == 'REJECTED'
-                                    ? 'Upload Corrected Certificate'
-                                    : 'Upload Registration Certificate',
-                                style: GoogleFonts.plusJakartaSans(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppTheme.gsNavy,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                _certificateLabel,
-                                style: GoogleFonts.plusJakartaSans(
-                                  fontSize: 12,
-                                  color: AppTheme.textMuted,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          onPressed: isUploading ? null : () => Navigator.of(sheetCtx).pop(),
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                      ],
+            return ResponsiveBottomSheetContainer(
+              maxHeightFactor: 0.90,
+              contentPadding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+              extraBottomPadding: 20,
+              header: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
-                    if (_status == 'REJECTED' && _rejectionReason.isNotEmpty) ...[
-                      const SizedBox(height: 12),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
                       Container(
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(9),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFFEF2F2),
+                          color: AppTheme.gsNavy.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFFFECACA)),
                         ),
+                        child: const Icon(Icons.upload_file_rounded, color: AppTheme.gsNavy, size: 20),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Previous Rejection Reason',
+                              _status == 'REJECTED'
+                                  ? 'Upload Corrected Certificate'
+                                  : 'Upload Registration Certificate',
                               style: GoogleFonts.plusJakartaSans(
-                                fontSize: 11.5,
+                                fontSize: 16,
                                 fontWeight: FontWeight.w800,
-                                color: AppTheme.gsRed,
+                                color: AppTheme.gsNavy,
                               ),
                             ),
-                            const SizedBox(height: 3),
+                            const SizedBox(height: 2),
                             Text(
-                              _rejectionReason,
+                              _certificateLabel,
                               style: GoogleFonts.plusJakartaSans(
-                                fontSize: 12.5,
-                                color: const Color(0xFF7F1D1D),
+                                fontSize: 12,
+                                color: AppTheme.textMuted,
                               ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ],
                         ),
                       ),
+                      IconButton(
+                        key: Key('reupload_${widget.entityType}_close_btn'),
+                        onPressed: isUploading ? null : () => Navigator.of(sheetCtx).pop(),
+                        icon: const Icon(Icons.close_rounded, color: Color(0xFF475569)),
+                      ),
                     ],
-                    const SizedBox(height: 14),
-                    CertificateUploadCard(
-                      keyPrefix: 'reupload_${widget.entityType}_cert',
-                      title: _certificateLabel,
-                      subtitle: 'Upload a clear, valid PDF, JPG, JPEG, or PNG document for Admin verification.',
-                      selectedFile: pickedFile,
-                      errorText: errorMsg,
-                      enabled: !isUploading,
-                      isRequired: true,
-                      onPickFile: () async {
-                        final file = await RecordFileHelper.pickRecordFile();
-                        if (file == null) return;
-                        final ext = file.extension.trim().toUpperCase();
-                        if (!const ['PDF', 'JPG', 'JPEG', 'PNG'].contains(ext)) {
-                          setSheetState(() {
-                            errorMsg = 'Unsupported file format. Allowed: PDF, JPG, JPEG, PNG.';
-                          });
-                          return;
-                        }
-                        if (file.sizeBytes > 10 * 1024 * 1024) {
-                          setSheetState(() {
-                            errorMsg = 'Certificate exceeds the 10 MB limit.';
-                          });
-                          return;
-                        }
-                        setSheetState(() {
-                          pickedFile = file;
-                          errorMsg = null;
-                        });
-                      },
-                      onRemoveFile: () {
-                        setSheetState(() {
-                          pickedFile = null;
-                          errorMsg = null;
-                        });
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    ElevatedButton.icon(
-                      key: Key('reupload_${widget.entityType}_submit_btn'),
-                      onPressed: isUploading
-                          ? null
-                          : () async {
-                              if (pickedFile == null || pickedFile!.bytes.isEmpty) {
-                                setSheetState(() {
-                                  errorMsg = 'Please select a certificate file before submitting.';
-                                });
-                                return;
-                              }
+                  ),
+                  const SizedBox(height: 12),
+                ],
+              ),
+              footer: Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    key: Key('reupload_${widget.entityType}_submit_btn'),
+                    onPressed: isUploading
+                        ? null
+                        : () async {
+                            if (pickedFile == null || pickedFile!.bytes.isEmpty) {
                               setSheetState(() {
-                                isUploading = true;
-                                errorMsg = null;
+                                errorMsg = 'Please select a certificate file before submitting.';
                               });
-                              final res = await ApiService().uploadVerificationCertificate(
-                                entityType: widget.entityType,
-                                entityId: widget.entityId,
-                                bytes: pickedFile!.bytes,
-                                fileName: pickedFile!.name,
-                                mimeType: pickedFile!.mimeType,
-                              );
-                              if (!sheetCtx.mounted) return;
-                              if (res['success'] == true) {
-                                Navigator.of(sheetCtx).pop(res);
-                              } else {
-                                setSheetState(() {
-                                  isUploading = false;
-                                  errorMsg = (res['message'] ?? 'Failed to upload certificate.').toString();
-                                });
-                              }
-                            },
-                      icon: isUploading
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Icon(Icons.cloud_upload_rounded, size: 18),
-                      label: Text(
-                        isUploading ? 'Uploading...' : 'Submit for Admin Approval',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                              return;
+                            }
+                            setSheetState(() {
+                              isUploading = true;
+                              errorMsg = null;
+                            });
+                            final res = await ApiService().uploadVerificationCertificate(
+                              entityType: widget.entityType,
+                              entityId: widget.entityId,
+                              bytes: pickedFile!.bytes,
+                              fileName: pickedFile!.name,
+                              mimeType: pickedFile!.mimeType,
+                            );
+                            if (!sheetCtx.mounted) return;
+                            if (res['success'] == true) {
+                              Navigator.of(sheetCtx).pop(res);
+                            } else {
+                              setSheetState(() {
+                                isUploading = false;
+                                errorMsg = (res['message'] ?? 'Failed to upload certificate.').toString();
+                              });
+                            }
+                          },
+                    icon: isUploading
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.cloud_upload_rounded, size: 18),
+                    label: Text(
+                      isUploading ? 'Uploading...' : 'Submit for Admin Approval',
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.gsNavy,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(double.infinity, 48),
+                      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_status == 'REJECTED' && _rejectionReason.isNotEmpty) ...[
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFFECACA)),
                       ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.gsNavy,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Previous Rejection Reason',
+                            style: GoogleFonts.plusJakartaSans(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.gsRed,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            _rejectionReason,
+                            style: GoogleFonts.plusJakartaSans(
+                              fontSize: 12.5,
+                              color: const Color(0xFF7F1D1D),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                    const SizedBox(height: 14),
                   ],
-                ),
+                  CertificateUploadCard(
+                    keyPrefix: 'reupload_${widget.entityType}_cert',
+                    title: _certificateLabel,
+                    subtitle: 'Upload a clear, valid PDF, JPG, JPEG, or PNG document for Admin verification.',
+                    selectedFile: pickedFile,
+                    errorText: errorMsg,
+                    enabled: !isUploading,
+                    isRequired: true,
+                    onPickFile: () async {
+                      final file = await RecordFileHelper.pickRecordFile();
+                      if (file == null) return;
+                      final ext = file.extension.trim().toUpperCase();
+                      if (!const ['PDF', 'JPG', 'JPEG', 'PNG'].contains(ext)) {
+                        setSheetState(() {
+                          errorMsg = 'Unsupported file format. Allowed: PDF, JPG, JPEG, PNG.';
+                        });
+                        return;
+                      }
+                      if (file.sizeBytes > 10 * 1024 * 1024) {
+                        setSheetState(() {
+                          errorMsg = 'Certificate exceeds the 10 MB limit.';
+                        });
+                        return;
+                      }
+                      setSheetState(() {
+                        pickedFile = file;
+                        errorMsg = null;
+                      });
+                    },
+                    onRemoveFile: () {
+                      setSheetState(() {
+                        pickedFile = null;
+                        errorMsg = null;
+                      });
+                    },
+                  ),
+                ],
               ),
             );
           },

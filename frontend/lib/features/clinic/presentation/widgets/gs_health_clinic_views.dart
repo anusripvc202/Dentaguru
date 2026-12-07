@@ -16,6 +16,7 @@ import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/dental_ads_banner.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
+import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 
 const Color _kSurfaceBg = Color(0xFFF8FAFC);
@@ -2583,6 +2584,7 @@ Future<void> showEditClinicDetailsSheet({
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -2982,142 +2984,196 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(20, 16, 20, bottomInset + 20),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 42,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: _kBorder,
-                  borderRadius: BorderRadius.circular(999),
+    const inputStyle = TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      color: Color(0xFF0F172A),
+    );
+    InputDecoration buildClinicInputDecoration({
+      required String labelText,
+      String? hintText,
+      bool isDense = false,
+      double radius = 12,
+    }) {
+      return InputDecoration(
+        labelText: labelText,
+        hintText: hintText,
+        isDense: isDense,
+        filled: true,
+        fillColor: const Color(0xFFF8FAFC),
+        labelStyle: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
+          color: Color(0xFF475569),
+        ),
+        floatingLabelStyle: const TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+          color: AppTheme.gsNavy,
+        ),
+        hintStyle: const TextStyle(
+          fontSize: 13,
+          color: Color(0xFF64748B),
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(radius),
+          borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(radius),
+          borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(radius),
+          borderSide: const BorderSide(color: AppTheme.gsNavy, width: 1.8),
+        ),
+      );
+    }
+
+    final bottomPad = responsiveSheetBottomPadding(context, extra: 20);
+    return Theme(
+      data: AppTheme.lightTheme,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: responsiveSheetMaxHeight(context, factor: 0.90),
+        ),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(20, 16, 20, bottomPad),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 42,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: _kBorder,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 14),
-            const Text(
-              'Edit clinic details',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: AppTheme.gsNavy,
-              ),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              key: const Key('edit_clinic_name_field'),
-              controller: _nameCtrl,
-              decoration: InputDecoration(
-                labelText: 'Clinic Name *',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
+              const SizedBox(height: 14),
+              const Text(
+                'Edit clinic details',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.gsNavy,
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('edit_clinic_location_field'),
-              controller: _locCtrl,
-              maxLines: 2,
-              decoration: InputDecoration(
-                labelText: 'Complete Address / Location',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
+              const SizedBox(height: 14),
+              TextField(
+                key: const Key('edit_clinic_name_field'),
+                controller: _nameCtrl,
+                style: inputStyle,
+                cursorColor: AppTheme.gsNavy,
+                scrollPadding: const EdgeInsets.only(bottom: 120),
+                decoration: buildClinicInputDecoration(
+                  labelText: 'Clinic Name *',
+                  radius: 14,
                 ),
               ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('edit_clinic_city_field'),
-                    controller: _cityCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'City',
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('edit_clinic_location_field'),
+                controller: _locCtrl,
+                style: inputStyle,
+                cursorColor: AppTheme.gsNavy,
+                maxLines: 2,
+                scrollPadding: const EdgeInsets.only(bottom: 120),
+                decoration: buildClinicInputDecoration(
+                  labelText: 'Complete Address / Location',
+                  radius: 14,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('edit_clinic_city_field'),
+                      controller: _cityCtrl,
+                      style: inputStyle,
+                      cursorColor: AppTheme.gsNavy,
+                      scrollPadding: const EdgeInsets.only(bottom: 120),
+                      decoration: buildClinicInputDecoration(
+                        labelText: 'City',
+                        isDense: true,
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    key: const Key('edit_clinic_district_field'),
-                    controller: _districtCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'District',
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('edit_clinic_district_field'),
+                      controller: _districtCtrl,
+                      style: inputStyle,
+                      cursorColor: AppTheme.gsNavy,
+                      scrollPadding: const EdgeInsets.only(bottom: 120),
+                      decoration: buildClinicInputDecoration(
+                        labelText: 'District',
+                        isDense: true,
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  flex: 2,
-                  child: TextField(
-                    key: const Key('edit_clinic_state_field'),
-                    controller: _stateCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'State',
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      key: const Key('edit_clinic_state_field'),
+                      controller: _stateCtrl,
+                      style: inputStyle,
+                      cursorColor: AppTheme.gsNavy,
+                      scrollPadding: const EdgeInsets.only(bottom: 120),
+                      decoration: buildClinicInputDecoration(
+                        labelText: 'State',
+                        isDense: true,
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 96,
-                  child: TextField(
-                    key: const Key('edit_clinic_pincode_field'),
-                    controller: _pincodeCtrl,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(6),
-                    ],
-                    decoration: InputDecoration(
-                      labelText: 'Pincode',
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 96,
+                    child: TextField(
+                      key: const Key('edit_clinic_pincode_field'),
+                      controller: _pincodeCtrl,
+                      style: inputStyle,
+                      cursorColor: AppTheme.gsNavy,
+                      keyboardType: TextInputType.number,
+                      scrollPadding: const EdgeInsets.only(bottom: 120),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(6),
+                      ],
+                      decoration: buildClinicInputDecoration(
+                        labelText: 'Pincode',
+                        isDense: true,
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 1,
-                  child: TextField(
-                    key: const Key('edit_clinic_country_field'),
-                    controller: _countryCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'Country',
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 1,
+                    child: TextField(
+                      key: const Key('edit_clinic_country_field'),
+                      controller: _countryCtrl,
+                      style: inputStyle,
+                      cursorColor: AppTheme.gsNavy,
+                      scrollPadding: const EdgeInsets.only(bottom: 120),
+                      decoration: buildClinicInputDecoration(
+                        labelText: 'Country',
+                        isDense: true,
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
             const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.all(10),
@@ -3446,6 +3502,8 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
           ],
         ),
       ),
+    ),
+    ),
     );
   }
 
@@ -3489,15 +3547,20 @@ Future<void> showFeaturedClinicPlanSheet({
 
   return showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setModalState) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-          child: Column(
+      builder: (ctx, setModalState) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: responsiveSheetMaxHeight(ctx, factor: 0.88)),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(20, 16, 20, responsiveSheetBottomPadding(ctx, extra: 20)),
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -3645,6 +3708,7 @@ Future<void> showFeaturedClinicPlanSheet({
         ),
       ),
     ),
+    ),
   );
 }
 
@@ -3665,19 +3729,22 @@ Future<void> showAdvertiseOnGsHealthSheet({
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setModalState) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          16,
-          20,
-          MediaQuery.of(ctx).viewInsets.bottom + 20,
-        ),
-        child: SingleChildScrollView(
+      builder: (ctx, setModalState) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: responsiveSheetMaxHeight(ctx, factor: 0.88)),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            16,
+            20,
+            responsiveSheetBottomPadding(ctx, extra: 20),
+          ),
+          child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -3824,6 +3891,7 @@ Future<void> showAdvertiseOnGsHealthSheet({
           ),
         ),
       ),
+    ),
     ),
   );
 }
@@ -4430,6 +4498,7 @@ Future<void> showClinicReferralsSheet({
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -5303,6 +5372,7 @@ Future<void> showClinicReferralDetailsSheet({
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -5728,6 +5798,7 @@ Future<void> showClinicNotificationsSheet({
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -5827,14 +5898,19 @@ Future<void> showClinicProfileSheet({
 }) {
   return showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.white,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (ctx) => SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-        child: Column(
+    builder: (ctx) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: responsiveSheetMaxHeight(ctx, factor: 0.85)),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(20, 16, 20, responsiveSheetBottomPadding(ctx, extra: 20)),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -5972,6 +6048,7 @@ Future<void> showClinicProfileSheet({
           ],
         ),
       ),
+    ),
     ),
   );
 }

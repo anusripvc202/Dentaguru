@@ -8,6 +8,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
+import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
 import '../widgets/clinic_refer_patient_sheet.dart';
@@ -204,20 +205,73 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetCtx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                left: 20,
-                right: 20,
-                top: 16,
-                bottom: MediaQuery.of(sheetCtx).viewInsets.bottom + 24,
-              ),
+        return Theme(
+          data: AppTheme.lightTheme,
+          child: StatefulBuilder(
+            builder: (ctx, setSheetState) {
+              const inputTextStyle = TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF0F172A),
+              );
+              InputDecoration buildClinicProfileFieldDecoration({
+                required String labelText,
+                required String hintText,
+                required IconData icon,
+              }) {
+                return InputDecoration(
+                  labelText: labelText,
+                  hintText: hintText,
+                  labelStyle: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF475569),
+                  ),
+                  floatingLabelStyle: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.gsNavy,
+                  ),
+                  hintStyle: const TextStyle(
+                    fontSize: 13.5,
+                    color: Color(0xFF64748B),
+                  ),
+                  prefixIcon: Icon(icon, color: AppTheme.gsNavy, size: 20),
+                  filled: true,
+                  fillColor: const Color(0xFFF8FAFC),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: AppTheme.gsNavy, width: 1.8),
+                  ),
+                );
+              }
+
+              return ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: responsiveSheetMaxHeight(sheetCtx, factor: 0.90),
+                ),
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: 20,
+                    right: 20,
+                    top: 16,
+                    bottom: responsiveSheetBottomPadding(sheetCtx, extra: 24),
+                  ),
               child: SingleChildScrollView(
                 child: Form(
                   key: formKey,
@@ -254,17 +308,13 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                       TextFormField(
                         key: const Key('clinic_edit_name_input'),
                         controller: nameCtrl,
-                        decoration: InputDecoration(
+                        style: inputTextStyle,
+                        cursorColor: AppTheme.gsNavy,
+                        scrollPadding: const EdgeInsets.only(bottom: 120),
+                        decoration: buildClinicProfileFieldDecoration(
                           labelText: 'Manager Name',
                           hintText: 'e.g. Bandra Clinic Manager',
-                          prefixIcon: const Icon(Icons.person_outline_rounded),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                          ),
+                          icon: Icons.person_outline_rounded,
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter manager name' : null,
                       ),
@@ -272,18 +322,14 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                       TextFormField(
                         key: const Key('clinic_edit_phone_input'),
                         controller: phoneCtrl,
+                        style: inputTextStyle,
+                        cursorColor: AppTheme.gsNavy,
                         keyboardType: TextInputType.phone,
-                        decoration: InputDecoration(
+                        scrollPadding: const EdgeInsets.only(bottom: 120),
+                        decoration: buildClinicProfileFieldDecoration(
                           labelText: 'Registered Mobile Number',
                           hintText: 'e.g. +919000000100',
-                          prefixIcon: const Icon(Icons.phone_outlined),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                          ),
+                          icon: Icons.phone_outlined,
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter phone number' : null,
                       ),
@@ -291,17 +337,13 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                       TextFormField(
                         key: const Key('clinic_edit_location_input'),
                         controller: locationCtrl,
-                        decoration: InputDecoration(
+                        style: inputTextStyle,
+                        cursorColor: AppTheme.gsNavy,
+                        scrollPadding: const EdgeInsets.only(bottom: 120),
+                        decoration: buildClinicProfileFieldDecoration(
                           labelText: 'City / Location',
                           hintText: 'e.g. Mumbai',
-                          prefixIcon: const Icon(Icons.location_on_outlined),
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                          ),
+                          icon: Icons.location_on_outlined,
                         ),
                         validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter location' : null,
                       ),
@@ -401,8 +443,10 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                   ),
                 ),
               ),
+              ),
             );
           },
+        ),
         );
       },
     );

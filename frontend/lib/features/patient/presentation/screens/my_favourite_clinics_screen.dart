@@ -111,6 +111,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
         return PatientLocaleScope(
@@ -148,9 +149,11 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                         ),
                       ),
                       Expanded(
-                        child: ListView(
-                          controller: scrollController,
-                          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+                        child: SafeArea(
+                          top: false,
+                          child: ListView(
+                            controller: scrollController,
+                            padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
                           children: [
                             // Header with Clinic Image/Logo + Name + Favourite Icon
                             Row(
@@ -408,6 +411,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                             ),
                           ],
                         ),
+                      ),
                       ),
                     ],
                   ),
@@ -828,9 +832,11 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
           ),
         ],
       ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 860),
+      body: SafeArea(
+        top: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 860),
           child: Column(
             children: [
               // Tab Switcher + Search
@@ -953,6 +959,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
             ],
           ),
         ),
+      ),
       ),
     );
         },

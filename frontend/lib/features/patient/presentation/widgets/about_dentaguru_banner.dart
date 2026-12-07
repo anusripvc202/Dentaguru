@@ -103,8 +103,11 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => DraggableScrollableSheet(
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: DraggableScrollableSheet(
         initialChildSize: 0.85,
         maxChildSize: 0.95,
         minChildSize: 0.5,
@@ -272,6 +275,7 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

@@ -5,6 +5,7 @@ import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/responsive_modal_sheet.dart';
 
 /// Responsive Clinic/Hospital "Refer Patient" modal bottom sheet.
 ///
@@ -42,6 +43,7 @@ class ClinicReferPatientSheet extends StatefulWidget {
     return showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -295,16 +297,17 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
     final String clinicTitle = widget.clinicName.trim().isNotEmpty ? widget.clinicName.trim() : 'Your Clinic';
 
     return SafeArea(
+      top: false,
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.92,
+          maxHeight: responsiveSheetMaxHeight(context, factor: 0.92),
         ),
         child: Padding(
           padding: EdgeInsets.only(
             left: 18,
             right: 18,
             top: 12,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 18,
+            bottom: responsiveSheetBottomPadding(context, extra: 18),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,

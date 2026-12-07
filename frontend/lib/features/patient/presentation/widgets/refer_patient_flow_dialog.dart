@@ -36,6 +36,7 @@ class ReferPatientFlowDialog extends StatefulWidget {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => ReferPatientFlowDialog(
         onViewMyReferrals: onViewMyReferrals,
@@ -296,10 +297,12 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           ),
         ],
       ),
-      child: Column(
-        children: [
-          // Header Handle
-          Container(
+      child: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            // Header Handle
+            Container(
             margin: const EdgeInsets.only(top: 12, bottom: 8),
             width: 48,
             height: 5,
@@ -370,6 +373,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             child: _buildCurrentStepContent(isDark, primaryColor),
           ),
         ],
+      ),
       ),
     );
   }

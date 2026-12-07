@@ -9,6 +9,7 @@ import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../widgets/admin_global_visits_calendar.dart';
 import '../widgets/gs_health_admin_overview.dart';
 import 'patient_details_screen.dart';
@@ -713,14 +714,25 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
     showModalBottomSheet<void>(
       context: outerContext,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (sheetCtx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          child: Column(
+      builder: (sheetCtx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: responsiveSheetMaxHeight(sheetCtx, factor: 0.85),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              16,
+              20,
+              responsiveSheetBottomPadding(sheetCtx, extra: 24),
+            ),
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -807,6 +819,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
               ),
             ],
           ),
+        ),
         ),
       ),
     );

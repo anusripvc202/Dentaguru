@@ -222,23 +222,26 @@ class _DoctorAppointmentsCalendarScreenState extends State<DoctorAppointmentsCal
           child: Divider(height: 1, thickness: 1, color: Color(0xFFE2E8F0)),
         ),
       ),
-      body: RefreshIndicator(
-        onRefresh: _refreshData,
-        color: AppTheme.gsNavy,
-        child: SingleChildScrollView(
-          key: const Key('doctor_calendar_screen_scroll_view'),
-          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-          padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
-          child: DoctorVisitsCalendarSection(
-            doctorId: widget.doctorId,
-            doctorName: widget.doctorName,
-            doctorSpecialty: widget.doctorSpecialty,
-            assignedAppointments: appointments,
-            receivedReferrals: _patientService.doctorReceivedPatientReferrals,
-            initialSelectedDate: widget.initialSelectedDate,
-            onOpenConsultationDetails: widget.onOpenConsultationDetails,
-            onOpenPrescription: widget.onOpenPrescription,
-            embeddedInScreen: true,
+      body: SafeArea(
+        top: false,
+        child: RefreshIndicator(
+          onRefresh: _refreshData,
+          color: AppTheme.gsNavy,
+          child: SingleChildScrollView(
+            key: const Key('doctor_calendar_screen_scroll_view'),
+            physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 28),
+            child: DoctorVisitsCalendarSection(
+              doctorId: widget.doctorId,
+              doctorName: widget.doctorName,
+              doctorSpecialty: widget.doctorSpecialty,
+              assignedAppointments: appointments,
+              receivedReferrals: _patientService.doctorReceivedPatientReferrals,
+              initialSelectedDate: widget.initialSelectedDate,
+              onOpenConsultationDetails: widget.onOpenConsultationDetails,
+              onOpenPrescription: widget.onOpenPrescription,
+              embeddedInScreen: true,
+            ),
           ),
         ),
       ),
