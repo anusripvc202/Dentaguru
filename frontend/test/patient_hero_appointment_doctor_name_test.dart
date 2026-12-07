@@ -132,7 +132,7 @@ void main() {
         await pumpPatientDashboard(tester, viewportSize: const Size(390, 844));
 
         expect(requestedPatientId, equals(loggedInPatientId));
-        expect(find.text('YOUR SMILE, CARED FOR'), findsOneWidget);
+        expect(find.text('YOUR HEALTH, CARED FOR'), findsOneWidget);
 
         final titleFinder = find.byKey(const Key('hero_appointment_title'));
         final doctorFinder = find.byKey(const Key('hero_appointment_doctor_name'));
@@ -142,9 +142,17 @@ void main() {
         expect(doctorFinder, findsOneWidget);
         expect(statusTimeFinder, findsOneWidget);
 
+        final tomorrowDt = DateTime.now().add(const Duration(days: 1));
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        final expectedTomorrowLabel =
+            '${tomorrowDt.day.toString().padLeft(2, '0')} ${months[tomorrowDt.month - 1]} ${tomorrowDt.year}';
+
         expect((tester.widget<Text>(titleFinder)).data, equals('General Consultation'));
         expect((tester.widget<Text>(doctorFinder)).data, equals('Dr. sri'));
-        expect((tester.widget<Text>(statusTimeFinder)).data, equals('Confirmed for 09:30 AM'));
+        expect(
+          (tester.widget<Text>(statusTimeFinder)).data,
+          equals('Confirmed • $expectedTomorrowLabel • 09:30 AM'),
+        );
 
         // Verify strict visual ordering: Title above Doctor Name, Doctor Name above Status/Time
         final titleTop = tester.getTopLeft(titleFinder).dy;
@@ -224,9 +232,14 @@ void main() {
           tester.widget<Text>(find.byKey(const Key('hero_appointment_doctor_name'))).data,
           equals('Dr. Rohitha'),
         );
+        final dayAfterDt = DateTime.now().add(const Duration(days: 2));
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        final expectedDayAfterLabel =
+            '${dayAfterDt.day.toString().padLeft(2, '0')} ${months[dayAfterDt.month - 1]} ${dayAfterDt.year}';
+
         expect(
           tester.widget<Text>(find.byKey(const Key('hero_appointment_status_time'))).data,
-          equals('Confirmed for 04:00 PM'),
+          equals('Confirmed • $expectedDayAfterLabel • 04:00 PM'),
         );
 
         // Now mark the remaining appointment CANCELLED -> Hero must revert to default empty state
@@ -248,7 +261,7 @@ void main() {
         expect(find.byKey(const Key('hero_appointment_doctor_name')), findsNothing);
         expect(
           tester.widget<Text>(find.byKey(const Key('hero_appointment_status_time'))).data,
-          equals('Book a verified doctor near you in under a minute.'),
+          equals('Book an appointment with a specialist to see it here.'),
         );
       },
     );

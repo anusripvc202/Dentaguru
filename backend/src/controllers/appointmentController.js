@@ -745,13 +745,16 @@ exports.bookAppointment = async (req, res) => {
         const effectiveTreatment = appointment.treatment || treatment || 'Medical Consultation';
 
         // 🔔 1. Persistent Notification to Concerned Doctor (Doctor-isolated)
-        await Notification.create({
-            recipient_role: 'Dentist',
-            recipient_id: appointment.dentist_id || dentistId || 'ALL',
-            title: 'New Appointment Booking',
-            message: `${patientDisplayName} booked an appointment (${effectiveTreatment}) with you on ${requestedDateStr} at ${normalizedSlot}. Status: PENDING.`,
-            type: 'appointment_request'
-        });
+        const targetDoctorNotifId = String(appointment.dentist_id || dentistId || '').trim();
+        if (targetDoctorNotifId && targetDoctorNotifId.toUpperCase() !== 'ALL') {
+            await Notification.create({
+                recipient_role: 'Dentist',
+                recipient_id: targetDoctorNotifId,
+                title: 'New Appointment Booking',
+                message: `${patientDisplayName} booked an appointment (${effectiveTreatment}) with you on ${requestedDateStr} at ${normalizedSlot}. Status: PENDING.`,
+                type: 'appointment_request'
+            });
+        }
 
         // 🔔 1b. Persistent Notification to Associated Clinic (ONLY when doctor belongs to a clinic)
         let clinicRecord = null;
@@ -1156,13 +1159,16 @@ exports.acceptAppointment = async (req, res) => {
         const patName = enriched.patient_name || 'Patient';
         const apptDateStr = (enriched.date || '').toString().split('T')[0];
 
-        await Notification.create({
-            recipient_role: 'Patient',
-            recipient_id: appointment.patient_id || 'ALL',
-            title: '🎉 Appointment Confirmed',
-            message: `Your appointment with ${docName} for ${appointment.treatment} on ${apptDateStr} at ${appointment.time_slot} has been confirmed.`,
-            type: 'appointment_confirmed'
-        });
+        const acceptPatientId = String(appointment.patient_id || '').trim();
+        if (acceptPatientId && acceptPatientId.toUpperCase() !== 'ALL') {
+            await Notification.create({
+                recipient_role: 'Patient',
+                recipient_id: acceptPatientId,
+                title: '🎉 Appointment Confirmed',
+                message: `Your appointment with ${docName} for ${appointment.treatment} on ${apptDateStr} at ${appointment.time_slot} has been confirmed.`,
+                type: 'appointment_confirmed'
+            });
+        }
 
         await Notification.create({
             recipient_role: 'Admin',
@@ -1217,13 +1223,16 @@ exports.rejectAppointment = async (req, res) => {
         const docName = enriched.dentist_name || 'Doctor';
         const patName = enriched.patient_name || 'Patient';
 
-        await Notification.create({
-            recipient_role: 'Patient',
-            recipient_id: appointment.patient_id || 'ALL',
-            title: '❌ Appointment Request Declined',
-            message: `${docName} was unable to accept appointment. ${reason || 'Please select an alternate date or doctor.'}`,
-            type: 'appointment_rejected'
-        });
+        const rejectPatientId = String(appointment.patient_id || '').trim();
+        if (rejectPatientId && rejectPatientId.toUpperCase() !== 'ALL') {
+            await Notification.create({
+                recipient_role: 'Patient',
+                recipient_id: rejectPatientId,
+                title: '❌ Appointment Request Declined',
+                message: `${docName} was unable to accept appointment. ${reason || 'Please select an alternate date or doctor.'}`,
+                type: 'appointment_rejected'
+            });
+        }
 
         await Notification.create({
             recipient_role: 'Admin',
@@ -1417,13 +1426,16 @@ exports.rescheduleAppointment = async (req, res) => {
         const docName = enriched.dentist_name || 'Doctor';
         const patName = enriched.patient_name || 'Patient';
 
-        await Notification.create({
-            recipient_role: 'Patient',
-            recipient_id: appointment.patient_id || 'ALL',
-            title: '📅 Rescheduling confirmation',
-            message: `Your appointment with ${docName} is confirmed for ${newDateStr} at ${newSlot}.`,
-            type: 'appointment_rescheduled'
-        });
+        const reschedPatientId = String(appointment.patient_id || '').trim();
+        if (reschedPatientId && reschedPatientId.toUpperCase() !== 'ALL') {
+            await Notification.create({
+                recipient_role: 'Patient',
+                recipient_id: reschedPatientId,
+                title: '📅 Rescheduling confirmation',
+                message: `Your appointment with ${docName} is confirmed for ${newDateStr} at ${newSlot}.`,
+                type: 'appointment_rescheduled'
+            });
+        }
 
         if (appointment.dentist_id) {
             await Notification.create({
@@ -1727,13 +1739,16 @@ exports.completeConsultation = async (req, res) => {
         });
 
         // 3. Dispatch Notifications to Patient & Admin
-        await Notification.create({
-            recipient_role: 'Patient',
-            recipient_id: appointment.patient_id || 'ALL',
-            title: '✅ Consultation Completed & E-Prescription Issued',
-            message: `Your consultation with ${docName} is complete. Tap to view medical records and prescriptions.`,
-            type: 'consultation_completed'
-        });
+        const completedPatientId = String(appointment.patient_id || '').trim();
+        if (completedPatientId && completedPatientId.toUpperCase() !== 'ALL') {
+            await Notification.create({
+                recipient_role: 'Patient',
+                recipient_id: completedPatientId,
+                title: '✅ Consultation Completed & E-Prescription Issued',
+                message: `Your consultation with ${docName} is complete. Tap to view medical records and prescriptions.`,
+                type: 'consultation_completed'
+            });
+        }
 
         await Notification.create({
             recipient_role: 'Admin',
@@ -2447,6 +2462,16 @@ exports.getNotifications = async (req, res) => {
         }
 
         if (!effectiveRole && !effectiveUserId) {
+            return res.json({ success: true, count: 0, unreadCount: 0, notifications: [] });
+        }
+
+        // Unregistered / unauthenticated patient requests must NEVER receive patient notifications
+        const effRoleLower = effectiveRole.toLowerCase();
+        if (effRoleLower === 'patient' && (!effectiveUserId || effectiveUserId.toUpperCase() === 'ALL')) {
+            return res.json({ success: true, count: 0, unreadCount: 0, notifications: [] });
+        }
+        if ((effRoleLower === 'dentist' || effRoleLower === 'doctor' || effRoleLower === 'clinic' || effRoleLower === 'clinic_admin') &&
+            (!effectiveUserId || effectiveUserId.toUpperCase() === 'ALL')) {
             return res.json({ success: true, count: 0, unreadCount: 0, notifications: [] });
         }
 

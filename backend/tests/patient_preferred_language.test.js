@@ -268,6 +268,144 @@ async function runTests() {
         }
     });
 
+    await test('9. New patients selecting English, Telugu, Hindi, Tamil -> register -> getPatientProfile returns exact language', async () => {
+        const origFindOne = Schemas.User.findOne;
+        const origFindByMobile = Schemas.User.findByMobile;
+        const origFindById = Schemas.User.findById;
+        const origCreate = Schemas.User.create;
+        const origFindByIdAndUpdate = Schemas.User.findByIdAndUpdate;
+
+        const dbById = new Map();
+        Schemas.User.findOne = async () => null;
+        Schemas.User.findByMobile = async () => null;
+        Schemas.User.findById = async (id) => dbById.get(id) || null;
+        Schemas.User.findByIdAndUpdate = async (id, patch) => {
+            const merged = { ...(dbById.get(id) || { id }), ...patch };
+            dbById.set(id, merged);
+            return merged;
+        };
+        Schemas.User.create = async (payload) => {
+            // Simulate real staging DB where users.languages column does not exist (only device_token persists)
+            const id = `pat-lang-${dbById.size + 1}`;
+            const row = {
+                id,
+                name: payload.name,
+                email: payload.email,
+                phone: payload.phone,
+                role: payload.role,
+                city: payload.city,
+                pincode: payload.pincode,
+                state: payload.state,
+                device_token: payload.device_token,
+            };
+            dbById.set(id, row);
+            return row;
+        };
+
+        try {
+            for (const lang of ['English', 'Telugu', 'Hindi', 'Tamil']) {
+                const regReq = {
+                    body: {
+                        name: `Patient ${lang}`,
+                        phone: `922222220${dbById.size + 1}`,
+                        role: 'Patient',
+                        city: 'Hyderabad',
+                        pincode: '500081',
+                        languages: [lang],
+                        preferredLanguage: lang,
+                    },
+                };
+                const regRes = createMockRes();
+                await authController.register(regReq, regRes);
+                assert.strictEqual(regRes.statusCode, 201);
+                assert.deepStrictEqual(regRes.body.user.languages, [lang]);
+                assert.strictEqual(regRes.body.user.preferredLanguage, lang);
+
+                // Fetch via GET /auth/patient/profile (same endpoint Patient Dashboard uses)
+                const profReq = { user: { id: regRes.body.user.id, role: 'Patient' } };
+                const profRes = createMockRes();
+                await authController.getPatientProfile(profReq, profRes);
+                assert.strictEqual(profRes.statusCode, 200);
+                assert.deepStrictEqual(profRes.body.user.languages, [lang]);
+                assert.strictEqual(profRes.body.user.preferredLanguage, lang);
+                assert.strictEqual(profRes.body.user.preferred_language, lang);
+            }
+        } finally {
+            Schemas.User.findOne = origFindOne;
+            Schemas.User.findByMobile = origFindByMobile;
+            Schemas.User.findById = origFindById;
+            Schemas.User.create = origCreate;
+            Schemas.User.findByIdAndUpdate = origFindByIdAndUpdate;
+        }
+    });
+
+    await test('10. Empty auto-created Patient stub upgrades cleanly on registration and persists selected Preferred Language', async () => {
+        const origFindOne = Schemas.User.findOne;
+        const origFindByMobile = Schemas.User.findByMobile;
+        const origFindById = Schemas.User.findById;
+        const origFindByIdAndUpdate = Schemas.User.findByIdAndUpdate;
+
+        let stubUser = {
+            id: 'pat-stub-1',
+            name: 'Patient',
+            email: 'user_9333333301@dentaguru.internal',
+            phone: '9333333301',
+            role: 'Patient',
+            city: '',
+            pincode: '',
+            device_token: JSON.stringify({
+                age: '',
+                gender: '',
+                city: '',
+                pincode: '',
+                languages: [],
+                preferredLanguage: '',
+                profileCompleted: false,
+            }),
+        };
+
+        Schemas.User.findOne = async () => null;
+        Schemas.User.findByMobile = async (phone) => (String(phone).includes('9333333301') ? { ...stubUser } : null);
+        Schemas.User.findById = async (id) => (id === stubUser.id ? { ...stubUser } : null);
+        Schemas.User.findByIdAndUpdate = async (id, patch) => {
+            stubUser = { ...stubUser, ...patch };
+            return { ...stubUser };
+        };
+
+        try {
+            const regReq = {
+                body: {
+                    name: 'Lakshmi Devi',
+                    phone: '9333333301',
+                    role: 'Patient',
+                    city: 'Vijayawada',
+                    pincode: '520001',
+                    languages: ['Telugu'],
+                    preferredLanguage: 'Telugu',
+                },
+            };
+            const regRes = createMockRes();
+            await authController.register(regReq, regRes);
+            assert.strictEqual(regRes.statusCode, 201, `Expected 201 stub upgrade, got ${regRes.statusCode}: ${JSON.stringify(regRes.body)}`);
+            assert.strictEqual(regRes.body.user.id, 'pat-stub-1');
+            assert.strictEqual(regRes.body.user.name, 'Lakshmi Devi');
+            assert.deepStrictEqual(regRes.body.user.languages, ['Telugu']);
+            assert.strictEqual(regRes.body.user.preferredLanguage, 'Telugu');
+
+            const profReq = { user: { id: 'pat-stub-1', role: 'Patient' } };
+            const profRes = createMockRes();
+            await authController.getPatientProfile(profReq, profRes);
+            assert.strictEqual(profRes.statusCode, 200);
+            assert.deepStrictEqual(profRes.body.user.languages, ['Telugu']);
+            assert.strictEqual(profRes.body.user.preferredLanguage, 'Telugu');
+        } finally {
+            Schemas.User.findOne = origFindOne;
+            Schemas.User.findByMobile = origFindByMobile;
+            Schemas.User.findById = origFindById;
+            Schemas.User.findByIdAndUpdate = origFindByIdAndUpdate;
+        }
+    });
+
     console.log(`\nResults: ${passed} passed, ${failed} failed\n`);
     process.exit(failed > 0 ? 1 : 0);
 }

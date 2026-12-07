@@ -1083,6 +1083,63 @@ class ApiService {
     }
 
     final effectiveRole = userRole.isNotEmpty ? userRole : (requestedRole ?? 'Patient');
+    final bool isDirectPatientRole = effectiveRole.toLowerCase() == 'patient';
+    List<String> resolveDirectLanguages() {
+      const placeholders = {
+        '',
+        'null',
+        'undefined',
+        'none',
+        'n/a',
+        'na',
+        'not provided',
+        'not specified',
+        'language not provided',
+        'unknown',
+        '-',
+      };
+      final collected = <String>[];
+      void addFrom(dynamic raw) {
+        if (raw == null) return;
+        if (raw is List) {
+          for (final item in raw) {
+            addFrom(item);
+          }
+        } else {
+          final s = raw.toString().trim();
+          if (s.isEmpty || placeholders.contains(s.toLowerCase())) return;
+          for (final part in s.split(RegExp(r'[,;/|]+'))) {
+            final clean = part.replaceAll(RegExp(r'\s+'), ' ').trim();
+            if (clean.isEmpty || placeholders.contains(clean.toLowerCase())) continue;
+            collected.add(clean);
+          }
+        }
+      }
+
+      addFrom(u['languages']);
+      if (collected.isEmpty) addFrom(tokenMeta['languages']);
+      if (collected.isEmpty) {
+        addFrom(
+          u['preferred_language'] ??
+              u['preferredLanguage'] ??
+              tokenMeta['preferredLanguage'] ??
+              tokenMeta['preferred_language'],
+        );
+      }
+      final seen = <String>{};
+      final unique = <String>[];
+      for (final item in collected) {
+        if (seen.add(item.toLowerCase())) unique.add(item);
+      }
+      return unique;
+    }
+
+    final directResolvedLanguages = resolveDirectLanguages();
+    final directEffectiveLanguages = isDirectPatientRole
+        ? directResolvedLanguages
+        : (directResolvedLanguages.isNotEmpty ? directResolvedLanguages : <String>['English']);
+    final directPreferredLanguage = directEffectiveLanguages.join(', ');
+
     return {
       'success': true,
       'data': {
@@ -1105,17 +1162,9 @@ class ApiService {
           'state': _cleanField(u['state'] ?? tokenMeta['state'] ?? tokenMeta['location']),
           'latitude': u['latitude'] ?? tokenMeta['latitude'],
           'longitude': u['longitude'] ?? tokenMeta['longitude'],
-          'languages': effectiveRole.toLowerCase() == 'patient'
-              ? (u['languages'] ?? tokenMeta['languages'] ?? const <String>[])
-              : (u['languages'] ?? tokenMeta['languages'] ?? ['English']),
-          if (effectiveRole.toLowerCase() == 'patient')
-            'preferredLanguage': (u['preferred_language'] ??
-                    u['preferredLanguage'] ??
-                    tokenMeta['preferredLanguage'] ??
-                    tokenMeta['preferred_language'] ??
-                    '')
-                .toString()
-                .trim(),
+          'languages': directEffectiveLanguages,
+          if (isDirectPatientRole) 'preferredLanguage': directPreferredLanguage,
+          if (isDirectPatientRole) 'preferred_language': directPreferredLanguage,
           'profilePhoto': u['biometric_token'] ?? tokenMeta['profilePhoto'],
           ...doctorExtra,
           ...clinicExtra,
@@ -1556,11 +1605,21 @@ class ApiService {
     bool completeProfile,
   })? debugUpdatePatientProfileOverride;
 
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function({String? patientId})?
+      debugFetchCurrentPatientProfileOverride;
+
+  @visibleForTesting
+  static Map<String, dynamic>? debugLastUpdatePatientProfilePayload;
+
   /// Fetch authenticated patient profile by JWT / Supabase ID
   Future<Map<String, dynamic>?> fetchCurrentPatientProfile({
     String? patientId,
     http.Client? client,
   }) async {
+    if (debugFetchCurrentPatientProfileOverride != null) {
+      return debugFetchCurrentPatientProfileOverride!(patientId: patientId);
+    }
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/auth/patient/profile');
       final response = await (client != null
@@ -1607,6 +1666,23 @@ class ApiService {
     bool completeProfile = true,
     http.Client? client,
   }) async {
+    final payloadMap = <String, dynamic>{
+      if (pincode != null) 'pincode': pincode.trim(),
+      if (age != null) 'age': age.trim(),
+      if (gender != null) 'gender': gender.trim(),
+      if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'profilePhoto': profilePhoto.trim(),
+      if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+      if (city != null) 'city': city.trim(),
+      if (address != null) 'address': address.trim(),
+      if (bloodGroup != null) 'bloodGroup': bloodGroup.trim(),
+      if (emergencyContact != null) 'emergencyContact': emergencyContact.trim(),
+      if (languages != null) 'languages': languages,
+      if (preferredLanguage != null) 'preferredLanguage': preferredLanguage.trim(),
+      if (preferredLanguage != null) 'preferred_language': preferredLanguage.trim(),
+      'completeProfile': completeProfile,
+    };
+    debugLastUpdatePatientProfilePayload = Map<String, dynamic>.from(payloadMap);
+
     if (debugUpdatePatientProfileOverride != null) {
       return debugUpdatePatientProfileOverride!(
         patientId: patientId,
@@ -1619,22 +1695,6 @@ class ApiService {
         completeProfile: completeProfile,
       );
     }
-
-    final payloadMap = <String, dynamic>{
-      if (pincode != null) 'pincode': pincode.trim(),
-      if (age != null) 'age': age.trim(),
-      if (gender != null) 'gender': gender.trim(),
-      if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'profilePhoto': profilePhoto.trim(),
-      if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
-      if (city != null) 'city': city.trim(),
-      if (address != null) 'address': address.trim(),
-      if (bloodGroup != null) 'bloodGroup': bloodGroup.trim(),
-      if (emergencyContact != null) 'emergencyContact': emergencyContact.trim(),
-      if (languages != null) 'languages': languages,
-      if (preferredLanguage != null && preferredLanguage.trim().isNotEmpty)
-        'preferredLanguage': preferredLanguage.trim(),
-      'completeProfile': completeProfile,
-    };
 
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/auth/patient/profile');
@@ -1688,9 +1748,25 @@ class ApiService {
       if (address != null) meta['address'] = address.trim();
       if (bloodGroup != null) meta['bloodGroup'] = bloodGroup.trim();
       if (emergencyContact != null) meta['emergencyContact'] = emergencyContact.trim();
-      if (languages != null && languages.isNotEmpty) meta['languages'] = languages;
-      if (preferredLanguage != null && preferredLanguage.trim().isNotEmpty) {
-        meta['preferredLanguage'] = preferredLanguage.trim();
+      if (languages != null) {
+        final cleanedFallbackLangs = languages
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        meta['languages'] = cleanedFallbackLangs;
+        meta['preferredLanguage'] = (preferredLanguage != null && preferredLanguage.trim().isNotEmpty)
+            ? preferredLanguage.trim()
+            : cleanedFallbackLangs.join(', ');
+      } else if (preferredLanguage != null) {
+        final cleanPref = preferredLanguage.trim();
+        meta['preferredLanguage'] = cleanPref;
+        if (cleanPref.isNotEmpty) {
+          meta['languages'] = cleanPref
+              .split(RegExp(r'[,;/|]+'))
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
       }
       if (profilePhoto != null && profilePhoto.trim().isNotEmpty) {
         meta['profilePhoto'] = profilePhoto.trim();
@@ -9523,6 +9599,12 @@ class ApiService {
     final effectiveUserId = (userId != null && userId.trim().isNotEmpty)
         ? userId.trim()
         : (SupabaseService.safeCurrentUser?.id ?? '');
+    final roleLower = (role ?? '').trim().toLowerCase();
+    final isAdminQuery = roleLower == 'admin' || roleLower == 'sub-admin' || roleLower == 'subadmin';
+    // Unregistered / unauthenticated non-admin users must never fetch notifications
+    if (!isAdminQuery && (effectiveUserId.isEmpty || effectiveUserId.toUpperCase() == 'ALL')) {
+      return [];
+    }
 
     // 1. Primary Express Backend Call
     try {
@@ -9549,27 +9631,23 @@ class ApiService {
       debugPrint('Express fetch notifications notice: $e');
     }
 
-    // 2. Direct Supabase Cloud Fallback
+    // 2. Direct Supabase Cloud Fallback (strictly scoped by authenticated recipient_id for non-admins)
     final client = SupabaseService.safeClient;
     if (client == null) {
       return [];
     }
     try {
-      final conds = <String>[];
-      if (role != null && role.isNotEmpty) {
-        conds.add('recipient_role.eq.$role');
-        conds.add('recipient_role.eq.ALL');
-        if (role.toLowerCase().contains('admin')) {
-          conds.add('recipient_id.eq.ALL_ADMINS');
-        }
-      }
-      if (effectiveUserId.isNotEmpty) {
-        conds.add('recipient_id.eq.$effectiveUserId');
-      }
-
       var query = client.from('notifications').select('*');
-      if (conds.isNotEmpty) {
+      if (isAdminQuery) {
+        final conds = <String>[
+          'recipient_role.eq.Admin',
+          'recipient_role.eq.Sub-Admin',
+          'recipient_id.eq.ALL_ADMINS',
+          if (effectiveUserId.isNotEmpty) 'recipient_id.eq.$effectiveUserId',
+        ];
         query = query.or(conds.join(','));
+      } else {
+        query = query.eq('recipient_id', effectiveUserId);
       }
       final res = await query.order('created_at', ascending: false).limit(100);
       if (res.isNotEmpty) {
@@ -9614,6 +9692,12 @@ class ApiService {
     final effectiveUserId = (userId != null && userId.trim().isNotEmpty)
         ? userId.trim()
         : (SupabaseService.safeCurrentUser?.id ?? '');
+    final roleLower = (role ?? '').trim().toLowerCase();
+    final isAdminQuery = roleLower == 'admin' || roleLower == 'sub-admin' || roleLower == 'subadmin';
+    // Unregistered / unauthenticated non-admin users must never mark notifications read
+    if (!isAdminQuery && (effectiveUserId.isEmpty || effectiveUserId.toUpperCase() == 'ALL')) {
+      return false;
+    }
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/notifications/read-all');
       final res = await http

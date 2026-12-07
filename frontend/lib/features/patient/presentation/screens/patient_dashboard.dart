@@ -70,6 +70,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     super.initState();
     _currentIndex = widget.initialTabIndex.clamp(0, 4);
     _patientService.addListener(_onServiceUpdate);
+    _patientService.syncCurrentPatientProfileFromApi();
     _patientService.syncAllDataFromApi();
     _patientService.syncAppointmentsFromApi();
     _patientService.syncDoctorsFromApi(includeUnavailable: true);
@@ -78,14 +79,22 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     _patientService.syncReferralsFromApi();
     _patientService.syncNotificationsFromApi(role: 'Patient');
 
-    // Automatically restore the logged-in patient's preferred app language
+    // Automatically restore the logged-in patient's preferred communication language
     final sess = SessionService().currentSession;
     final activePid = (sess?.userId ?? _patientService.currentPatient.id).trim();
-    if (activePid.isNotEmpty && PatientLocaleService().activePatientId != activePid) {
+    final initialLangs = _patientService.currentPatient.cleanLanguages;
+    final initialPrefLang = (sess?.metadata['preferredLanguage'] ??
+            sess?.metadata['preferred_language'] ??
+            '')
+        .toString()
+        .trim();
+    if (activePid.isNotEmpty &&
+        PatientLocaleService().activePatientId != activePid &&
+        (initialPrefLang.isNotEmpty || initialLangs.isNotEmpty)) {
       PatientLocaleService().restoreLanguageForPatient(
         patientId: activePid,
-        serverPreferredLanguage: sess?.metadata['preferredLanguage']?.toString(),
-        fallbackLanguages: _patientService.currentPatient.languages,
+        serverPreferredLanguage: initialPrefLang.isNotEmpty ? initialPrefLang : null,
+        fallbackLanguages: initialLangs,
       );
     }
 
@@ -922,7 +931,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     InkWell(
                       key: const Key('dashboard_profile_avatar_button'),
                       onTap: () {
-                        _patientService.syncPatientsFromApi();
+                        _patientService.syncCurrentPatientProfileFromApi();
                         setState(() => _currentIndex = 4);
                       },
                       borderRadius: BorderRadius.circular(30),
@@ -1214,14 +1223,35 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     final l10n = PatientLocaleService();
     final statusLabel = l10n.formatStatus(visit.status);
 
+    final visitDate = _resolveAppointmentStartDateTime(visit);
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final dateLabel =
+        '${visitDate.day.toString().padLeft(2, '0')} ${months[visitDate.month - 1]} ${visitDate.year}';
+
     final slot = (visit.confirmedTimeSlot ?? '').trim();
     final hasValidSlot = slot.isNotEmpty &&
         slot.toLowerCase() != 'null' &&
         slot.toLowerCase() != 'pending review';
-    if (hasValidSlot) {
-      return '$statusLabel • ${l10n.formatTimeSlot(slot)}';
-    }
-    return statusLabel;
+
+    final parts = <String>[
+      statusLabel,
+      dateLabel,
+      if (hasValidSlot) l10n.formatTimeSlot(slot),
+    ];
+    return parts.join(' • ');
   }
 
   Widget _buildHomeTab() {
@@ -8389,7 +8419,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Text(
-                                '${l10n.t('active_app_language')}: ${selectedLanguages.isNotEmpty ? selectedLanguages.join(', ') : 'Not Set'}',
+                                '${l10n.t('active_app_language')}: ${selectedLanguages.isNotEmpty ? selectedLanguages.join(', ') : PatientProfile.languageNotProvidedLabel}',
                                 style: const TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
@@ -8795,6 +8825,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     );
     String selectedGender = patient.hasValidGender ? patient.gender.trim() : '';
     String selectedBloodGroup = _resolvePatientBloodGroup(patient);
+    final List<String> selectedEditLanguages = List<String>.from(patient.cleanLanguages);
     String? errorMsg;
 
     showModalBottomSheet(
@@ -8968,6 +8999,69 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           ),
                         ),
                       ),
+                      const SizedBox(height: 14),
+                      Text(
+                        l10n.t('preferred_languages'),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.5,
+                          color: Color(0xFF475569),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        key: const Key('edit_profile_languages_wrap'),
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: _profileLanguageOptions.map((lang) {
+                          final opt = resolvePatientLanguageOption(lang);
+                          final isSelected = selectedEditLanguages.any(
+                            (l) => l.trim().toLowerCase() == lang.trim().toLowerCase(),
+                          );
+                          return InkWell(
+                            key: Key('edit_profile_lang_chip_$lang'),
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () {
+                              setModalState(() {
+                                final idx = selectedEditLanguages.indexWhere(
+                                  (l) => l.trim().toLowerCase() == lang.trim().toLowerCase(),
+                                );
+                                if (idx != -1) {
+                                  selectedEditLanguages.removeAt(idx);
+                                } else {
+                                  selectedEditLanguages.add(lang);
+                                }
+                              });
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: isSelected ? AppTheme.gsNavy : const Color(0xFFF8FAFC),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: isSelected ? AppTheme.gsNavy : const Color(0xFFCBD5E1),
+                                ),
+                              ),
+                              child: Text(
+                                opt.nativeName,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  height: 1.25,
+                                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                  color: isSelected ? Colors.white : AppTheme.textDark,
+                                  fontFamilyFallback: opt.fontFallback.isNotEmpty
+                                      ? opt.fontFallback
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
                       const SizedBox(height: 18),
                       ElevatedButton(
                         key: const Key('save_profile_changes_button'),
@@ -8997,7 +9091,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             city: cityCtrl.text.trim(),
                             pincode: pincodeCtrl.text.trim(),
                             state: patient.state,
-                            languages: patient.languages,
+                            languages: List<String>.from(selectedEditLanguages),
                             photoBytes: patient.photoBytes,
                           );
                           Navigator.of(sheetCtx).pop();

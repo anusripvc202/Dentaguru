@@ -29,6 +29,33 @@ const List<String> kGsHealthLanguages = <String>[
   'Odia',
 ];
 
+/// Native-script display labels strictly for Patient Registration → Preferred Communication Languages.
+/// Stored and submitted values remain the canonical English keys in [kGsHealthLanguages].
+const Map<String, String> kPatientRegistrationNativeLanguageLabels = <String, String>{
+  'English': 'English',
+  'Hindi': 'हिन्दी',
+  'Telugu': 'తెలుగు',
+  'Tamil': 'தமிழ்',
+  'Kannada': 'ಕನ್ನಡ',
+  'Malayalam': 'മലയാളം',
+  'Marathi': 'मराठी',
+  'Bengali': 'বাংলা',
+  'Gujarati': 'ગુજરાતી',
+  'Urdu': 'اردو',
+};
+
+const Map<String, List<String>> _kPatientNativeLanguageFontFallbacks = <String, List<String>>{
+  'Hindi': ['Noto Sans Devanagari', 'Nirmala UI', 'Mangal', 'sans-serif'],
+  'Marathi': ['Noto Sans Devanagari', 'Nirmala UI', 'Mangal', 'sans-serif'],
+  'Telugu': ['Noto Sans Telugu', 'Nirmala UI', 'Gautami', 'sans-serif'],
+  'Tamil': ['Noto Sans Tamil', 'Nirmala UI', 'Latha', 'sans-serif'],
+  'Kannada': ['Noto Sans Kannada', 'Nirmala UI', 'Tunga', 'sans-serif'],
+  'Malayalam': ['Noto Sans Malayalam', 'Nirmala UI', 'Kartika', 'sans-serif'],
+  'Bengali': ['Noto Sans Bengali', 'Nirmala UI', 'Vrinda', 'sans-serif'],
+  'Gujarati': ['Noto Sans Gujarati', 'Nirmala UI', 'Shruti', 'sans-serif'],
+  'Urdu': ['Noto Nastaliq Urdu', 'Noto Naskh Arabic', 'Segoe UI', 'sans-serif'],
+};
+
 /// Patient-friendly chip labels for stored dental specialty values.
 /// The stored value (e.g. 'General Dentistry') is what is submitted to the
 /// backend, so existing specialty matching keeps working unchanged.
@@ -1592,12 +1619,19 @@ class GsHealthRegistrationView extends StatelessWidget {
   }
 
   Widget _buildPreferredLanguagesWrap() {
+    final bool usePatientNativeLabels = selectedRole == UserRole.patient;
     return Wrap(
       key: const Key('reg_languages_wrap'),
       spacing: 8,
       runSpacing: 9,
       children: kGsHealthLanguages.map((lang) {
         final bool isSelected = selectedLanguages.contains(lang);
+        final String displayLabel = usePatientNativeLabels
+            ? (kPatientRegistrationNativeLanguageLabels[lang] ?? lang)
+            : lang;
+        final List<String>? fontFallback = usePatientNativeLabels
+            ? _kPatientNativeLanguageFontFallbacks[lang]
+            : null;
         return Semantics(
           button: true,
           selected: isSelected,
@@ -1622,12 +1656,16 @@ class GsHealthRegistrationView extends StatelessWidget {
                   ),
                 ),
                 child: Text(
-                  lang,
+                  displayLabel,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.plusJakartaSans(
                     fontSize: 13.5,
+                    height: 1.25,
                     fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
                     color: isSelected ? Colors.white : const Color(0xFF1E293B),
-                  ),
+                  ).copyWith(fontFamilyFallback: fontFallback),
                 ),
               ),
             ),

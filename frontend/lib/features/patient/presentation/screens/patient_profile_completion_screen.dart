@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../../core/constants/patient_profile_requirements.dart';
+import '../../../../core/l10n/patient_l10n_keys.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
@@ -86,11 +87,7 @@ class _PatientProfileCompletionScreenState
     _selectedGender = patient.hasValidGender ? patient.gender.trim() : null;
     final cleanBg = patient.bloodGroup.trim();
     _selectedBloodGroup = cleanBg.isNotEmpty ? cleanBg : null;
-    final initLangs = patient.languages
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList();
-    _selectedLanguages = initLangs.isNotEmpty ? initLangs : <String>['English'];
+    _selectedLanguages = List<String>.from(patient.cleanLanguages);
   }
 
   @override
@@ -229,9 +226,7 @@ class _PatientProfileCompletionScreenState
 
     setState(() => _isSubmitting = true);
 
-    final effectiveLangs = _selectedLanguages.isNotEmpty
-        ? List<String>.from(_selectedLanguages)
-        : <String>['English'];
+    final effectiveLangs = List<String>.from(_selectedLanguages);
 
     final res = await _patientService.completePatientProfile(
       photoBytes: _photoBytes,
@@ -846,6 +841,8 @@ class _PatientProfileCompletionScreenState
                         final selected = _selectedLanguages.any(
                           (l) => l.toLowerCase() == lang.toLowerCase(),
                         );
+                        final langOpt = resolvePatientLanguageOption(lang);
+                        final displayLabel = langOpt.nativeName;
                         return InkWell(
                           key: Key('profile_completion_lang_$lang'),
                           onTap: () => _toggleLanguage(lang),
@@ -867,14 +864,21 @@ class _PatientProfileCompletionScreenState
                               ),
                             ),
                             child: Text(
-                              lang,
+                              displayLabel,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 13,
+                                fontSize: 13.5,
+                                height: 1.25,
                                 fontWeight: selected
                                     ? FontWeight.w700
                                     : FontWeight.w600,
                                 color:
                                     selected ? Colors.white : AppTheme.textDark,
+                                fontFamilyFallback: langOpt.fontFallback.isNotEmpty
+                                    ? langOpt.fontFallback
+                                    : null,
                               ),
                             ),
                           ),

@@ -451,7 +451,8 @@ exports.register = async (req, res) => {
         if (existingPhone) {
             const canUpgradeStub = (normalizedRole.toLowerCase().includes('clinic') ||
                 normalizedRole.toLowerCase().includes('dentist') ||
-                normalizedRole.toLowerCase().includes('doctor')) &&
+                normalizedRole.toLowerCase().includes('doctor') ||
+                normalizedRole.toLowerCase() === 'patient') &&
                 isAutoCreatedEmptyPatientStub(existingPhone);
             if (canUpgradeStub) {
                 upgradablePatientStub = existingPhone;
@@ -793,6 +794,8 @@ exports.register = async (req, res) => {
                 pincode: effectivePincode,
                 latitude: effectiveLatitude,
                 longitude: effectiveLongitude,
+                languages: finalLanguages,
+                preferredLanguage: finalPreferredLanguage,
                 device_token: metaDeviceToken,
                 ...(resolvedProfilePhotoUrl ? { biometric_token: resolvedProfilePhotoUrl } : {}),
             };
@@ -3278,7 +3281,11 @@ exports.verifyOTP = async (req, res) => {
             }
             if (lookupResult.status === 'MATCHED') {
                 if (isForRegistration &&
-                    (requestedRoleLower.includes('clinic') || requestedRoleLower.includes('dentist') || requestedRoleLower.includes('doctor')) &&
+                    (requestedRoleLower.includes('clinic') ||
+                        requestedRoleLower.includes('dentist') ||
+                        requestedRoleLower.includes('doctor') ||
+                        requestedRoleLower === 'patient' ||
+                        requestedRoleLower === '') &&
                     isAutoCreatedEmptyPatientStub(lookupResult.user)) {
                     return res.json({
                         success: true,
@@ -3654,6 +3661,7 @@ exports.updatePatientProfile = async (req, res) => {
             emergencyContact,
             languages,
             preferredLanguage,
+            preferred_language,
             pincode,
             age,
             gender,
@@ -3661,6 +3669,7 @@ exports.updatePatientProfile = async (req, res) => {
             completeProfile
         } = req.body || {};
 
+        const incomingPreferredLang = preferredLanguage !== undefined ? preferredLanguage : preferred_language;
         const requireComplete = completeProfile !== false;
 
         const nextPincode = pincode !== undefined
@@ -3687,12 +3696,15 @@ exports.updatePatientProfile = async (req, res) => {
         const nextBloodGroup = bloodGroup !== undefined
             ? String(bloodGroup || '').trim()
             : String(existingUser.blood_group || existingMeta.bloodGroup || '').trim();
-        const hasIncomingLanguageUpdate = languages !== undefined || preferredLanguage !== undefined;
+        const hasIncomingLanguageUpdate = languages !== undefined || incomingPreferredLang !== undefined;
         let nextLanguages;
         if (languages !== undefined) {
             nextLanguages = parseLanguageList(languages);
-        } else if (preferredLanguage !== undefined) {
-            nextLanguages = parseLanguageList(preferredLanguage);
+            if (nextLanguages.length === 0 && incomingPreferredLang !== undefined) {
+                nextLanguages = parseLanguageList(incomingPreferredLang);
+            }
+        } else if (incomingPreferredLang !== undefined) {
+            nextLanguages = parseLanguageList(incomingPreferredLang);
         } else {
             nextLanguages = extractPatientLanguageInfo(existingUser, { overrideMeta: existingMeta }).languages;
         }

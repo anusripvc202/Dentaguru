@@ -551,14 +551,22 @@ exports.markAdminReviewed = async (req, res) => {
                 admin_notes: notes || 'Admin reviewed symptoms and is selecting a specialized dentist.'
             });
 
-            // Notify patient that admin reviewed the request
-            await Notification.create({
-                recipient_role: 'Patient',
-                recipient_id: problemReq.patient_id || 'ALL',
-                title: '📋 Admin Review Completed',
-                message: 'Admin has reviewed your symptoms. A specialized doctor will be assigned shortly.',
-                type: 'admin_reviewed'
-            });
+            // Notify ONLY the specific registered patient whose symptoms were genuinely reviewed
+            const validPatientId = String(problemReq.patient_id || '').trim();
+            const isCompletedReview =
+                updatedReq && String(updatedReq.status || '').trim().toUpperCase() === 'ADMIN_REVIEWED';
+            if (isCompletedReview && validPatientId && validPatientId.toUpperCase() !== 'ALL') {
+                const registeredPatient = await User.findById(validPatientId).catch(() => null);
+                if (registeredPatient) {
+                    await Notification.create({
+                        recipient_role: 'Patient',
+                        recipient_id: registeredPatient.id || validPatientId,
+                        title: '📋 Admin Review Completed',
+                        message: 'Admin has reviewed your symptoms. A specialized doctor will be assigned shortly.',
+                        type: 'admin_reviewed'
+                    });
+                }
+            }
 
             return res.json({
                 success: true,
@@ -674,14 +682,17 @@ exports.suggestDentist = async (req, res) => {
             notes: notes || 'Admin suggested dentist based on location & specialty matching'
         });
 
-        // 3. Create In-App Notification for Patient & Dentist
-        await Notification.create({
-            recipient_role: 'Patient',
-            recipient_id: problemReq.patient_id || 'ALL',
-            title: '🩺 Doctor Suggested by Admin',
-            message: `Admin has reviewed your consultation request and suggested ${docName}. Tap to view profile.`,
-            type: 'doctor_suggested'
-        });
+        // 3. Create In-App Notification for Patient & Dentist (never broadcast to ALL)
+        const suggestPatientId = String(problemReq.patient_id || '').trim();
+        if (suggestPatientId && suggestPatientId.toUpperCase() !== 'ALL') {
+            await Notification.create({
+                recipient_role: 'Patient',
+                recipient_id: suggestPatientId,
+                title: '🩺 Doctor Suggested by Admin',
+                message: `Admin has reviewed your consultation request and suggested ${docName}. Tap to view profile.`,
+                type: 'doctor_suggested'
+            });
+        }
 
         if (dentist || resolvedDentistUserId) {
             await Notification.create({
@@ -964,14 +975,16 @@ exports.acceptProblemRequest = async (req, res) => {
         // 4. Notifications
         try {
             const problemReq = await PatientProblemRequest.findById(id);
-            const pId = problemReq ? problemReq.patient_id : 'ALL';
-            await Notification.create({
-                recipient_role: 'Patient',
-                recipient_id: pId || 'ALL',
-                title: '🎉 Consultation Accepted!',
-                message: `Your dentist has accepted the consultation. Confirmed Time Slot: ${slotText}`,
-                type: 'referral_accepted'
-            });
+            const pId = String(problemReq?.patient_id || '').trim();
+            if (pId && pId.toUpperCase() !== 'ALL') {
+                await Notification.create({
+                    recipient_role: 'Patient',
+                    recipient_id: pId,
+                    title: '🎉 Consultation Accepted!',
+                    message: `Your dentist has accepted the consultation. Confirmed Time Slot: ${slotText}`,
+                    type: 'referral_accepted'
+                });
+            }
             await Notification.create({
                 recipient_role: 'Admin',
                 recipient_id: 'ALL',

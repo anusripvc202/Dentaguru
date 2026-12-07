@@ -469,6 +469,10 @@ class SessionService {
     else if (normalizedRole.contains('patient')) {
       final meta = session.metadata;
       final parsedPhoto = PatientProfile.parseProfilePhoto(meta['profilePhoto']);
+      final metaLangs = PatientProfile.parseLanguages(
+        meta['languages'],
+        preferredFallback: meta['preferredLanguage'] ?? meta['preferred_language'],
+      );
       PatientProblemService().updatePatientProfile(
         id: session.userId,
         name: session.name ?? (session.email?.split('@').first ?? 'Patient'),
@@ -481,19 +485,19 @@ class SessionService {
         address: meta['address']?.toString() ?? '',
         city: meta['city']?.toString() ?? '',
         pincode: meta['pincode']?.toString() ?? '',
+        languages: metaLangs,
         photoBytes: parsedPhoto.bytes,
         profileImageUrl: parsedPhoto.url,
         preserveExistingPhoto: false,
         syncRemote: false,
       );
-      final metaLangs = meta['languages'] is List
-          ? (meta['languages'] as List).map((e) => e.toString()).toList()
-          : PatientProblemService().currentPatient.languages;
-      await PatientLocaleService().restoreLanguageForPatient(
-        patientId: session.userId,
-        serverPreferredLanguage: meta['preferredLanguage']?.toString(),
-        fallbackLanguages: metaLangs,
-      );
+      if (metaLangs.isNotEmpty) {
+        await PatientLocaleService().restoreLanguageForPatient(
+          patientId: session.userId,
+          serverPreferredLanguage: (meta['preferredLanguage'] ?? meta['preferred_language'])?.toString(),
+          fallbackLanguages: metaLangs,
+        );
+      }
       PatientProblemService().syncCurrentPatientProfileFromApi();
     }
 

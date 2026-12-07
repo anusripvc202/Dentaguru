@@ -2625,10 +2625,16 @@ class PatientProblemService extends ChangeNotifier {
     required String title,
     required String message,
   }) {
+    final cleanRole = recipientRole.trim();
+    final cleanRecId = recipientId.trim();
+    if (cleanRole.toLowerCase() == 'patient' &&
+        (cleanRecId.isEmpty || cleanRecId.toUpperCase() == 'ALL')) {
+      return;
+    }
     final notif = AppNotificationModel(
       id: 'NOTIF-${DateTime.now().millisecondsSinceEpoch}-${++_notificationSeq}',
-      recipientRole: recipientRole,
-      recipientId: recipientId,
+      recipientRole: cleanRole,
+      recipientId: cleanRecId,
       title: title,
       message: message,
       timestamp: DateTime.now(),
@@ -3863,9 +3869,15 @@ class PatientProblemService extends ChangeNotifier {
   }) async {
     try {
       final effectiveAdmin = isAdminContext ?? _isEffectiveAdminContext;
+      final sessRoleCheck = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
+      final bool isPatientSession = !effectiveAdmin &&
+          !_isDentistMode &&
+          !_isClinicMode &&
+          sessRoleCheck == 'patient';
       await Future.wait([
         syncSpecialtiesFromApi(),
         syncPatientsFromApi(),
+        if (isPatientSession) syncCurrentPatientProfileFromApi(),
         syncClinicsFromApi(),
         syncDoctorsFromApi(adminView: effectiveAdmin, forceRefresh: forceRefresh),
         syncMedicalRecordsFromApi(),
@@ -4517,24 +4529,34 @@ class PatientProblemService extends ChangeNotifier {
       if (parsedPhoto.bytes != null) currentPatient.photoBytes = parsedPhoto.bytes;
       if (parsedPhoto.url != null) currentPatient.profileImageUrl = parsedPhoto.url;
 
-      final rawLangs = remoteUser['languages'];
-      if (rawLangs is List && rawLangs.isNotEmpty) {
-        final cleanedLangs = rawLangs
-            .map((e) => e.toString().trim())
-            .where((e) => e.isNotEmpty)
-            .toList();
-        if (cleanedLangs.isNotEmpty) {
-          currentPatient.languages = cleanedLangs;
-        }
-      }
       final remotePrefLang = PatientProfile._cleanString(
         remoteUser['preferredLanguage'] ?? remoteUser['preferred_language'],
       );
-      if (remotePrefLang.isNotEmpty || currentPatient.languages.isNotEmpty) {
+      final bool hasRemoteLangField = remoteUser.containsKey('languages') ||
+          remoteUser.containsKey('preferredLanguage') ||
+          remoteUser.containsKey('preferred_language');
+      if (hasRemoteLangField) {
+        final syncedLangs = PatientProfile.parseLanguages(
+          remoteUser['languages'],
+          preferredFallback: remotePrefLang,
+        );
+        currentPatient.languages = syncedLangs;
+        try {
+          await SessionService().updateSessionUser(
+            additionalMetadata: {
+              'languages': syncedLangs,
+              'preferredLanguage': syncedLangs.join(', '),
+            },
+          );
+        } catch (_) {}
+      }
+      if (remotePrefLang.isNotEmpty || currentPatient.cleanLanguages.isNotEmpty) {
         await PatientLocaleService().restoreLanguageForPatient(
           patientId: currentPatient.id.trim().isNotEmpty ? currentPatient.id.trim() : sess.userId,
-          serverPreferredLanguage: remotePrefLang.isNotEmpty ? remotePrefLang : null,
-          fallbackLanguages: currentPatient.languages,
+          serverPreferredLanguage: remotePrefLang.isNotEmpty
+              ? remotePrefLang
+              : currentPatient.cleanLanguages.join(', '),
+          fallbackLanguages: currentPatient.cleanLanguages,
         );
       }
 
@@ -6995,12 +7017,12 @@ class PatientProblemService extends ChangeNotifier {
         ? profileImageUrl.trim()
         : (preserveExistingPhoto && photoBytes == null ? currentPatient.profileImageUrl : null);
 
-    final effectiveLanguages = (languages != null && languages.isNotEmpty)
-        ? List<String>.from(languages)
-        : (currentPatient.languages.isNotEmpty ? List<String>.from(currentPatient.languages) : <String>['English']);
     final previousPatientId = currentPatient.id.trim();
     final effectiveId = id.trim().isNotEmpty ? id.trim() : previousPatientId;
     final bool patientSwitched = effectiveId.isNotEmpty && effectiveId != previousPatientId;
+    final effectiveLanguages = languages != null
+        ? PatientProfile.parseLanguages(languages)
+        : (patientSwitched ? <String>[] : List<String>.from(currentPatient.cleanLanguages));
     final effectiveState = state.trim().isNotEmpty ? state.trim() : currentPatient.state;
     final cleanGender = gender.trim().toLowerCase() == 'null' ? '' : gender.trim();
     final cleanAge = age.trim().toLowerCase() == 'null' ? '' : age.trim();
@@ -7013,6 +7035,7 @@ class PatientProblemService extends ChangeNotifier {
       _myClinicIds.clear();
       _myClinicsOwnerPatientId = '';
       _myClinicsMutationEpoch++;
+      _appNotifications.removeWhere((n) => n.recipientRole.trim().toLowerCase() == 'patient');
     }
 
     currentPatient = PatientProfile(
@@ -7039,6 +7062,29 @@ class PatientProblemService extends ChangeNotifier {
     }
 
     if (syncRemote && (email.trim().isNotEmpty || phone.trim().isNotEmpty || effectiveId.isNotEmpty)) {
+      final String prefLangStr = effectiveLanguages.join(', ');
+      if (effectiveLanguages.isNotEmpty) {
+        PatientLocaleService().setLanguage(
+          prefLangStr,
+          patientId: effectiveId,
+        );
+      }
+      SessionService().updateSessionUser(
+        name: currentPatient.name,
+        phone: currentPatient.phone.isNotEmpty ? currentPatient.phone : null,
+        email: currentPatient.email.isNotEmpty ? currentPatient.email : null,
+        additionalMetadata: {
+          'age': cleanAge,
+          'gender': cleanGender,
+          'pincode': cleanPincode,
+          'city': city.trim(),
+          'address': address.trim(),
+          'bloodGroup': currentPatient.bloodGroup,
+          'emergencyContact': currentPatient.emergencyContact,
+          'languages': effectiveLanguages,
+          'preferredLanguage': prefLangStr,
+        },
+      );
       try {
         final photoPayload = cachedPhoto != null
             ? 'data:image/png;base64,${base64Encode(cachedPhoto)}'
@@ -7054,6 +7100,7 @@ class PatientProblemService extends ChangeNotifier {
           bloodGroup: currentPatient.bloodGroup,
           emergencyContact: currentPatient.emergencyContact,
           languages: effectiveLanguages,
+          preferredLanguage: prefLangStr,
           profilePhoto: photoPayload,
           completeProfile: false,
         );
@@ -7086,11 +7133,10 @@ class PatientProblemService extends ChangeNotifier {
         address != null ? address.trim() : currentPatient.address.trim();
     final cleanBloodInput =
         bloodGroup != null ? bloodGroup.trim() : currentPatient.bloodGroup.trim();
-    final effectiveLanguages = (languages != null && languages.isNotEmpty)
-        ? languages.map((l) => l.trim()).where((l) => l.isNotEmpty).toList()
-        : (currentPatient.languages.isNotEmpty
-            ? currentPatient.languages
-            : <String>['English']);
+    final effectiveLanguages = languages != null
+        ? PatientProfile.parseLanguages(languages)
+        : List<String>.from(currentPatient.cleanLanguages);
+    final effectivePreferredLanguage = effectiveLanguages.join(', ');
     final effectiveBytes = photoBytes ?? currentPatient.photoBytes;
     final effectiveUrl = (profileImageUrl != null && profileImageUrl.trim().isNotEmpty)
         ? profileImageUrl.trim()
@@ -7166,6 +7212,7 @@ class PatientProblemService extends ChangeNotifier {
       address: cleanAddressInput,
       bloodGroup: cleanBloodInput,
       languages: effectiveLanguages,
+      preferredLanguage: effectivePreferredLanguage,
       completeProfile: true,
     );
 
@@ -7196,6 +7243,14 @@ class PatientProblemService extends ChangeNotifier {
       syncRemote: false,
     );
 
+    if (effectiveLanguages.isNotEmpty) {
+      await PatientLocaleService().restoreLanguageForPatient(
+        patientId: existingPatientId,
+        serverPreferredLanguage: effectivePreferredLanguage,
+        fallbackLanguages: effectiveLanguages,
+      );
+    }
+
     await SessionService().updateSessionUser(
       name: effectiveName,
       additionalMetadata: {
@@ -7206,6 +7261,7 @@ class PatientProblemService extends ChangeNotifier {
         'address': cleanAddressInput,
         'bloodGroup': cleanBloodInput,
         'languages': effectiveLanguages,
+        'preferredLanguage': effectivePreferredLanguage,
         if (photoData.isNotEmpty) 'profilePhoto': photoData,
         'isProfileComplete': true,
       },
@@ -7243,11 +7299,13 @@ class PatientProblemService extends ChangeNotifier {
     _myClinicsOwnerPatientId = '';
     _myClinicsMutationEpoch++;
     _userPhotoCache.clear();
+    _appNotifications.clear();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('dentaguru_patient_profile');
       await prefs.remove('dentaguru_my_doctor_ids');
       await prefs.remove('dentaguru_my_clinic_ids');
+      await prefs.remove('dentaguru_app_notifications');
     } catch (_) {}
     notifyListeners();
   }
@@ -7264,10 +7322,7 @@ class PatientProblemService extends ChangeNotifier {
     final effectiveLanguages = cleaned.isNotEmpty ? cleaned : <String>['English'];
     final activeLang = (preferredLanguage != null && preferredLanguage.trim().isNotEmpty)
         ? preferredLanguage.trim()
-        : (effectiveLanguages.firstWhere(
-            (l) => l.toLowerCase() != 'english',
-            orElse: () => effectiveLanguages.first,
-          ));
+        : effectiveLanguages.join(', ');
 
     currentPatient.languages = effectiveLanguages;
     await PatientLocaleService().setLanguage(
@@ -9935,8 +9990,7 @@ class PatientProblemService extends ChangeNotifier {
       if (clinicName != null && clinicName.trim().isNotEmpty) candidateIds.add(clinicName.trim());
       if (_authenticatedClinicName.isNotEmpty) candidateIds.add(_authenticatedClinicName);
     } else if (isPatientRole) {
-      if (currentPatient.id.isNotEmpty) candidateIds.add(currentPatient.id);
-      if (currentPatient.name.isNotEmpty) candidateIds.add(currentPatient.name);
+      if (currentPatient.id.trim().isNotEmpty) candidateIds.add(currentPatient.id.trim());
     } else if (isAdminRole) {
       if (_subAdminId.isNotEmpty) candidateIds.add(_subAdminId);
       candidateIds.add('ALL_ADMINS');
@@ -9971,9 +10025,11 @@ class PatientProblemService extends ChangeNotifier {
         return candidateLower.contains(nRecLower);
       }
       if (isPatientRole) {
+        // Strict patient-ID isolation: unregistered users (no patient ID) and wildcard 'ALL' rows are never shown
+        if (candidateIds.isEmpty) return false;
+        if (nRec.isEmpty || nRecUpper == 'ALL') return false;
         final roleMatch = nRole == 'patient' || nRole == 'all';
         if (!roleMatch) return false;
-        if (nRecUpper == 'ALL' || candidateIds.isEmpty) return true;
         return candidateIds.contains(nRec);
       }
       return nRole == normRole || candidateIds.contains(nRec);
@@ -10019,16 +10075,30 @@ class PatientProblemService extends ChangeNotifier {
         }
       }
 
+      final String cleanEffectiveUserId = (effectiveUserId ?? '').trim();
+      final bool isPatientSync = effectiveRole.toLowerCase() == 'patient';
+      if (isPatientSync && (cleanEffectiveUserId.isEmpty || cleanEffectiveUserId.toUpperCase() == 'ALL')) {
+        _appNotifications.removeWhere((n) => n.recipientRole.trim().toLowerCase() == 'patient');
+        _saveToStorage();
+        notifyListeners();
+        return;
+      }
+
       final rawList = await _api.fetchNotifications(
         role: effectiveRole,
-        userId: effectiveUserId,
+        userId: cleanEffectiveUserId,
       );
 
       final Map<String, AppNotificationModel> notifMap = {};
 
-      // 1. Keep notifications belonging to other roles/sessions or local-only alerts
+      // 1. Keep notifications belonging to other roles; for Patient role, replace stale Patient notifications
+      //    so cached alerts from a previous patient session can never bleed into a new session.
       for (final n in _appNotifications) {
-        if (n.id.isNotEmpty) notifMap[n.id] = n;
+        if (n.id.isEmpty) continue;
+        if (isPatientSync && n.recipientRole.trim().toLowerCase() == 'patient') {
+          continue;
+        }
+        notifMap[n.id] = n;
       }
 
       // 2. Add/update API notifications from DB (authoritative read status from Supabase)

@@ -1188,10 +1188,26 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           final String loginCity = cleanVal(userData['city'] ?? dbProfileMeta['city'] ?? cachedMap['city'] ?? authMeta['city']);
           final String loginBloodGroup = cleanVal(userData['bloodGroup'] ?? userData['blood_group'] ?? dbProfileMeta['bloodGroup'] ?? cachedMap['bloodGroup'] ?? authMeta['bloodGroup']);
           final String loginEmergency = cleanVal(userData['emergencyContact'] ?? userData['emergency_contact'] ?? dbProfileMeta['emergencyContact'] ?? cachedMap['emergencyContact'] ?? authMeta['emergencyContact'] ?? userPhone);
-          final dynamic rawLoginLangs = userData['languages'] ?? dbProfileMeta['languages'] ?? cachedMap['languages'] ?? authMeta['languages'];
-          final List<String> loginLanguages = (rawLoginLangs is List && rawLoginLangs.isNotEmpty)
-              ? rawLoginLangs.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
-              : <String>['English'];
+          final List<String> loginLanguages = (() {
+            final candidates = <dynamic>[
+              userData['languages'],
+              dbProfileMeta['languages'],
+              userData['preferredLanguage'],
+              userData['preferred_language'],
+              dbProfileMeta['preferredLanguage'],
+              dbProfileMeta['preferred_language'],
+              cachedMap['languages'],
+              cachedMap['preferredLanguage'],
+              authMeta['languages'],
+              authMeta['preferredLanguage'],
+            ];
+            for (final candidate in candidates) {
+              final parsed = PatientProfile.parseLanguages(candidate);
+              if (parsed.isNotEmpty) return parsed;
+            }
+            return <String>[];
+          })();
+          final String loginPrefLang = loginLanguages.join(', ');
 
           final Uint8List? effectivePhotoBytes = photoBytes ?? PatientProfile.parseProfilePhoto(cachedMap['photoBase64']).bytes;
           final String? effectiveImageUrl = profileImageUrl ?? (cleanVal(cachedMap['profileImageUrl']).isNotEmpty ? cleanVal(cachedMap['profileImageUrl']) : null);
@@ -1217,17 +1233,13 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             preserveExistingPhoto: false,
             syncRemote: false,
           );
-          final String loginPrefLang = cleanVal(
-            userData['preferredLanguage'] ??
-                userData['preferred_language'] ??
-                dbProfileMeta['preferredLanguage'] ??
-                cachedMap['preferredLanguage'],
-          );
-          await PatientLocaleService().restoreLanguageForPatient(
-            patientId: effectiveUserId,
-            serverPreferredLanguage: loginPrefLang.isNotEmpty ? loginPrefLang : null,
-            fallbackLanguages: loginLanguages,
-          );
+          if (loginLanguages.isNotEmpty) {
+            await PatientLocaleService().restoreLanguageForPatient(
+              patientId: effectiveUserId,
+              serverPreferredLanguage: loginPrefLang,
+              fallbackLanguages: loginLanguages,
+            );
+          }
           await SessionService().saveSession(
             token: effectiveToken,
             refreshToken: effectiveRefreshToken,
@@ -1248,9 +1260,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               'bloodGroup': loginBloodGroup.isNotEmpty ? loginBloodGroup : 'O Positive (O+)',
               'emergencyContact': loginEmergency.isNotEmpty ? loginEmergency : userPhone,
               'languages': loginLanguages,
+              'preferredLanguage': loginPrefLang,
               if (returnedPhoto != null && cleanVal(returnedPhoto).isNotEmpty) 'profilePhoto': returnedPhoto,
             },
           );
+          PatientProblemService().syncCurrentPatientProfileFromApi();
           PatientProblemService().syncAllDataFromApi();
           if (!mounted) return;
           setState(() => _isLoggingIn = false);
@@ -1660,6 +1674,17 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         final String regUserId = (regUser['id'] ?? SupabaseService.safeCurrentUser?.id ?? 'user_${DateTime.now().millisecondsSinceEpoch}').toString();
 
         if (_selectedRole == UserRole.patient) {
+          // Always clear any prior patient's cached profile/language before onboarding a new patient
+          await PatientProblemService().clearPatientSessionCache();
+          final List<String> serverRegLangs = PatientProfile.parseLanguages(
+            regUser['languages'],
+            preferredFallback: regUser['preferredLanguage'] ?? regUser['preferred_language'],
+          );
+          final List<String> registeredLangs = serverRegLangs.isNotEmpty
+              ? serverRegLangs
+              : PatientProfile.parseLanguages(selectedLangs);
+          final String registeredPrefLang = registeredLangs.join(', ');
+
           final resolvedRegDist = PatientProblemService().resolvePatientDistrictStrict(
             districtId: (regUser['districtId'] ?? regUser['district_id'] ?? '').toString(),
             district: (regUser['district'] ?? '').toString(),
@@ -1680,7 +1705,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             city: city,
             state: resolvedRegDist.state ?? stateValue,
             pincode: pincode,
-            languages: selectedLangs,
+            languages: registeredLangs,
             photoBytes: _pickedImageBytes,
             preserveExistingPhoto: false,
             syncRemote: false,
@@ -1688,11 +1713,13 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           PatientProblemService().currentPatient.districtId = resolvedRegDist.districtId;
           PatientProblemService().currentPatient.district = resolvedRegDist.districtName;
           PatientProblemService().currentPatient.districtIdentificationStatus = resolvedRegDist.status;
-          await PatientLocaleService().restoreLanguageForPatient(
-            patientId: regUserId,
-            serverPreferredLanguage: (regUser['preferredLanguage'] ?? '').toString(),
-            fallbackLanguages: selectedLangs,
-          );
+          if (registeredLangs.isNotEmpty) {
+            await PatientLocaleService().restoreLanguageForPatient(
+              patientId: regUserId,
+              serverPreferredLanguage: registeredPrefLang,
+              fallbackLanguages: registeredLangs,
+            );
+          }
           await SessionService().saveSession(
             token: regToken,
             role: 'Patient',
@@ -1714,12 +1741,13 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               if (resolvedRegDist.districtName != null) 'district': resolvedRegDist.districtName,
               'pincode': pincode,
               'address': location,
-              'languages': selectedLangs,
-              'preferredLanguage': selectedLangs.join(', '),
+              'languages': registeredLangs,
+              'preferredLanguage': registeredPrefLang,
               if (_selectedLatitude != null) 'latitude': _selectedLatitude,
               if (_selectedLongitude != null) 'longitude': _selectedLongitude,
             },
           );
+          PatientProblemService().syncCurrentPatientProfileFromApi();
         } else if (_selectedRole == UserRole.dentist) {
           // Wipe any cached visits/requests/patients from prior sessions before onboarding new doctor
           await PatientProblemService().clearAllDataAndStorage();

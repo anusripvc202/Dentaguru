@@ -7,6 +7,7 @@ const {
     extractFcmTokens,
     mergeDeviceTokenPayload,
 } = require('../utils/deviceTokenHelper');
+const { parseLanguageList } = require('../utils/patientLanguageHelper');
 const {
     normalizeDateToTimezoneYmd,
     parseClockSlotMinutes,
@@ -109,8 +110,18 @@ function _unpackUserRecord(record) {
     if (record.device_token && typeof record.device_token === 'string' && record.device_token.trim().startsWith('{')) {
         try {
             const meta = JSON.parse(record.device_token);
-            if (meta.languages && (!record.languages || record.languages.length === 0)) {
-                record.languages = meta.languages;
+            const unpackedLangs = parseLanguageList(meta.languages);
+            const unpackedPref = parseLanguageList(meta.preferredLanguage ?? meta.preferred_language);
+            const resolvedMetaLangs = unpackedLangs.length > 0 ? unpackedLangs : unpackedPref;
+            if (resolvedMetaLangs.length > 0 && (!Array.isArray(record.languages) || record.languages.length === 0)) {
+                record.languages = resolvedMetaLangs;
+            }
+            const resolvedMetaPrefStr = resolvedMetaLangs.join(', ');
+            if (resolvedMetaPrefStr && !record.preferred_language) {
+                record.preferred_language = resolvedMetaPrefStr;
+            }
+            if (resolvedMetaPrefStr && !record.preferredLanguage) {
+                record.preferredLanguage = resolvedMetaPrefStr;
             }
             const colStatus = record.status ? String(record.status).trim().toUpperCase() : '';
             const metaStatus = meta.status ? String(meta.status).trim().toUpperCase() : '';
@@ -334,7 +345,20 @@ const User = {
             if (userData.city !== undefined) meta.city = userData.city;
             if (userData.pincode !== undefined) meta.pincode = userData.pincode;
             if (userData.state !== undefined) meta.state = userData.state;
-            if (userData.languages !== undefined) meta.languages = userData.languages;
+            if (userData.languages !== undefined) {
+                const normLangs = parseLanguageList(userData.languages);
+                meta.languages = normLangs;
+                if (userData.preferredLanguage === undefined && userData.preferred_language === undefined && !meta.preferredLanguage) {
+                    meta.preferredLanguage = normLangs.join(', ');
+                }
+            }
+            if (userData.preferredLanguage !== undefined || userData.preferred_language !== undefined) {
+                const prefLangs = parseLanguageList(userData.preferredLanguage ?? userData.preferred_language);
+                meta.preferredLanguage = prefLangs.join(', ');
+                if ((!Array.isArray(meta.languages) || meta.languages.length === 0) && prefLangs.length > 0) {
+                    meta.languages = prefLangs;
+                }
+            }
             if (userData.permissions !== undefined) meta.permissions = userData.permissions;
             if (userData.status !== undefined) meta.status = String(userData.status).trim().toUpperCase();
             if (userData.biometric_token) meta.profilePhoto = userData.biometric_token;
@@ -343,7 +367,7 @@ const User = {
             }
         }
 
-        const NON_COLUMN_KEYS = new Set(['permissions', 'districtIds', 'districts', 'assignedDistricts']);
+        const NON_COLUMN_KEYS = new Set(['permissions', 'districtIds', 'districts', 'assignedDistricts', 'preferredLanguage', 'preferred_language']);
         const payload = {};
         for (const [key, val] of Object.entries(userData)) {
             if (val !== undefined && val !== null && !NON_COLUMN_KEYS.has(key)) {
@@ -436,6 +460,8 @@ const User = {
         const dbPayload = { ...updateData };
         delete dbPayload.permissions;
         delete dbPayload.languages;
+        delete dbPayload.preferredLanguage;
+        delete dbPayload.preferred_language;
         delete dbPayload.address;
         delete dbPayload.status_updated_at;
         delete dbPayload.status_updated_by;
@@ -459,23 +485,46 @@ const User = {
                 updatedData = data;
             }
         } catch (err) {
-            // Strip optional schema columns that may not exist in legacy tables (e.g. updated_at, refresh_tokens, address)
+            // Strip optional schema columns that may not exist in legacy public.users tables
             const safeUpdate = { ...dbPayload };
             delete safeUpdate.updated_at;
             delete safeUpdate.refresh_tokens;
             delete safeUpdate.status_updated_at;
             delete safeUpdate.status_updated_by;
             delete safeUpdate.address;
+            delete safeUpdate.age;
+            delete safeUpdate.gender;
+            delete safeUpdate.blood_group;
+            delete safeUpdate.emergency_contact;
+            delete safeUpdate.district;
+            delete safeUpdate.district_id;
+            delete safeUpdate.latitude;
+            delete safeUpdate.longitude;
             if (err && typeof err.message === 'string' && err.message.toLowerCase().includes('status')) {
                 delete safeUpdate.status;
             }
             if (Object.keys(safeUpdate).length > 0) {
                 const { data, error } = await supabaseAdmin.from('users').update(safeUpdate).eq('id', id).select().maybeSingle();
-                if (error) throw error;
-                updatedData = data;
+                if (error) {
+                    const minimalUpdate = {};
+                    for (const k of ['name', 'email', 'password', 'phone', 'role', 'city', 'pincode', 'state', 'device_token', 'biometric_token']) {
+                        if (safeUpdate[k] !== undefined) minimalUpdate[k] = safeUpdate[k];
+                    }
+                    if (Object.keys(minimalUpdate).length > 0) {
+                        const retryMin = await supabaseAdmin.from('users').update(minimalUpdate).eq('id', id).select().maybeSingle();
+                        if (retryMin.error) throw retryMin.error;
+                        updatedData = retryMin.data;
+                    }
+                } else {
+                    updatedData = data;
+                }
             }
         }
 
+        const hasLanguageUpdate =
+            updateData.languages !== undefined ||
+            updateData.preferredLanguage !== undefined ||
+            updateData.preferred_language !== undefined;
         const hasProfileMetaUpdates =
             updateData.age !== undefined ||
             updateData.gender !== undefined ||
@@ -487,7 +536,7 @@ const User = {
             updateData.emergency_contact !== undefined ||
             updateData.biometric_token !== undefined;
 
-        if (updateData.status || updateData.permissions || updateData.languages || updateData.status_updated_at || updateData.status_updated_by || updateData.refresh_tokens !== undefined || hasProfileMetaUpdates) {
+        if (updateData.status || updateData.permissions || hasLanguageUpdate || updateData.status_updated_at || updateData.status_updated_by || updateData.refresh_tokens !== undefined || hasProfileMetaUpdates) {
             try {
                 const existing = await supabaseAdmin.from('users').select('device_token').eq('id', id).maybeSingle();
                 const rawDt = existing.data?.device_token;
@@ -499,7 +548,13 @@ const User = {
                 }
                 if (updateData.status) meta.status = String(updateData.status).trim().toUpperCase();
                 if (updateData.permissions) meta.permissions = updateData.permissions;
-                if (updateData.languages) meta.languages = normalizeLanguagesList(updateData.languages);
+                if (hasLanguageUpdate) {
+                    const nextLangList = updateData.languages !== undefined
+                        ? parseLanguageList(updateData.languages)
+                        : parseLanguageList(updateData.preferredLanguage ?? updateData.preferred_language);
+                    meta.languages = nextLangList;
+                    meta.preferredLanguage = nextLangList.join(', ');
+                }
                 if (updateData.status_updated_at) meta.statusUpdatedAt = updateData.status_updated_at;
                 if (updateData.status_updated_by) meta.statusUpdatedBy = updateData.status_updated_by;
                 if (updateData.age !== undefined) meta.age = String(updateData.age || '');
@@ -4397,9 +4452,17 @@ const DentistSuggestion = {
 // 9. NOTIFICATION MODEL (Supabase PostgreSQL)
 const Notification = {
     async create(notifData) {
+        const resolvedRole = (notifData.recipient_role || notifData.recipientRole || 'Patient').toString().trim();
+        const rawRecipientId = String(notifData.recipient_id ?? notifData.recipientId ?? '').trim();
+        const isPatientRecipient = resolvedRole.toLowerCase() === 'patient';
+        // Never allow missing or wildcard 'ALL' recipient_id on patient-scoped notifications
+        if (isPatientRecipient && (!rawRecipientId || rawRecipientId.toUpperCase() === 'ALL')) {
+            console.warn('⚠️ Skipped creating patient notification without a valid patient recipient_id:', notifData.title || notifData.type);
+            return null;
+        }
         const payload = {
-            recipient_role: notifData.recipient_role || notifData.recipientRole || 'Patient',
-            recipient_id: String(notifData.recipient_id || notifData.recipientId || 'ALL').trim(),
+            recipient_role: resolvedRole,
+            recipient_id: rawRecipientId || 'ALL',
             title: (notifData.title || '').toString().trim(),
             message: (notifData.message || '').toString().trim(),
             type: notifData.type || notifData.notification_type || notifData.notificationType || 'general',
@@ -4542,10 +4605,11 @@ const Notification = {
                 }
 
                 if (isPatientRole) {
+                    // Strict patient-ID isolation: unregistered callers (empty userId) and wildcard 'ALL' rows are never returned
+                    if (!rawUserId || candidateUserIds.size === 0) return false;
+                    if (!nRecId || nRecUpper === 'ALL') return false;
                     const roleMatches = nRole === 'patient' || nRole === 'all';
-                    if (rawUserId && candidateUserIds.has(nRecId)) return true;
-                    if (roleMatches && nRecUpper === 'ALL') return true;
-                    return false;
+                    return roleMatches && candidateUserIds.has(nRecId);
                 }
 
                 // Fallback when no role is specified
