@@ -9,6 +9,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/dental_ads_banner.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 
 const Color _kBorder = Color(0xFFE2E8F0);
 const Color _kSoftNavy = Color(0x14012A58);
@@ -1837,10 +1838,8 @@ class _AppointmentCard extends StatelessWidget {
                             const Icon(Icons.phone_outlined, size: 13, color: AppTheme.textMuted),
                             const SizedBox(width: 5),
                             Expanded(
-                              child: Text(
+                              child: SingleLinePhoneText(
                                 displayPhone,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(fontSize: 12.5, color: AppTheme.textMedium),
                               ),
                             ),

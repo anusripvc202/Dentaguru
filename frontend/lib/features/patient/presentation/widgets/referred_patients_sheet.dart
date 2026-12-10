@@ -5,6 +5,7 @@ import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import 'refer_patient_flow_dialog.dart';
 
 class ReferredPatientsSheet extends StatefulWidget {
@@ -1004,15 +1005,14 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                     Icon(Icons.call_outlined, size: 13, color: isDark ? Colors.white54 : Colors.black54),
                     const SizedBox(width: 6),
                     Expanded(
-                      child: Text(
-                        'Referrer Phone: ${ref.displayReferrerPhone}',
+                      child: SingleLinePhoneText(
+                        ref.displayReferrerPhone,
+                        label: 'Referrer Phone: ',
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
                           color: isDark ? Colors.white70 : const Color(0xFF475569),
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                     if (ref.hasCallableReferrerPhone)

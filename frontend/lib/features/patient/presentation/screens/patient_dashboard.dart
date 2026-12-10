@@ -9,6 +9,7 @@ import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/session_service.dart';
@@ -4263,16 +4264,15 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           ),
                           const SizedBox(width: 5),
                           Expanded(
-                            child: Text(
-                              'Clinic Contact: $clinicContactNumber',
-                              key: Key('visit_card_clinic_phone_${req.id}'),
+                            child: SingleLinePhoneText(
+                              clinicContactNumber,
+                              label: 'Clinic Contact: ',
+                              textKey: Key('visit_card_clinic_phone_${req.id}'),
                               style: const TextStyle(
                                 fontSize: 12.5,
                                 color: Color(0xFF047857),
                                 fontWeight: FontWeight.w700,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],

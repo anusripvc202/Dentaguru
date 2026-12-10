@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
 import 'doctor_profile_screen.dart';
 
@@ -583,7 +584,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                   const Icon(Icons.location_on_outlined, size: 15, color: Color(0xFF64748B)),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
+                    child: SingleLinePhoneText(
                       address,
                       style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569), height: 1.3),
                       maxLines: 2,
@@ -606,8 +607,6 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                     child: Text(
                       phone,
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],

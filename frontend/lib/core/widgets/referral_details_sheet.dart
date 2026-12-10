@@ -6,6 +6,7 @@ import '../services/patient_problem_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/clinic_directions_helper.dart';
 import 'accepted_referral_whatsapp_dialog.dart';
+import 'single_line_phone_text.dart';
 
 /// Unified 7-section Referral Details bottom sheet matching the GS Health design.
 /// Shared across Doctor, Clinic, and Admin dashboards with exact section order:
@@ -369,10 +370,9 @@ class ReferralDetailsContent extends StatelessWidget {
                           const Icon(Icons.phone_outlined, size: 15, color: AppTheme.gsNavy),
                           const SizedBox(width: 6),
                           Expanded(
-                            child: Text(
-                              'Phone: $patientPhone',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            child: SingleLinePhoneText(
+                              patientPhone,
+                              label: 'Phone: ',
                               style: const TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
@@ -505,10 +505,9 @@ class ReferralDetailsContent extends StatelessWidget {
                           const Icon(Icons.call_outlined, size: 15, color: AppTheme.gsNavy),
                           const SizedBox(width: 6),
                           Expanded(
-                            child: Text(
-                              'Referrer Phone: $referrerPhone',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            child: SingleLinePhoneText(
+                              referrerPhone,
+                              label: 'Referrer Phone: ',
                               style: const TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
@@ -574,10 +573,9 @@ class ReferralDetailsContent extends StatelessWidget {
                             const Icon(Icons.phone_outlined, size: 15, color: AppTheme.gsNavy),
                             const SizedBox(width: 6),
                             Expanded(
-                              child: Text(
-                                'Doctor Phone: $docPhone',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                              child: SingleLinePhoneText(
+                                docPhone,
+                                label: 'Doctor Phone: ',
                                 style: const TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w600,
@@ -998,16 +996,27 @@ class ReferralDetailsContent extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: Text(
-              value,
-              key: valueKey,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: isMuted ? const Color(0xFF64748B) : const Color(0xFF0F172A),
-                height: 1.35,
-              ),
-            ),
+            child: SingleLinePhoneText.looksLikePhoneNumber(value) && !value.contains('\n')
+                ? SingleLinePhoneText(
+                    value,
+                    textKey: valueKey,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: isMuted ? const Color(0xFF64748B) : const Color(0xFF0F172A),
+                      height: 1.35,
+                    ),
+                  )
+                : Text(
+                    value,
+                    key: valueKey,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: isMuted ? const Color(0xFF64748B) : const Color(0xFF0F172A),
+                      height: 1.35,
+                    ),
+                  ),
           ),
         ],
       ),

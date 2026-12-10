@@ -8,6 +8,7 @@ import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../admin/presentation/widgets/doctor_slot_management_dialog.dart';
 
 class DoctorProfileScreen extends StatefulWidget {
@@ -1670,14 +1671,23 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 ),
               ),
               const SizedBox(height: 2),
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.textDark,
-                ),
-              ),
+              SingleLinePhoneText.looksLikePhoneNumber(value)
+                  ? SingleLinePhoneText(
+                      value,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textDark,
+                      ),
+                    )
+                  : Text(
+                      value,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textDark,
+                      ),
+                    ),
             ],
           ),
         ),

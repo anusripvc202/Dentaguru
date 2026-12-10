@@ -10,6 +10,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../widgets/admin_global_visits_calendar.dart';
 import '../widgets/gs_health_admin_overview.dart';
 import 'patient_details_screen.dart';
@@ -952,19 +953,40 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                             overflow: TextOverflow.ellipsis,
                           ),
                           const SizedBox(height: 8),
-                          Row(
+                          Wrap(
+                            spacing: 12,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              if (displayCity.isNotEmpty) ...[
-                                const Icon(Icons.location_on_outlined, size: 14, color: AppTheme.textMuted),
-                                const SizedBox(width: 4),
-                                Text('$displayCity ${displayPincode.isNotEmpty ? "($displayPincode)" : ""}', style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
-                                const SizedBox(width: 12),
-                              ],
-                              if (req.patientPhone.isNotEmpty) ...[
-                                const Icon(Icons.phone_outlined, size: 14, color: AppTheme.textMuted),
-                                const SizedBox(width: 4),
-                                Text(req.patientPhone, style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
-                              ],
+                              if (displayCity.isNotEmpty)
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.location_on_outlined, size: 14, color: AppTheme.textMuted),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        '$displayCity ${displayPincode.isNotEmpty ? "($displayPincode)" : ""}',
+                                        style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              if (req.patientPhone.isNotEmpty)
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.phone_outlined, size: 14, color: AppTheme.textMuted),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: SingleLinePhoneText(
+                                        req.patientPhone,
+                                        style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                             ],
                           ),
                           if (isAssigned) ...[

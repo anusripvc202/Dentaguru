@@ -10,6 +10,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
 import '../widgets/clinic_refer_patient_sheet.dart';
 import '../widgets/gs_health_clinic_views.dart';
@@ -1040,16 +1041,16 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           const Icon(Icons.location_on_outlined, size: 16, color: Color(0xFF64748B)),
+                              alignment: Alignment.center,
                           const SizedBox(width: 4),
                           Flexible(
-                            child: Text(
+                            child: SingleLinePhoneText(
                               managerLocation,
                               style: const TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w500,
                                 color: Color(0xFF64748B),
                               ),
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],

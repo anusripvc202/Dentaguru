@@ -142,7 +142,7 @@ void main() {
       expect(find.byKey(const Key('doctor_profile_back_button')), findsOneWidget);
       expect(find.text('Dr. Ananya Rao'), findsOneWidget);
       expect(find.text('Doctor'), findsOneWidget);
-      expect(find.text('+919000000001'), findsOneWidget);
+      expect(find.text('Clinic: +919000000001'), findsOneWidget);
       expect(find.byKey(const Key('doctor_profile_edit_button')), findsOneWidget);
       expect(find.text('Edit profile'), findsOneWidget);
 

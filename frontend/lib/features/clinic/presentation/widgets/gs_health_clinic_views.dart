@@ -17,6 +17,7 @@ import '../../../../core/widgets/dental_ads_banner.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 
 const Color _kSurfaceBg = Color(0xFFF8FAFC);
@@ -2075,11 +2076,10 @@ class _ClinicBookingCard extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                           Expanded(
-                            child: Text(
-                              'Clinic Contact: $clinicContactNumber',
-                              key: Key('clinic_booking_clinic_phone_${booking.id}'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            child: SingleLinePhoneText(
+                              clinicContactNumber,
+                              label: 'Clinic Contact: ',
+                              textKey: Key('clinic_booking_clinic_phone_${booking.id}'),
                               style: const TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w700,
@@ -4940,10 +4940,9 @@ Future<void> showClinicReferralsSheet({
                                             const Icon(Icons.phone_outlined, size: 14, color: AppTheme.textMedium),
                                             const SizedBox(width: 5),
                                             Expanded(
-                                              child: Text(
-                                                'Referrer Phone: ${referrerPhoneDisplay.isNotEmpty ? referrerPhoneDisplay : 'Not Available'}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
+                                              child: SingleLinePhoneText(
+                                                referrerPhoneDisplay.isNotEmpty ? referrerPhoneDisplay : 'Not Available',
+                                                label: 'Referrer Phone: ',
                                                 style: const TextStyle(
                                                   fontSize: 12,
                                                   fontWeight: FontWeight.w600,
@@ -5351,14 +5350,23 @@ Future<void> showClinicReferralDetailsSheet({
             ),
           ),
           Expanded(
-            child: Text(
-              value.trim().isNotEmpty ? value.trim() : 'Not Available',
-              style: const TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: AppTheme.textDark,
-              ),
-            ),
+            child: SingleLinePhoneText.looksLikePhoneNumber(value)
+                ? SingleLinePhoneText(
+                    value.trim(),
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.textDark,
+                    ),
+                  )
+                : Text(
+                    value.trim().isNotEmpty ? value.trim() : 'Not Available',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.textDark,
+                    ),
+                  ),
           ),
           if (trailing != null) ...[
             const SizedBox(width: 6),
@@ -5793,6 +5801,7 @@ Future<void> showClinicNotificationsSheet({
   required BuildContext context,
   required List<AppNotificationModel> notifications,
   required ValueChanged<String> onMarkRead,
+  Future<void> Function()? onMarkAllRead,
   ValueChanged<AppNotificationModel>? onTapNotification,
 }) {
   return showModalBottomSheet<void>(
@@ -5814,13 +5823,37 @@ Future<void> showClinicNotificationsSheet({
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Clinic Notifications',
-                style: TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w800,
-                  color: AppTheme.gsNavy,
-                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Clinic Notifications',
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.gsNavy,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (onMarkAllRead != null && notifications.any((n) => !n.isRead))
+                    TextButton(
+                      key: const Key('clinic_mark_all_notifications_read'),
+                      onPressed: () async {
+                        await onMarkAllRead();
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                      child: const Text(
+                        'Mark all read',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.gsNavy,
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 12),
               if (notifications.isEmpty)

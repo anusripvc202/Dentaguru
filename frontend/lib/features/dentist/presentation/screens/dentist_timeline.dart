@@ -17,6 +17,7 @@ import '../../../../core/widgets/doctor_appointment_whatsapp_dialog.dart';
 import '../../../../core/utils/appointment_whatsapp_helper.dart';
 import '../../../../core/widgets/referral_details_sheet.dart';
 import '../../../../core/widgets/accepted_referral_whatsapp_dialog.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
 import '../../../../core/models/specialty_clinical_config.dart';
@@ -3100,9 +3101,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     children: [
                       const Icon(Icons.phone_outlined, size: 13.5, color: Color(0xFF475569)),
                       const SizedBox(width: 4),
-                      Text(
-                        formattedContact,
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                      Flexible(
+                        child: SingleLinePhoneText(
+                          formattedContact,
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                        ),
                       ),
                     ],
                   ),
@@ -3263,11 +3266,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     const Icon(Icons.phone_outlined, size: 13.5, color: Color(0xFF047857)),
                     const SizedBox(width: 4),
                     Flexible(
-                      child: Text(
-                        'Clinic Contact: $clinicContactNumber',
-                        key: Key('doctor_appt_clinic_phone_${req.id}'),
+                      child: SingleLinePhoneText(
+                        clinicContactNumber,
+                        label: 'Clinic Contact: ',
+                        textKey: Key('doctor_appt_clinic_phone_${req.id}'),
                         style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF047857)),
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ],

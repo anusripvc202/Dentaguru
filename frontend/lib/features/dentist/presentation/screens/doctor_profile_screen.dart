@@ -15,6 +15,7 @@ import '../../../../core/utils/clinic_directions_helper.dart';
 import '../../../../core/widgets/doctor_contact_numbers_section.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
 import 'dentist_timeline.dart';
@@ -1498,15 +1499,16 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                 ),
                                 const SizedBox(width: 6),
                                 Flexible(
-                                  child: Text(
-                                    'Clinic: ${doc.formattedClinicContact}',
-                                    key: const Key('doctor_own_clinic_contact'),
+                                  child: SingleLinePhoneText(
+                                    doc.formattedClinicContact,
+                                    label: 'Clinic: ',
+                                    textKey: const Key('doctor_own_clinic_contact'),
+                                    alignment: Alignment.center,
                                     style: const TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w600,
                                       color: Color(0xFF047857),
                                     ),
-                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                               ],
@@ -1526,15 +1528,16 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                 ),
                                 const SizedBox(width: 5),
                                 Flexible(
-                                  child: Text(
-                                    'Personal (Private): ${doc.formattedPersonalContact}',
-                                    key: const Key('doctor_own_personal_contact'),
+                                  child: SingleLinePhoneText(
+                                    doc.formattedPersonalContact,
+                                    label: 'Personal (Private): ',
+                                    textKey: const Key('doctor_own_personal_contact'),
+                                    alignment: Alignment.center,
                                     style: const TextStyle(
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w600,
                                       color: Color(0xFF64748B),
                                     ),
-                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                               ],

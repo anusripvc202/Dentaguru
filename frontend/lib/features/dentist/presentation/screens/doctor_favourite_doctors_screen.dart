@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/screens/doctor_profile_screen.dart' as public_profile;
 import '../../../patient/presentation/screens/find_doctors_screen.dart';
 import '../../../patient/presentation/widgets/book_visit_flow_dialog.dart';
@@ -961,6 +962,7 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
       ),
     );
   }
+              singleLine: true,
 
   Widget _buildInfoRow({
     required IconData icon,
@@ -969,24 +971,33 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
     FontWeight fontWeight = FontWeight.w500,
   }) {
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: singleLine ? CrossAxisAlignment.center : CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.only(top: 1.5),
+          padding: EdgeInsets.only(top: singleLine ? 0 : 1.5),
           child: Icon(icon, size: 14.5, color: color),
         ),
         const SizedBox(width: 6),
         Expanded(
-          child: Text(
-            text,
-            style: TextStyle(
-              fontSize: 12.5,
-              color: color,
-              fontWeight: fontWeight,
-            ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
+          child: singleLine
+              ? SingleLinePhoneText(
+                  text,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: color,
+                    fontWeight: fontWeight,
+                  ),
+                )
+              : Text(
+                  text,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: color,
+                    fontWeight: fontWeight,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
         ),
       ],
     );
@@ -1022,3 +1033,4 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
     );
   }
 }
+    bool singleLine = false,

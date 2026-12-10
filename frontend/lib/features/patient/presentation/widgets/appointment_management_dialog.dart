@@ -3,6 +3,7 @@ import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/patient_problem_service.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 
 enum AppointmentManagementMode {
   details,
@@ -254,7 +255,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
         _buildDetailItem(Icons.calendar_today_rounded, PatientLocaleService().t('date'), _formatDate(req.confirmedDate)),
         const SizedBox(height: 10),
         if (req.displayClinicPhone.isNotEmpty) ...[
-          _buildDetailItem(Icons.phone_in_talk_rounded, 'Clinic Contact', req.displayClinicPhone),
+          _buildDetailItem(Icons.phone_in_talk_rounded, 'Clinic Contact', req.displayClinicPhone, isPhone: true),
           const SizedBox(height: 10),
         ],
         _buildDetailItem(
@@ -397,22 +398,29 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
     );
   }
 
-  Widget _buildDetailItem(IconData icon, String label, String value) {
+  Widget _buildDetailItem(IconData icon, String label, String value, {bool isPhone = false}) {
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: isPhone ? CrossAxisAlignment.center : CrossAxisAlignment.start,
       children: [
         Icon(icon, size: 16, color: AppTheme.primaryBlue),
         const SizedBox(width: 10),
         Expanded(
-          child: RichText(
-            text: TextSpan(
-              style: const TextStyle(fontSize: 12.5, color: AppTheme.textDark),
-              children: [
-                TextSpan(text: '$label: ', style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.textMuted)),
-                TextSpan(text: value),
-              ],
-            ),
-          ),
+          child: isPhone && SingleLinePhoneText.looksLikePhoneNumber(value)
+              ? SingleLinePhoneText(
+                  value,
+                  label: '$label: ',
+                  labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppTheme.textMuted),
+                  style: const TextStyle(fontSize: 12.5, color: AppTheme.textDark),
+                )
+              : RichText(
+                  text: TextSpan(
+                    style: const TextStyle(fontSize: 12.5, color: AppTheme.textDark),
+                    children: [
+                      TextSpan(text: '$label: ', style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.textMuted)),
+                      TextSpan(text: value),
+                    ],
+                  ),
+                ),
         ),
       ],
     );

@@ -5,6 +5,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/models/prescription_template_model.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 
 /// GS HEALTH – Patient Record Screen (Doctor view)
 /// Vertically scrollable single page combining header, patient details, 4 stats,
@@ -636,15 +637,14 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
                                 children: [
                                   const Icon(Icons.phone_outlined, size: 14, color: Color(0xFF64748B)),
                                   const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
+                                  Expanded(
+                                    child: SingleLinePhoneText(
                                       phoneStr,
                                       style: const TextStyle(
                                         fontSize: 13,
                                         color: Color(0xFF64748B),
                                         fontWeight: FontWeight.w500,
                                       ),
-                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
                                 ],

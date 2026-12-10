@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/patient_problem_service.dart';
+import '../../../../core/widgets/single_line_phone_text.dart';
 import '../widgets/gs_health_assignment_timeline_dialog.dart';
 
 class PatientDetailsScreen extends StatefulWidget {
@@ -453,9 +454,11 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                     children: [
                       const Icon(Icons.phone_android_rounded, size: 13, color: AppTheme.textMuted),
                       const SizedBox(width: 4),
-                      Text(
-                        widget.patient.phone,
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                      Expanded(
+                        child: SingleLinePhoneText(
+                          widget.patient.phone,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                        ),
                       ),
                     ],
                   ),
@@ -884,7 +887,7 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
               if (doc.city.isNotEmpty || doc.pincode.isNotEmpty)
                 _buildDetailRow(Icons.location_city_rounded, 'City / Location', '${doc.city.isNotEmpty ? doc.city : "City not specified"}${doc.pincode.isNotEmpty ? " • PIN: ${doc.pincode}" : ""}'),
               if (doc.phone.isNotEmpty)
-                _buildDetailRow(Icons.phone_rounded, 'Mobile Number', doc.phone),
+                _buildDetailRow(Icons.phone_rounded, 'Mobile Number', doc.phone, isPhone: true),
               if (doc.email.isNotEmpty)
                 _buildDetailRow(Icons.email_outlined, 'Email Address', doc.email),
               _buildDetailRow(
@@ -1431,7 +1434,7 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
 
           // Primary Summary Fields (Always Visible)
           _buildDetailRow(Icons.person_outline_rounded, 'Full Name', widget.patient.name.isNotEmpty ? widget.patient.name : 'Patient'),
-          _buildDetailRow(Icons.phone_android_rounded, 'Mobile Number', widget.patient.phone.isNotEmpty ? widget.patient.phone : 'Not provided'),
+          _buildDetailRow(Icons.phone_android_rounded, 'Mobile Number', widget.patient.phone.isNotEmpty ? widget.patient.phone : 'Not provided', isPhone: true),
           _buildDetailRow(Icons.location_city_rounded, 'City / Location', '${widget.patient.city.isNotEmpty && widget.patient.city != "--" ? widget.patient.city : "Not provided"}${widget.patient.pincode.isNotEmpty && widget.patient.pincode != "--" ? " • PIN: ${widget.patient.pincode}" : ""}'),
 
           // Complete Details (When Clicked "View Details")
@@ -1541,11 +1544,12 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
   }
 
   // Helper widget for clean field rows with strict text wrap safety
-  Widget _buildDetailRow(IconData icon, String label, String value) {
+  Widget _buildDetailRow(IconData icon, String label, String value, {bool isPhone = false}) {
+    final displayVal = value.isNotEmpty ? value : 'Not provided';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: isPhone ? CrossAxisAlignment.center : CrossAxisAlignment.start,
         children: [
           Icon(icon, size: 14, color: AppTheme.textMuted),
           const SizedBox(width: 8),
@@ -1558,12 +1562,17 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
           ),
           const SizedBox(width: 6),
           Expanded(
-            child: Text(
-              value.isNotEmpty ? value : 'Not provided',
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textDark),
-              overflow: TextOverflow.ellipsis,
-              maxLines: 3,
-            ),
+            child: isPhone && SingleLinePhoneText.looksLikePhoneNumber(displayVal)
+                ? SingleLinePhoneText(
+                    displayVal,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textDark),
+                  )
+                : Text(
+                    displayVal,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textDark),
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 3,
+                  ),
           ),
         ],
       ),
