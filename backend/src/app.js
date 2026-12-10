@@ -89,7 +89,17 @@ const corsOptions = {
         'x-user-id',
         'X-User-Id',
         'x-staging-otp-key',
-        'X-Staging-Otp-Key'
+        'X-Staging-Otp-Key',
+        'x-device-id',
+        'X-Device-Id',
+        'x-device-name',
+        'X-Device-Name',
+        'x-device-type',
+        'X-Device-Type',
+        'x-device-platform',
+        'X-Device-Platform',
+        'x-app-version',
+        'X-App-Version'
     ],
     credentials: true,
     optionsSuccessStatus: 204,

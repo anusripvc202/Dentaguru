@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const { User, SubAdminPermission, PERMISSION_CONSTANTS } = require('../models/Schemas');
 const { supabase, supabaseAdmin } = require('../config/supabase');
 const { getJwtSecret, isCloudEnv } = require('../config/secrets');
+const deviceSessionService = require('../services/deviceSessionService');
 
 const enforceActiveSubAdminStatus = (dbUser, tokenIssuedAtSec = null) => {
     if (!dbUser) return null;
@@ -109,6 +110,23 @@ const authenticateJWT = async (req, res, next) => {
         try {
             const decoded = jwt.verify(token, getJwtSecret());
 
+            // Strict per-device session validation whenever JWT carries a `sid` claim.
+            // Never silently bypasses if the session store is unavailable (fails closed with 503/401).
+            if (decoded && decoded.sid) {
+                const sessionCheck = await deviceSessionService.validateActiveSession({
+                    sessionId: decoded.sid,
+                    userId: decoded.id,
+                    touchLastActive: true,
+                });
+                if (!sessionCheck.valid) {
+                    return res.status(sessionCheck.status).json({
+                        success: false,
+                        code: sessionCheck.code,
+                        message: sessionCheck.message,
+                    });
+                }
+            }
+
             const dbUser = await User.findById(decoded.id);
             const blockedMsg = enforceActiveSubAdminStatus(dbUser, decoded.iat || null);
             if (blockedMsg) {
@@ -131,7 +149,8 @@ const authenticateJWT = async (req, res, next) => {
                 name: dbUser?.name || decoded.name || 'User',
                 role: resolvedJwtRole,
                 status: resolvedJwtStatus,
-                permissions: userPermissions
+                permissions: userPermissions,
+                ...(decoded.sid ? { sessionId: String(decoded.sid).trim() } : {})
             };
 
             // Reject explicitly deactivated/suspended/blocked accounts on all routes;
@@ -242,6 +261,20 @@ const optionalAuth = async (req, res, next) => {
 
         try {
             const decoded = jwt.verify(token, getJwtSecret());
+            if (decoded && decoded.sid) {
+                const sessionCheck = await deviceSessionService.validateActiveSession({
+                    sessionId: decoded.sid,
+                    userId: decoded.id,
+                    touchLastActive: true,
+                });
+                if (!sessionCheck.valid) {
+                    return res.status(sessionCheck.status).json({
+                        success: false,
+                        code: sessionCheck.code,
+                        message: sessionCheck.message,
+                    });
+                }
+            }
             const dbUser = await User.findById(decoded.id);
             const blockedMsg = enforceActiveSubAdminStatus(dbUser, decoded.iat || null);
             if (blockedMsg) {
@@ -258,7 +291,8 @@ const optionalAuth = async (req, res, next) => {
                 name: dbUser?.name || decoded.name || 'User',
                 role: dbUser?.role || decoded.role || 'Patient',
                 status: dbUser?.status || 'ACTIVE',
-                permissions: userPermissions
+                permissions: userPermissions,
+                ...(decoded.sid ? { sessionId: String(decoded.sid).trim() } : {})
             };
         } catch (_) { }
     }

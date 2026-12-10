@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -23,6 +24,104 @@ class SessionService {
   static const String _refreshTokenKey = 'dentaguru_secure_refresh_token';
   static const String _roleKey = 'dentaguru_secure_user_role';
   static const String _userIdKey = 'dentaguru_secure_user_id';
+  static const String _deviceIdKey = 'dentaguru_secure_device_id';
+
+  String? _cachedDeviceId;
+
+  /// Returns a stable per-install device identifier persisted in FlutterSecureStorage.
+  /// Never cleared on logout so the same device keeps a consistent identity across logins.
+  Future<String> getOrCreateDeviceId() async {
+    if (_cachedDeviceId != null && _cachedDeviceId!.trim().isNotEmpty) {
+      return _cachedDeviceId!;
+    }
+    try {
+      final existing = await _secureStorage.read(key: _deviceIdKey);
+      if (existing != null && existing.trim().isNotEmpty) {
+        _cachedDeviceId = existing.trim();
+        return _cachedDeviceId!;
+      }
+    } catch (_) {}
+
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    final generated = 'dev_${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+    _cachedDeviceId = generated;
+    try {
+      await _secureStorage.write(key: _deviceIdKey, value: generated);
+    } catch (_) {}
+    return generated;
+  }
+
+  /// Collects safe, non-sensitive device metadata for multi-device session display.
+  Future<Map<String, String>> getDeviceMetadata() async {
+    final deviceId = await getOrCreateDeviceId();
+    String platform;
+    String deviceType;
+    String deviceName;
+
+    if (kIsWeb) {
+      platform = 'web';
+      deviceType = 'web';
+      switch (defaultTargetPlatform) {
+        case TargetPlatform.android:
+          deviceName = 'Web Browser on Android';
+          break;
+        case TargetPlatform.iOS:
+          deviceName = 'Web Browser on iOS';
+          break;
+        case TargetPlatform.macOS:
+          deviceName = 'Web Browser on macOS';
+          break;
+        case TargetPlatform.windows:
+          deviceName = 'Web Browser on Windows';
+          break;
+        case TargetPlatform.linux:
+          deviceName = 'Web Browser on Linux';
+          break;
+        default:
+          deviceName = 'Web Browser';
+      }
+    } else {
+      switch (defaultTargetPlatform) {
+        case TargetPlatform.android:
+          platform = 'android';
+          deviceType = 'mobile';
+          deviceName = 'Android Device';
+          break;
+        case TargetPlatform.iOS:
+          platform = 'ios';
+          deviceType = 'mobile';
+          deviceName = 'iOS Device';
+          break;
+        case TargetPlatform.windows:
+          platform = 'windows';
+          deviceType = 'desktop';
+          deviceName = 'Windows Desktop';
+          break;
+        case TargetPlatform.macOS:
+          platform = 'macos';
+          deviceType = 'desktop';
+          deviceName = 'macOS Desktop';
+          break;
+        case TargetPlatform.linux:
+          platform = 'linux';
+          deviceType = 'desktop';
+          deviceName = 'Linux Desktop';
+          break;
+        default:
+          platform = 'unknown';
+          deviceType = 'unknown';
+          deviceName = 'GS Health Device';
+      }
+    }
+
+    return {
+      'deviceId': deviceId,
+      'deviceName': deviceName,
+      'deviceType': deviceType,
+      'platform': platform,
+    };
+  }
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -31,6 +130,33 @@ class SessionService {
   UserSession? _cachedSession;
   Future<UserSession?>? _restoreInFlight;
   Future<UserSession?>? _refreshInFlight;
+  Future<void>? _revocationInFlight;
+
+  /// Emits a non-null message whenever the current device's session is remotely
+  /// revoked (`401 SESSION_REVOKED` / `SESSION_EXPIRED`) so active screens can
+  /// redirect immediately to `/login`.
+  final ValueNotifier<String?> remoteRevocationMessage = ValueNotifier<String?>(null);
+
+  Future<void> handleRemoteSessionRevocation({String? message}) {
+    if (_revocationInFlight != null) return _revocationInFlight!;
+    final future = () async {
+      await clearSession(notifyBackend: false);
+      remoteRevocationMessage.value = (message != null && message.trim().isNotEmpty)
+          ? message.trim()
+          : 'This device was signed out remotely. Please sign in again.';
+    }();
+    _revocationInFlight = future;
+    future.whenComplete(() {
+      if (identical(_revocationInFlight, future)) {
+        _revocationInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  void acknowledgeRemoteRevocation() {
+    remoteRevocationMessage.value = null;
+  }
 
   /// Get current in-memory cached session
   UserSession? get currentSession => _cachedSession;
@@ -44,12 +170,15 @@ class SessionService {
     _cachedSession = null;
     _restoreInFlight = null;
     _refreshInFlight = null;
+    _revocationInFlight = null;
+    remoteRevocationMessage.value = null;
   }
 
   /// Save an authenticated user session securely
   Future<UserSession> saveSession({
     required String token,
     String? refreshToken,
+    String? sessionId,
     required String role,
     required String userId,
     String? email,
@@ -64,9 +193,13 @@ class SessionService {
     final effectiveRefreshToken = (refreshToken ?? '').trim().isNotEmpty
         ? refreshToken!.trim()
         : (_cachedSession?.userId == userId ? _cachedSession?.refreshToken : null);
+    final effectiveSessionId = (sessionId ?? '').trim().isNotEmpty
+        ? sessionId!.trim()
+        : (_cachedSession?.userId == userId ? _cachedSession?.sessionId : null);
     final session = UserSession(
       token: token,
       refreshToken: effectiveRefreshToken,
+      sessionId: effectiveSessionId,
       userId: userId,
       role: role,
       email: email,
@@ -281,9 +414,13 @@ class SessionService {
           final newRtExp = res['realtimeTokenExpiresAt'] != null
               ? DateTime.tryParse(res['realtimeTokenExpiresAt'].toString())
               : session.realtimeTokenExpiresAt;
+          final newSessionId = (res['sessionId']?.toString().trim().isNotEmpty == true)
+              ? res['sessionId'].toString().trim()
+              : session.sessionId;
           final updated = session.copyWith(
             token: newAccess,
             refreshToken: newRefresh,
+            sessionId: newSessionId,
             realtimeToken: (newRtToken != null && newRtToken.isNotEmpty) ? newRtToken : session.realtimeToken,
             realtimeTokenExpiresAt: newRtExp,
           );
@@ -296,6 +433,13 @@ class SessionService {
           } catch (_) {}
           debugPrint('🔄 Access token refreshed cleanly for ${updated.displayRole}.');
           return updated;
+        }
+        // If this device session was remotely revoked or expired, clear ONLY local state cleanly
+        final errCode = (res['code'] ?? '').toString().trim().toUpperCase();
+        if (res['statusCode'] == 401 &&
+            (errCode == 'SESSION_REVOKED' || errCode == 'SESSION_EXPIRED')) {
+          await clearSession(notifyBackend: false);
+          return null;
         }
       } catch (e) {
         debugPrint('⚠️ Access token refresh notice (preserving session): $e');
@@ -551,8 +695,17 @@ class SessionService {
     }
   }
 
-  /// Explicitly clear session on user logout
-  Future<void> clearSession() async {
+  /// Explicitly clear session on user logout.
+  /// Revokes ONLY the current device session on the backend (preserving all other logged-in devices)
+  /// and uses `SignOutScope.local` on Supabase Auth so other devices stay signed in.
+  Future<void> clearSession({bool notifyBackend = true}) async {
+    final previousSession = _cachedSession;
+    if (notifyBackend && previousSession != null && previousSession.token.trim().isNotEmpty) {
+      try {
+        await ApiService().logoutCurrentDevice(sessionId: previousSession.sessionId);
+      } catch (_) {}
+    }
+
     _cachedSession = null;
     try {
       await _secureStorage.delete(key: _sessionKey);
@@ -571,17 +724,25 @@ class SessionService {
     } catch (_) {}
 
     ApiService().clearAuthToken();
-    SupabaseService().clearRealtimeAuth();
-    PatientProblemService().clearSubAdminSession();
-    await AppBadgeService().clearBadge(clearActiveUser: true);
-    PatientProblemService().clearDoctorSessionCache();
-    await PatientProblemService().clearPatientSessionCache();
-    PatientLocaleService().resetInMemoryOnLogout();
-
     try {
-      await Supabase.instance.client.auth.signOut();
+      SupabaseService().clearRealtimeAuth();
+    } catch (_) {}
+    try {
+      PatientProblemService().clearSubAdminSession();
+      PatientProblemService().clearDoctorSessionCache();
+      await PatientProblemService().clearPatientSessionCache();
+    } catch (_) {}
+    try {
+      await AppBadgeService().clearBadge(clearActiveUser: true);
+    } catch (_) {}
+    try {
+      PatientLocaleService().resetInMemoryOnLogout();
     } catch (_) {}
 
-    debugPrint('🚪 User session wiped clean. App returned to unauthenticated state.');
+    try {
+      await Supabase.instance.client.auth.signOut(scope: SignOutScope.local);
+    } catch (_) {}
+
+    debugPrint('🚪 Current device session wiped clean. App returned to unauthenticated state.');
   }
 }

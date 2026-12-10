@@ -1056,6 +1056,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           await SessionService().saveSession(
             token: effectiveToken,
             refreshToken: effectiveRefreshToken,
+            sessionId: res['sessionId']?.toString(),
             role: 'Dentist',
             userId: docDentistId,
             email: returnedEmail,
@@ -1801,6 +1802,8 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           );
           await SessionService().saveSession(
             token: regToken,
+            refreshToken: res['refreshToken']?.toString(),
+            sessionId: res['sessionId']?.toString(),
             role: 'Dentist',
             userId: docDentistId,
             email: regDisplayEmail,

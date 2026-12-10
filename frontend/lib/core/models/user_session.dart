@@ -4,6 +4,7 @@ import 'dart:convert';
 class UserSession {
   final String token;
   final String? refreshToken;
+  final String? sessionId;
   final String userId;
   final String role;
   final String? email;
@@ -18,6 +19,7 @@ class UserSession {
   const UserSession({
     required this.token,
     this.refreshToken,
+    this.sessionId,
     required this.userId,
     required this.role,
     this.email,
@@ -140,6 +142,7 @@ class UserSession {
     return {
       'token': token,
       if (refreshToken != null && refreshToken!.isNotEmpty) 'refreshToken': refreshToken,
+      if (sessionId != null && sessionId!.isNotEmpty) 'sessionId': sessionId,
       'userId': userId,
       'role': role,
       'email': email,
@@ -157,6 +160,7 @@ class UserSession {
     return UserSession(
       token: (json['token'] ?? '').toString(),
       refreshToken: json['refreshToken']?.toString(),
+      sessionId: json['sessionId']?.toString(),
       userId: (json['userId'] ?? '').toString(),
       role: (json['role'] ?? 'Patient').toString(),
       email: json['email']?.toString(),
@@ -194,6 +198,7 @@ class UserSession {
   UserSession copyWith({
     String? token,
     String? refreshToken,
+    String? sessionId,
     String? userId,
     String? role,
     String? email,
@@ -208,6 +213,7 @@ class UserSession {
     return UserSession(
       token: token ?? this.token,
       refreshToken: refreshToken ?? this.refreshToken,
+      sessionId: sessionId ?? this.sessionId,
       userId: userId ?? this.userId,
       role: role ?? this.role,
       email: email ?? this.email,
@@ -218,6 +224,60 @@ class UserSession {
       realtimeToken: realtimeToken ?? this.realtimeToken,
       realtimeTokenExpiresAt: realtimeTokenExpiresAt ?? this.realtimeTokenExpiresAt,
       metadata: metadata ?? this.metadata,
+    );
+  }
+}
+
+/// Model representing an active authenticated device session returned by `/auth/sessions`.
+class DeviceSessionInfo {
+  final String id;
+  final String deviceId;
+  final String deviceName;
+  final String deviceType; // mobile | tablet | desktop | web | unknown
+  final String platform;   // android | ios | web | windows | macos | linux | unknown
+  final String? appVersion;
+  final String? ipAddress;
+  final bool isActive;
+  final bool isCurrentDevice;
+  final DateTime? createdAt;
+  final DateTime? lastActiveAt;
+  final DateTime? expiresAt;
+
+  const DeviceSessionInfo({
+    required this.id,
+    required this.deviceId,
+    required this.deviceName,
+    this.deviceType = 'unknown',
+    this.platform = 'unknown',
+    this.appVersion,
+    this.ipAddress,
+    this.isActive = true,
+    this.isCurrentDevice = false,
+    this.createdAt,
+    this.lastActiveAt,
+    this.expiresAt,
+  });
+
+  factory DeviceSessionInfo.fromJson(Map<String, dynamic> json) {
+    return DeviceSessionInfo(
+      id: (json['id'] ?? '').toString().trim(),
+      deviceId: (json['deviceId'] ?? json['device_id'] ?? '').toString().trim(),
+      deviceName: (json['deviceName'] ?? json['device_name'] ?? 'Unknown Device').toString().trim(),
+      deviceType: (json['deviceType'] ?? json['device_type'] ?? 'unknown').toString().trim().toLowerCase(),
+      platform: (json['platform'] ?? 'unknown').toString().trim().toLowerCase(),
+      appVersion: json['appVersion']?.toString() ?? json['app_version']?.toString(),
+      ipAddress: json['ipAddress']?.toString() ?? json['ip_address']?.toString(),
+      isActive: json['isActive'] != false && json['is_active'] != false,
+      isCurrentDevice: json['isCurrentDevice'] == true || json['is_current_device'] == true,
+      createdAt: json['createdAt'] != null
+          ? DateTime.tryParse(json['createdAt'].toString())
+          : (json['created_at'] != null ? DateTime.tryParse(json['created_at'].toString()) : null),
+      lastActiveAt: json['lastActiveAt'] != null
+          ? DateTime.tryParse(json['lastActiveAt'].toString())
+          : (json['last_active_at'] != null ? DateTime.tryParse(json['last_active_at'].toString()) : null),
+      expiresAt: json['expiresAt'] != null
+          ? DateTime.tryParse(json['expiresAt'].toString())
+          : (json['expires_at'] != null ? DateTime.tryParse(json['expires_at'].toString()) : null),
     );
   }
 }

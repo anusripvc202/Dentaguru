@@ -39,6 +39,10 @@ router.patch('/auth/clinic/profile', authenticateJWT, auth.updateClinicManagerPr
 router.post('/auth/forgot-password', auth.forgotPassword);
 router.post('/auth/reset-password', auth.resetPassword);
 router.post('/auth/refresh', auth.refreshToken);
+router.post('/auth/logout', authenticateJWT, auth.logoutCurrentDevice);
+router.get('/auth/sessions', authenticateJWT, auth.getActiveSessions);
+router.delete('/auth/sessions/:sessionId', authenticateJWT, auth.revokeDeviceSession);
+router.post('/auth/sessions/logout-all', authenticateJWT, auth.logoutAllDevices);
 router.get('/auth/realtime-token', authenticateJWT, auth.getRealtimeToken);
 router.post('/auth/realtime-token', authenticateJWT, auth.getRealtimeToken);
 router.post('/auth/supabase-sync', auth.supabaseAuthSync);

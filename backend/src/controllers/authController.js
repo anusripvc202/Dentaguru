@@ -7,6 +7,7 @@ const admin = require('firebase-admin');
 const { sendOtpEmail } = require('../services/emailService');
 const { sendRealSmsOtp, normalizePhoneNumber } = require('../services/smsService');
 const { isCloudEnv, getJwtSecret, getRefreshSecret, isAuthorizedStagingOtpRequest } = require('../config/secrets');
+const deviceSessionService = require('../services/deviceSessionService');
 const { normalizeRealtimeAppRole, mintSupabaseRealtimeTokenForUser, tryMintSupabaseRealtimeTokenForUser } = require('../services/realtimeTokenService');
 const supabaseStorageService = require('../services/supabaseStorageService');
 const {
@@ -53,20 +54,102 @@ function isAutoCreatedEmptyPatientStub(userRecord) {
     return !hasPersonalDetails;
 }
 
-// Helper: Generate JWT tokens
-const generateTokens = (user) => {
+// Helper: Generate JWT tokens (embeds `sid` + unique `jti` for multi-device sessions)
+const generateTokens = (user, { sessionId = null } = {}) => {
+    const accessPayload = { id: user.id, role: user.role };
+    const refreshPayload = { id: user.id };
+    if (sessionId && String(sessionId).trim()) {
+        const cleanSid = String(sessionId).trim();
+        accessPayload.sid = cleanSid;
+        refreshPayload.sid = cleanSid;
+        refreshPayload.jti = crypto.randomBytes(16).toString('hex');
+    }
     const accessToken = jwt.sign(
-        { id: user.id, role: user.role },
+        accessPayload,
         getJwtSecret(),
         { expiresIn: '7d' }
     );
     const refreshToken = jwt.sign(
-        { id: user.id },
+        refreshPayload,
         getRefreshSecret(),
         { expiresIn: '30d' }
     );
     return { accessToken, refreshToken };
 };
+
+const isDoctorMultiDeviceRole = (role) => {
+    const r = String(role || '').trim().toLowerCase();
+    return r.includes('doctor') || r.includes('dentist');
+};
+
+/**
+ * Issues JWT access & refresh tokens for an authenticated user.
+ * For Doctor accounts: creates an independent row in `public.user_device_sessions`
+ * (NEVER invalidating existing sessions on other devices) and embeds `sid` in both tokens.
+ *
+ * Pre-Migration-10 compatibility:
+ * - If `public.user_device_sessions` does not exist yet (`tableMissing: true`), issues legacy
+ *   stateless tokens WITHOUT a `sid` claim and marks `multiDeviceSessionActive: false` so doctors
+ *   are not locked out prior to running Migration 10.
+ * - If the table exists but a DB error occurs, fails closed (returns `{ ok: false }`).
+ * - Patient, Clinic, Main Admin, and Sub-Admin roles keep existing token issuance unchanged.
+ */
+async function issueTokensWithOptionalDeviceSession({ user, req, fcmToken = null }) {
+    if (!isDoctorMultiDeviceRole(user?.role)) {
+        const { accessToken, refreshToken } = generateTokens(user);
+        return {
+            ok: true,
+            accessToken,
+            refreshToken,
+            sessionId: null,
+            deviceSession: null,
+            multiDeviceSessionActive: false,
+        };
+    }
+
+    const sessionId = deviceSessionService.generateSessionId();
+    const { accessToken, refreshToken } = generateTokens(user, { sessionId });
+    const deviceContext = deviceSessionService.extractDeviceContext(req);
+    const createRes = await deviceSessionService.createSession({
+        sessionId,
+        userId: user.id,
+        userRole: user.role,
+        refreshToken,
+        deviceContext,
+        fcmToken,
+    });
+
+    if (createRes.ok) {
+        return {
+            ok: true,
+            accessToken,
+            refreshToken,
+            sessionId,
+            deviceSession: createRes.session,
+            multiDeviceSessionActive: true,
+        };
+    }
+
+    if (createRes.tableMissing) {
+        console.warn('[Auth] public.user_device_sessions table not yet migrated; issuing legacy stateless token until Migration 10 is applied.');
+        const legacyTokens = generateTokens(user);
+        return {
+            ok: true,
+            accessToken: legacyTokens.accessToken,
+            refreshToken: legacyTokens.refreshToken,
+            sessionId: null,
+            deviceSession: null,
+            multiDeviceSessionActive: false,
+        };
+    }
+
+    return {
+        ok: false,
+        status: createRes.status || 503,
+        code: createRes.code || 'SESSION_STORE_UNAVAILABLE',
+        message: createRes.message || 'Unable to establish device session right now. Please try again.',
+    };
+}
 
 // Normalize 10-digit mobile phone
 const normalizeAdminPhone = (phone) => canonicalPhone10(phone);
@@ -1229,12 +1312,26 @@ exports.register = async (req, res) => {
             console.warn('⚠️ Registration admin notification notice:', notifErr.message);
         }
 
-        const { accessToken, refreshToken } = generateTokens(user);
-        const existingTokens = Array.isArray(user.refresh_tokens) ? user.refresh_tokens : [];
-        if (!existingTokens.includes(refreshToken)) existingTokens.push(refreshToken);
-        await User.findByIdAndUpdate(user.id, {
-            refresh_tokens: existingTokens.slice(-20)
+        const tokenBundle = await issueTokensWithOptionalDeviceSession({
+            user,
+            req,
+            fcmToken: req.body?.fcmToken || null,
         });
+        if (!tokenBundle.ok) {
+            return res.status(tokenBundle.status).json({
+                success: false,
+                code: tokenBundle.code,
+                message: tokenBundle.message,
+            });
+        }
+        const { accessToken, refreshToken, sessionId: regSessionId, deviceSession: regDeviceSession } = tokenBundle;
+        if (!regSessionId) {
+            const existingTokens = Array.isArray(user.refresh_tokens) ? user.refresh_tokens : [];
+            if (!existingTokens.includes(refreshToken)) existingTokens.push(refreshToken);
+            await User.findByIdAndUpdate(user.id, {
+                refresh_tokens: existingTokens.slice(-20)
+            });
+        }
 
         // Also sync user_metadata to Supabase Auth for permanent cloud persistence
         try {
@@ -1370,6 +1467,7 @@ exports.register = async (req, res) => {
             },
             accessToken,
             refreshToken,
+            ...(regSessionId ? { sessionId: regSessionId, deviceSession: regDeviceSession } : {}),
             ...(rtBundle ? {
                 realtimeToken: rtBundle.realtimeToken,
                 realtimeTokenExpiresAt: rtBundle.realtimeTokenExpiresAt,
@@ -1570,12 +1668,26 @@ exports.login = async (req, res) => {
             userPermissions = await SubAdminPermission.getPermissionsForUser(user.id);
         }
 
-        const { accessToken, refreshToken } = generateTokens(user);
-        const existingTokens = Array.isArray(user.refresh_tokens) ? user.refresh_tokens : [];
-        if (!existingTokens.includes(refreshToken)) existingTokens.push(refreshToken);
-        User.findByIdAndUpdate(user.id, {
-            refresh_tokens: existingTokens.slice(-20)
-        }).catch(() => { });
+        const loginTokenBundle = await issueTokensWithOptionalDeviceSession({
+            user,
+            req,
+            fcmToken: fcmToken || null,
+        });
+        if (!loginTokenBundle.ok) {
+            return res.status(loginTokenBundle.status).json({
+                success: false,
+                code: loginTokenBundle.code,
+                message: loginTokenBundle.message,
+            });
+        }
+        const { accessToken, refreshToken, sessionId: loginSessionId, deviceSession: loginDeviceSession } = loginTokenBundle;
+        if (!loginSessionId) {
+            const existingTokens = Array.isArray(user.refresh_tokens) ? user.refresh_tokens : [];
+            if (!existingTokens.includes(refreshToken)) existingTokens.push(refreshToken);
+            User.findByIdAndUpdate(user.id, {
+                refresh_tokens: existingTokens.slice(-20)
+            }).catch(() => { });
+        }
 
         const isPatientLogin = userRoleStr === 'patient';
         const patientLoginLangInfo = isPatientLogin
@@ -1697,6 +1809,7 @@ exports.login = async (req, res) => {
             message: 'Login successful.',
             accessToken,
             refreshToken,
+            ...(loginSessionId ? { sessionId: loginSessionId, deviceSession: loginDeviceSession } : {}),
             ...(rtBundle ? {
                 realtimeToken: rtBundle.realtimeToken,
                 realtimeTokenExpiresAt: rtBundle.realtimeTokenExpiresAt,
@@ -1751,11 +1864,20 @@ exports.refreshToken = async (req, res) => {
         const roleLower = (user.role || '').toString().trim().toLowerCase();
         const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin';
         const effectiveStatus = (user.status || 'ACTIVE').toString().trim().toUpperCase();
-        if (isSubAdmin && (effectiveStatus === 'INACTIVE' || effectiveStatus === 'DEACTIVATED')) {
+        if (['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED'].includes(effectiveStatus)) {
+            if (decoded && decoded.sid) {
+                await deviceSessionService.revokeSession({
+                    sessionId: decoded.sid,
+                    userId: user.id,
+                    reason: 'ACCOUNT_DEACTIVATED',
+                }).catch(() => { });
+            }
             return res.status(403).json({
                 success: false,
                 code: 'ACCOUNT_DEACTIVATED',
-                message: 'Access Denied: Your Coordinator account has been deactivated by the Main Admin.'
+                message: isSubAdmin
+                    ? 'Access Denied: Your Coordinator account has been deactivated by the Main Admin.'
+                    : 'Access Denied: Your account has been deactivated by the Main Admin.'
             });
         }
         if (isSubAdmin && user.device_token && typeof user.device_token === 'string' && user.device_token.trim().startsWith('{')) {
@@ -1769,6 +1891,38 @@ exports.refreshToken = async (req, res) => {
                     });
                 }
             } catch (_) { }
+        }
+
+        // Multi-device session refresh with atomic compare-and-swap hash rotation
+        if (decoded && decoded.sid) {
+            const { accessToken, refreshToken: newRefreshToken } = generateTokens(user, { sessionId: decoded.sid });
+            const rotation = await deviceSessionService.rotateSessionRefreshToken({
+                sessionId: decoded.sid,
+                userId: user.id,
+                oldRefreshToken: token,
+                newRefreshToken,
+            });
+            if (!rotation.ok) {
+                return res.status(rotation.status).json({
+                    success: false,
+                    code: rotation.code,
+                    message: rotation.message,
+                });
+            }
+            const rtBundle = isSubAdmin
+                ? null
+                : await tryMintSupabaseRealtimeTokenForUser(user).catch(() => null);
+            return res.json({
+                success: true,
+                accessToken,
+                refreshToken: newRefreshToken,
+                sessionId: decoded.sid,
+                deviceSession: rotation.session,
+                ...(rtBundle ? {
+                    realtimeToken: rtBundle.realtimeToken,
+                    realtimeTokenExpiresAt: rtBundle.realtimeTokenExpiresAt,
+                } : {})
+            });
         }
 
         const { accessToken, refreshToken: newRefreshToken } = generateTokens(user);
@@ -4033,10 +4187,24 @@ exports.verifyOTP = async (req, res) => {
                 } catch (_) { }
             }
 
-            const { accessToken, refreshToken } = generateTokens({ ...user, permissions: resolvedPermissions });
-            const existingTokens = Array.isArray(user.refresh_tokens) ? user.refresh_tokens : [];
-            if (!existingTokens.includes(refreshToken)) existingTokens.push(refreshToken);
-            await User.findByIdAndUpdate(user.id, { refresh_tokens: existingTokens.slice(-20) });
+            const otpTokenBundle = await issueTokensWithOptionalDeviceSession({
+                user: { ...user, permissions: resolvedPermissions },
+                req,
+                fcmToken: req.body?.fcmToken || null,
+            });
+            if (!otpTokenBundle.ok) {
+                return res.status(otpTokenBundle.status).json({
+                    success: false,
+                    code: otpTokenBundle.code,
+                    message: otpTokenBundle.message,
+                });
+            }
+            const { accessToken, refreshToken, sessionId: otpSessionId, deviceSession: otpDeviceSession } = otpTokenBundle;
+            if (!otpSessionId) {
+                const existingTokens = Array.isArray(user.refresh_tokens) ? user.refresh_tokens : [];
+                if (!existingTokens.includes(refreshToken)) existingTokens.push(refreshToken);
+                await User.findByIdAndUpdate(user.id, { refresh_tokens: existingTokens.slice(-20) });
+            }
 
             const userRoleStr = roleLower;
             const isPatientOtpUser = userRoleStr === 'patient';
@@ -4169,6 +4337,7 @@ exports.verifyOTP = async (req, res) => {
                 },
                 accessToken,
                 refreshToken,
+                ...(otpSessionId ? { sessionId: otpSessionId, deviceSession: otpDeviceSession } : {}),
                 ...(rtBundle ? {
                     realtimeToken: rtBundle.realtimeToken,
                     realtimeTokenExpiresAt: rtBundle.realtimeTokenExpiresAt,
@@ -4809,17 +4978,158 @@ exports.saveBiometric = async (req, res) => {
     }
 };
 
-// 6. UPDATE FCM DEVICE TOKEN (Firebase Push Notifications — non-destructive merge)
+// 6. UPDATE FCM DEVICE TOKEN (Firebase Push Notifications — non-destructive merge + per-device session storage)
 exports.updateFcmToken = async (req, res) => {
     const { fcmToken } = req.body;
     if (!fcmToken || typeof fcmToken !== 'string' || !fcmToken.trim()) {
         return res.status(400).json({ success: false, message: 'fcmToken is required.' });
     }
     try {
-        await User.updateFcmToken(req.user.id, fcmToken.trim());
+        const cleanFcm = fcmToken.trim();
+        await User.updateFcmToken(req.user.id, cleanFcm);
+        if (req.user?.sessionId) {
+            await deviceSessionService.updateSessionFcmToken({
+                sessionId: req.user.sessionId,
+                userId: req.user.id,
+                fcmToken: cleanFcm,
+            });
+        }
         res.json({ success: true, message: 'FCM device token updated successfully.' });
     } catch (err) {
         res.status(500).json({ success: false, message: 'Failed to update FCM token.' });
+    }
+};
+
+// 6b. MULTI-DEVICE SESSION MANAGEMENT (Strictly authenticated & owner-scoped to req.user.id)
+
+// GET /api/v1/auth/sessions — List all active devices for the authenticated account
+exports.getActiveSessions = async (req, res) => {
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+        const result = await deviceSessionService.listActiveSessionsForUser(
+            req.user.id,
+            req.user.sessionId || null
+        );
+        if (!result.ok) {
+            return res.status(result.status).json({
+                success: false,
+                code: result.code,
+                message: result.message,
+            });
+        }
+        return res.json({
+            success: true,
+            currentSessionId: req.user.sessionId || null,
+            count: result.sessions.length,
+            sessions: result.sessions,
+        });
+    } catch (_) {
+        return res.status(500).json({ success: false, message: 'Failed to load active device sessions.' });
+    }
+};
+
+// POST /api/v1/auth/logout — Revoke ONLY the current device session derived from the verified JWT (preserves all other devices)
+exports.logoutCurrentDevice = async (req, res) => {
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+        const targetSid = String(req.user.sessionId || '').trim();
+        if (!targetSid) {
+            return res.json({
+                success: true,
+                revoked: false,
+                message: 'Logged out from current device.',
+            });
+        }
+        const result = await deviceSessionService.revokeSession({
+            sessionId: targetSid,
+            userId: req.user.id,
+            reason: 'LOGOUT',
+        });
+        if (!result.ok) {
+            return res.status(result.status).json({
+                success: false,
+                code: result.code,
+                message: result.message,
+            });
+        }
+        return res.json({
+            success: true,
+            revoked: true,
+            sessionId: targetSid,
+            message: 'Logged out from current device successfully.',
+        });
+    } catch (_) {
+        return res.status(500).json({ success: false, message: 'Failed to log out current device.' });
+    }
+};
+
+// DELETE /api/v1/auth/sessions/:sessionId — Remotely log out a selected device belonging to req.user.id
+exports.revokeDeviceSession = async (req, res) => {
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+        const targetSid = String(req.params?.sessionId || '').trim();
+        if (!targetSid) {
+            return res.status(400).json({ success: false, message: 'sessionId is required.' });
+        }
+        const isSelf = Boolean(req.user.sessionId && targetSid === String(req.user.sessionId).trim());
+        const result = await deviceSessionService.revokeSession({
+            sessionId: targetSid,
+            userId: req.user.id,
+            reason: isSelf ? 'LOGOUT' : 'REMOTE_REVOKE',
+        });
+        if (!result.ok) {
+            return res.status(result.status).json({
+                success: false,
+                code: result.code,
+                message: result.message,
+            });
+        }
+        return res.json({
+            success: true,
+            sessionId: targetSid,
+            revokedCurrentDevice: isSelf,
+            message: isSelf ? 'Current device logged out.' : 'Device logged out remotely.',
+        });
+    } catch (_) {
+        return res.status(500).json({ success: false, message: 'Failed to log out selected device.' });
+    }
+};
+
+// POST /api/v1/auth/sessions/logout-all — Revoke all active device sessions for req.user.id
+exports.logoutAllDevices = async (req, res) => {
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+        const keepCurrent = req.body?.keepCurrent === true;
+        const result = await deviceSessionService.revokeAllSessionsForUser({
+            userId: req.user.id,
+            exceptSessionId: keepCurrent ? (req.user.sessionId || null) : null,
+            reason: 'LOGOUT_ALL',
+        });
+        if (!result.ok) {
+            return res.status(result.status).json({
+                success: false,
+                code: result.code,
+                message: result.message,
+            });
+        }
+        return res.json({
+            success: true,
+            revokedCount: result.revokedCount,
+            keepCurrent,
+            message: keepCurrent
+                ? 'Logged out from all other devices.'
+                : 'Logged out from all devices.',
+        });
+    } catch (_) {
+        return res.status(500).json({ success: false, message: 'Failed to log out all devices.' });
     }
 };
 

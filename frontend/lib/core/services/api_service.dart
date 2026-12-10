@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
@@ -36,6 +37,18 @@ class ApiService {
 
   @visibleForTesting
   static Future<Map<String, dynamic>> Function(String refreshToken)? debugRefreshAuthTokenOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function()? debugFetchActiveSessionsOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({String? sessionId})? debugLogoutCurrentDeviceOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String sessionId})? debugRevokeDeviceSessionOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({bool keepCurrent})? debugLogoutAllDevicesOverride;
 
   @visibleForTesting
   static http.Client? debugHttpClient;
@@ -100,9 +113,153 @@ class ApiService {
         final decoded = jsonDecode(response.body);
         if (decoded is Map) return Map<String, dynamic>.from(decoded);
       }
-      return {'success': false, 'statusCode': response.statusCode};
+      Map<String, dynamic> errBody = {};
+      try {
+        final parsed = jsonDecode(response.body);
+        if (parsed is Map) errBody = Map<String, dynamic>.from(parsed);
+      } catch (_) {}
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        if (errBody['code'] != null) 'code': errBody['code'],
+        if (errBody['message'] != null) 'message': errBody['message'],
+      };
     } catch (e) {
       return {'success': false, 'message': e.toString()};
+    }
+  }
+
+  /// Detects backend `401 SESSION_REVOKED` / `SESSION_EXPIRED` responses and triggers
+  /// local cleanup + redirect notification on a remotely revoked device.
+  void _handlePossibleSessionRevocation(int statusCode, dynamic decodedBody) {
+    if (statusCode != 401 || decodedBody is! Map) return;
+    final code = (decodedBody['code'] ?? '').toString().trim().toUpperCase();
+    if (code == 'SESSION_REVOKED' || code == 'SESSION_EXPIRED') {
+      final msg = decodedBody['message']?.toString();
+      unawaited(SessionService().handleRemoteSessionRevocation(message: msg));
+    }
+  }
+
+  /// Fetch all active device sessions belonging to the authenticated account.
+  Future<Map<String, dynamic>> fetchActiveDeviceSessions() async {
+    if (debugFetchActiveSessionsOverride != null) {
+      return debugFetchActiveSessionsOverride!();
+    }
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/auth/sessions');
+      final response = await http
+          .get(url, headers: _headers)
+          .timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map && data['success'] == true) {
+        return Map<String, dynamic>.from(data);
+      }
+      _handlePossibleSessionRevocation(response.statusCode, data);
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        if (data is Map && data['code'] != null) 'code': data['code'],
+        'message': (data is Map ? data['message'] : null) ?? 'Unable to load active devices.',
+        'sessions': const <dynamic>[],
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to reach server to load active devices.',
+        'sessions': const <dynamic>[],
+      };
+    }
+  }
+
+  /// Revoke ONLY the current device session on the backend (preserves all other logged-in devices).
+  Future<Map<String, dynamic>> logoutCurrentDevice({String? sessionId}) async {
+    if (debugLogoutCurrentDeviceOverride != null) {
+      return debugLogoutCurrentDeviceOverride!(sessionId: sessionId);
+    }
+    if ((currentToken ?? '').trim().isEmpty) {
+      return {'success': true, 'revoked': false};
+    }
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/auth/logout');
+      final response = await http
+          .post(
+            url,
+            headers: _headers,
+            body: jsonEncode({
+              if (sessionId != null && sessionId.trim().isNotEmpty) 'sessionId': sessionId.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        if (data is Map && data['code'] != null) 'code': data['code'],
+        'message': (data is Map ? data['message'] : null) ?? 'Logout request failed.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': e.toString()};
+    }
+  }
+
+  /// Remotely log out a selected device session belonging to the authenticated account.
+  Future<Map<String, dynamic>> revokeDeviceSession({required String sessionId}) async {
+    final cleanSid = sessionId.trim();
+    if (cleanSid.isEmpty) {
+      return {'success': false, 'message': 'Session ID is required.'};
+    }
+    if (debugRevokeDeviceSessionOverride != null) {
+      return debugRevokeDeviceSessionOverride!(sessionId: cleanSid);
+    }
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/auth/sessions/${Uri.encodeComponent(cleanSid)}');
+      final response = await http
+          .delete(url, headers: _headers)
+          .timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map && data['success'] == true) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        if (data is Map && data['code'] != null) 'code': data['code'],
+        'message': (data is Map ? data['message'] : null) ?? 'Unable to log out selected device.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Unable to reach server to log out device.'};
+    }
+  }
+
+  /// Revoke all active device sessions for the authenticated account.
+  Future<Map<String, dynamic>> logoutAllDeviceSessions({bool keepCurrent = false}) async {
+    if (debugLogoutAllDevicesOverride != null) {
+      return debugLogoutAllDevicesOverride!(keepCurrent: keepCurrent);
+    }
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/auth/sessions/logout-all');
+      final response = await http
+          .post(
+            url,
+            headers: _headers,
+            body: jsonEncode({'keepCurrent': keepCurrent}),
+          )
+          .timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map && data['success'] == true) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        if (data is Map && data['code'] != null) 'code': data['code'],
+        'message': (data is Map ? data['message'] : null) ?? 'Unable to log out all devices.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Unable to reach server to log out all devices.'};
     }
   }
 
@@ -458,10 +615,15 @@ class ApiService {
 
     final otpCode = (otp != null && otp.trim().isNotEmpty) ? otp.trim() : (code ?? '').trim();
     final cleanPassword = (password ?? '').trim();
+    final deviceMeta = await SessionService().getDeviceMetadata();
 
     final payload = jsonEncode({
       'email': identifier,
       'phone': identifier,
+      'deviceId': deviceMeta['deviceId'],
+      'deviceName': deviceMeta['deviceName'],
+      'deviceType': deviceMeta['deviceType'],
+      'platform': deviceMeta['platform'],
       if (cleanPassword.isNotEmpty) 'password': cleanPassword,
       if (otpCode.isNotEmpty) 'otp': otpCode,
       if (otpCode.isNotEmpty) 'code': otpCode,
@@ -1051,14 +1213,25 @@ class ApiService {
     }
 
     final urls = _candidateEndpointUrls('/auth/otp/verify');
+    final deviceMeta = await SessionService().getDeviceMetadata();
     Object? lastError;
     for (final url in urls) {
       try {
-        final headers = {'Content-Type': 'application/json'};
+        final headers = {
+          'Content-Type': 'application/json',
+          if (deviceMeta['deviceId'] != null) 'x-device-id': deviceMeta['deviceId']!,
+          if (deviceMeta['deviceName'] != null) 'x-device-name': deviceMeta['deviceName']!,
+          if (deviceMeta['deviceType'] != null) 'x-device-type': deviceMeta['deviceType']!,
+          if (deviceMeta['platform'] != null) 'x-device-platform': deviceMeta['platform']!,
+        };
         final payload = jsonEncode({
           'phone': phone,
           'email': email,
           'code': code.trim(),
+          'deviceId': deviceMeta['deviceId'],
+          'deviceName': deviceMeta['deviceName'],
+          'deviceType': deviceMeta['deviceType'],
+          'platform': deviceMeta['platform'],
           if (role != null && role.trim().isNotEmpty) 'role': role.trim(),
           if (autoCreatePatient) 'autoCreatePatient': true,
           if (forRegistration) 'forRegistration': true,
@@ -1083,6 +1256,8 @@ class ApiService {
             'user': data['user'],
             'accessToken': data['accessToken'],
             'refreshToken': data['refreshToken'],
+            if (data['sessionId'] != null) 'sessionId': data['sessionId'],
+            if (data['deviceSession'] != null) 'deviceSession': data['deviceSession'],
             if (data['realtimeToken'] != null) 'realtimeToken': data['realtimeToken'],
             if (data['realtimeTokenExpiresAt'] != null)
               'realtimeTokenExpiresAt': data['realtimeTokenExpiresAt'],
@@ -4983,6 +5158,7 @@ class ApiService {
       if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
         return data;
       }
+      _handlePossibleSessionRevocation(response.statusCode, data);
       return {
         'success': false,
         'statusCode': response.statusCode,

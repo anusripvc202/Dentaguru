@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -107,6 +108,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    SessionService().remoteRevocationMessage.addListener(_onRemoteSessionRevoked);
     _currentIndex = widget.initialTabIndex;
     _patientService.addListener(_onServiceUpdate);
     _patientService.setDentistMode(true);
@@ -371,6 +373,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
   @override
   void dispose() {
+    SessionService().remoteRevocationMessage.removeListener(_onRemoteSessionRevoked);
     WidgetsBinding.instance.removeObserver(this);
     _autoSyncTimer?.cancel();
     _idleAvailabilityTimer?.cancel();
@@ -393,6 +396,24 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     _patientService.setDentistMode(false);
     _patientService.removeListener(_onServiceUpdate);
     super.dispose();
+  }
+
+  void _onRemoteSessionRevoked() {
+    final msg = SessionService().remoteRevocationMessage.value;
+    if (msg == null || !mounted) return;
+    SessionService().acknowledgeRemoteRevocation();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: AppTheme.gsRed,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    try {
+      context.go('/login');
+    } catch (_) {}
   }
 
   void _onServiceUpdate() {
