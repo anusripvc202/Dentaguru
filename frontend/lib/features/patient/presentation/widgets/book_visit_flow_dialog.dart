@@ -11,6 +11,7 @@ import '../../../../core/models/specialty_clinical_config.dart';
 
 class BookVisitFlowDialog extends StatefulWidget {
   final DoctorModel? preselectedDoctor;
+  final ClinicModel? preselectedClinic;
   final String? initialSpecialtyFilter;
   final String initialConsultationMode;
   final DateTime? initialDate;
@@ -22,6 +23,7 @@ class BookVisitFlowDialog extends StatefulWidget {
   const BookVisitFlowDialog({
     super.key,
     this.preselectedDoctor,
+    this.preselectedClinic,
     this.initialSpecialtyFilter,
     this.initialConsultationMode = 'In-Person',
     this.initialDate,
@@ -34,6 +36,7 @@ class BookVisitFlowDialog extends StatefulWidget {
   static Future<void> show(
     BuildContext context, {
     DoctorModel? preselectedDoctor,
+    ClinicModel? preselectedClinic,
     String? initialSpecialtyFilter,
     String initialConsultationMode = 'In-Person',
     DateTime? initialDate,
@@ -47,6 +50,7 @@ class BookVisitFlowDialog extends StatefulWidget {
       barrierDismissible: false,
       builder: (ctx) => BookVisitFlowDialog(
         preselectedDoctor: preselectedDoctor,
+        preselectedClinic: preselectedClinic,
         initialSpecialtyFilter: initialSpecialtyFilter,
         initialConsultationMode: initialConsultationMode,
         initialDate: initialDate,
@@ -695,7 +699,13 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
   // STEP 1: SELECT DOCTOR
   // ==========================================
   Widget _buildStep1SelectDoctor() {
-    final allDoctors = _patientService.availableDoctors;
+    final preselectedClinic = widget.preselectedClinic;
+    final allDoctors = preselectedClinic != null
+        ? _patientService
+            .getDoctorsForClinic(preselectedClinic)
+            .where((d) => d.isAvailable)
+            .toList()
+        : _patientService.availableDoctors;
     final strictOnlineFilter = widget.initialConsultationMode.trim().toLowerCase().contains('online');
     final filteredDoctors = allDoctors.where((doc) {
       if (strictOnlineFilter && !doc.onlineConsultationEnabled) {
@@ -718,6 +728,54 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
 
     return Column(
       children: [
+        if (preselectedClinic != null)
+          Container(
+            key: Key('book_visit_selected_clinic_banner_${preselectedClinic.id}'),
+            width: double.infinity,
+            margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppTheme.gsNavy.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.16)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(top: 1),
+                  child: Icon(Icons.local_hospital_rounded, size: 18, color: AppTheme.gsNavy),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        preselectedClinic.clinicName.isNotEmpty ? preselectedClinic.clinicName : 'Selected Clinic',
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.gsNavy,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (preselectedClinic.displayAddress.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          preselectedClinic.displayAddress,
+                          style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569)),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         // Search & Filter header
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),

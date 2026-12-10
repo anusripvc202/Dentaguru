@@ -3,18 +3,16 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/screens/doctor_profile_screen.dart' as public_profile;
-import '../../../patient/presentation/screens/find_doctors_screen.dart';
-import '../../../patient/presentation/widgets/book_visit_flow_dialog.dart';
 
 /// GS HEALTH – Doctor Dashboard: My Favourite Doctors Screen
 ///
-/// Displays ONLY the doctors saved as favourites by the currently logged-in doctor.
+/// Displays the authenticated doctor's Favourite Doctors and a Browse Doctors directory.
 /// Supports search, multi-filter (specialization, city, clinic, consultation mode),
-/// pull-to-refresh, pagination for large lists, and direct actions:
-/// View Profile, Book Appointment (existing Smart Time Slots), Refer Patient
-/// (existing Refer to Specialist workflow), and Remove Favourite.
+/// pull-to-refresh, pagination for large lists, and doctor-appropriate actions ONLY:
+/// View Doctor Profile, Refer Patient, and Add/Remove Favourite (NO Book Appointment).
 ///
-/// Strictly hides private personal contact numbers and excludes deleted/unapproved/inactive doctors.
+/// Strictly hides private personal contact numbers and excludes deleted/unapproved/inactive doctors
+/// as well as the logged-in doctor's own profile.
 class DoctorFavouriteDoctorsScreen extends StatefulWidget {
   final ValueChanged<DoctorModel>? onReferPatientToDoctor;
   final VoidCallback? onFindDoctors;
@@ -33,6 +31,7 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
   final PatientProblemService _patientService = PatientProblemService();
   final TextEditingController _searchController = TextEditingController();
 
+  int _activeTab = 0; // 0 = Favourite Doctors, 1 = Browse Doctors
   String _searchQuery = '';
   String _selectedSpecialty = 'All';
   String _selectedCity = 'All';
@@ -47,6 +46,9 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
     super.initState();
     _patientService.addListener(_onServiceUpdated);
     _patientService.syncDoctorFavouriteDoctorsFromApi();
+    if (_patientService.allDoctors.isEmpty) {
+      _patientService.syncDoctorsFromApi();
+    }
   }
 
   @override
@@ -63,37 +65,35 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
   }
 
   Future<void> _handleRefresh() async {
-    await _patientService.syncDoctorFavouriteDoctorsFromApi();
+    await Future.wait([
+      _patientService.syncDoctorFavouriteDoctorsFromApi(),
+      _patientService.syncDoctorsFromApi(),
+    ]);
   }
 
-  void _openFindDoctors() {
+  void _openBrowseDoctors() {
     if (widget.onFindDoctors != null) {
       widget.onFindDoctors!();
       return;
     }
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => const FindDoctorsScreen(initialTabFilter: 0),
-      ),
-    );
+    setState(() {
+      _activeTab = 1;
+      _visibleCount = _pageSize;
+    });
   }
 
   void _openViewProfile(DoctorModel doc) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => public_profile.DoctorProfileScreen(doctor: doc),
+        builder: (profileCtx) => public_profile.DoctorProfileScreen(
+          doctor: doc,
+          isDoctorView: true,
+          onDoctorReferPatient: () {
+            Navigator.of(profileCtx).pop();
+            _handleReferPatient(doc);
+          },
+        ),
       ),
-    );
-  }
-
-  void _openBookAppointment(DoctorModel doc) {
-    final mode = (!doc.inPersonConsultationEnabled && doc.onlineConsultationEnabled)
-        ? 'Online'
-        : 'In-Person';
-    BookVisitFlowDialog.show(
-      context,
-      preselectedDoctor: doc,
-      initialConsultationMode: mode,
     );
   }
 
@@ -105,14 +105,17 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
     Navigator.of(context).pop(doc);
   }
 
-  Future<void> _handleRemoveFavourite(DoctorModel doc) async {
+  Future<void> _handleToggleFavourite(DoctorModel doc) async {
+    final wasFav = _patientService.isDoctorFavouriteSpecialist(doc);
     final ok = await _patientService.toggleDoctorFavouriteSpecialist(doc);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           ok
-              ? 'Removed ${doc.displayFullName} from My Favourite Doctors.'
+              ? (wasFav
+                  ? 'Removed ${doc.displayFullName} from My Favourite Doctors.'
+                  : 'Added ${doc.displayFullName} to My Favourite Doctors.')
               : (_patientService.lastDoctorFavouriteActionError ??
                   'Could not update My Favourite Doctors. Please try again.'),
         ),
@@ -120,6 +123,15 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  List<DoctorModel> get _browsableDoctors {
+    return _patientService.allDoctors
+        .where((d) =>
+            d.isPubliclyEligible &&
+            d.isAvailable &&
+            !_patientService.isDoctorOwnProfile(d))
+        .toList();
   }
 
   bool get _hasActiveFilters =>
@@ -203,21 +215,24 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
   @override
   Widget build(BuildContext context) {
     final allFavourites = _patientService.doctorFavouriteDoctors;
-    final specialtyOptions = _uniqueSortedOptions(allFavourites.map((d) => d.specialty));
-    final cityOptions = _uniqueSortedOptions(allFavourites.map((d) => d.city));
-    final clinicOptions = _uniqueSortedOptions(allFavourites.map((d) => d.clinicName));
+    final browseDoctors = _browsableDoctors;
+    final sourceList = _activeTab == 0 ? allFavourites : browseDoctors;
 
-    // Reset stale dropdown selection if an option disappeared after removing a doctor
+    final specialtyOptions = _uniqueSortedOptions(sourceList.map((d) => d.specialty));
+    final cityOptions = _uniqueSortedOptions(sourceList.map((d) => d.city));
+    final clinicOptions = _uniqueSortedOptions(sourceList.map((d) => d.clinicName));
+
+    // Reset stale dropdown selection if an option disappeared after switching tabs or removing a doctor
     if (!specialtyOptions.contains(_selectedSpecialty)) _selectedSpecialty = 'All';
     if (!cityOptions.contains(_selectedCity)) _selectedCity = 'All';
     if (!clinicOptions.contains(_selectedClinic)) _selectedClinic = 'All';
 
-    final filteredFavourites = _applyFilters(allFavourites);
+    final filteredFavourites = _applyFilters(sourceList);
     final pagedFavourites = filteredFavourites.take(_visibleCount).toList();
     final hasMore = filteredFavourites.length > pagedFavourites.length;
 
-    final isLoading = _patientService.isLoadingDoctorFavourites && allFavourites.isEmpty;
-    final errorMsg = _patientService.doctorFavouritesError;
+    final isLoading = _activeTab == 0 && _patientService.isLoadingDoctorFavourites && allFavourites.isEmpty;
+    final errorMsg = _activeTab == 0 ? _patientService.doctorFavouritesError : null;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -274,17 +289,17 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
                 if (isCompact) {
                   return IconButton(
                     key: const Key('doctor_favourites_find_doctors_top_btn'),
-                    tooltip: 'Find Doctors',
-                    onPressed: _openFindDoctors,
+                    tooltip: 'Browse Doctors',
+                    onPressed: _openBrowseDoctors,
                     icon: const Icon(Icons.search_rounded, size: 20, color: AppTheme.gsNavy),
                   );
                 }
                 return TextButton.icon(
                   key: const Key('doctor_favourites_find_doctors_top_btn'),
-                  onPressed: _openFindDoctors,
+                  onPressed: _openBrowseDoctors,
                   icon: const Icon(Icons.search_rounded, size: 16),
                   label: const Text(
-                    'Find Doctors',
+                    'Browse Doctors',
                     style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                   ),
                   style: TextButton.styleFrom(
@@ -309,55 +324,126 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
             key: const Key('doctor_favourites_scroll_view'),
             physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
             slivers: [
-              // Search & Filter Controls (shown whenever favourites exist or filters are active)
-              if (allFavourites.isNotEmpty || _hasActiveFilters)
-                SliverToBoxAdapter(
-                  child: Container(
-                    color: Colors.white,
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: const Color(0xFFE2E8F0)),
-                          ),
-                          child: TextField(
-                            key: const Key('doctor_favourites_search_field'),
-                            controller: _searchController,
-                            onChanged: (val) => setState(() {
-                              _searchQuery = val.trim();
-                              _visibleCount = _pageSize;
-                            }),
-                            style: const TextStyle(fontSize: 14, color: Color(0xFF0F172A)),
-                            decoration: InputDecoration(
-                              hintText: 'Search favourite doctors by name, specialty, clinic...',
-                              hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
-                              prefixIcon: const Icon(Icons.search_rounded, size: 20, color: Color(0xFF64748B)),
-                              suffixIcon: _searchQuery.isNotEmpty
-                                  ? IconButton(
-                                      icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
-                                      onPressed: () {
-                                        _searchController.clear();
-                                        setState(() {
-                                          _searchQuery = '';
-                                          _visibleCount = _pageSize;
-                                        });
-                                      },
-                                    )
-                                  : null,
-                              border: InputBorder.none,
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              // Tab Switcher + Search & Filter Controls
+              SliverToBoxAdapter(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 860),
+                    child: Container(
+                      color: Colors.white,
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(4),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF1F5F9),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: GestureDetector(
+                                    key: const Key('doctor_fav_doctors_tab_favourites'),
+                                    onTap: () => setState(() {
+                                      _activeTab = 0;
+                                      _visibleCount = _pageSize;
+                                    }),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                                      decoration: BoxDecoration(
+                                        color: _activeTab == 0 ? AppTheme.gsNavy : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        'Favourite Doctors (${allFavourites.length})',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: _activeTab == 0 ? Colors.white : AppTheme.textMedium,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: GestureDetector(
+                                    key: const Key('doctor_fav_doctors_tab_browse'),
+                                    onTap: () => setState(() {
+                                      _activeTab = 1;
+                                      _visibleCount = _pageSize;
+                                    }),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                                      decoration: BoxDecoration(
+                                        color: _activeTab == 1 ? AppTheme.gsNavy : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        'Browse Doctors (${browseDoctors.length})',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: _activeTab == 1 ? Colors.white : AppTheme.textMedium,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 12),
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: [
+                          if (sourceList.isNotEmpty || _hasActiveFilters) ...[
+                            const SizedBox(height: 12),
+                            Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF8FAFC),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: const Color(0xFFE2E8F0)),
+                              ),
+                              child: TextField(
+                                key: const Key('doctor_favourites_search_field'),
+                                controller: _searchController,
+                                onChanged: (val) => setState(() {
+                                  _searchQuery = val.trim();
+                                  _visibleCount = _pageSize;
+                                }),
+                                style: const TextStyle(fontSize: 14, color: Color(0xFF0F172A)),
+                                decoration: InputDecoration(
+                                  hintText: _activeTab == 0
+                                      ? 'Search favourite doctors by name, specialty, clinic...'
+                                      : 'Search doctors by name, specialty, city, or clinic...',
+                                  hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                                  prefixIcon: const Icon(Icons.search_rounded, size: 20, color: Color(0xFF64748B)),
+                                  suffixIcon: _searchQuery.isNotEmpty
+                                      ? IconButton(
+                                          icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
+                                          onPressed: () {
+                                            _searchController.clear();
+                                            setState(() {
+                                              _searchQuery = '';
+                                              _visibleCount = _pageSize;
+                                            });
+                                          },
+                                        )
+                                      : null,
+                                  border: InputBorder.none,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
                               _buildFilterDropdown(
                                 dropdownKey: const Key('doctor_favourites_specialty_filter'),
                                 label: 'Specialty',
@@ -414,13 +500,16 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
                                   ),
                                 ),
                               ],
-                            ],
-                          ),
-                        ),
-                      ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
+              ),
 
               if (isLoading)
                 const SliverFillRemaining(
@@ -429,12 +518,12 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
                     child: CircularProgressIndicator(color: AppTheme.gsNavy),
                   ),
                 )
-              else if (errorMsg != null && allFavourites.isEmpty)
+              else if (errorMsg != null && sourceList.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: _buildErrorState(errorMsg),
                 )
-              else if (allFavourites.isEmpty)
+              else if (sourceList.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: _buildEmptyState(),
@@ -471,7 +560,12 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
                             ),
                           );
                         }
-                        return _buildFavouriteDoctorCard(pagedFavourites[index]);
+                        return Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 860),
+                            child: _buildFavouriteDoctorCard(pagedFavourites[index]),
+                          ),
+                        );
                       },
                       childCount: pagedFavourites.length + (hasMore ? 1 : 0),
                     ),
@@ -569,45 +663,51 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
                   ),
                 ),
                 const SizedBox(height: 16),
-                const Text(
-                  "You haven't added any favourite doctors yet.",
+                Text(
+                  _activeTab == 0
+                      ? "You haven't added any favourite doctors yet."
+                      : 'No doctors available to browse right now.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
                     color: Color(0xFF0F172A),
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Save trusted specialists for quick profile access, appointment bookings, and seamless patient referrals.',
+                Text(
+                  _activeTab == 0
+                      ? 'Save trusted specialists for quick profile access and seamless patient referrals.'
+                      : 'Pull down to refresh the specialist directory.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 13,
                     color: Color(0xFF64748B),
                     height: 1.4,
                   ),
                 ),
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    key: const Key('doctor_favourites_empty_find_doctors_btn'),
-                    onPressed: _openFindDoctors,
-                    icon: const Icon(Icons.search_rounded, size: 18),
-                    label: const Text(
-                      'Find Doctors',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.gsNavy,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                if (_activeTab == 0) ...[
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      key: const Key('doctor_favourites_empty_find_doctors_btn'),
+                      onPressed: _openBrowseDoctors,
+                      icon: const Icon(Icons.search_rounded, size: 18),
+                      label: const Text(
+                        'Browse Doctors',
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.gsNavy,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
@@ -818,17 +918,22 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
                   ],
                 ),
               ),
-              IconButton(
-                key: Key('doctor_favourite_heart_btn_${doc.id}'),
-                tooltip: 'Remove from Favourites',
-                onPressed: () => _handleRemoveFavourite(doc),
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                icon: const Icon(
-                  Icons.favorite_rounded,
-                  color: AppTheme.gsRed,
-                  size: 22,
-                ),
+              Builder(
+                builder: (_) {
+                  final isFav = _patientService.isDoctorFavouriteSpecialist(doc);
+                  return IconButton(
+                    key: Key('doctor_favourite_heart_btn_${doc.id}'),
+                    tooltip: isFav ? 'Remove from Favourites' : 'Add to Favourites',
+                    onPressed: () => _handleToggleFavourite(doc),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                    icon: Icon(
+                      isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                      color: isFav ? AppTheme.gsRed : const Color(0xFF94A3B8),
+                      size: 22,
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -857,6 +962,7 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
               text: 'Clinic Contact: $publicClinicPhone',
               color: const Color(0xFF047857),
               fontWeight: FontWeight.w600,
+              singleLine: true,
             ),
           ],
 
@@ -887,73 +993,54 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
           const Divider(height: 1, color: Color(0xFFE2E8F0)),
           const SizedBox(height: 12),
 
-          // 4 Action Buttons (Responsive Wrap — prevents RenderFlex overflow on narrow screens)
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          // Doctor-scoped Action Buttons ONLY: View Doctor Profile + Refer Patient (NO Book Appointment)
+          Row(
+            key: Key('doctor_fav_actions_row_${doc.id}'),
             children: [
-              ElevatedButton.icon(
-                key: Key('doctor_fav_book_appointment_${doc.id}'),
-                onPressed: () => _openBookAppointment(doc),
-                icon: const Icon(Icons.calendar_month_rounded, size: 15),
-                label: const Text(
-                  'Book Appointment',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.gsNavy,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                  minimumSize: const Size(0, 36),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-              ),
-              OutlinedButton.icon(
-                key: Key('doctor_fav_refer_patient_${doc.id}'),
-                onPressed: () => _handleReferPatient(doc),
-                icon: const Icon(Icons.share_outlined, size: 15),
-                label: const Text(
-                  'Refer Patient',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppTheme.gsNavy,
-                  side: const BorderSide(color: AppTheme.gsNavy, width: 1.2),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                  minimumSize: const Size(0, 36),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              Expanded(
+                child: ElevatedButton.icon(
+                  key: Key('doctor_fav_view_profile_${doc.id}'),
+                  onPressed: () => _openViewProfile(doc),
+                  icon: const Icon(Icons.person_outline_rounded, size: 15),
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'View Doctor Profile',
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.gsNavy,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
                 ),
               ),
-              OutlinedButton.icon(
-                key: Key('doctor_fav_view_profile_${doc.id}'),
-                onPressed: () => _openViewProfile(doc),
-                icon: const Icon(Icons.person_outline_rounded, size: 15),
-                label: const Text(
-                  'View Profile',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF334155),
-                  side: const BorderSide(color: Color(0xFFCBD5E1)),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                  minimumSize: const Size(0, 36),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-              ),
-              TextButton.icon(
-                key: Key('doctor_fav_remove_btn_${doc.id}'),
-                onPressed: () => _handleRemoveFavourite(doc),
-                icon: const Icon(Icons.heart_broken_outlined, size: 15),
-                label: const Text(
-                  'Remove Favourite',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                ),
-                style: TextButton.styleFrom(
-                  foregroundColor: AppTheme.gsRed,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                  minimumSize: const Size(0, 36),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: Key('doctor_fav_refer_patient_${doc.id}'),
+                  onPressed: () => _handleReferPatient(doc),
+                  icon: const Icon(Icons.share_outlined, size: 15),
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Refer Patient',
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppTheme.gsNavy,
+                    side: const BorderSide(color: AppTheme.gsNavy, width: 1.3),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
                 ),
               ),
             ],
@@ -962,13 +1049,13 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
       ),
     );
   }
-              singleLine: true,
 
   Widget _buildInfoRow({
     required IconData icon,
     required String text,
     required Color color,
     FontWeight fontWeight = FontWeight.w500,
+    bool singleLine = false,
   }) {
     return Row(
       crossAxisAlignment: singleLine ? CrossAxisAlignment.center : CrossAxisAlignment.start,
@@ -1033,4 +1120,3 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
     );
   }
 }
-    bool singleLine = false,

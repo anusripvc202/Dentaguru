@@ -178,11 +178,12 @@ void main() {
     expect(find.textContaining('9999911111'), findsNothing);
     expect(find.textContaining('6666644444'), findsNothing);
 
-    // Action buttons visible
+    // Action buttons visible — Book Appointment MUST NOT exist in Doctor Dashboard favourites
     expect(find.byKey(const Key('doctor_fav_view_profile_dent_b')), findsOneWidget);
-    expect(find.byKey(const Key('doctor_fav_book_appointment_dent_b')), findsOneWidget);
     expect(find.byKey(const Key('doctor_fav_refer_patient_dent_b')), findsOneWidget);
-    expect(find.byKey(const Key('doctor_fav_remove_btn_dent_b')), findsOneWidget);
+    expect(find.byKey(const Key('doctor_favourite_heart_btn_dent_b')), findsOneWidget);
+    expect(find.text('Book Appointment'), findsNothing);
+    expect(find.text('Book Visit'), findsNothing);
   });
 
   testWidgets('3. Search & filter by name and consultation mode work cleanly', (tester) async {
@@ -255,8 +256,8 @@ void main() {
     await tester.pump();
     expect(referredTo?.id, 'dent_b');
 
-    // Tap Remove Favourite on Dr. Bob -> disappears immediately
-    await tester.tap(find.byKey(const Key('doctor_fav_remove_btn_dent_b')));
+    // Tap Heart icon on Dr. Bob -> removes from favourites immediately
+    await tester.tap(find.byKey(const Key('doctor_favourite_heart_btn_dent_b')));
     await tester.pumpAndSettle();
     expect(find.text('Dr. Bob Specialist'), findsNothing);
     expect(find.text('Dr. Carol Derm'), findsOneWidget);
@@ -319,5 +320,7 @@ void main() {
 
     expect(find.byKey(const Key('dentist_open_favourite_doctors_card')), findsOneWidget);
     expect(find.text('My Favourite Doctors'), findsOneWidget);
+    expect(find.byKey(const Key('dentist_open_favourite_clinics_card')), findsOneWidget);
+    expect(find.text('My Favourite Clinics'), findsOneWidget);
   });
 }

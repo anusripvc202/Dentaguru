@@ -3,6 +3,8 @@ import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/features/patient/presentation/screens/my_favourite_clinics_screen.dart';
 import 'package:dentaguru/features/patient/presentation/screens/patient_dashboard.dart';
+import 'package:dentaguru/features/patient/presentation/screens/refer_a_friend_screen.dart';
+import 'package:dentaguru/features/patient/presentation/widgets/book_visit_flow_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -241,7 +243,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
 
-      final favDoctorsTitle = find.text('My favourite doctors');
+      final favDoctorsTitle = find.text('My Favourite Doctors');
       final favClinicsOption = find.byKey(const Key('home_my_favourite_clinics_option'));
 
       await tester.scrollUntilVisible(
@@ -269,8 +271,8 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('3. MyFavouriteClinicsScreen displays clinic details, associated doctors, View Clinic Details sheet, Add from All Clinics, and Remove from Favourites cleanly', (tester) async {
-      tester.view.physicalSize = const Size(390, 844);
+    testWidgets('3. MyFavouriteClinicsScreen removes View Details & Remove buttons, shows Book Appointment & Refer Friend, and toggles via Heart icon', (tester) async {
+      tester.view.physicalSize = const Size(320, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -306,36 +308,145 @@ void main() {
       expect(find.text('Dr. Kavitha Narayanan'), findsOneWidget);
       expect(find.text('Smile Craft Dental Centre'), findsNothing);
 
-      // Open View Clinic Details modal sheet
-      await tester.tap(find.byKey(const Key('fav_clinic_view_details_cli-test-1')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('clinic_details_sheet_cli-test-1')), findsOneWidget);
-      expect(find.text('Associated Doctors (1)'), findsOneWidget);
+      // Verify View Details and Remove from Favourite buttons are completely removed
+      expect(find.text('View Details'), findsNothing);
+      expect(find.textContaining('Remove from'), findsNothing);
+      expect(find.byKey(const Key('fav_clinic_view_details_cli-test-1')), findsNothing);
+      expect(find.byKey(const Key('fav_clinic_remove_cli-test-1')), findsNothing);
 
-      // Close modal sheet
-      Navigator.of(tester.element(find.byKey(const Key('clinic_details_sheet_cli-test-1')))).pop();
-      await tester.pumpAndSettle();
+      // Verify new Book Appointment & Refer Friend buttons and top-right Heart icon
+      expect(find.byKey(const Key('fav_clinic_book_appointment_cli-test-1')), findsOneWidget);
+      expect(find.text('Book Appointment'), findsOneWidget);
+      expect(find.byKey(const Key('fav_clinic_refer_friend_cli-test-1')), findsOneWidget);
+      expect(find.text('Refer Friend'), findsOneWidget);
+      expect(find.byKey(const Key('clinic_fav_heart_cli-test-1')), findsOneWidget);
 
-      // Switch to All Clinics tab & Add Smile Craft Dental Centre to favourites
+      // Switch to All Clinics tab & Add Smile Craft Dental Centre via heart icon
       await tester.tap(find.byKey(const Key('clinics_tab_all')));
       await tester.pumpAndSettle();
       expect(find.text('Smile Craft Dental Centre'), findsOneWidget);
       expect(find.text('Bengaluru, Bengaluru Urban'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('all_clinic_add_fav_cli-test-2')));
+      await tester.tap(find.byKey(const Key('clinic_fav_heart_cli-test-2')));
       await tester.pumpAndSettle();
       expect(service.isClinicFavourite('cli-test-2'), isTrue);
 
-      // Switch back to My Favourites -> both clinics shown, then Remove Clinic 1
+      // Switch back to My Favourites -> both clinics shown, then Remove Clinic 1 via Heart icon
       await tester.tap(find.byKey(const Key('clinics_tab_favourites')));
       await tester.pumpAndSettle();
       expect(find.text('GS Heart & Care Clinic'), findsOneWidget);
       expect(find.text('Smile Craft Dental Centre'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('fav_clinic_remove_cli-test-1')));
+      await tester.tap(find.byKey(const Key('clinic_fav_heart_cli-test-1')));
       await tester.pumpAndSettle();
       expect(find.text('GS Heart & Care Clinic'), findsNothing);
       expect(find.text('Smile Craft Dental Centre'), findsOneWidget);
+      expect(service.myFavouriteClinics.length, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('4. Book Appointment opens clinic-scoped BookVisitFlowDialog and Refer Friend opens ReferAFriendScreen with preselected clinic', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      service.updatePatientProfile(
+        id: 'pat-clinics-A',
+        name: 'Ananya Sharma',
+        email: 'ananya@gshealth.test',
+        phone: '9888810001',
+        age: '29',
+        gender: 'Female',
+        bloodGroup: 'O+',
+        emergencyContact: '9888810001',
+        syncRemote: false,
+      );
+      mockRemoteClinicsDb['pat-clinics-A'] = {'cli-test-1'};
+      await service.syncMyFavouriteClinicsFromApi();
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: MyFavouriteClinicsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Tap Book Appointment -> opens BookVisitFlowDialog scoped to GS Heart & Care Clinic
+      await tester.tap(find.byKey(const Key('fav_clinic_book_appointment_cli-test-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(BookVisitFlowDialog), findsOneWidget);
+      expect(find.byKey(const Key('book_visit_selected_clinic_banner_cli-test-1')), findsOneWidget);
+      // Associated doctor for cli-test-1 is listed inside the booking dialog
+      expect(
+        find.descendant(
+          of: find.byType(BookVisitFlowDialog),
+          matching: find.text('Dr. Kavitha Narayanan'),
+        ),
+        findsOneWidget,
+      );
+
+      // Close booking dialog
+      Navigator.of(tester.element(find.byType(BookVisitFlowDialog))).pop();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // 2. Tap Refer Friend -> navigates to ReferAFriendScreen with preselectedClinic = cli-test-1
+      await tester.tap(find.byKey(const Key('fav_clinic_refer_friend_cli-test-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(ReferAFriendScreen), findsOneWidget);
+      final referScreen = tester.widget<ReferAFriendScreen>(find.byType(ReferAFriendScreen));
+      expect(referScreen.preselectedClinic?.id, 'cli-test-1');
+      expect(referScreen.preselectedClinic?.clinicName, 'GS Heart & Care Clinic');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('5. Failed backend removal retains favourite clinic state and shows error message', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      service.updatePatientProfile(
+        id: 'pat-clinics-A',
+        name: 'Ananya Sharma',
+        email: 'ananya@gshealth.test',
+        phone: '9888810001',
+        age: '29',
+        gender: 'Female',
+        bloodGroup: 'O+',
+        emergencyContact: '9888810001',
+        syncRemote: false,
+      );
+      mockRemoteClinicsDb['pat-clinics-A'] = {'cli-test-1'};
+      await service.syncMyFavouriteClinicsFromApi();
+
+      // Simulate backend failure on remove
+      ApiService.debugRemoveMyClinicOverride = ({required String patientId, required String clinicId}) async {
+        return false;
+      };
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: MyFavouriteClinicsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('clinic_fav_heart_cli-test-1')));
+      await tester.pumpAndSettle();
+
+      // Favourite state must be retained and error snackbar shown
+      expect(service.isClinicFavourite('cli-test-1'), isTrue);
+      expect(find.text('GS Heart & Care Clinic'), findsOneWidget);
+      expect(find.textContaining('Unable to remove GS Heart & Care Clinic'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

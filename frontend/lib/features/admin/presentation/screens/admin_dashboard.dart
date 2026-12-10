@@ -3888,10 +3888,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: AppTheme.primaryBlue.withOpacity(0.2),
+                            color: Colors.white.withValues(alpha: 0.14),
                             shape: BoxShape.circle,
                           ),
-                          child: const Icon(Icons.security_rounded, color: AppTheme.primaryBlue, size: 20),
+                          child: const Icon(Icons.security_rounded, color: Color(0xFF7DD3FC), size: 20),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
@@ -3930,11 +3930,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFF012A58).withValues(alpha: 0.2),
+                                      color: const Color(0xFF38BDF8).withValues(alpha: 0.18),
                                       borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(color: const Color(0xFF012A58), width: 0.8),
+                                      border: Border.all(color: const Color(0xFF7DD3FC).withValues(alpha: 0.65), width: 0.9),
                                     ),
-                                    child: const Text('AUDIT LOGGED', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+                                    child: const Text('AUDIT LOGGED', style: TextStyle(color: Color(0xFFE0F2FE), fontSize: 9, fontWeight: FontWeight.bold)),
                                   ),
                                 ],
                               ),
@@ -4236,7 +4236,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.history_rounded, color: AppTheme.primaryBlue, size: 20),
+                    const Icon(Icons.history_rounded, color: Color(0xFF7DD3FC), size: 20),
                     const SizedBox(width: 10),
                     const Expanded(
                       child: Text(
@@ -4373,10 +4373,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                               Container(
                                 padding: const EdgeInsets.all(10),
                                 decoration: BoxDecoration(
-                                  color: AppTheme.primaryBlue.withValues(alpha: 0.2),
+                                  color: Colors.white.withValues(alpha: 0.14),
                                   borderRadius: BorderRadius.circular(12),
                                 ),
-                                child: const Icon(Icons.forum_rounded, color: AppTheme.primaryBlue, size: 20),
+                                child: const Icon(Icons.forum_rounded, color: Color(0xFF7DD3FC), size: 20),
                               ),
                               const SizedBox(width: 10),
                               const Expanded(
@@ -4419,10 +4419,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                               Container(
                                 padding: const EdgeInsets.all(10),
                                 decoration: BoxDecoration(
-                                  color: AppTheme.primaryBlue.withValues(alpha: 0.2),
+                                  color: Colors.white.withValues(alpha: 0.14),
                                   borderRadius: BorderRadius.circular(12),
                                 ),
-                                child: const Icon(Icons.forum_rounded, color: AppTheme.primaryBlue, size: 22),
+                                child: const Icon(Icons.forum_rounded, color: Color(0xFF7DD3FC), size: 22),
                               ),
                               const SizedBox(width: 14),
                               const Expanded(
@@ -4470,21 +4470,24 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                               decoration: BoxDecoration(
-                                color: const Color(0xFF012A58).withValues(alpha: 0.15),
+                                color: const Color(0xFF38BDF8).withValues(alpha: 0.18),
                                 borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: const Color(0xFF012A58), width: 0.8),
+                                border: Border.all(
+                                  color: const Color(0xFF7DD3FC).withValues(alpha: 0.65),
+                                  width: 0.9,
+                                ),
                               ),
                               child: const Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(Icons.shield_rounded, color: Color(0xFF012A58), size: 14),
+                                  Icon(Icons.shield_rounded, color: Color(0xFF7DD3FC), size: 14),
                                   SizedBox(width: 6),
                                   Flexible(
                                     child: Text(
                                       'Coordinators Strictly Restricted (403 Forbidden)',
-                                      style: TextStyle(color: Color(0xFF012A58), fontSize: 11, fontWeight: FontWeight.bold),
+                                      style: TextStyle(color: Color(0xFFE0F2FE), fontSize: 11, fontWeight: FontWeight.w600),
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
@@ -4587,38 +4590,43 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           backgroundColor: AppTheme.primaryBlue.withOpacity(0.12),
                           child: const Icon(Icons.forum_rounded, color: AppTheme.primaryBlue, size: 20),
                         ),
-                        title: Row(
+                        title: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Flexible(
-                              child: Text(
-                                '$patientName ↔ $doctorName',
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                            Text(
+                              '$patientName ↔ $doctorName',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF1F5F9),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text('$totalMsgs msgs', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF64748B))),
+                            const SizedBox(height: 4),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF1F5F9),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text('$totalMsgs msgs', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF64748B))),
+                                ),
+                                if (unreadMsgs > 0)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFFE3434),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      '$unreadMsgs unread',
+                                      style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: Colors.white),
+                                    ),
+                                  ),
+                              ],
                             ),
-                            if (unreadMsgs > 0) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFE3434),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  '$unreadMsgs unread',
-                                  style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: Colors.white),
-                                ),
-                              ),
-                            ],
                           ],
                         ),
                         subtitle: Padding(

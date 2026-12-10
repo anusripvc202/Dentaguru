@@ -26,6 +26,7 @@ import '../../../../core/models/referral_model.dart';
 import '../../../../core/utils/prescription_pdf_generator.dart';
 import 'doctor_appointments_calendar_screen.dart';
 import 'doctor_favourite_doctors_screen.dart';
+import 'doctor_favourite_clinics_screen.dart';
 import '../widgets/specialty_prescription_modal.dart';
 import '../../../admin/presentation/widgets/doctor_slot_management_dialog.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -117,6 +118,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     _patientService.syncReferralsFromApi();
     _patientService.syncDoctorOwnedPatientsFromApi();
     _patientService.syncDoctorFavouriteDoctorsFromApi();
+    _patientService.syncDoctorFavouriteClinicsFromApi();
     _patientService.syncNotificationsFromApi(role: 'Dentist');
 
     if (_patientService.pendingReferralPatient != null) {
@@ -1668,7 +1670,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                   const SizedBox(height: 2),
                                   Text(
                                     favDocsCount == 0
-                                        ? 'Save trusted specialists for quick referrals & bookings'
+                                        ? 'Save trusted specialists for quick referrals'
                                         : '$favDocsCount saved ${favDocsCount == 1 ? "specialist" : "specialists"}',
                                     style: const TextStyle(
                                       fontSize: 12,
@@ -1681,6 +1683,167 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               ),
                             ),
                             const SizedBox(width: 8),
+                            if (favDocsCount > 0) ...[
+                              Container(
+                                key: const Key('dentist_fav_doctors_summary_badge'),
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.gsRed.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  '$favDocsCount',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.gsRed,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: AppTheme.gsNavy,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'View',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                  SizedBox(width: 2),
+                                  Icon(Icons.chevron_right_rounded, size: 16, color: Colors.white),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
+
+                // 4c-3. Doctor Quick Action: My Favourite Clinics (Opens dedicated Favourite Clinics screen)
+                Builder(
+                  builder: (context) {
+                    final favClinicsCount = _patientService.doctorFavouriteClinics.length;
+                    return InkWell(
+                      key: const Key('dentist_open_favourite_clinics_card'),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (favCtx) => DoctorFavouriteClinicsScreen(
+                              onReferPatientToClinic: (selectedClinic) {
+                                Navigator.of(favCtx).pop();
+                                setState(() {
+                                  _referToClinic = true;
+                                  _selectedReferClinic = selectedClinic;
+                                  _previousTabIndex = _currentIndex;
+                                  _currentIndex = 3;
+                                });
+                              },
+                              onReferPatientToDoctor: (selectedDoc) {
+                                Navigator.of(favCtx).pop();
+                                setState(() {
+                                  _referToClinic = false;
+                                  _selectedReferDoctor = selectedDoc;
+                                  _previousTabIndex = _currentIndex;
+                                  _currentIndex = 3;
+                                });
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                      borderRadius: BorderRadius.circular(18),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.025),
+                              blurRadius: 8,
+                              offset: const Offset(0, 3),
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Icon(
+                                Icons.local_hospital_rounded,
+                                color: AppTheme.gsNavy,
+                                size: 22,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'My Favourite Clinics',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFF0F172A),
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    favClinicsCount == 0
+                                        ? 'Save partner clinics for quick details & referrals'
+                                        : '$favClinicsCount saved ${favClinicsCount == 1 ? "clinic" : "clinics"}',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      color: Color(0xFF64748B),
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            if (favClinicsCount > 0) ...[
+                              Container(
+                                key: const Key('dentist_fav_clinics_summary_badge'),
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.gsRed.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  '$favClinicsCount',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.gsRed,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                               decoration: BoxDecoration(
@@ -6469,7 +6632,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         ),
                       )
                     else
-                      ...clinics.take(6).map((clinic) => _buildReferClinicCard(clinic)),
+                      ...(() {
+                        final ordered = <ClinicModel>[
+                          if (_selectedReferClinic != null) _selectedReferClinic!,
+                          ...clinics.where((c) => c.id != _selectedReferClinic?.id),
+                        ];
+                        return ordered.take(6).map((clinic) => _buildReferClinicCard(clinic));
+                      })(),
                   ],
 
                   const SizedBox(height: 18),

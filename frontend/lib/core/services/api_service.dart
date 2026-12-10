@@ -4920,6 +4920,18 @@ class ApiService {
   static Future<Map<String, dynamic>> Function({required String targetDoctorId})?
       debugRemoveDoctorFavouriteDoctorOverride;
 
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function()?
+      debugFetchDoctorFavouriteClinicsOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String clinicId})?
+      debugAddDoctorFavouriteClinicOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String clinicId})?
+      debugRemoveDoctorFavouriteClinicOverride;
+
   /// Doctor: Search specialist doctors (strictly search-based; returns empty list when query is empty)
   Future<Map<String, dynamic>> searchDoctorSpecialists({required String query}) async {
     final cleanQ = query.trim();
@@ -5048,6 +5060,100 @@ class ApiService {
     } catch (e) {
       debugPrint('Remove doctor favourite doctor notice: $e');
       return {'success': false, 'message': 'Unable to remove favourite doctor.'};
+    }
+  }
+
+  /// Doctor: Fetch authenticated doctor's own Favourite Clinics
+  Future<Map<String, dynamic>> fetchDoctorFavouriteClinics() async {
+    if (debugFetchDoctorFavouriteClinicsOverride != null) {
+      return debugFetchDoctorFavouriteClinicsOverride!();
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-clinics');
+      final response = await http
+          .get(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
+          .timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      _handlePossibleSessionRevocation(response.statusCode, data);
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'clinicIds': const <String>[],
+        'message': (data is Map ? data['message'] : null) ?? 'Unable to load favourite clinics.',
+      };
+    } catch (e) {
+      debugPrint('Fetch doctor favourite clinics notice: $e');
+      return {
+        'success': false,
+        'clinicIds': const <String>[],
+        'message': 'Unable to load favourite clinics.',
+      };
+    }
+  }
+
+  /// Doctor: Add a clinic to the authenticated doctor's Favourite Clinics list
+  Future<Map<String, dynamic>> addDoctorFavouriteClinic({required String clinicId}) async {
+    final cleanId = clinicId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Clinic ID is required.'};
+    }
+    if (debugAddDoctorFavouriteClinicOverride != null) {
+      return debugAddDoctorFavouriteClinicOverride!(clinicId: cleanId);
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-clinics');
+      final response = await http
+          .post(
+            uri,
+            headers: _headersWithUser(),
+            body: jsonEncode({'clinicId': cleanId}),
+          )
+          .timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message'] : null) ?? 'Could not add favourite clinic.',
+      };
+    } catch (e) {
+      debugPrint('Add doctor favourite clinic notice: $e');
+      return {'success': false, 'message': 'Unable to save favourite clinic.'};
+    }
+  }
+
+  /// Doctor: Remove a clinic from the authenticated doctor's Favourite Clinics list
+  Future<Map<String, dynamic>> removeDoctorFavouriteClinic({required String clinicId}) async {
+    final cleanId = clinicId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Clinic ID is required.'};
+    }
+    if (debugRemoveDoctorFavouriteClinicOverride != null) {
+      return debugRemoveDoctorFavouriteClinicOverride!(clinicId: cleanId);
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-clinics/${Uri.encodeComponent(cleanId)}');
+      final response = await http.delete(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message'] : null) ?? 'Could not remove favourite clinic.',
+      };
+    } catch (e) {
+      debugPrint('Remove doctor favourite clinic notice: $e');
+      return {'success': false, 'message': 'Unable to remove favourite clinic.'};
     }
   }
 

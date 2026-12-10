@@ -2484,6 +2484,113 @@ exports.removeDoctorFavouriteDoctor = async (req, res) => {
     }
 };
 
+// 7j. DOCTOR: GET OWN FAVOURITE CLINICS (strictly scoped to authenticated doctor)
+exports.getDoctorFavouriteClinics = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedDoctorForReferrals(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const requestedDoctorId = String(req.query?.doctorId || '').trim();
+        if (requestedDoctorId && !authCheck.ownDoctorIds.has(requestedDoctorId)) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You can only view your own Favourite Clinics list.'
+            });
+        }
+
+        const { DoctorFavouriteClinic } = require('../models/Schemas');
+        const rawClinicIds = await DoctorFavouriteClinic.getFavouriteClinicsForDoctor(authCheck.doctorUserId);
+        const clinicIds = await filterActiveFavouriteClinicIds(rawClinicIds);
+        return res.json({
+            success: true,
+            doctorUserId: authCheck.doctorUserId,
+            count: clinicIds.length,
+            clinicIds
+        });
+    } catch (err) {
+        console.error('Get Doctor Favourite Clinics Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to fetch favourite clinics.' });
+    }
+};
+
+// 7k. DOCTOR: ADD CLINIC TO OWN FAVOURITE CLINICS (strictly scoped to authenticated doctor)
+exports.addDoctorFavouriteClinic = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedDoctorForReferrals(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const clinicId = String(req.body?.clinicId || req.body?.targetClinicId || '').trim();
+        if (!clinicId) {
+            return res.status(400).json({ success: false, message: 'clinicId is required.' });
+        }
+
+        const activeClinicCheck = await filterActiveFavouriteClinicIds([clinicId]);
+        if (activeClinicCheck.length === 0) {
+            return res.status(400).json({
+                success: false,
+                code: 'CLINIC_ACCOUNT_DELETED',
+                message: 'Selected clinic account is unavailable and cannot be added to favourites.'
+            });
+        }
+
+        const { DoctorFavouriteClinic } = require('../models/Schemas');
+        const result = await DoctorFavouriteClinic.addFavouriteClinicForDoctor(authCheck.doctorUserId, clinicId);
+        if (!result.success) {
+            return res.status(400).json({ success: false, message: result.message || 'Unable to add favourite clinic.' });
+        }
+
+        const rawClinicIds = await DoctorFavouriteClinic.getFavouriteClinicsForDoctor(authCheck.doctorUserId);
+        const clinicIds = await filterActiveFavouriteClinicIds(rawClinicIds);
+        return res.json({
+            success: true,
+            doctorUserId: authCheck.doctorUserId,
+            clinicId,
+            count: clinicIds.length,
+            clinicIds,
+            data: result.data,
+            message: 'Clinic added to Favourite Clinics.'
+        });
+    } catch (err) {
+        console.error('Add Doctor Favourite Clinic Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to add clinic to favourites.' });
+    }
+};
+
+// 7l. DOCTOR: REMOVE CLINIC FROM OWN FAVOURITE CLINICS (never deletes the clinic record)
+exports.removeDoctorFavouriteClinic = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedDoctorForReferrals(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const clinicId = String(req.params?.clinicId || req.body?.clinicId || req.query?.clinicId || '').trim();
+        if (!clinicId) {
+            return res.status(400).json({ success: false, message: 'clinicId is required.' });
+        }
+
+        const { DoctorFavouriteClinic } = require('../models/Schemas');
+        await DoctorFavouriteClinic.removeFavouriteClinicForDoctor(authCheck.doctorUserId, clinicId);
+        const rawClinicIds = await DoctorFavouriteClinic.getFavouriteClinicsForDoctor(authCheck.doctorUserId);
+        const clinicIds = await filterActiveFavouriteClinicIds(rawClinicIds);
+        return res.json({
+            success: true,
+            doctorUserId: authCheck.doctorUserId,
+            clinicId,
+            count: clinicIds.length,
+            clinicIds,
+            message: 'Clinic removed from Favourite Clinics.'
+        });
+    } catch (err) {
+        console.error('Remove Doctor Favourite Clinic Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to remove clinic from favourites.' });
+    }
+};
+
 // 8. DELETE DENTIST (PERMANENT REMOVAL)
 exports.deleteDentist = async (req, res) => {
     const { id } = req.params;

@@ -15,20 +15,24 @@ class DoctorProfileScreen extends StatefulWidget {
   final DoctorModel doctor;
   final bool isAdminView;
   final bool isClinicView;
+  final bool isDoctorView;
   final VoidCallback? onAdminEditDoctor;
   final VoidCallback? onAdminDeleteDoctor;
   final VoidCallback? onAdminAssignDoctor;
   final VoidCallback? onClinicRemoveDoctor;
+  final VoidCallback? onDoctorReferPatient;
 
   const DoctorProfileScreen({
     super.key,
     required this.doctor,
     this.isAdminView = false,
     this.isClinicView = false,
+    this.isDoctorView = false,
     this.onAdminEditDoctor,
     this.onAdminDeleteDoctor,
     this.onAdminAssignDoctor,
     this.onClinicRemoveDoctor,
+    this.onDoctorReferPatient,
   });
 
   @override
@@ -114,7 +118,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
     );
     _patientService.addListener(_onServiceChanged);
     _initializeAvailability();
-    if (!widget.isAdminView && !widget.isClinicView) {
+    if (!widget.isAdminView && !widget.isClinicView && !widget.isDoctorView) {
       _verifyDoctorAvailabilityLive();
     }
   }
@@ -489,7 +493,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
     );
   }
 
-  bool get _isPatientMode => !widget.isAdminView && !widget.isClinicView;
+  bool get _isPatientMode => !widget.isAdminView && !widget.isClinicView && !widget.isDoctorView;
 
   String _tr(String key, String fallback) =>
       _isPatientMode ? PatientLocaleService().t(key) : fallback;
@@ -519,7 +523,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
         ? _patientService.isDoctorFavouriteSpecialist(doc)
         : _patientService.isDoctorAdded(doc.id.isNotEmpty ? doc.id : doc.userId);
     final isAvailableStatus = doc.isAvailable && !_isUnavailableFromBackend;
-    final hideDetailsForPatient = !widget.isAdminView && !widget.isClinicView && !isAvailableStatus;
+    final hideDetailsForPatient =
+        !widget.isAdminView && !widget.isClinicView && !widget.isDoctorView && !isAvailableStatus;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -557,7 +562,9 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
         title: Text(
           widget.isAdminView
               ? 'Doctor Profile (Admin)'
-              : (widget.isClinicView ? 'Doctor Profile' : _tr('doctor_profile', 'Doctor Details')),
+              : ((widget.isClinicView || widget.isDoctorView)
+                  ? 'Doctor Profile'
+                  : _tr('doctor_profile', 'Doctor Details')),
           style: const TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
@@ -706,11 +713,35 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                   const SizedBox(height: 18),
                   _buildClinicAndContactCard(doc),
                   const SizedBox(height: 18),
-                  if (_lastConfirmedBooking != null) ...[
-                    _buildConfirmedBookingBanner(_lastConfirmedBooking!),
-                    const SizedBox(height: 18),
+                  if (!widget.isDoctorView) ...[
+                    if (_lastConfirmedBooking != null) ...[
+                      _buildConfirmedBookingBanner(_lastConfirmedBooking!),
+                      const SizedBox(height: 18),
+                    ],
+                    _buildAppointmentAvailabilitySection(doc),
+                  ] else if (widget.onDoctorReferPatient != null) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: ElevatedButton.icon(
+                        key: const Key('doctor_profile_refer_patient_btn'),
+                        onPressed: widget.onDoctorReferPatient,
+                        icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                        label: const Text(
+                          'Refer Patient',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.gsNavy,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                    ),
                   ],
-                  _buildAppointmentAvailabilitySection(doc),
                 ],
               ),
             ),
@@ -1267,13 +1298,19 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                         : null);
                 if (effectiveClinic == null) return const SizedBox.shrink();
                 final clinicKey = effectiveClinic.id.isNotEmpty ? effectiveClinic.id : effectiveClinic.userId;
-                final isFavClinic = _patientService.isClinicFavourite(clinicKey);
+                final useDoctorClinicFav = widget.isDoctorView || _patientService.isCurrentSessionDoctor;
+                final isFavClinic = useDoctorClinicFav
+                    ? _patientService.isDoctorFavouriteClinic(clinicKey)
+                    : _patientService.isClinicFavourite(clinicKey);
                 return Padding(
                   padding: const EdgeInsets.only(top: 10),
                   child: OutlinedButton.icon(
                     key: const Key('doctor_profile_fav_clinic_btn'),
                     onPressed: () async {
-                      if (isFavClinic) {
+                      bool ok = true;
+                      if (useDoctorClinicFav) {
+                        ok = await _patientService.toggleDoctorFavouriteClinic(effectiveClinic);
+                      } else if (isFavClinic) {
                         await _patientService.removeClinicFromMyFavourites(effectiveClinic);
                       } else {
                         await _patientService.addClinicToMyFavourites(effectiveClinic);
@@ -1283,11 +1320,14 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       ScaffoldMessenger.of(ctx).showSnackBar(
                         SnackBar(
                           content: Text(
-                            isFavClinic
-                                ? '${effectiveClinic.clinicName} removed from Favourite Clinics.'
-                                : '${effectiveClinic.clinicName} added to Favourite Clinics.',
+                            !ok
+                                ? (_patientService.lastDoctorFavouriteClinicActionError ??
+                                    'Could not update Favourite Clinics.')
+                                : (isFavClinic
+                                    ? '${effectiveClinic.clinicName} removed from Favourite Clinics.'
+                                    : '${effectiveClinic.clinicName} added to Favourite Clinics.'),
                           ),
-                          backgroundColor: AppTheme.gsNavy,
+                          backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
                           behavior: SnackBarBehavior.floating,
                         ),
                       );
@@ -2139,7 +2179,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               }).toList(),
             ),
 
-          if (!widget.isAdminView && !widget.isClinicView) ...[
+          if (!widget.isAdminView && !widget.isClinicView && !widget.isDoctorView) ...[
             const SizedBox(height: 20),
 
             // Consultation Type Selector (Online vs In-Person)

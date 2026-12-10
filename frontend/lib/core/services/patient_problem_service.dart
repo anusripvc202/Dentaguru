@@ -2520,50 +2520,76 @@ class PatientProblemService extends ChangeNotifier {
     return false;
   }
 
-  Future<void> addClinicToMyFavourites(ClinicModel clinic) async {
+  Future<bool> addClinicToMyFavourites(ClinicModel clinic) async {
     final pId = _resolveActivePatientId();
     final targetClinicId = clinic.id.trim().isNotEmpty ? clinic.id.trim() : clinic.userId.trim();
-    if (pId.isEmpty || targetClinicId.isEmpty) return;
+    if (pId.isEmpty || targetClinicId.isEmpty) return false;
 
     if (_myClinicsOwnerPatientId != pId) {
       _myClinicIds.clear();
       _myClinicsOwnerPatientId = pId;
     }
 
+    final previousIds = Set<String>.from(_myClinicIds);
     _myClinicsMutationEpoch++;
     _myClinicIds.add(targetClinicId);
     if (clinic.id.trim().isNotEmpty) _myClinicIds.add(clinic.id.trim());
     if (clinic.userId.trim().isNotEmpty) _myClinicIds.add(clinic.userId.trim());
 
-    await _saveToStorage();
     notifyListeners();
 
-    await ApiService().addClinicToMyFavourites(patientId: pId, clinicId: targetClinicId);
+    final ok = await ApiService().addClinicToMyFavourites(patientId: pId, clinicId: targetClinicId);
+    if (!ok) {
+      _myClinicIds
+        ..clear()
+        ..addAll(previousIds);
+      _myClinicsMutationEpoch++;
+      await _saveToStorage();
+      notifyListeners();
+      return false;
+    }
+
+    await _saveToStorage();
+    return true;
   }
 
-  Future<void> removeClinicFromMyFavourites(ClinicModel clinic) async {
+  Future<bool> removeClinicFromMyFavourites(ClinicModel clinic) async {
     final pId = _resolveActivePatientId();
-    if (pId.isEmpty) return;
+    if (pId.isEmpty) return false;
     final targetClinicId = clinic.id.trim().isNotEmpty ? clinic.id.trim() : clinic.userId.trim();
-    if (targetClinicId.isEmpty) return;
+    if (targetClinicId.isEmpty) return false;
 
     if (_myClinicsOwnerPatientId != pId) {
       _myClinicIds.clear();
       _myClinicsOwnerPatientId = pId;
     }
 
+    final previousIds = Set<String>.from(_myClinicIds);
     _myClinicsMutationEpoch++;
     _myClinicIds.remove(targetClinicId);
     if (clinic.id.trim().isNotEmpty) _myClinicIds.remove(clinic.id.trim());
     if (clinic.userId.trim().isNotEmpty) _myClinicIds.remove(clinic.userId.trim());
 
-    await _saveToStorage();
     notifyListeners();
 
-    await ApiService().removeClinicFromMyFavourites(patientId: pId, clinicId: targetClinicId);
+    bool ok = await ApiService().removeClinicFromMyFavourites(patientId: pId, clinicId: targetClinicId);
     if (clinic.userId.trim().isNotEmpty && clinic.userId.trim() != targetClinicId) {
-      await ApiService().removeClinicFromMyFavourites(patientId: pId, clinicId: clinic.userId.trim());
+      final secondaryOk = await ApiService().removeClinicFromMyFavourites(patientId: pId, clinicId: clinic.userId.trim());
+      ok = ok || secondaryOk;
     }
+
+    if (!ok) {
+      _myClinicIds
+        ..clear()
+        ..addAll(previousIds);
+      _myClinicsMutationEpoch++;
+      await _saveToStorage();
+      notifyListeners();
+      return false;
+    }
+
+    await _saveToStorage();
+    return true;
   }
 
   Future<void> syncMyFavouriteClinicsFromApi() async {
@@ -3919,6 +3945,7 @@ class PatientProblemService extends ChangeNotifier {
         syncDentistAssignedRequestsFromApi(),
         if (isDoctorSession) syncDoctorOwnedPatientsFromApi(),
         if (isDoctorSession) syncDoctorFavouriteDoctorsFromApi(),
+        if (isDoctorSession) syncDoctorFavouriteClinicsFromApi(),
         syncReferralsFromApi(),
         syncDoctorReferralsFromApi(),
         if (isAdminOrSubAdmin) syncAdminReferralsFromApi(),
@@ -4327,6 +4354,10 @@ class PatientProblemService extends ChangeNotifier {
     _doctorFavouriteDoctors.clear();
     _doctorFavouriteDoctorIds.clear();
     _doctorFavouriteDoctorsOwnerId = '';
+    _doctorFavouriteClinicIds.clear();
+    _doctorFavouriteClinicsOwnerId = '';
+    _doctorFavouriteClinicsError = null;
+    _lastDoctorFavouriteClinicActionError = null;
     _myCreatedPatientReferrals.clear();
     _doctorReceivedPatientReferrals.clear();
     _receivedForMePatientReferrals.clear();
@@ -6972,6 +7003,13 @@ class PatientProblemService extends ChangeNotifier {
       currentDoctor = null;
       _dentistAssignedRequests.clear();
       _doctorSharedRecords.clear();
+      _doctorFavouriteDoctors.clear();
+      _doctorFavouriteDoctorIds.clear();
+      _doctorFavouriteDoctorsOwnerId = '';
+      _doctorFavouriteClinicIds.clear();
+      _doctorFavouriteClinicsOwnerId = '';
+      _doctorFavouriteClinicsError = null;
+      _lastDoctorFavouriteClinicActionError = null;
       _isDentistMode = false;
       notifyListeners();
     } catch (e) {
@@ -7337,8 +7375,13 @@ class PatientProblemService extends ChangeNotifier {
     _doctorFavouriteDoctors.clear();
     _doctorFavouriteDoctorIds.clear();
     _doctorFavouriteDoctorsOwnerId = '';
+    _doctorFavouriteClinicIds.clear();
+    _doctorFavouriteClinicsOwnerId = '';
+    _doctorFavouriteClinicsError = null;
+    _lastDoctorFavouriteClinicActionError = null;
     _doctorSharedRecords.clear();
     _appNotifications.clear();
+    unawaited(AppBadgeService().clearBadge());
     notifyListeners();
   }
 
@@ -8834,10 +8877,19 @@ class PatientProblemService extends ChangeNotifier {
   String? _doctorFavouritesError;
   String? _lastDoctorFavouriteActionError;
 
+  final Set<String> _doctorFavouriteClinicIds = {};
+  String _doctorFavouriteClinicsOwnerId = '';
+  bool _isLoadingDoctorFavouriteClinics = false;
+  String? _doctorFavouriteClinicsError;
+  String? _lastDoctorFavouriteClinicActionError;
+
   List<PatientProfile> get doctorOwnedPatients => List.unmodifiable(_doctorOwnedPatients);
   bool get isLoadingDoctorFavourites => _isLoadingDoctorFavourites;
   String? get doctorFavouritesError => _doctorFavouritesError;
   String? get lastDoctorFavouriteActionError => _lastDoctorFavouriteActionError;
+  bool get isLoadingDoctorFavouriteClinics => _isLoadingDoctorFavouriteClinics;
+  String? get doctorFavouriteClinicsError => _doctorFavouriteClinicsError;
+  String? get lastDoctorFavouriteClinicActionError => _lastDoctorFavouriteClinicActionError;
 
   /// True when the active authenticated session belongs to a Doctor / Dentist
   /// (so Find Doctors & Doctor Profile route heart toggles to `/doctor/favourite-doctors`
@@ -9147,6 +9199,174 @@ class PatientProblemService extends ChangeNotifier {
       ..clear()
       ..addAll(prevDocs);
     _doctorFavouriteDoctorIds
+      ..clear()
+      ..addAll(prevIds);
+    notifyListeners();
+    return false;
+  }
+
+  /// Authenticated doctor's own Favourite Clinic IDs (strictly isolated per doctor account)
+  Set<String> get doctorFavouriteClinicIds {
+    final ownIds = _currentDoctorOwnIdentitySet();
+    if (ownIds.isEmpty) return const {};
+    if (_doctorFavouriteClinicsOwnerId.isNotEmpty && !ownIds.contains(_doctorFavouriteClinicsOwnerId)) {
+      return const {};
+    }
+    return Set.unmodifiable(_doctorFavouriteClinicIds);
+  }
+
+  /// Authenticated doctor's own Favourite Clinics resolved against active clinics
+  List<ClinicModel> get doctorFavouriteClinics {
+    final favIds = doctorFavouriteClinicIds;
+    if (favIds.isEmpty) return const [];
+    final matched = <ClinicModel>[];
+    for (final c in allClinics) {
+      final cId = c.id.trim();
+      final uId = c.userId.trim();
+      if ((cId.isNotEmpty && favIds.contains(cId)) || (uId.isNotEmpty && favIds.contains(uId))) {
+        matched.add(c);
+      }
+    }
+    return List.unmodifiable(matched);
+  }
+
+  bool isDoctorFavouriteClinic(String clinicId) {
+    final cleanId = clinicId.trim();
+    if (cleanId.isEmpty) return false;
+    final favIds = doctorFavouriteClinicIds;
+    if (favIds.contains(cleanId)) return true;
+    final match = _allClinics.where((c) => c.id == cleanId || c.userId == cleanId).firstOrNull;
+    if (match != null) {
+      if (match.id.trim().isNotEmpty && favIds.contains(match.id.trim())) return true;
+      if (match.userId.trim().isNotEmpty && favIds.contains(match.userId.trim())) return true;
+    }
+    return false;
+  }
+
+  @visibleForTesting
+  void setDoctorFavouriteClinicsForTesting(List<String> clinicIds, {String? ownerDoctorId}) {
+    final resolvedOwner = (ownerDoctorId ??
+            currentDoctor?.userId ??
+            currentDoctor?.id ??
+            SessionService().currentSession?.userId ??
+            '')
+        .trim();
+    _doctorFavouriteClinicIds
+      ..clear()
+      ..addAll(clinicIds.map((id) => id.trim()).where((id) => id.isNotEmpty));
+    _doctorFavouriteClinicsOwnerId = resolvedOwner;
+    _doctorFavouriteClinicsError = null;
+    notifyListeners();
+  }
+
+  /// Sync ONLY the authenticated doctor's own Favourite Clinics from backend API
+  Future<void> syncDoctorFavouriteClinicsFromApi() async {
+    final ownIds = _currentDoctorOwnIdentitySet();
+    final sessRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
+    final isDoctorSession = _isDentistMode || sessRole == 'doctor' || sessRole == 'dentist' || currentDoctor != null;
+    if (!isDoctorSession || ownIds.isEmpty) return;
+
+    final ownerKey = (currentDoctor?.userId.trim().isNotEmpty == true)
+        ? currentDoctor!.userId.trim()
+        : ((currentDoctor?.id.trim().isNotEmpty == true)
+            ? currentDoctor!.id.trim()
+            : (SessionService().currentSession?.userId ?? '').trim());
+    if (ownerKey.isEmpty) return;
+
+    if (_doctorFavouriteClinicsOwnerId.isNotEmpty && _doctorFavouriteClinicsOwnerId != ownerKey) {
+      _doctorFavouriteClinicIds.clear();
+    }
+
+    _isLoadingDoctorFavouriteClinics = true;
+    _doctorFavouriteClinicsError = null;
+    notifyListeners();
+    try {
+      final res = await ApiService().fetchDoctorFavouriteClinics();
+      if (res['success'] == true) {
+        final rawIds = res['clinicIds'] is List ? res['clinicIds'] as List : const [];
+        _doctorFavouriteClinicIds
+          ..clear()
+          ..addAll(rawIds.map((e) => e.toString().trim()).where((id) => id.isNotEmpty));
+        _doctorFavouriteClinicsOwnerId = ownerKey;
+        _doctorFavouriteClinicsError = null;
+      } else if (res['message'] != null && _doctorFavouriteClinicIds.isEmpty) {
+        _doctorFavouriteClinicsError = res['message'].toString();
+      }
+    } catch (e) {
+      debugPrint('Error syncing doctor favourite clinics: $e');
+      if (_doctorFavouriteClinicIds.isEmpty) {
+        _doctorFavouriteClinicsError = 'Unable to load favourite clinics. Pull down to retry.';
+      }
+    } finally {
+      _isLoadingDoctorFavouriteClinics = false;
+      notifyListeners();
+    }
+  }
+
+  /// Toggle a clinic in the authenticated doctor's own Favourite Clinics list
+  Future<bool> toggleDoctorFavouriteClinic(ClinicModel clinic) async {
+    _lastDoctorFavouriteClinicActionError = null;
+    final ownIds = _currentDoctorOwnIdentitySet();
+    final targetId = clinic.id.trim().isNotEmpty ? clinic.id.trim() : clinic.userId.trim();
+    if (targetId.isEmpty || ownIds.isEmpty) {
+      _lastDoctorFavouriteClinicActionError = 'Please sign in as a doctor to manage favourite clinics.';
+      return false;
+    }
+
+    final ownerKey = (currentDoctor?.userId.trim().isNotEmpty == true)
+        ? currentDoctor!.userId.trim()
+        : ((currentDoctor?.id.trim().isNotEmpty == true)
+            ? currentDoctor!.id.trim()
+            : (SessionService().currentSession?.userId ?? '').trim());
+    if (ownerKey.isEmpty) {
+      _lastDoctorFavouriteClinicActionError = 'Please sign in again to manage favourite clinics.';
+      return false;
+    }
+
+    if (_doctorFavouriteClinicsOwnerId.isNotEmpty && _doctorFavouriteClinicsOwnerId != ownerKey) {
+      _doctorFavouriteClinicIds.clear();
+    }
+    _doctorFavouriteClinicsOwnerId = ownerKey;
+
+    final wasFav = isDoctorFavouriteClinic(targetId);
+    final prevIds = Set<String>.from(_doctorFavouriteClinicIds);
+
+    if (wasFav) {
+      _doctorFavouriteClinicIds.remove(targetId);
+      if (clinic.userId.trim().isNotEmpty) {
+        _doctorFavouriteClinicIds.remove(clinic.userId.trim());
+      }
+    } else {
+      _doctorFavouriteClinicIds.add(targetId);
+    }
+    notifyListeners();
+
+    final res = wasFav
+        ? await ApiService().removeDoctorFavouriteClinic(clinicId: targetId)
+        : await ApiService().addDoctorFavouriteClinic(clinicId: targetId);
+
+    if (res['success'] == true) {
+      if (res['clinicIds'] is List) {
+        _doctorFavouriteClinicIds
+          ..clear()
+          ..addAll((res['clinicIds'] as List).map((e) => e.toString().trim()).where((id) => id.isNotEmpty));
+      }
+      _lastDoctorFavouriteClinicActionError = null;
+      notifyListeners();
+      return true;
+    }
+
+    final statusCode = res['statusCode'];
+    final rawMsg = (res['message'] ?? '').toString().trim();
+    if (statusCode == 401 || statusCode == 403 || rawMsg.toLowerCase().contains('token')) {
+      _lastDoctorFavouriteClinicActionError = 'Session expired. Please log out and log in again.';
+    } else if (rawMsg.isNotEmpty) {
+      _lastDoctorFavouriteClinicActionError = rawMsg;
+    } else {
+      _lastDoctorFavouriteClinicActionError = 'Could not update My Favourite Clinics. Please try again.';
+    }
+
+    _doctorFavouriteClinicIds
       ..clear()
       ..addAll(prevIds);
     notifyListeners();

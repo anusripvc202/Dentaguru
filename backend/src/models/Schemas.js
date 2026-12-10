@@ -5700,6 +5700,235 @@ const DoctorFavouriteDoctor = {
     }
 };
 
+// 11c. DOCTOR FAVOURITE CLINICS MODEL (Per-Doctor Persistent Favourite Clinics — Strictly Doctor-Scoped)
+// Uses optional `doctor_favourite_clinics` table if provisioned in future, and persists immediately in
+// Supabase `public.users.device_token` JSON (`doctorFavouriteClinicIds`) with ZERO schema migration required.
+const _inMemoryDoctorFavouriteClinics = []; // [{ id, owner_doctor_user_id, clinic_id, created_at }]
+const DoctorFavouriteClinic = {
+    _normalizeRecords(rawRecords, rawIds, ownerDoctorUserId) {
+        const cleanOwner = String(ownerDoctorUserId || '').trim();
+        const byClinicId = new Map();
+        if (Array.isArray(rawRecords)) {
+            for (const item of rawRecords) {
+                if (!item || typeof item !== 'object') continue;
+                const clinicId = String(item.clinic_id || item.clinicId || '').trim();
+                if (!clinicId || byClinicId.has(clinicId)) continue;
+                byClinicId.set(clinicId, {
+                    id: String(item.id || `dfc_${cleanOwner}_${clinicId}`),
+                    owner_doctor_user_id: cleanOwner,
+                    clinic_id: clinicId,
+                    created_at: String(item.created_at || item.createdAt || new Date().toISOString()),
+                });
+            }
+        }
+        if (Array.isArray(rawIds)) {
+            for (const rawId of rawIds) {
+                const clinicId = String(rawId || '').trim();
+                if (!clinicId || byClinicId.has(clinicId)) continue;
+                byClinicId.set(clinicId, {
+                    id: `dfc_${cleanOwner}_${clinicId}`,
+                    owner_doctor_user_id: cleanOwner,
+                    clinic_id: clinicId,
+                    created_at: new Date().toISOString(),
+                });
+            }
+        }
+        return Array.from(byClinicId.values());
+    },
+
+    async _getRecordsFromUserMeta(doctorUserId) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', doctorUserId)
+                .maybeSingle();
+            if (!error && data) {
+                const meta = _parseUserMetaJson(data.device_token);
+                return this._normalizeRecords(
+                    meta.doctorFavouriteClinicRecords,
+                    meta.doctorFavouriteClinicIds,
+                    doctorUserId
+                );
+            }
+        } catch (_) { }
+        return null;
+    },
+
+    async _saveRecordsToUserMeta(doctorUserId, records) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', doctorUserId)
+                .maybeSingle();
+            if (error || !data) return false;
+            const meta = _parseUserMetaJson(data.device_token);
+            const normalized = this._normalizeRecords(records, [], doctorUserId);
+            const cleanIds = normalized.map(r => r.clinic_id);
+            const nextToken = JSON.stringify({
+                ...meta,
+                doctorFavouriteClinicIds: cleanIds,
+                doctorFavouriteClinicRecords: normalized,
+            });
+            const { error: updErr } = await supabaseAdmin
+                .from('users')
+                .update({ device_token: nextToken })
+                .eq('id', doctorUserId);
+            return !updErr;
+        } catch (_) {
+            return false;
+        }
+    },
+
+    async getFavouriteRecordsForDoctor(doctorUserId) {
+        if (!doctorUserId) return [];
+        const cleanOwnerId = doctorUserId.toString().trim();
+        if (!cleanOwnerId) return [];
+
+        // 1. Optional primary table (if provisioned in future migration)
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('doctor_favourite_clinics')
+                .select('id, owner_doctor_user_id, clinic_id, created_at')
+                .eq('owner_doctor_user_id', cleanOwnerId)
+                .order('created_at', { ascending: false });
+            if (!error && Array.isArray(data)) {
+                return this._normalizeRecords(data, [], cleanOwnerId);
+            }
+        } catch (_) { }
+
+        // 2. Persistent Supabase users.device_token JSON metadata (zero-migration)
+        const metaRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (metaRecords !== null) {
+            return metaRecords;
+        }
+
+        // 3. In-memory fallback strictly scoped to cleanOwnerId
+        return _inMemoryDoctorFavouriteClinics
+            .filter(row => row.owner_doctor_user_id === cleanOwnerId)
+            .map(row => ({ ...row }));
+    },
+
+    async getFavouriteClinicsForDoctor(doctorUserId) {
+        const records = await this.getFavouriteRecordsForDoctor(doctorUserId);
+        return records.map(r => r.clinic_id);
+    },
+
+    async addFavouriteClinicForDoctor(doctorUserId, clinicId) {
+        if (!doctorUserId || !clinicId) {
+            return { success: false, message: 'Missing doctorUserId or clinicId' };
+        }
+        const cleanOwnerId = doctorUserId.toString().trim();
+        const cleanClinicId = clinicId.toString().trim();
+        if (!cleanOwnerId || !cleanClinicId) {
+            return { success: false, message: 'Missing doctorUserId or clinicId' };
+        }
+        const nowIso = new Date().toISOString();
+        const generatedId = `dfc_${cleanOwnerId}_${cleanClinicId}`;
+
+        // 1. Optional primary table (if provisioned in future migration)
+        try {
+            const { data: existingRows, error: checkErr } = await supabaseAdmin
+                .from('doctor_favourite_clinics')
+                .select('id, owner_doctor_user_id, clinic_id, created_at')
+                .eq('owner_doctor_user_id', cleanOwnerId)
+                .eq('clinic_id', cleanClinicId)
+                .limit(1);
+            if (!checkErr && Array.isArray(existingRows)) {
+                if (existingRows.length > 0) {
+                    return { success: true, data: existingRows[0] };
+                }
+                const { data: inserted, error: insErr } = await supabaseAdmin
+                    .from('doctor_favourite_clinics')
+                    .insert([{ owner_doctor_user_id: cleanOwnerId, clinic_id: cleanClinicId }])
+                    .select('id, owner_doctor_user_id, clinic_id, created_at')
+                    .single();
+                if (!insErr && inserted) {
+                    return { success: true, data: inserted };
+                }
+            }
+        } catch (_) { }
+
+        // 2. Persistent Supabase users.device_token JSON metadata (zero-migration)
+        const existingRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (existingRecords !== null) {
+            const already = existingRecords.find(r => r.clinic_id === cleanClinicId);
+            if (already) {
+                return { success: true, data: already };
+            }
+            const nextRecord = {
+                id: generatedId,
+                owner_doctor_user_id: cleanOwnerId,
+                clinic_id: cleanClinicId,
+                created_at: nowIso,
+            };
+            const saved = await this._saveRecordsToUserMeta(cleanOwnerId, [nextRecord, ...existingRecords]);
+            if (saved) {
+                return { success: true, data: nextRecord };
+            }
+        }
+
+        // 3. In-memory fallback strictly scoped to cleanOwnerId
+        const existing = _inMemoryDoctorFavouriteClinics.find(
+            row => row.owner_doctor_user_id === cleanOwnerId && row.clinic_id === cleanClinicId
+        );
+        if (!existing) {
+            const record = {
+                id: generatedId,
+                owner_doctor_user_id: cleanOwnerId,
+                clinic_id: cleanClinicId,
+                created_at: nowIso,
+            };
+            _inMemoryDoctorFavouriteClinics.unshift(record);
+            return { success: true, data: record };
+        }
+        return { success: true, data: existing };
+    },
+
+    async removeFavouriteClinicForDoctor(doctorUserId, clinicId) {
+        if (!doctorUserId || !clinicId) {
+            return { success: false, message: 'Missing doctorUserId or clinicId' };
+        }
+        const cleanOwnerId = doctorUserId.toString().trim();
+        const cleanClinicId = clinicId.toString().trim();
+        if (!cleanOwnerId || !cleanClinicId) {
+            return { success: false, message: 'Missing doctorUserId or clinicId' };
+        }
+
+        // 1. Optional primary table (if provisioned in future migration)
+        try {
+            const { error } = await supabaseAdmin
+                .from('doctor_favourite_clinics')
+                .delete()
+                .eq('owner_doctor_user_id', cleanOwnerId)
+                .eq('clinic_id', cleanClinicId);
+            if (!error) {
+                return { success: true };
+            }
+        } catch (_) { }
+
+        // 2. Persistent Supabase users.device_token JSON metadata
+        const existingRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (existingRecords !== null) {
+            const nextRecords = existingRecords.filter(r => r.clinic_id !== cleanClinicId);
+            const saved = await this._saveRecordsToUserMeta(cleanOwnerId, nextRecords);
+            if (saved) {
+                return { success: true };
+            }
+        }
+
+        // 3. In-memory fallback strictly scoped to cleanOwnerId
+        for (let i = _inMemoryDoctorFavouriteClinics.length - 1; i >= 0; i--) {
+            const row = _inMemoryDoctorFavouriteClinics[i];
+            if (row.owner_doctor_user_id === cleanOwnerId && row.clinic_id === cleanClinicId) {
+                _inMemoryDoctorFavouriteClinics.splice(i, 1);
+            }
+        }
+        return { success: true };
+    }
+};
+
 // 12. DOCTOR AVAILABILITY MODEL (Doctor Slots, Working Hours, Blocked Dates, Weekly Schedule)
 const _inMemoryAvailability = [];
 const _inMemorySchedule = new Map();
@@ -7583,6 +7812,7 @@ module.exports = {
     PatientDoctor,
     PatientClinic,
     DoctorFavouriteDoctor,
+    DoctorFavouriteClinic,
     DoctorAvailability,
     DoctorSchedulingSettings,
     ClinicDoctor,

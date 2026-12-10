@@ -4,8 +4,8 @@ import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
-import '../../../../core/utils/clinic_directions_helper.dart';
-import 'doctor_profile_screen.dart';
+import '../widgets/book_visit_flow_dialog.dart';
+import 'refer_a_friend_screen.dart';
 
 /// Dedicated "My Favourite Clinics" screen for the logged-in patient.
 ///
@@ -69,24 +69,57 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
     final wasFav = _service.isClinicFavourite(clinicKey);
 
     if (wasFav) {
-      await _service.removeClinicFromMyFavourites(clinic);
+      final ok = await _service.removeClinicFromMyFavourites(clinic);
       if (!mounted) return;
-      _showToast('${clinic.clinicName} removed from Favourite Clinics.');
+      if (ok) {
+        _showToast('${clinic.clinicName} removed from Favourite Clinics.');
+      } else {
+        _showToast(
+          'Unable to remove ${clinic.clinicName} from Favourite Clinics. Please try again.',
+          isError: true,
+        );
+      }
     } else {
-      await _service.addClinicToMyFavourites(clinic);
+      final ok = await _service.addClinicToMyFavourites(clinic);
       if (!mounted) return;
-      _showToast('${clinic.clinicName} added to Favourite Clinics.');
+      if (ok) {
+        _showToast('${clinic.clinicName} added to Favourite Clinics.');
+      } else {
+        _showToast(
+          'Unable to add ${clinic.clinicName} to Favourite Clinics. Please try again.',
+          isError: true,
+        );
+      }
     }
   }
 
-  void _showToast(String msg) {
+  void _openClinicBookingFlow(ClinicModel clinic) {
+    BookVisitFlowDialog.show(
+      context,
+      preselectedClinic: clinic,
+      onBookingSuccess: () {
+        _service.syncAppointmentsFromApi();
+        _service.syncNotificationsFromApi(role: 'Patient');
+      },
+    );
+  }
+
+  void _openClinicReferralFlow(ClinicModel clinic) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ReferAFriendScreen(preselectedClinic: clinic),
+      ),
+    );
+  }
+
+  void _showToast(String msg, {bool isError = false}) {
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
         content: Text(msg),
-        backgroundColor: AppTheme.gsNavy,
+        backgroundColor: isError ? AppTheme.gsRed : AppTheme.gsNavy,
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 3),
       ),
@@ -106,351 +139,6 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
       final docs = _service.getDoctorsForClinic(c);
       return docs.any((d) => d.name.toLowerCase().contains(q) || d.specialty.toLowerCase().contains(q));
     }).toList();
-  }
-
-  void _showClinicDetailsSheet(ClinicModel clinic) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetCtx) {
-        return PatientLocaleScope(
-          child: AnimatedBuilder(
-            animation: _service,
-            builder: (ctx, _) {
-              final l10n = ctx.pl10n;
-              final clinicKey = clinic.id.isNotEmpty ? clinic.id : clinic.userId;
-            final isFav = _service.isClinicFavourite(clinicKey);
-            final doctors = _service.getDoctorsForClinic(clinic);
-            final cityDistrict = clinic.cityAndDistrict;
-            final fullAddress = clinic.displayAddress;
-
-            return DraggableScrollableSheet(
-              initialChildSize: 0.78,
-              minChildSize: 0.5,
-              maxChildSize: 0.94,
-              expand: false,
-              builder: (_, scrollController) {
-                return Container(
-                  key: Key('clinic_details_sheet_${clinic.id}'),
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                  ),
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 10),
-                      Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFCBD5E1),
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                      Expanded(
-                        child: SafeArea(
-                          top: false,
-                          child: ListView(
-                            controller: scrollController,
-                            padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-                          children: [
-                            // Header with Clinic Image/Logo + Name + Favourite Icon
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                _buildClinicLogo(clinic, size: 64),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        clinic.clinicName.isNotEmpty ? clinic.clinicName : 'Clinic',
-                                        style: const TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.w800,
-                                          color: AppTheme.textDark,
-                                        ),
-                                      ),
-                                      if (cityDistrict.isNotEmpty) ...[
-                                        const SizedBox(height: 4),
-                                        Row(
-                                          children: [
-                                            const Icon(
-                                              Icons.location_city_rounded,
-                                              size: 14,
-                                              color: AppTheme.gsNavy,
-                                            ),
-                                            const SizedBox(width: 5),
-                                            Expanded(
-                                              child: Text(
-                                                cityDistrict,
-                                                style: const TextStyle(
-                                                  fontSize: 13,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: AppTheme.gsNavy,
-                                                ),
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                                IconButton(
-                                  key: Key('clinic_details_fav_toggle_${clinic.id}'),
-                                  tooltip: isFav ? 'Remove from Favourites' : 'Add to Favourites',
-                                  onPressed: () => _toggleFavourite(clinic),
-                                  icon: Icon(
-                                    isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                                    color: isFav ? AppTheme.gsRed : const Color(0xFF64748B),
-                                    size: 26,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-
-                            // Address, City/District & Contact Card
-                            Container(
-                              padding: const EdgeInsets.all(14),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF8FAFC),
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: const Color(0xFFE2E8F0)),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    l10n.t('clinic_location_contact'),
-                                    style: const TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: AppTheme.textDark,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  if (fullAddress.isNotEmpty)
-                                    _detailInfoRow(
-                                      Icons.location_on_outlined,
-                                      l10n.t('address'),
-                                      fullAddress,
-                                    ),
-                                  if (cityDistrict.isNotEmpty || clinic.state.isNotEmpty || clinic.pincode.isNotEmpty)
-                                    _detailInfoRow(
-                                      Icons.map_outlined,
-                                      l10n.t('city_state_pincode'),
-                                      clinic.cityStatePincode.isNotEmpty ? clinic.cityStatePincode : cityDistrict,
-                                    ),
-                                  if (clinic.phone.trim().isNotEmpty)
-                                    _detailInfoRow(
-                                      Icons.phone_outlined,
-                                      l10n.t('contact_number'),
-                                      clinic.phone.trim(),
-                                    ),
-                                  if (clinic.email.trim().isNotEmpty)
-                                    _detailInfoRow(
-                                      Icons.email_outlined,
-                                      l10n.t('email'),
-                                      clinic.email.trim(),
-                                    ),
-                                  if (fullAddress.isNotEmpty || clinic.latitude != null) ...[
-                                    const SizedBox(height: 8),
-                                    OutlinedButton.icon(
-                                      onPressed: () {
-                                        ClinicDirectionsHelper.launchDirections(
-                                          context: context,
-                                          clinicName: clinic.clinicName,
-                                          clinicAddress: clinic.displayAddress,
-                                          city: clinic.city,
-                                          state: clinic.state,
-                                          pincode: clinic.pincode,
-                                          latitude: clinic.latitude,
-                                          longitude: clinic.longitude,
-                                        );
-                                      },
-                                      icon: const Icon(Icons.directions_rounded, size: 17),
-                                      label: Text(l10n.t('get_directions')),
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor: AppTheme.gsNavy,
-                                        side: const BorderSide(color: Color(0xFFCBD5E1)),
-                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-
-                            // Services (if available)
-                            if (clinic.services.isNotEmpty) ...[
-                              Text(
-                                l10n.t('services_offered'),
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppTheme.textDark,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: clinic.services.map((s) {
-                                  return Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                    decoration: BoxDecoration(
-                                      color: AppTheme.gsNavy.withValues(alpha: 0.06),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Text(
-                                      l10n.formatSpecialty(s),
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppTheme.gsNavy,
-                                      ),
-                                    ),
-                                  );
-                                }).toList(),
-                              ),
-                              const SizedBox(height: 16),
-                            ],
-
-                            // Associated Doctors
-                            Text(
-                              '${l10n.t('find_doctors')} (${doctors.length})',
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w800,
-                                color: AppTheme.textDark,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            if (doctors.isEmpty)
-                              Text(
-                                l10n.t('no_doctors_at_clinic'),
-                                style: const TextStyle(fontSize: 13, color: Color(0xFF64748B)),
-                              )
-                            else
-                              ...doctors.map((doc) {
-                                return Container(
-                                  margin: const EdgeInsets.only(bottom: 8),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF8FAFC),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                                  ),
-                                  child: Material(
-                                    type: MaterialType.transparency,
-                                    child: ListTile(
-                                      dense: true,
-                                      leading: CircleAvatar(
-                                        backgroundColor: AppTheme.gsNavy.withValues(alpha: 0.1),
-                                        child: const Icon(Icons.person_rounded, color: AppTheme.gsNavy, size: 18),
-                                      ),
-                                      title: Text(
-                                        doc.name,
-                                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      subtitle: Text(
-                                        doc.specialty.isNotEmpty ? doc.specialty : doc.qualification,
-                                        style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFF64748B)),
-                                      onTap: () {
-                                        Navigator.of(sheetCtx).pop();
-                                        Navigator.of(context).push(
-                                          MaterialPageRoute(
-                                            builder: (_) => DoctorProfileScreen(doctor: doc),
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  ),
-                                );
-                              }),
-
-                            const SizedBox(height: 16),
-                            SizedBox(
-                              width: double.infinity,
-                              child: ElevatedButton.icon(
-                                key: Key('clinic_details_action_fav_btn_${clinic.id}'),
-                                onPressed: () => _toggleFavourite(clinic),
-                                icon: Icon(
-                                  isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                                  size: 18,
-                                ),
-                                label: Text(
-                                  isFav ? 'Remove from Favourites' : 'Add to Favourites',
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: isFav ? const Color(0xFFFEF2F2) : AppTheme.gsNavy,
-                                  foregroundColor: isFav ? AppTheme.gsRed : Colors.white,
-                                  elevation: 0,
-                                  padding: const EdgeInsets.symmetric(vertical: 13),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                    side: isFav
-                                        ? BorderSide(color: AppTheme.gsRed.withValues(alpha: 0.3))
-                                        : BorderSide.none,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            );
-          },
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _detailInfoRow(IconData icon, String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 16, color: AppTheme.gsNavy),
-          const SizedBox(width: 8),
-          Expanded(
-            child: RichText(
-              text: TextSpan(
-                style: const TextStyle(fontSize: 13, color: Color(0xFF334155), height: 1.35),
-                children: [
-                  TextSpan(
-                    text: '$label: ',
-                    style: const TextStyle(fontWeight: FontWeight.w700, color: AppTheme.textDark),
-                  ),
-                  TextSpan(text: value),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   Widget _buildClinicLogo(ClinicModel clinic, {double size = 54}) {
@@ -584,7 +272,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                   const Icon(Icons.location_on_outlined, size: 15, color: Color(0xFF64748B)),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: SingleLinePhoneText(
+                    child: Text(
                       address,
                       style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569), height: 1.3),
                       maxLines: 2,
@@ -604,7 +292,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                   const Icon(Icons.phone_outlined, size: 14.5, color: Color(0xFF64748B)),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
+                    child: SingleLinePhoneText(
                       phone,
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
                     ),
@@ -671,24 +359,28 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
 
           const SizedBox(height: 12),
 
-          // Two separate action buttons side-by-side: View Clinic Details | Remove / Add Favourite
+          // Two separate action buttons side-by-side: Book Appointment (primary) | Refer Friend (secondary)
           Row(
+            key: Key('fav_clinic_actions_row_${clinic.id}'),
             children: [
               Expanded(
                 child: ElevatedButton.icon(
-                  key: Key('fav_clinic_view_details_${clinic.id}'),
-                  onPressed: () => _showClinicDetailsSheet(clinic),
-                  icon: const Icon(Icons.visibility_outlined, size: 16),
-                  label: Text(
-                    context.pl10n.t('view_details'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  key: Key('fav_clinic_book_appointment_${clinic.id}'),
+                  onPressed: () => _openClinicBookingFlow(clinic),
+                  icon: const Icon(Icons.calendar_month_rounded, size: 15),
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Book Appointment',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.gsNavy,
                     foregroundColor: Colors.white,
                     elevation: 0,
-                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
+                    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 10),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                   ),
@@ -697,28 +389,21 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
               const SizedBox(width: 10),
               Expanded(
                 child: OutlinedButton.icon(
-                  key: isFav
-                      ? Key('fav_clinic_remove_${clinic.id}')
-                      : Key('all_clinic_add_fav_${clinic.id}'),
-                  onPressed: () => _toggleFavourite(clinic),
-                  icon: Icon(
-                    isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                    size: 16,
-                    color: isFav ? AppTheme.gsRed : AppTheme.gsNavy,
-                  ),
-                  label: Text(
-                    isFav ? context.pl10n.t('remove_favourite_doctor') : context.pl10n.t('add_favourite_doctor'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  key: Key('fav_clinic_refer_friend_${clinic.id}'),
+                  onPressed: () => _openClinicReferralFlow(clinic),
+                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 15),
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Refer Friend',
+                      maxLines: 1,
+                      softWrap: false,
+                    ),
                   ),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: isFav ? AppTheme.gsRed : AppTheme.gsNavy,
-                    side: BorderSide(
-                      color: isFav
-                          ? AppTheme.gsRed.withValues(alpha: 0.35)
-                          : const Color(0xFFCBD5E1),
-                    ),
-                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
+                    foregroundColor: AppTheme.gsNavy,
+                    side: const BorderSide(color: AppTheme.gsNavy, width: 1.3),
+                    padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 10),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                   ),

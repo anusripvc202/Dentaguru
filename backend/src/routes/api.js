@@ -259,13 +259,23 @@ router.get('/doctor/my-doctors', authenticateJWT, clinics.getDoctorFavouriteDoct
 router.post('/doctor/my-doctors', authenticateJWT, clinics.addDoctorFavouriteDoctor);
 router.delete('/doctor/my-doctors/:doctorId', authenticateJWT, clinics.removeDoctorFavouriteDoctor);
 
+// Doctor Favourite Clinics (My Favourite Clinics) Endpoints — Authenticated & Doctor-Scoped
+router.get('/doctor/favourite-clinics', authenticateJWT, clinics.getDoctorFavouriteClinics);
+router.post('/doctor/favourite-clinics', authenticateJWT, clinics.addDoctorFavouriteClinic);
+router.delete('/doctor/favourite-clinics/:clinicId', authenticateJWT, clinics.removeDoctorFavouriteClinic);
+router.delete('/doctor/favourite-clinics', authenticateJWT, clinics.removeDoctorFavouriteClinic);
+router.get('/doctor/my-clinics', authenticateJWT, clinics.getDoctorFavouriteClinics);
+router.post('/doctor/my-clinics', authenticateJWT, clinics.addDoctorFavouriteClinic);
+router.delete('/doctor/my-clinics/:clinicId', authenticateJWT, clinics.removeDoctorFavouriteClinic);
+router.delete('/doctor/my-clinics', authenticateJWT, clinics.removeDoctorFavouriteClinic);
+
 // Clinic-Scoped Patient Visibility & Referral Destination Search — Authenticated & Clinic-Scoped
 router.get('/clinic/patients', authenticateJWT, clinics.getClinicPatients);
 router.get('/clinic/my-patients', authenticateJWT, clinics.getClinicPatients);
 router.get('/clinic/patients/:id', authenticateJWT, clinics.getClinicPatientById);
 router.get('/clinic/referrals/destinations', authenticateJWT, clinics.searchClinicReferralDestinations);
-
 router.post('/clinics/ad-requests', authenticateJWT, clinics.submitClinicAdRequest);
+
 // ─────────────────────────────────────────────
 // 6. SECURE CLOUD STORAGE ENDPOINTS (SUPABASE / AWS S3)
 // ─────────────────────────────────────────────
