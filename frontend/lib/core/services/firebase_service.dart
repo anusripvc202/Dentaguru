@@ -11,7 +11,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../constants/api_constants.dart';
 
 import 'analytics_service.dart';
+import 'app_badge_service.dart';
 import 'crashlytics_service.dart';
+import 'patient_problem_service.dart';
 import 'session_service.dart';
 import '../routes/app_router.dart';
 
@@ -22,6 +24,13 @@ import '../routes/app_router.dart';
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
   debugPrint('📲 FCM Background Message: ${message.messageId}');
+  // Update persisted & launcher badge count without creating duplicate notifications
+  // (Android FCM automatically displays `message.notification` with `notificationCount`).
+  try {
+    await AppBadgeService().handleBackgroundPushBadge(message.data);
+  } catch (e) {
+    debugPrint('⚠️ Background badge update notice: $e');
+  }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -35,6 +44,7 @@ const AndroidNotificationChannel _channel = AndroidNotificationChannel(
   'GS HEALTH Notifications',   // channel name
   description: 'Appointment alerts and GS HEALTH updates',
   importance: Importance.high,
+  showBadge: true,
 );
 
 /// FirebaseService — manages FCM initialization, token retrieval,
@@ -245,11 +255,15 @@ class FirebaseService {
     );
     debugPrint('📲 FCM Permission: ${settings.authorizationStatus}');
 
-    // 4. Set up Android high-importance notification channel
-    await _localNotificationsPlugin
+    // 4. Set up Android high-importance notification channel (with launcher badge support)
+    final androidPlugin = _localNotificationsPlugin
         .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>()
-        ?.createNotificationChannel(_channel);
+            AndroidFlutterLocalNotificationsPlugin>();
+    await androidPlugin?.createNotificationChannel(_channel);
+    // Explicitly request Android 13+ POST_NOTIFICATIONS runtime permission if needed
+    try {
+      await androidPlugin?.requestNotificationsPermission();
+    } catch (_) {}
 
     // 5. Initialize local notifications
     const initSettings = InitializationSettings(
@@ -265,14 +279,24 @@ class FirebaseService {
       onDidReceiveNotificationResponse: _onNotificationTap,
     );
 
-    // 6. Show local notification for foreground messages
-    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+    // 6. Show local notification & synchronize app icon badge for foreground messages
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
       debugPrint('📲 FCM Foreground: ${message.notification?.title}');
       AnalyticsService.logNotificationReceived(
         notificationType: message.data['type'] ?? 'general',
         action: 'foreground_received',
       );
-      _showLocalNotification(message);
+      final session = SessionService().currentSession;
+      final badgeCount = await AppBadgeService().handleForegroundPushBadge(
+        message.data,
+        activeUserIdOverride: session?.userId,
+        activeRoleOverride: session?.role,
+      );
+      _showLocalNotification(message, badgeCount: badgeCount);
+      // Reconcile authoritative unread list & badge count from Supabase/API
+      if (session != null && session.token.trim().isNotEmpty) {
+        unawaited(PatientProblemService().syncNotificationsFromApi());
+      }
     });
 
     // 7. Handle notification tap when app is in background
@@ -282,6 +306,7 @@ class FirebaseService {
         action: 'tapped_open',
       );
       _handleMessageNavigation(message);
+      unawaited(PatientProblemService().syncNotificationsFromApi());
     });
 
     // 7b. Handle notification tap when app was launched from terminated state
@@ -292,6 +317,7 @@ class FirebaseService {
         action: 'terminated_open',
       );
       handleNotificationPayload(initialMessage.data, source: 'terminated_launch');
+      unawaited(PatientProblemService().syncNotificationsFromApi());
     }
 
     // 8. Get & sync FCM token with backend without blocking app cold start
@@ -362,16 +388,35 @@ class FirebaseService {
     }
   }
 
+  /// Derives a stable notification ID to prevent duplicate tray alerts for the same push.
+  static int _resolveLocalNotificationId(RemoteMessage message) {
+    final explicitId = (message.data['notificationId'] ??
+            message.data['notification_id'] ??
+            message.messageId ??
+            '')
+        .toString()
+        .trim();
+    if (explicitId.isNotEmpty) {
+      return explicitId.hashCode & 0x7fffffff;
+    }
+    final key = '${message.notification?.title ?? ''}|${message.notification?.body ?? ''}';
+    return key.hashCode & 0x7fffffff;
+  }
+
   /// Show a visible notification banner for foreground FCM messages
-  static void _showLocalNotification(RemoteMessage message) {
+  static void _showLocalNotification(RemoteMessage message, {int? badgeCount}) {
     final notification = message.notification;
     final android = message.notification?.android;
     if (notification == null) return;
 
     final payloadJson = message.data.isNotEmpty ? jsonEncode(message.data) : null;
+    final resolvedBadge = (badgeCount != null && badgeCount > 0)
+        ? badgeCount
+        : (AppBadgeService.parseBadgeCountFromPayload(message.data) ??
+            (AppBadgeService().currentCount > 0 ? AppBadgeService().currentCount : 1));
 
     _localNotificationsPlugin.show(
-      notification.hashCode,
+      _resolveLocalNotificationId(message),
       notification.title,
       notification.body,
       NotificationDetails(
@@ -385,12 +430,14 @@ class FirebaseService {
           color: const Color(0xFF012A58),
           icon: android?.smallIcon ?? '@mipmap/ic_launcher',
           channelShowBadge: true,
+          number: resolvedBadge,
           visibility: NotificationVisibility.public,
         ),
-        iOS: const DarwinNotificationDetails(
+        iOS: DarwinNotificationDetails(
           presentAlert: true,
           presentBadge: true,
           presentSound: true,
+          badgeNumber: resolvedBadge,
         ),
       ),
       payload: payloadJson,

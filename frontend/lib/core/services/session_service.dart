@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../l10n/patient_locale_service.dart';
 import '../models/user_session.dart';
 import 'api_service.dart';
+import 'app_badge_service.dart';
 import 'firebase_service.dart';
 import 'patient_problem_service.dart';
 import 'supabase_service.dart';
@@ -90,6 +91,7 @@ class SessionService {
 
     _cachedSession = session;
     ApiService().setAuthToken(token);
+    unawaited(AppBadgeService().setActiveUser(userId: userId, role: role));
 
     try {
       final serialized = session.serialize();
@@ -204,6 +206,12 @@ class SessionService {
             : session;
         _cachedSession = hydrated;
         ApiService().setAuthToken(hydrated.token);
+        unawaited(
+          AppBadgeService().setActiveUser(
+            userId: hydrated.userId,
+            role: hydrated.role,
+          ),
+        );
         return hydrated;
       }
     } on PlatformException catch (e) {
@@ -565,6 +573,7 @@ class SessionService {
     ApiService().clearAuthToken();
     SupabaseService().clearRealtimeAuth();
     PatientProblemService().clearSubAdminSession();
+    await AppBadgeService().clearBadge(clearActiveUser: true);
     PatientProblemService().clearDoctorSessionCache();
     await PatientProblemService().clearPatientSessionCache();
     PatientLocaleService().resetInMemoryOnLogout();

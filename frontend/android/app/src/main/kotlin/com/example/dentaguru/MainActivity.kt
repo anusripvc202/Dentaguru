@@ -19,6 +19,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val RECORD_FILES_CHANNEL = "com.example.dentaguru/record_files"
         private const val APP_SHARE_CHANNEL = "com.example.dentaguru/app_share"
+        private const val APP_BADGE_CHANNEL = "com.example.dentaguru/app_badge"
         private const val REQ_PICK_RECORD_FILE = 4109
         private const val MAX_RECORD_FILE_BYTES = 20 * 1024 * 1024 // 20 MB
     }
@@ -70,6 +71,23 @@ class MainActivity : FlutterActivity() {
                         } else {
                             handleSaveAndOpenRecordFile(bytes, fileName, mimeType, result)
                         }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_BADGE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "updateBadgeCount" -> {
+                        val count = call.argument<Int>("count") ?: 0
+                        result.success(AppBadgeHelper.applyBadgeCount(applicationContext, count))
+                    }
+                    "clearBadge" -> {
+                        result.success(AppBadgeHelper.clearBadge(applicationContext))
+                    }
+                    "getBadgeStatus" -> {
+                        result.success(AppBadgeHelper.getBadgeStatus(applicationContext))
                     }
                     else -> result.notImplemented()
                 }

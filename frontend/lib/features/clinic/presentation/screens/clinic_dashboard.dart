@@ -400,12 +400,17 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
     }
 
     void openNotifications() {
+      _problemService.syncNotificationsFromApi(role: 'Clinic');
       showClinicNotificationsSheet(
         context: context,
         notifications: notifications,
         onMarkRead: (id) {
           _problemService.markNotificationRead(id);
           setState(() {});
+        },
+        onMarkAllRead: () async {
+          await _problemService.markAllNotificationsRead('Clinic');
+          if (mounted) setState(() {});
         },
         onTapNotification: (notif) {
           _problemService.markNotificationRead(notif.id);

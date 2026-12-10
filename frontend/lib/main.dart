@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/routes/app_router.dart';
 import 'core/theme/app_theme.dart';
 import 'core/services/firebase_service.dart';
+import 'core/services/patient_problem_service.dart';
 import 'core/services/session_service.dart';
 import 'core/services/supabase_service.dart';
 import 'core/services/analytics_service.dart';
@@ -70,6 +71,8 @@ class _DentaGuruAppState extends State<DentaGuruApp>
         if (!isSubAdmin) {
           unawaited(SessionService().bindRealtimeSession(session));
         }
+        // Reconcile notifications & OS app icon badge whenever app resumes from background
+        unawaited(PatientProblemService().syncNotificationsFromApi());
       }
     }
   }

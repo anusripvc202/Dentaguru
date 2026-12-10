@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'api_service.dart';
+import 'app_badge_service.dart';
 import 'session_service.dart';
 import 'supabase_service.dart';
 import '../l10n/patient_locale_service.dart';
@@ -7307,6 +7309,7 @@ class PatientProblemService extends ChangeNotifier {
       await prefs.remove('dentaguru_my_clinic_ids');
       await prefs.remove('dentaguru_app_notifications');
     } catch (_) {}
+    await AppBadgeService().clearBadge();
     notifyListeners();
   }
 
@@ -10036,6 +10039,113 @@ class PatientProblemService extends ChangeNotifier {
     }).toList();
   }
 
+  /// Test hook: seed in-memory notifications without calling live backend APIs.
+  @visibleForTesting
+  void seedNotificationsForTesting(List<AppNotificationModel> items) {
+    _appNotifications
+      ..clear()
+      ..addAll(items);
+    notifyListeners();
+  }
+
+  /// Returns the count of unread notifications strictly for the given role & authenticated user.
+  int getUnreadNotificationCountForRole(
+    String role, {
+    String? clinicId,
+    String? clinicName,
+  }) {
+    return getNotificationsForRole(
+      role,
+      clinicId: clinicId,
+      clinicName: clinicName,
+    ).where((n) => !n.isRead).length;
+  }
+
+  String _resolveActiveNotificationRole({String? explicitRole}) {
+    if (explicitRole != null && explicitRole.trim().isNotEmpty) {
+      return explicitRole.trim();
+    }
+    final sessRole = (SessionService().currentSession?.role ?? '').trim();
+    final lower = sessRole.toLowerCase();
+    if (_isSubAdminMode || lower.contains('sub-admin') || lower.contains('subadmin') || lower.contains('coordinator')) {
+      return 'Sub-Admin';
+    }
+    if (_isAdminMode || lower.contains('admin')) {
+      return 'Admin';
+    }
+    if (_isClinicMode || lower.contains('clinic')) {
+      return 'Clinic';
+    }
+    if (_isDentistMode || currentDoctor != null || lower == 'dentist' || lower == 'doctor') {
+      return 'Dentist';
+    }
+    return 'Patient';
+  }
+
+  String _resolveActiveNotificationUserId(String effectiveRole, {String? explicitUserId}) {
+    if (explicitUserId != null && explicitUserId.trim().isNotEmpty) {
+      return explicitUserId.trim();
+    }
+    final sess = SessionService().currentSession;
+    final authUserId = _safeAuthUserId;
+    final norm = effectiveRole.trim().toLowerCase();
+    if (norm == 'dentist' || norm == 'doctor') {
+      if (currentDoctor?.id.isNotEmpty == true) return currentDoctor!.id;
+      if (currentDoctor?.userId.isNotEmpty == true) return currentDoctor!.userId;
+      return (sess?.userId ?? authUserId ?? '').trim();
+    }
+    if (norm == 'clinic' || norm == 'clinic_admin') {
+      final resolved = resolveClinic();
+      if (resolved != null && resolved.id.isNotEmpty) return resolved.id;
+      if (_authenticatedClinicId.isNotEmpty) return _authenticatedClinicId;
+      return (sess?.userId ?? authUserId ?? '').trim();
+    }
+    if (norm.contains('admin')) {
+      if (_subAdminId.isNotEmpty) return _subAdminId;
+      return (sess?.userId ?? authUserId ?? '').trim();
+    }
+    if (currentPatient.id.trim().isNotEmpty) return currentPatient.id.trim();
+    return (sess?.userId ?? authUserId ?? '').trim();
+  }
+
+  /// Synchronizes the OS home-screen app icon badge with the authenticated user's
+  /// actual unread notification count (or clears it if unauthenticated / 0 unread).
+  Future<void> syncAppIconBadge({
+    String? role,
+    String? userId,
+    String? clinicId,
+    String? clinicName,
+    bool force = false,
+  }) async {
+    final effectiveRole = _resolveActiveNotificationRole(explicitRole: role);
+    final effectiveUserId = _resolveActiveNotificationUserId(
+      effectiveRole,
+      explicitUserId: userId,
+    );
+    final isAdminRole = effectiveRole.toLowerCase().contains('admin');
+    final sess = SessionService().currentSession;
+
+    if (!isAdminRole &&
+        effectiveUserId.isEmpty &&
+        (sess == null || sess.userId.trim().isEmpty)) {
+      await AppBadgeService().clearBadge(clearActiveUser: false);
+      return;
+    }
+
+    final unreadCount = getUnreadNotificationCountForRole(
+      effectiveRole,
+      clinicId: clinicId,
+      clinicName: clinicName,
+    );
+
+    await AppBadgeService().updateBadgeCount(
+      unreadCount,
+      userId: effectiveUserId,
+      role: effectiveRole,
+      force: force,
+    );
+  }
+
   /// Sync In-App Notifications from DB & synthesize dynamic consultation/referral alerts
   Future<void> syncNotificationsFromApi({String? role, String? userId}) async {
     try {
@@ -10081,6 +10191,7 @@ class PatientProblemService extends ChangeNotifier {
         _appNotifications.removeWhere((n) => n.recipientRole.trim().toLowerCase() == 'patient');
         _saveToStorage();
         notifyListeners();
+        await AppBadgeService().clearBadge(clearActiveUser: false);
         return;
       }
 
@@ -10178,6 +10289,10 @@ class PatientProblemService extends ChangeNotifier {
       }
       _saveToStorage();
       notifyListeners();
+      await syncAppIconBadge(
+        role: effectiveRole,
+        userId: cleanEffectiveUserId,
+      );
     } catch (e) {
       debugPrint('Error in syncNotificationsFromApi: $e');
     }
@@ -10187,9 +10302,14 @@ class PatientProblemService extends ChangeNotifier {
   Future<void> markNotificationRead(String notifId) async {
     final idx = _appNotifications.indexWhere((n) => n.id == notifId);
     if (idx != -1) {
+      final targetRole = _appNotifications[idx].recipientRole;
       _appNotifications[idx].isRead = true;
       notifyListeners();
       _saveToStorage();
+      await syncAppIconBadge(
+        role: targetRole.trim().isNotEmpty ? targetRole : null,
+        force: true,
+      );
       await _api.markNotificationAsRead(notifId);
     }
   }
@@ -10205,14 +10325,21 @@ class PatientProblemService extends ChangeNotifier {
     }
     notifyListeners();
     _saveToStorage();
+    await syncAppIconBadge(role: role, force: true);
 
     final sess = SessionService().currentSession;
     String? effectiveUserId;
-    if (role.toLowerCase() == 'dentist' || role.toLowerCase() == 'doctor') {
+    final lowerRole = role.toLowerCase();
+    if (lowerRole == 'dentist' || lowerRole == 'doctor') {
       effectiveUserId = currentDoctor?.id.isNotEmpty == true
           ? currentDoctor!.id
           : (currentDoctor?.userId.isNotEmpty == true ? currentDoctor!.userId : sess?.userId);
-    } else if (role.toLowerCase().contains('admin')) {
+    } else if (lowerRole == 'clinic' || lowerRole == 'clinic_admin') {
+      final resolved = resolveClinic();
+      effectiveUserId = (resolved != null && resolved.id.isNotEmpty)
+          ? resolved.id
+          : (_authenticatedClinicId.isNotEmpty ? _authenticatedClinicId : sess?.userId);
+    } else if (lowerRole.contains('admin')) {
       effectiveUserId = _subAdminId.isNotEmpty ? _subAdminId : sess?.userId;
     } else {
       effectiveUserId = currentPatient.id.isNotEmpty ? currentPatient.id : sess?.userId;
