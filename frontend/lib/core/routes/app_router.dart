@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import '../models/user_session.dart';
 import '../services/session_service.dart';
 import '../services/patient_problem_service.dart';
 import '../widgets/session_gate_screen.dart';
@@ -28,50 +29,96 @@ class LoginScreen extends StatelessWidget {
   }
 }
 
-// Router Configurations with Persistent Session Resolution Gate
-final GoRouter appRouter = GoRouter(
-  initialLocation: '/',
-  redirect: (context, state) async {
-    final path = state.uri.path;
-    const protectedRoutes = {
-      '/patient',
-      '/patient/find-doctors',
-      '/patient/talk-to-dentist',
-      '/patient/ai-triage',
-      '/patient/complete-profile',
-      '/dentist',
-      '/clinic',
-      '/admin',
-      '/sub-admin',
-    };
-    const patientServiceRoutes = {
-      '/patient/find-doctors',
-      '/patient/talk-to-dentist',
-      '/patient/ai-triage',
-    };
+const Set<String> kProtectedAppRoutes = {
+  '/patient',
+  '/patient/find-doctors',
+  '/patient/talk-to-dentist',
+  '/patient/ai-triage',
+  '/patient/complete-profile',
+  '/dentist',
+  '/dentist/patient-record',
+  '/dentist/profile',
+  '/clinic',
+  '/clinic/profile',
+  '/admin',
+  '/admin/profile',
+  '/admin/referrals',
+  '/sub-admin',
+};
 
-    if (!protectedRoutes.contains(path)) {
-      return null;
-    }
+const Set<String> kPatientServiceRoutes = {
+  '/patient/find-doctors',
+  '/patient/talk-to-dentist',
+  '/patient/ai-triage',
+};
 
-    var session = SessionService().currentSession;
-    session ??= await SessionService().restoreAppSession();
+/// Evaluates whether [path] should redirect for the given [session].
+/// Fail-closed: unauthenticated or expired sessions are sent to `/login`,
+/// and unauthorized roles are redirected back to their own `session.targetRoute`.
+@visibleForTesting
+String? evaluateRouteRedirect({
+  required String path,
+  required UserSession? session,
+  String? fullUriString,
+  bool isPatientProfileComplete = true,
+}) {
+  if (!kProtectedAppRoutes.contains(path)) {
+    return null;
+  }
 
-    if (session == null || session.isExpired || session.token.trim().isEmpty) {
-      return '/login';
-    }
+  if (session == null || session.isExpired || session.token.trim().isEmpty) {
+    return '/login';
+  }
 
-    final expectedRoute = session.targetRoute;
-    final userRole = session.role.trim().toLowerCase();
-    // Allow Admins & Sub-Admins to navigate and inspect Clinic, Doctor, and Patient dashboards
-    if (userRole.contains('admin') &&
-        (path == '/clinic' || path == '/dentist' || path == '/patient' || patientServiceRoutes.contains(path))) {
-      return null;
-    }
-    if (userRole == 'patient' && (patientServiceRoutes.contains(path) || path == '/patient/complete-profile')) {
-      if (patientServiceRoutes.contains(path) &&
-          !PatientProblemService().currentPatient.isProfileComplete) {
-        final nextUri = Uri.encodeComponent(state.uri.toString());
+  final expectedRoute = session.targetRoute;
+  final userRole = session.role.trim().toLowerCase();
+  final isMainAdmin = userRole == 'admin' ||
+      userRole == 'primaryadmin' ||
+      userRole == 'primary_admin' ||
+      userRole == 'superadmin' ||
+      userRole == 'super_admin';
+  final isSubAdmin = userRole == 'sub-admin' ||
+      userRole == 'subadmin' ||
+      userRole == 'sub_admin' ||
+      userRole == 'coordinator';
+  final isDoctor = userRole == 'dentist' || userRole == 'doctor';
+  final isClinic = userRole == 'clinic' || userRole == 'clinic_admin';
+  final isPatient = userRole == 'patient';
+
+  // Doctor routes (strictly Doctor/Dentist, plus Admin inspecting /dentist)
+  if (path == '/dentist' || path == '/dentist/patient-record' || path == '/dentist/profile') {
+    if (isDoctor) return null;
+    if ((isMainAdmin || isSubAdmin) && path == '/dentist') return null;
+    return expectedRoute;
+  }
+
+  // Clinic routes (strictly Clinic, plus Admin inspecting /clinic)
+  if (path == '/clinic' || path == '/clinic/profile') {
+    if (isClinic) return null;
+    if ((isMainAdmin || isSubAdmin) && path == '/clinic') return null;
+    return expectedRoute;
+  }
+
+  // Admin routes
+  if (path == '/admin' || path == '/admin/profile') {
+    if (isMainAdmin) return null;
+    return expectedRoute;
+  }
+  if (path == '/admin/referrals') {
+    if (isMainAdmin || isSubAdmin) return null;
+    return expectedRoute;
+  }
+  if (path == '/sub-admin') {
+    if (isSubAdmin || isMainAdmin) return null;
+    return expectedRoute;
+  }
+
+  // Patient routes (Patient, plus Admins inspecting /patient)
+  if (path == '/patient' || kPatientServiceRoutes.contains(path) || path == '/patient/complete-profile') {
+    if (isMainAdmin || isSubAdmin) return null;
+    if (isPatient) {
+      if (kPatientServiceRoutes.contains(path) && !isPatientProfileComplete) {
+        final nextUri = Uri.encodeComponent(fullUriString ?? path);
         final title = path == '/patient/find-doctors'
             ? 'Find Doctors'
             : (path == '/patient/talk-to-dentist' ? 'Talk to a Doctor' : 'AI Health Triage');
@@ -79,11 +126,33 @@ final GoRouter appRouter = GoRouter(
       }
       return null;
     }
-    if (path != expectedRoute) {
-      return expectedRoute;
+    return expectedRoute;
+  }
+
+  if (path != expectedRoute) {
+    return expectedRoute;
+  }
+  return null;
+}
+
+// Router Configurations with Persistent Session Resolution Gate
+final GoRouter appRouter = GoRouter(
+  initialLocation: '/',
+  redirect: (context, state) async {
+    final path = state.uri.path;
+    if (!kProtectedAppRoutes.contains(path)) {
+      return null;
     }
 
-    return null;
+    var session = SessionService().currentSession;
+    session ??= await SessionService().restoreAppSession();
+
+    return evaluateRouteRedirect(
+      path: path,
+      session: session,
+      fullUriString: state.uri.toString(),
+      isPatientProfileComplete: PatientProblemService().currentPatient.isProfileComplete,
+    );
   },
   routes: [
     GoRoute(

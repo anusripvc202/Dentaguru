@@ -259,14 +259,51 @@ async function getAssociatedPatientDescriptorsForDoctor(doctorOrUserId) {
     try {
         if (MedicalRecord && typeof MedicalRecord.find === 'function') {
             const recs = await MedicalRecord.find({});
+            let doctorEmailLower = '';
+            try {
+                const docUserRow = resolvedDoc.userId ? await User.findById(resolvedDoc.userId).catch(() => null) : null;
+                if (docUserRow?.email) doctorEmailLower = String(docUserRow.email).trim().toLowerCase();
+            } catch (_) { }
+            const lowerDoctorIds = new Set(Array.from(resolvedDoc.allIds).map((id) => String(id).trim().toLowerCase()));
+
             for (const rec of (recs || [])) {
                 const recDocId = String(rec?.dentist_id || rec?.doctor_id || '').trim();
-                const sharedList = Array.isArray(rec?.shared_with_doctors) ? rec.shared_with_doctors : [];
-                const isShared = sharedList.some((s) => {
-                    const sid = typeof s === 'object' && s !== null
-                        ? String(s.doctor_id || s.dentist_id || s.id || '').trim()
-                        : String(s || '').trim();
-                    return sid && resolvedDoc.allIds.has(sid);
+                const legacySharedList = Array.isArray(rec?.shared_with_doctors) ? rec.shared_with_doctors : [];
+                let notesSharedList = [];
+                if (rec?.notes) {
+                    if (typeof rec.notes === 'object' && Array.isArray(rec.notes.sharedWith)) {
+                        notesSharedList = rec.notes.sharedWith;
+                    } else if (typeof rec.notes === 'string') {
+                        try {
+                            const parsedNotes = JSON.parse(rec.notes);
+                            if (parsedNotes && Array.isArray(parsedNotes.sharedWith)) {
+                                notesSharedList = parsedNotes.sharedWith;
+                            }
+                        } catch (_) { }
+                    }
+                }
+                const combinedSharedList = [...legacySharedList, ...notesSharedList];
+                const isShared = combinedSharedList.some((s) => {
+                    if (typeof s === 'object' && s !== null) {
+                        const candidateIds = [
+                            s.doctorId,
+                            s.doctorUserId,
+                            s.doctor_id,
+                            s.dentist_id,
+                            s.dentistId,
+                            s.id
+                        ].filter(Boolean).map((v) => String(v).trim().toLowerCase());
+                        if (candidateIds.some((cid) => lowerDoctorIds.has(cid))) {
+                            return true;
+                        }
+                        const sEmail = String(s.doctorEmail || s.doctor_email || '').trim().toLowerCase();
+                        if (doctorEmailLower && sEmail && sEmail === doctorEmailLower) {
+                            return true;
+                        }
+                        return false;
+                    }
+                    const sid = String(s || '').trim().toLowerCase();
+                    return Boolean(sid && lowerDoctorIds.has(sid));
                 });
                 if ((recDocId && resolvedDoc.allIds.has(recDocId)) || isShared) {
                     recordLink({

@@ -725,17 +725,22 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
                   required String audience,
                   required String notes,
                 }) async {
-                  await _problemService.submitClinicAdRequest(
+                  final res = await _problemService.submitClinicAdRequest(
                     clinicName: clinicName,
                     headline: headline,
                     targetAudience: audience,
                     notes: notes,
                   );
                   if (context.mounted) {
+                    final ok = res['success'] == true;
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Sponsored banner request submitted to GS HEALTH.'),
-                        backgroundColor: AppTheme.gsNavy,
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? 'Sponsored banner request submitted to GS HEALTH.'
+                              : (res['message']?.toString() ?? 'Failed to submit sponsored banner request.'),
+                        ),
+                        backgroundColor: ok ? AppTheme.gsNavy : Colors.red.shade700,
                       ),
                     );
                   }

@@ -45,7 +45,7 @@ async function runTests() {
 
     console.log('\n🧪 Running Patient Notification Isolation Backend Tests...\n');
 
-    await test('1. Unregistered / unauthenticated GET /notifications?role=Patient returns empty list (never leaks ALL or other patients)', async () => {
+    await test('1. Unregistered / unauthenticated GET /notifications?role=Patient is rejected with 401 (never leaks ALL or other patients)', async () => {
         const origFindForUser = Schemas.Notification.findForUser;
         let findForUserCalled = false;
         Schemas.Notification.findForUser = async () => {
@@ -57,11 +57,9 @@ async function runTests() {
             const res = createMockRes();
             await appointmentController.getNotifications(req, res);
 
-            assert.strictEqual(res.statusCode, 200);
-            assert.strictEqual(res.body.success, true);
-            assert.deepStrictEqual(res.body.notifications, []);
-            assert.strictEqual(res.body.count, 0);
-            assert.strictEqual(findForUserCalled, false, 'findForUser must not be called for unregistered patient');
+            assert.strictEqual(res.statusCode, 401);
+            assert.strictEqual(res.body.success, false);
+            assert.strictEqual(findForUserCalled, false, 'findForUser must not be called for unauthenticated patient');
         } finally {
             Schemas.Notification.findForUser = origFindForUser;
         }

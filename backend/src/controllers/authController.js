@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { supabase, supabaseAdmin } = require('../config/supabase');
-const { User, Dentist, Clinic, ClinicDoctor, Referral, Notification, PatientProblemRequest, District, SubAdminDistrict, comparePassword, getDefaultQualificationForSpecialty, resolveMedicalSpecialtyRecord, resolveClinicDepartmentsSelection, isDoctorRecordAvailable, extractDoctorLanguages, canonicalPhone10 } = require('../models/Schemas');
+const { User, Dentist, Clinic, ClinicDoctor, Referral, Notification, PatientProblemRequest, Appointment, MedicalRecord, PatientAssignmentHistory, AppointmentStatusHistory, DentistSuggestion, District, SubAdminDistrict, comparePassword, getDefaultQualificationForSpecialty, resolveMedicalSpecialtyRecord, resolveClinicDepartmentsSelection, isDoctorRecordAvailable, extractDoctorLanguages, canonicalPhone10 } = require('../models/Schemas');
 const { resolveCallerAccessContext } = require('../middleware/auth');
 const admin = require('firebase-admin');
 const { sendOtpEmail } = require('../services/emailService');
@@ -1714,6 +1714,8 @@ exports.login = async (req, res) => {
                 bloodGroup: userBloodGroup,
                 emergencyContact: userEmergency,
                 city: user.city || tokenMeta.city || '',
+                location: tokenMeta.location || user.city || tokenMeta.city || '',
+                ...(tokenMeta.managerName ? { managerName: tokenMeta.managerName } : {}),
                 pincode: user.pincode || tokenMeta.pincode || '',
                 languages: userLanguages,
                 preferredLanguage: resolvedLoginPreferredLanguage,
@@ -1852,6 +1854,59 @@ exports.resetDatabase = async (req, res) => {
     }
 };
 
+// Helper: Compute truthful patient status from actual database state (NEVER hardcoded 'Active')
+const computeTruthfulPatientStatus = ({ userRow, appointments = [], problemRequests = [], assignments = [] }) => {
+    const rawUserStatus = String(userRow?.status || '').trim().toUpperCase();
+    if (['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED'].includes(rawUserStatus)) {
+        return rawUserStatus.charAt(0) + rawUserStatus.slice(1).toLowerCase();
+    }
+    const activeAppt = appointments.find((a) => {
+        const s = String(a?.status || '').trim().toUpperCase();
+        return ['CONFIRMED', 'ACCEPTED', 'IN_PROGRESS', 'DELAYED', 'RESCHEDULED'].includes(s);
+    });
+    if (activeAppt) return 'In Treatment';
+
+    const pendingAppt = appointments.find((a) => String(a?.status || '').trim().toUpperCase() === 'PENDING');
+    if (pendingAppt) return 'Appointment Pending';
+
+    const pendingReviewReq = problemRequests.find((r) => {
+        const s = String(r?.status || '').trim().toUpperCase();
+        return ['PENDING_ADMIN_REVIEW', 'SUBMITTED'].includes(s);
+    });
+    if (pendingReviewReq) return 'Pending Review';
+
+    const hasCompleted = appointments.some((a) => String(a?.status || '').trim().toUpperCase() === 'COMPLETED')
+        || problemRequests.some((r) => String(r?.status || '').trim().toUpperCase() === 'COMPLETED');
+    if (hasCompleted) return 'Completed';
+
+    const hasAssignment = assignments.length > 0 || problemRequests.some((r) => Boolean(r?.suggested_dentist_id));
+    if (hasAssignment) return 'Assigned';
+
+    return 'Registered';
+};
+
+const parseAdminCoordinatorNotes = (rawNotes) => {
+    const raw = String(rawNotes || '');
+    const marker = 'COORD_META:';
+    const idx = raw.indexOf(marker);
+    if (idx === -1) return { cleanNote: raw.trim(), meta: {} };
+    const cleanNote = raw.slice(0, idx).trim();
+    try {
+        const parsed = JSON.parse(raw.slice(idx + marker.length).trim());
+        return { cleanNote, meta: parsed && typeof parsed === 'object' ? parsed : {} };
+    } catch (_) {
+        return { cleanNote, meta: {} };
+    }
+};
+
+const formatDoctorDisplayName = (docObj) => {
+    if (!docObj) return '';
+    const raw = String(docObj.users?.name || docObj.name || '').trim();
+    if (!raw) return '';
+    const lower = raw.toLowerCase();
+    return (lower.startsWith('dr.') || lower.startsWith('dr ')) ? raw : `Dr. ${raw}`;
+};
+
 // Helper: Build canonical enriched patient object with strict patient-only district resolution
 const buildEnrichedPatientRecord = (p) => {
     const tokenMeta = parseUserTokenMeta(p);
@@ -1875,6 +1930,10 @@ const buildEnrichedPatientRecord = (p) => {
         email: p.email || '',
         phone: p.phone || '',
         role: 'Patient',
+        accountStatus: p.status || null,
+        status: p.status && ['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED'].includes(String(p.status).trim().toUpperCase())
+            ? String(p.status).trim()
+            : 'Registered',
         age: String(p.age || p.patient_age || tokenMeta.age || ''),
         gender: String(p.gender || tokenMeta.gender || ''),
         bloodGroup: String(p.blood_group || tokenMeta.bloodGroup || ''),
@@ -1892,15 +1951,17 @@ const buildEnrichedPatientRecord = (p) => {
         preferredLanguage: langInfo.preferredLanguage,
         preferred_language: langInfo.preferredLanguage,
         profilePhoto: p.biometric_token || tokenMeta.profilePhoto || null,
-        created_at: p.created_at
+        created_at: p.created_at || null,
+        updated_at: p.updated_at || null,
+        registrationDate: p.created_at || null
     };
 };
 
-// 9. GET ALL PATIENTS / USERS FROM SUPABASE DB (Enforces Strict Sub-Admin District Access Control)
+// 9. GET ALL PATIENTS / USERS FROM SUPABASE DB (Enforces Strict Sub-Admin District Access Control + Real Tracking Summary)
 exports.getPatients = async (req, res) => {
     try {
         const callerCtx = await resolveCallerAccessContext(req);
-        if (isCloudEnv() && !callerCtx.user) {
+        if (!callerCtx.user) {
             return res.status(401).json({ success: false, message: 'Authentication required to fetch patient records.' });
         }
 
@@ -1969,10 +2030,124 @@ exports.getPatients = async (req, res) => {
 
         let resultList = Array.from(patientMap.values());
 
+        // Batch-hydrate real patient tracking metadata (assigned doctor, latest appointment status, truthful patient status)
+        try {
+            const [allAppts, allReqs, allAssignments, allDocs] = await Promise.all([
+                Appointment.find({}).catch(() => []),
+                PatientProblemRequest.find({}).catch(() => []),
+                PatientAssignmentHistory.getHistory({}).catch(() => []),
+                Dentist.find({}).catch(() => [])
+            ]);
+
+            const docById = new Map();
+            for (const d of (allDocs || [])) {
+                if (d?.id) docById.set(String(d.id).trim(), d);
+                if (d?.user_id) docById.set(String(d.user_id).trim(), d);
+            }
+
+            const apptsByPatient = new Map();
+            for (const a of (allAppts || [])) {
+                const pid = String(a?.patient_id || '').trim();
+                if (!pid) continue;
+                if (!apptsByPatient.has(pid)) apptsByPatient.set(pid, []);
+                apptsByPatient.get(pid).push(a);
+            }
+
+            const reqsByPatient = new Map();
+            for (const r of (allReqs || [])) {
+                const pid = String(r?.patient_id || '').trim();
+                if (!pid) continue;
+                if (!reqsByPatient.has(pid)) reqsByPatient.set(pid, []);
+                reqsByPatient.get(pid).push(r);
+            }
+
+            const assignByPatient = new Map();
+            for (const h of (allAssignments || [])) {
+                const pid = String(h?.patient_id || '').trim();
+                if (!pid) continue;
+                if (!assignByPatient.has(pid)) assignByPatient.set(pid, []);
+                assignByPatient.get(pid).push(h);
+            }
+
+            resultList = resultList.map((pat) => {
+                const pid = String(pat.id || '').trim();
+                const pAppts = (apptsByPatient.get(pid) || []).sort((a, b) =>
+                    (new Date(b.date || b.created_at || 0).getTime() || 0) - (new Date(a.date || a.created_at || 0).getTime() || 0)
+                );
+                const pReqs = (reqsByPatient.get(pid) || []).sort((a, b) =>
+                    (new Date(b.created_at || 0).getTime() || 0) - (new Date(a.created_at || 0).getTime() || 0)
+                );
+                const pAssign = (assignByPatient.get(pid) || []).sort((a, b) =>
+                    (new Date(b.created_at || 0).getTime() || 0) - (new Date(a.created_at || 0).getTime() || 0)
+                );
+
+                const latestAssign = pAssign[0] || null;
+                const latestAssignedReq = pReqs.find((r) => r?.suggested_dentist_id) || null;
+                const latestAppt = pAppts[0] || null;
+
+                const assignedDoctorId = String(
+                    latestAssign?.doctor_id ||
+                    latestAssignedReq?.suggested_dentist_id ||
+                    latestAppt?.dentist_id ||
+                    ''
+                ).trim() || null;
+
+                const assignedDocObj = assignedDoctorId ? (docById.get(assignedDoctorId) || null) : null;
+                const assignedDoctorName = assignedDocObj
+                    ? formatDoctorDisplayName(assignedDocObj)
+                    : (latestAppt?.dentist ? formatDoctorDisplayName(latestAppt.dentist) : '');
+                const assignedDoctorSpecialty = assignedDocObj
+                    ? String(assignedDocObj.speciality || assignedDocObj.specialty || '').trim()
+                    : '';
+
+                const computedStatus = computeTruthfulPatientStatus({
+                    userRow: { status: pat.accountStatus },
+                    appointments: pAppts,
+                    problemRequests: pReqs,
+                    assignments: pAssign
+                });
+
+                const activityTimestamps = [
+                    pat.created_at ? { ts: new Date(pat.created_at).getTime() || 0, label: 'Registered' } : null,
+                    latestAppt ? { ts: new Date(latestAppt.updated_at || latestAppt.created_at || latestAppt.date || 0).getTime() || 0, label: `Appointment (${latestAppt.status || 'PENDING'})` } : null,
+                    pReqs[0] ? { ts: new Date(pReqs[0].updated_at || pReqs[0].created_at || 0).getTime() || 0, label: `Consultation Request (${pReqs[0].status || 'PENDING'})` } : null,
+                    latestAssign ? { ts: new Date(latestAssign.created_at || 0).getTime() || 0, label: `Doctor Assigned${assignedDoctorName ? `: ${assignedDoctorName}` : ''}` } : null
+                ].filter(Boolean).sort((a, b) => b.ts - a.ts);
+
+                return {
+                    ...pat,
+                    status: computedStatus,
+                    assignedDoctorId,
+                    assignedDoctorName,
+                    assignedDoctorSpecialty,
+                    isAssigned: Boolean(assignedDoctorId),
+                    latestAppointmentStatus: latestAppt ? String(latestAppt.status || 'PENDING').trim() : null,
+                    latestAppointmentDate: latestAppt ? (latestAppt.date || latestAppt.created_at || null) : null,
+                    totalAppointments: pAppts.length,
+                    totalRequests: pReqs.length,
+                    latestActivityAt: activityTimestamps[0]?.ts ? new Date(activityTimestamps[0].ts).toISOString() : (pat.created_at || null),
+                    latestActivitySummary: activityTimestamps[0]?.label || 'Registered'
+                };
+            });
+        } catch (enrichErr) {
+            console.warn('⚠️ Patient tracking summary hydration notice:', enrichErr.message);
+        }
+
         // Apply State filter (Main Admin & Sub-Admin)
         const stateFilter = String(req.query.state || '').trim().toLowerCase();
         if (stateFilter && stateFilter !== 'all') {
             resultList = resultList.filter(p => String(p.state || '').trim().toLowerCase() === stateFilter);
+        }
+
+        // Apply City / Location filter
+        const locationFilter = String(req.query.location || req.query.city || '').trim().toLowerCase();
+        if (locationFilter && locationFilter !== 'all') {
+            resultList = resultList.filter(p =>
+                String(p.city || '').toLowerCase().includes(locationFilter) ||
+                String(p.address || '').toLowerCase().includes(locationFilter) ||
+                String(p.district || '').toLowerCase().includes(locationFilter) ||
+                String(p.pincode || '').toLowerCase().includes(locationFilter)
+            );
         }
 
         // Apply District filter (Main Admin & Sub-Admin)
@@ -1994,17 +2169,64 @@ exports.getPatients = async (req, res) => {
             }
         }
 
-        // Apply Search filter (?search= or ?q=) AFTER district restriction
+        // Apply Registration Date Range filters (?registeredFrom=YYYY-MM-DD&registeredTo=YYYY-MM-DD)
+        const registeredFrom = String(req.query.registeredFrom || req.query.fromDate || '').trim();
+        const registeredTo = String(req.query.registeredTo || req.query.toDate || '').trim();
+        if (registeredFrom) {
+            const fromMs = new Date(`${registeredFrom.slice(0, 10)}T00:00:00.000Z`).getTime();
+            if (!Number.isNaN(fromMs)) {
+                resultList = resultList.filter(p => {
+                    const t = new Date(p.created_at || 0).getTime();
+                    return Number.isFinite(t) && t >= fromMs;
+                });
+            }
+        }
+        if (registeredTo) {
+            const toMs = new Date(`${registeredTo.slice(0, 10)}T23:59:59.999Z`).getTime();
+            if (!Number.isNaN(toMs)) {
+                resultList = resultList.filter(p => {
+                    const t = new Date(p.created_at || 0).getTime();
+                    return Number.isFinite(t) && t <= toMs;
+                });
+            }
+        }
+
+        // Apply Patient Status filter
+        const statusFilter = String(req.query.status || '').trim().toLowerCase();
+        if (statusFilter && statusFilter !== 'all') {
+            resultList = resultList.filter(p => String(p.status || '').trim().toLowerCase() === statusFilter);
+        }
+
+        // Apply Assigned Doctor filter
+        const doctorFilter = String(req.query.assignedDoctorId || req.query.doctorId || '').trim().toLowerCase();
+        if (doctorFilter && doctorFilter !== 'all') {
+            resultList = resultList.filter(p =>
+                String(p.assignedDoctorId || '').trim().toLowerCase() === doctorFilter ||
+                String(p.assignedDoctorName || '').trim().toLowerCase().includes(doctorFilter)
+            );
+        }
+
+        // Apply Assignment Status filter (assigned / unassigned)
+        const assignmentStatusFilter = String(req.query.assignmentStatus || '').trim().toLowerCase();
+        if (assignmentStatusFilter === 'assigned') {
+            resultList = resultList.filter(p => Boolean(p.isAssigned));
+        } else if (assignmentStatusFilter === 'unassigned') {
+            resultList = resultList.filter(p => !p.isAssigned);
+        }
+
+        // Apply Search filter (?search= or ?q=) AFTER district restriction (includes Patient ID)
         const searchQuery = String(req.query.search || req.query.q || '').trim().toLowerCase();
         if (searchQuery) {
             resultList = resultList.filter(p =>
+                String(p.id || '').toLowerCase().includes(searchQuery) ||
                 String(p.name || '').toLowerCase().includes(searchQuery) ||
                 String(p.phone || '').toLowerCase().includes(searchQuery) ||
                 String(p.email || '').toLowerCase().includes(searchQuery) ||
                 String(p.city || '').toLowerCase().includes(searchQuery) ||
                 String(p.district || '').toLowerCase().includes(searchQuery) ||
                 String(p.state || '').toLowerCase().includes(searchQuery) ||
-                String(p.pincode || '').toLowerCase().includes(searchQuery)
+                String(p.pincode || '').toLowerCase().includes(searchQuery) ||
+                String(p.assignedDoctorName || '').toLowerCase().includes(searchQuery)
             );
         }
 
@@ -2097,6 +2319,446 @@ exports.getPatientById = async (req, res) => {
     } catch (err) {
         console.error('Get Patient By ID Error:', err.message);
         return res.status(500).json({ success: false, message: 'Failed to retrieve patient details.' });
+    }
+};
+
+// 9b-1. ADMIN / AUTHORIZED SUB-ADMIN: COMPLETE PER-PATIENT TRACKING BUNDLE (7 SECTIONS, 100% REAL DB DATA)
+exports.getAdminPatientTracking = async (req, res) => {
+    const { id } = req.params;
+    try {
+        const callerCtx = await resolveCallerAccessContext(req);
+        if (!callerCtx.user) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+        if (!callerCtx.isMainAdmin && !callerCtx.isSubAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only authorized Administrators or Coordinators can access Admin Patient Tracking.'
+            });
+        }
+
+        const target = await User.findById(id);
+        if (!target) {
+            return res.status(404).json({ success: false, message: 'Patient record not found.' });
+        }
+        const targetRoleLower = String(target.role || 'Patient').trim().toLowerCase();
+        if (targetRoleLower !== 'patient') {
+            return res.status(404).json({ success: false, message: 'Patient record not found.' });
+        }
+
+        if (callerCtx.isSubAdmin) {
+            const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, target);
+            if (!check.allowed) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DISTRICT_ACCESS_DENIED',
+                    reason: check.reason,
+                    message: check.reason === 'PATIENT_DISTRICT_UNVERIFIED'
+                        ? 'Access Denied: This patient record has unverified district information and cannot be accessed by a Coordinator.'
+                        : 'Access Denied: You do not have permission to track patients outside your assigned district.'
+                });
+            }
+        }
+
+        const { enrichAppointmentRecord } = require('./appointmentController');
+        const { formatRecord } = require('./recordController');
+
+        const patientKeys = new Set([String(target.id).trim()]);
+        if (target.email) patientKeys.add(String(target.email).trim().toLowerCase());
+        const targetPhone10 = canonicalPhone10 ? canonicalPhone10(target.phone || '') : String(target.phone || '').replace(/\D/g, '').slice(-10);
+
+        const [rawAppts, rawReqs, rawRefs, rawRecords, rawAssignments, allDoctors, allClinics] = await Promise.all([
+            Appointment.find({ patient_id: { $in: [target.id, target.email, target.name].filter(Boolean) } }).catch(() => []),
+            PatientProblemRequest.find({ patient_id: { $in: [target.id, target.email, target.name].filter(Boolean) } }).catch(() => []),
+            Referral.find({}).catch(() => []),
+            MedicalRecord.find({ patient_id: target.id }).catch(() => []),
+            PatientAssignmentHistory.getHistory({ patientId: target.id }).catch(() => []),
+            Dentist.find({}).catch(() => []),
+            Clinic.find({}).catch(() => [])
+        ]);
+
+        const docMap = new Map();
+        for (const d of (allDoctors || [])) {
+            if (d?.id) docMap.set(String(d.id).trim(), d);
+            if (d?.user_id) docMap.set(String(d.user_id).trim(), d);
+        }
+        const clinicMap = new Map();
+        for (const c of (allClinics || [])) {
+            if (c?.id) clinicMap.set(String(c.id).trim(), c);
+            if (c?.user_id) clinicMap.set(String(c.user_id).trim(), c);
+        }
+
+        // B. Appointments (deduplicated & sorted newest first)
+        const seenApptIds = new Set();
+        const appointments = [];
+        for (const a of (rawAppts || [])) {
+            const aid = String(a?.id || '').trim();
+            if (aid && seenApptIds.has(aid)) continue;
+            if (aid) seenApptIds.add(aid);
+            const enriched = enrichAppointmentRecord(a, { includeFees: callerCtx.isMainAdmin });
+            const docObj = a?.dentist_id ? docMap.get(String(a.dentist_id).trim()) : null;
+            const clinicObj = enriched.clinic_id ? clinicMap.get(String(enriched.clinic_id).trim()) : (docObj?.clinic_id ? clinicMap.get(String(docObj.clinic_id).trim()) : null);
+            appointments.push({
+                id: enriched.id || a.id,
+                date: enriched.date || a.date || a.created_at,
+                timeSlot: enriched.time_slot || a.time_slot || '',
+                doctorId: enriched.dentist_id || a.dentist_id || null,
+                doctorName: enriched.dentist_name || formatDoctorDisplayName(docObj) || 'Assigned Doctor',
+                doctorSpecialty: enriched.doctor_specialty || docObj?.speciality || docObj?.specialty || '',
+                clinicId: enriched.clinic_id || clinicObj?.id || null,
+                clinicName: enriched.clinic_name || clinicObj?.clinic_name || clinicObj?.name || '',
+                consultationType: enriched.consultation_type || enriched.consultationType || 'In-Person',
+                treatment: enriched.treatment || a.treatment || 'Consultation',
+                status: String(enriched.status || a.status || 'PENDING').trim().toUpperCase(),
+                isCompleted: String(enriched.status || a.status || '').trim().toUpperCase() === 'COMPLETED',
+                isRescheduled: String(enriched.status || a.status || '').trim().toUpperCase() === 'RESCHEDULED' || Boolean(enriched.rescheduled_at),
+                isCancelled: ['CANCELLED', 'CANCELED', 'REJECTED'].includes(String(enriched.status || a.status || '').trim().toUpperCase()),
+                actualStartAt: enriched.actual_start_at || a.actual_start_at || null,
+                actualEndAt: enriched.actual_end_at || a.actual_end_at || null,
+                cancelledAt: enriched.cancelled_at || null,
+                createdAt: a.created_at || null,
+                updatedAt: a.updated_at || null
+            });
+        }
+        appointments.sort((a, b) => (new Date(b.date || b.createdAt || 0).getTime() || 0) - (new Date(a.date || a.createdAt || 0).getTime() || 0));
+
+        // C. Referrals (Sent & Received)
+        const apptById = new Map(appointments.map(a => [String(a.id), a]));
+        const sentReferrals = [];
+        const receivedReferrals = [];
+        for (const r of (rawRefs || [])) {
+            const refReferrerId = String(r?.referrer_patient_id || r?.referrer_id || '').trim();
+            const refReferredId = String(r?.referred_patient_id || r?.referred_user_id || '').trim();
+            const refReferredPhone10 = canonicalPhone10 ? canonicalPhone10(r?.referred_patient_mobile || '') : String(r?.referred_patient_mobile || '').replace(/\D/g, '').slice(-10);
+            const isSent = refReferrerId && (refReferrerId === String(target.id).trim());
+            const isReceived = (refReferredId && refReferredId === String(target.id).trim()) ||
+                (targetPhone10.length >= 10 && refReferredPhone10 === targetPhone10 && !isSent);
+            if (!isSent && !isReceived) continue;
+
+            const destDoc = r?.doctor_id ? docMap.get(String(r.doctor_id).trim()) : (r?.assigned_doctor_id ? docMap.get(String(r.assigned_doctor_id).trim()) : null);
+            const destClinic = r?.clinic_id ? clinicMap.get(String(r.clinic_id).trim()) : null;
+            const relatedAppt = r?.appointment_id ? (apptById.get(String(r.appointment_id)) || null) : null;
+            const item = {
+                id: r.id,
+                direction: isSent ? 'SENT' : 'RECEIVED',
+                referrerName: r.referrer_patient_name || r.referrer_name || 'Unknown',
+                referrerRole: r.referrer_role || 'Patient',
+                referredPatientName: r.referred_patient_name || '',
+                referredPatientMobile: r.referred_patient_mobile || '',
+                destinationDoctorId: r.doctor_id || r.assigned_doctor_id || null,
+                destinationDoctorName: r.doctor_name || formatDoctorDisplayName(destDoc) || '',
+                destinationClinicId: r.clinic_id || null,
+                destinationClinicName: r.clinic_name || destClinic?.clinic_name || destClinic?.name || '',
+                status: String(r.status || 'PENDING').trim().toUpperCase(),
+                notes: r.chief_complaint || r.notes || '',
+                appointmentId: r.appointment_id || null,
+                relatedAppointmentStatus: relatedAppt?.status || null,
+                createdAt: r.created_at || null,
+                updatedAt: r.updated_at || null
+            };
+            if (isSent) sentReferrals.push(item);
+            if (isReceived) receivedReferrals.push(item);
+        }
+        sentReferrals.sort((a, b) => (new Date(b.createdAt || 0).getTime() || 0) - (new Date(a.createdAt || 0).getTime() || 0));
+        receivedReferrals.sort((a, b) => (new Date(b.createdAt || 0).getTime() || 0) - (new Date(a.createdAt || 0).getTime() || 0));
+
+        // D. Prescriptions & Medical Records
+        const records = (rawRecords || []).map((rec) => {
+            const f = formatRecord(rec);
+            const docObj = f.dentistId ? docMap.get(String(f.dentistId).trim()) : null;
+            return {
+                ...f,
+                doctorName: f.doctorName || formatDoctorDisplayName(docObj) || '',
+                doctorSpecialty: f.specialty || docObj?.speciality || docObj?.specialty || '',
+                accessUrl: `/api/v1/records/${f.id}/access`
+            };
+        }).sort((a, b) => (new Date(b.uploadedAt || b.date || 0).getTime() || 0) - (new Date(a.uploadedAt || a.date || 0).getTime() || 0));
+
+        // E. Consultation History (Symptom Submissions + Completed Doctor Consultation Records)
+        const problemRequests = (rawReqs || []).map((reqRow) => {
+            const { cleanNote, meta } = parseAdminCoordinatorNotes(reqRow.admin_notes);
+            const assignedDoc = reqRow.suggested_dentist_id ? docMap.get(String(reqRow.suggested_dentist_id).trim()) : null;
+            return {
+                id: reqRow.id,
+                problemCategory: reqRow.problem_category || 'General Consultation',
+                problemDescription: reqRow.problem_description || '',
+                symptoms: reqRow.symptoms || '',
+                specialty: reqRow.specialty || meta.specialty || '',
+                status: String(reqRow.status || 'PENDING_ADMIN_REVIEW').trim(),
+                adminReviewStatus: String(reqRow.status || 'PENDING_ADMIN_REVIEW').trim(),
+                adminNotes: cleanNote,
+                coordinatorStatus: meta.coordinatorStatus || null,
+                assignedCoordinatorName: meta.assignedCoordinatorName || null,
+                assignedDoctorId: reqRow.suggested_dentist_id || null,
+                assignedDoctorName: formatDoctorDisplayName(assignedDoc) || '',
+                attachments: Array.isArray(reqRow.attachments) ? reqRow.attachments : [],
+                createdAt: reqRow.created_at || null,
+                updatedAt: reqRow.updated_at || null
+            };
+        }).sort((a, b) => (new Date(b.createdAt || 0).getTime() || 0) - (new Date(a.createdAt || 0).getTime() || 0));
+
+        const consultationRecords = records.filter(r =>
+            r.recordSource === 'doctor_issued' || r.type === 'consultation' || r.type === 'prescription'
+        ).map(r => ({
+            id: r.id,
+            appointmentId: r.appointmentId,
+            doctorId: r.dentistId,
+            doctorName: r.doctorName,
+            specialty: r.doctorSpecialty || r.specialty,
+            clinicName: r.clinicName,
+            diagnosis: r.diagnosis,
+            symptoms: r.symptoms,
+            treatment: r.treatment || r.treatmentPlan || r.description,
+            followUpDate: r.followUpDate || null,
+            prescriptionsCount: Array.isArray(r.items) ? r.items.length : 0,
+            prescriptions: Array.isArray(r.items) ? r.items : [],
+            attachments: Array.isArray(r.attachments) ? r.attachments : [],
+            date: r.date || r.uploadedAt
+        }));
+
+        // F. Assignment History (persisted in patient_assignment_history)
+        const sortedAssignmentsAsc = [...(rawAssignments || [])].sort((a, b) =>
+            (new Date(a.created_at || 0).getTime() || 0) - (new Date(b.created_at || 0).getTime() || 0)
+        );
+        const assignmentById = new Map(sortedAssignmentsAsc.map(h => [String(h.id), h]));
+        const assignmentHistory = sortedAssignmentsAsc.map((h, idx) => {
+            const docObj = h.doctor_id ? docMap.get(String(h.doctor_id).trim()) : null;
+            const prevRec = h.previous_assignment_id
+                ? assignmentById.get(String(h.previous_assignment_id))
+                : (idx > 0 ? sortedAssignmentsAsc[idx - 1] : null);
+            const prevDocObj = prevRec?.doctor_id ? docMap.get(String(prevRec.doctor_id).trim()) : null;
+            return {
+                id: h.id,
+                patientId: h.patient_id,
+                doctorId: h.doctor_id,
+                doctorName: formatDoctorDisplayName(docObj) || 'Assigned Doctor',
+                doctorSpecialty: docObj?.speciality || docObj?.specialty || '',
+                previousDoctorId: prevRec?.doctor_id || null,
+                previousDoctorName: prevDocObj ? formatDoctorDisplayName(prevDocObj) : null,
+                assignedByUserId: h.assigned_by_user_id || null,
+                assignedByName: h.assigned_by_name || 'System',
+                assignedByRole: h.assigned_by_role || 'MAIN_ADMIN',
+                assignmentSource: h.assignment_source || 'MAIN_ADMIN_ASSIGNMENT',
+                districtName: h.district_name || '',
+                reason: h.assignment_reason || '',
+                status: h.status || 'ASSIGNED',
+                createdAt: h.created_at || null
+            };
+        }).reverse();
+
+        // A. Overview
+        const basePatient = buildEnrichedPatientRecord(target);
+        const latestAssign = assignmentHistory[0] || null;
+        const latestAssignedReq = problemRequests.find(r => r.assignedDoctorId) || null;
+        const latestAppt = appointments[0] || null;
+        const activeDoctorId = latestAssign?.doctorId || latestAssignedReq?.assignedDoctorId || latestAppt?.doctorId || null;
+        const activeDocObj = activeDoctorId ? docMap.get(String(activeDoctorId).trim()) : null;
+        const assignedDoctor = activeDoctorId ? {
+            id: activeDoctorId,
+            name: formatDoctorDisplayName(activeDocObj) || latestAssign?.doctorName || latestAppt?.doctorName || 'Assigned Doctor',
+            specialty: activeDocObj?.speciality || activeDocObj?.specialty || latestAssign?.doctorSpecialty || '',
+            qualification: activeDocObj?.qualifications || activeDocObj?.qualification || '',
+            experienceYears: activeDocObj?.experience_years || 0,
+            clinicName: activeDocObj?.clinics?.clinic_name || activeDocObj?.clinics?.name || latestAppt?.clinicName || ''
+        } : null;
+
+        const computedStatus = computeTruthfulPatientStatus({
+            userRow: target,
+            appointments,
+            problemRequests,
+            assignments: assignmentHistory
+        });
+
+        // G. Chronological Patient Activity Timeline (strictly real persisted records only — NEVER fabricated)
+        const timeline = [];
+        if (target.created_at) {
+            timeline.push({
+                type: 'REGISTRATION',
+                title: 'Patient Registered',
+                description: `${basePatient.name} registered on GS Health${basePatient.city ? ` (${basePatient.city})` : ''}.`,
+                actor: basePatient.name,
+                timestamp: target.created_at
+            });
+        }
+        if (target.updated_at && target.created_at && new Date(target.updated_at).getTime() > new Date(target.created_at).getTime() + 60000) {
+            timeline.push({
+                type: 'PROFILE_UPDATE',
+                title: 'Profile Updated',
+                description: 'Patient profile details were updated.',
+                actor: basePatient.name,
+                timestamp: target.updated_at
+            });
+        }
+        for (const reqItem of problemRequests) {
+            if (reqItem.createdAt) {
+                timeline.push({
+                    type: 'SYMPTOM_SUBMISSION',
+                    title: `Symptom / Inquiry Submitted: ${reqItem.problemCategory}`,
+                    description: reqItem.problemDescription || reqItem.symptoms || 'Patient submitted a health concern.',
+                    actor: basePatient.name,
+                    status: reqItem.status,
+                    timestamp: reqItem.createdAt
+                });
+            }
+            const upperReqStatus = String(reqItem.status || '').toUpperCase();
+            if (reqItem.updatedAt && reqItem.createdAt && new Date(reqItem.updatedAt).getTime() > new Date(reqItem.createdAt).getTime() + 1000) {
+                if (['ADMIN_REVIEWED', 'DENTIST_SUGGESTED', 'DENTIST_ASSIGNED', 'DENTIST_ACCEPTED', 'COMPLETED'].includes(upperReqStatus) || reqItem.coordinatorStatus) {
+                    timeline.push({
+                        type: 'ADMIN_REVIEW',
+                        title: reqItem.coordinatorStatus ? `Coordinator / Admin Update (${reqItem.coordinatorStatus})` : `Admin Review (${reqItem.status})`,
+                        description: reqItem.adminNotes || `Request status updated to ${reqItem.status}.`,
+                        actor: reqItem.assignedCoordinatorName || 'Admin / Coordinator',
+                        status: reqItem.status,
+                        timestamp: reqItem.updatedAt
+                    });
+                }
+            }
+        }
+        for (const asgn of assignmentHistory) {
+            if (asgn.createdAt) {
+                timeline.push({
+                    type: asgn.previousDoctorName ? 'DOCTOR_REASSIGNMENT' : 'DOCTOR_ASSIGNMENT',
+                    title: asgn.previousDoctorName
+                        ? `Doctor Reassigned: ${asgn.previousDoctorName} → ${asgn.doctorName}`
+                        : `Doctor Assigned: ${asgn.doctorName}`,
+                    description: asgn.reason || `Assigned via ${asgn.assignmentSource}.`,
+                    actor: `${asgn.assignedByName} (${asgn.assignedByRole})`,
+                    status: asgn.status,
+                    timestamp: asgn.createdAt
+                });
+            }
+        }
+        for (const appt of appointments) {
+            if (appt.createdAt || appt.date) {
+                timeline.push({
+                    type: 'APPOINTMENT_BOOKED',
+                    title: `Appointment Booked with ${appt.doctorName}`,
+                    description: `${appt.consultationType} • ${appt.treatment} (${appt.timeSlot || 'Scheduled'})`,
+                    actor: basePatient.name,
+                    status: appt.status,
+                    timestamp: appt.createdAt || appt.date
+                });
+            }
+            if (appt.isCompleted && (appt.actualEndAt || appt.updatedAt)) {
+                timeline.push({
+                    type: 'CONSULTATION_COMPLETED',
+                    title: `Consultation Completed with ${appt.doctorName}`,
+                    description: `${appt.treatment}${appt.clinicName ? ` at ${appt.clinicName}` : ''}`,
+                    actor: appt.doctorName,
+                    status: 'COMPLETED',
+                    timestamp: appt.actualEndAt || appt.updatedAt
+                });
+            } else if (appt.isCancelled && (appt.cancelledAt || appt.updatedAt)) {
+                timeline.push({
+                    type: 'APPOINTMENT_CANCELLED',
+                    title: `Appointment ${appt.status} (${appt.doctorName})`,
+                    description: `${appt.treatment} on ${(appt.date || '').toString().slice(0, 10)}`,
+                    actor: 'System',
+                    status: appt.status,
+                    timestamp: appt.cancelledAt || appt.updatedAt
+                });
+            }
+        }
+        for (const ref of [...sentReferrals, ...receivedReferrals]) {
+            if (ref.createdAt) {
+                timeline.push({
+                    type: 'REFERRAL_CREATED',
+                    title: ref.direction === 'SENT'
+                        ? `Referral Sent to ${ref.destinationDoctorName || ref.destinationClinicName || 'Specialist'}`
+                        : `Referral Received from ${ref.referrerName}`,
+                    description: ref.notes || `Status: ${ref.status}`,
+                    actor: ref.referrerName,
+                    status: ref.status,
+                    timestamp: ref.createdAt
+                });
+            }
+            if (ref.updatedAt && ref.createdAt && new Date(ref.updatedAt).getTime() > new Date(ref.createdAt).getTime() + 1000) {
+                timeline.push({
+                    type: 'REFERRAL_UPDATED',
+                    title: `Referral Status Updated: ${ref.status}`,
+                    description: `${ref.destinationDoctorName || ref.destinationClinicName || 'Referral'} marked ${ref.status}.`,
+                    actor: ref.destinationDoctorName || 'Clinic / Doctor',
+                    status: ref.status,
+                    timestamp: ref.updatedAt
+                });
+            }
+        }
+        for (const rec of records) {
+            if (rec.uploadedAt || rec.date) {
+                const isRx = rec.type === 'prescription' || rec.category === 'Prescription';
+                timeline.push({
+                    type: isRx ? 'PRESCRIPTION_CREATED' : 'MEDICAL_RECORD_CREATED',
+                    title: isRx ? `E-Prescription Issued: ${rec.title}` : `Medical Record Added: ${rec.title}`,
+                    description: rec.doctorName ? `By ${rec.doctorName} • ${rec.category}` : rec.category,
+                    actor: rec.doctorName || basePatient.name,
+                    timestamp: rec.uploadedAt || rec.date
+                });
+            }
+        }
+
+        // Granular Appointment Status Transition History (from Migration 09 `appointment_status_history` when active)
+        const apptIdsForHistory = appointments.map(a => a.id).filter(Boolean);
+        const statusHistoryRes = AppointmentStatusHistory && typeof AppointmentStatusHistory.getByAppointmentIds === 'function'
+            ? await AppointmentStatusHistory.getByAppointmentIds(apptIdsForHistory).catch(() => ({ rows: [], tableAvailable: false }))
+            : { rows: [], tableAvailable: false };
+        for (const sh of (statusHistoryRes.rows || [])) {
+            const linkedAppt = apptById.get(String(sh.appointment_id || ''));
+            if (sh.created_at) {
+                timeline.push({
+                    type: 'APPOINTMENT_STATUS_CHANGED',
+                    title: `Appointment Status: ${sh.previous_status ? `${sh.previous_status} → ` : ''}${sh.new_status}`,
+                    description: sh.reason || (linkedAppt ? `${linkedAppt.treatment} with ${linkedAppt.doctorName}` : 'Appointment status updated.'),
+                    actor: sh.changed_by_role || 'System',
+                    status: sh.new_status,
+                    timestamp: sh.created_at
+                });
+            }
+        }
+
+        timeline.sort((a, b) => (new Date(b.timestamp || 0).getTime() || 0) - (new Date(a.timestamp || 0).getTime() || 0));
+
+        const unavailableHistoricalInfo = [
+            ...(!statusHistoryRes.tableAvailable
+                ? ['Granular appointment status transition history (e.g., Pending → Confirmed → Rescheduled timestamps) requires applying Migration 09 (appointment_status_history table) in Supabase.']
+                : []),
+            'Historical field-by-field profile edit logs are not stored in the current schema; only the latest profile updated_at timestamp is available.',
+            'Multi-visit structured treatment plan / progress milestones and dental tooth charts are not yet backed by dedicated database tables.'
+        ];
+
+        return res.json({
+            success: true,
+            overview: {
+                ...basePatient,
+                status: computedStatus,
+                assignedDoctor,
+                latestActivity: timeline[0] || null,
+                counts: {
+                    appointments: appointments.length,
+                    sentReferrals: sentReferrals.length,
+                    receivedReferrals: receivedReferrals.length,
+                    records: records.length,
+                    prescriptions: records.filter(r => r.type === 'prescription' || r.category === 'Prescription').length,
+                    consultations: problemRequests.length + consultationRecords.length,
+                    assignments: assignmentHistory.length
+                }
+            },
+            appointments,
+            referrals: {
+                sent: sentReferrals,
+                received: receivedReferrals
+            },
+            records,
+            consultations: {
+                problemRequests,
+                consultationRecords
+            },
+            assignmentHistory,
+            timeline,
+            unavailableHistoricalInfo
+        });
+    } catch (err) {
+        console.error('Get Admin Patient Tracking Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to retrieve complete patient tracking details.' });
     }
 };
 
@@ -3836,6 +4498,168 @@ exports.updatePatientProfile = async (req, res) => {
         res.status(500).json({ success: false, message: err.message || 'Failed to update patient profile.' });
     }
 };
+
+// Shared strict allowlisted self-profile updater for Main Admin and Clinic Manager accounts
+const FORBIDDEN_SELF_PROFILE_FIELDS = [
+    'role',
+    'permissions',
+    'status',
+    'is_active',
+    'isActive',
+    'refresh_tokens',
+    'refreshTokens',
+    'password',
+    'id',
+    '_id',
+    'userId',
+    'user_id'
+];
+
+async function updateRestrictedSelfProfile(req, res, { allowedRoles, roleLabel, includeManagerMeta = false }) {
+    try {
+        const userId = req.user?.id;
+        if (!userId) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+
+        const body = (req.body && typeof req.body === 'object') ? req.body : {};
+
+        // Explicitly reject privilege-escalation or immutable account field attempts
+        for (const forbiddenKey of FORBIDDEN_SELF_PROFILE_FIELDS) {
+            if (Object.prototype.hasOwnProperty.call(body, forbiddenKey) && body[forbiddenKey] !== undefined) {
+                return res.status(403).json({
+                    success: false,
+                    message: `Forbidden: Field '${forbiddenKey}' cannot be modified via profile update.`
+                });
+            }
+        }
+
+        const existingUser = await User.findById(userId);
+        if (!existingUser) {
+            return res.status(404).json({ success: false, message: `${roleLabel} account not found.` });
+        }
+
+        const existingStatus = String(existingUser.status || 'ACTIVE').trim().toUpperCase();
+        if (existingStatus === 'INACTIVE' || existingStatus === 'DEACTIVATED' || existingStatus === 'SUSPENDED') {
+            return res.status(403).json({ success: false, message: 'Account is inactive and cannot be updated.' });
+        }
+
+        const roleLower = String(existingUser.role || '').trim().toLowerCase();
+        if (!allowedRoles.includes(roleLower)) {
+            return res.status(403).json({
+                success: false,
+                message: `Access Denied: Only ${roleLabel} accounts can use this profile endpoint.`
+            });
+        }
+
+        const existingMeta = parseUserTokenMeta(existingUser);
+        const nextName = body.name !== undefined
+            ? String(body.name || '').trim()
+            : String(existingUser.name || existingMeta.name || '').trim();
+        const nextPhone = body.phone !== undefined
+            ? String(body.phone || '').trim()
+            : String(existingUser.phone || existingMeta.phone || '').trim();
+        const rawLocation = body.location !== undefined ? body.location : body.city;
+        const nextLocation = rawLocation !== undefined
+            ? String(rawLocation || '').trim()
+            : String(existingUser.city || existingMeta.location || existingMeta.city || '').trim();
+
+        if (!nextName || nextName.length < 2 || nextName.length > 120) {
+            return res.status(400).json({
+                success: false,
+                message: 'Valid name between 2 and 120 characters is required.'
+            });
+        }
+
+        const phoneDigits = nextPhone.replace(/[^0-9]/g, '');
+        if (!nextPhone || phoneDigits.length < 7 || phoneDigits.length > 15 || !/^[0-9+\-\s()]+$/.test(nextPhone)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please enter a valid phone number (7 to 15 digits).'
+            });
+        }
+
+        if (nextLocation.length > 160) {
+            return res.status(400).json({
+                success: false,
+                message: 'Location must be 160 characters or fewer.'
+            });
+        }
+
+        const nextMeta = {
+            ...existingMeta,
+            name: nextName,
+            phone: nextPhone,
+            location: nextLocation,
+            city: nextLocation,
+            ...(includeManagerMeta ? { managerName: nextName } : {})
+        };
+
+        // Strictly allowlisted database columns only — NEVER writes role, permissions, or status
+        const updatePayload = {
+            name: nextName,
+            phone: nextPhone,
+            city: nextLocation,
+            device_token: JSON.stringify(nextMeta)
+        };
+
+        const updatedUser = await User.findByIdAndUpdate(existingUser.id, updatePayload);
+        if (!updatedUser) {
+            return res.status(500).json({
+                success: false,
+                message: `Failed to persist ${roleLabel.toLowerCase()} profile changes.`
+            });
+        }
+
+        // Best-effort sync of safe display metadata to Supabase Auth
+        try {
+            await supabaseAdmin.auth.admin.updateUserById(existingUser.id, {
+                user_metadata: {
+                    name: nextName,
+                    phone: nextPhone,
+                    location: nextLocation,
+                    city: nextLocation,
+                    ...(includeManagerMeta ? { managerName: nextName } : {})
+                }
+            });
+        } catch (_) { }
+
+        return res.json({
+            success: true,
+            message: `${roleLabel} profile updated successfully.`,
+            user: {
+                id: updatedUser.id || existingUser.id,
+                name: updatedUser.name || nextName,
+                email: sanitizeDisplayEmail(updatedUser.email || existingUser.email || ''),
+                phone: updatedUser.phone || nextPhone,
+                role: updatedUser.role || existingUser.role,
+                status: updatedUser.status || existingUser.status || 'ACTIVE',
+                city: updatedUser.city || nextLocation,
+                location: nextLocation,
+                profilePhoto: updatedUser.biometric_token || existingUser.biometric_token || nextMeta.profilePhoto || null,
+                ...(includeManagerMeta ? { managerName: updatedUser.name || nextName } : {})
+            }
+        });
+    } catch (err) {
+        console.error(`Update ${roleLabel} Profile Error:`, err.message);
+        return res.status(500).json({
+            success: false,
+            message: err.message || `Failed to update ${roleLabel.toLowerCase()} profile.`
+        });
+    }
+}
+
+exports.updateAdminProfile = async (req, res) => updateRestrictedSelfProfile(req, res, {
+    allowedRoles: ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'],
+    roleLabel: 'Admin',
+    includeManagerMeta: false
+});
+
+exports.updateClinicManagerProfile = async (req, res) => updateRestrictedSelfProfile(req, res, {
+    allowedRoles: ['clinic', 'clinic_admin', 'clinic_manager'],
+    roleLabel: 'Clinic Manager',
+    includeManagerMeta: true
+});
 
 // 4. FORGOT PASSWORD (Request Reset OTP)
 exports.forgotPassword = async (req, res) => {

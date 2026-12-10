@@ -14,6 +14,7 @@ const {
     Referral,
     DoctorAvailability,
     PatientAssignmentHistory,
+    AppointmentStatusHistory,
     District,
     SubAdminDistrict,
     SubAdminPermission,
@@ -310,7 +311,35 @@ exports.bookAppointment = async (req, res) => {
         requireLock = false,
     } = req.body;
     try {
-        const targetPatientId = patientId || (req.user ? req.user.id : null);
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to book an appointment.'
+            });
+        }
+        const callerRoleLower = String(req.user.role || '').trim().toLowerCase();
+        const isCallerPatient = callerRoleLower === 'patient';
+        if (isCallerPatient && patientId && String(patientId).trim() !== String(req.user.id).trim()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Patients can only book appointments for themselves.'
+            });
+        }
+        const callerCtx = await resolveCallerAccessContext(req);
+        const targetPatientId = isCallerPatient ? req.user.id : (patientId || req.user.id);
+        if (callerCtx.isSubAdmin && targetPatientId) {
+            const targetPatientObj = await User.findById(targetPatientId).catch(() => null);
+            if (targetPatientObj) {
+                const distCheck = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, targetPatientObj);
+                if (!distCheck.allowed) {
+                    return res.status(403).json({
+                        success: false,
+                        code: 'DISTRICT_ACCESS_DENIED',
+                        message: 'Access Denied: You cannot book appointments for patients outside your assigned district.'
+                    });
+                }
+            }
+        }
         const requestedDateStr = date ? DoctorAvailability.extractDateYmd(date) : formatLocalYmd(new Date());
         const normalizedSlot = (timeSlot || '').toString().trim();
         if (!normalizedSlot) {
@@ -891,30 +920,54 @@ exports.bookAppointment = async (req, res) => {
 // 2. GET APPOINTMENTS
 exports.getAppointments = async (req, res) => {
     try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to fetch appointments.'
+            });
+        }
+
         const { patientId, dentistId, clinicId, status } = req.query;
         let query = {};
         if (status) query.status = status;
 
-        if (patientId) {
+        const callerRoleLower = (req.user?.role || '').toString().trim().toLowerCase();
+        const callerCtx = await resolveCallerAccessContext(req);
+        const isCallerPatient = callerRoleLower === 'patient';
+        const isCallerDoctor = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
+        const isCallerClinic = callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin';
+        const isAdmin = callerCtx.isMainAdmin || callerCtx.isSubAdmin;
+
+        if (!isCallerPatient && !isCallerDoctor && !isCallerClinic && !isAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Your role is not authorized to view appointments.'
+            });
+        }
+
+        if (isCallerPatient) {
+            const callerIdStr = String(req.user.id).trim();
+            if (patientId && String(patientId).trim() !== callerIdStr) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: Patients can only view their own appointments.'
+                });
+            }
+            const user = await User.findById(req.user.id).catch(() => null) || req.user;
+            const possibleIds = [req.user.id];
+            if (user && user.name) possibleIds.push(user.name);
+            if (user && user.email) possibleIds.push(user.email);
+            query.patient_id = { $in: possibleIds };
+        } else if (patientId) {
             const user = await User.findById(patientId).catch(() => null);
             const possibleIds = [patientId];
             if (user && user.id) possibleIds.push(user.id);
             if (user && user.name) possibleIds.push(user.name);
             if (user && user.email) possibleIds.push(user.email);
             query.patient_id = { $in: possibleIds };
-        } else if (req.user && (req.user.role === 'Patient' || req.user.role === 'patient')) {
-            const user = await User.findById(req.user.id).catch(() => null) || req.user;
-            const possibleIds = [req.user.id];
-            if (user && user.name) possibleIds.push(user.name);
-            if (user && user.email) possibleIds.push(user.email);
-            query.patient_id = { $in: possibleIds };
         }
 
-        const callerRoleLower = (req.user?.role || '').toString().trim().toLowerCase();
-        const isCallerDoctor = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
-        const isCallerClinic = callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin';
-
-        if (isCallerDoctor && req.user?.id) {
+        if (isCallerDoctor) {
             // Strict doctor RBAC isolation: logged-in doctor can ONLY read their own appointments
             const dentist = await Dentist.findById(req.user.id).catch(() => null)
                 || await Dentist.findOne({ user_id: req.user.id }).catch(() => null);
@@ -933,7 +986,7 @@ exports.getAppointments = async (req, res) => {
             if (dentist?.name) possibleDocIds.push(dentist.name);
             if (req.user.name) possibleDocIds.push(req.user.name);
             query.dentist_id = { $in: possibleDocIds };
-        } else if (dentistId) {
+        } else if (dentistId && !isCallerPatient && !isCallerClinic) {
             const dentist = await Dentist.findById(dentistId).catch(() => null) || await Dentist.findOne({ user_id: dentistId }).catch(() => null);
             const possibleDocIds = [dentistId];
             if (dentist) {
@@ -946,25 +999,32 @@ exports.getAppointments = async (req, res) => {
 
         if (isCallerClinic) {
             // Strict clinic RBAC isolation: clinic user can only read bookings of its own clinic
-            const resolvedClinic = await resolveClinicRecordAndDoctorIds(req.user.id);
-            if (!resolvedClinic.clinicId) {
+            let resolvedClinic = await resolveClinicRecordAndDoctorIds(req.user.id).catch(() => ({ clinicId: null, doctorIds: [] }));
+            if (!resolvedClinic?.clinicId) {
+                const ownClinicRow = await Clinic.findOne({ user_id: req.user.id }).catch(() => null)
+                    || await Clinic.findById(req.user.id).catch(() => null);
+                if (ownClinicRow?.id) {
+                    resolvedClinic = { clinicId: String(ownClinicRow.id), doctorIds: [] };
+                }
+            }
+            if (clinicId && String(clinicId).trim() !== String(resolvedClinic?.clinicId || '').trim() && String(clinicId).trim() !== String(req.user.id).trim()) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access Denied: You cannot view another clinic's appointments."
+                });
+            }
+            if (!resolvedClinic?.clinicId) {
                 return res.json({ success: true, count: 0, appointments: [] });
             }
             query.clinic_id = resolvedClinic.clinicId;
-            query.clinic_dentist_ids = resolvedClinic.doctorIds;
-        } else if (clinicId) {
+            query.clinic_dentist_ids = resolvedClinic.doctorIds || [];
+        } else if (clinicId && isAdmin) {
             const resolvedClinic = await resolveClinicRecordAndDoctorIds(clinicId);
             if (!resolvedClinic.clinicId) {
                 return res.json({ success: true, count: 0, appointments: [] });
             }
             query.clinic_id = resolvedClinic.clinicId;
             query.clinic_dentist_ids = resolvedClinic.doctorIds;
-        }
-
-        const callerCtx = await resolveCallerAccessContext(req);
-        const isAdmin = callerCtx.isMainAdmin || callerCtx.isSubAdmin || (req.user && (callerRoleLower === 'admin' || callerRoleLower === 'sub-admin' || callerRoleLower === 'subadmin' || callerRoleLower === 'superadmin' || callerRoleLower === 'primaryadmin'));
-        if (!isAdmin && !patientId && !dentistId && !clinicId && !req.user) {
-            return res.json({ success: true, count: 0, appointments: [] });
         }
 
         // If Sub-Admin explicitly queries ?patientId= for a patient outside their assigned district, reject with 403
@@ -1143,7 +1203,7 @@ exports.getAppointments = async (req, res) => {
     }
 };
 
-// 3. DENTIST: ACCEPT APPOINTMENT [PENDING -> CONFIRMED]
+// 3. DENTIST / CLINIC / ADMIN: ACCEPT APPOINTMENT [PENDING -> CONFIRMED]
 exports.acceptAppointment = async (req, res) => {
     const { id } = req.params;
     try {
@@ -1152,7 +1212,20 @@ exports.acceptAppointment = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Appointment not found.' });
         }
 
+        const authResult = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: false });
+        if (!authResult.authorized) {
+            return res.status(authResult.status).json({ success: false, message: authResult.message });
+        }
+
         await Appointment.findByIdAndUpdate(id, { status: 'CONFIRMED' });
+        await AppointmentStatusHistory.logTransition({
+            appointmentId: id,
+            previousStatus: appointment.status,
+            newStatus: 'CONFIRMED',
+            changedByUserId: req.user?.id || null,
+            changedByRole: req.user?.role || 'STAFF',
+            reason: 'Appointment confirmed'
+        });
         const fullAppt = await Appointment.findById(id).catch(() => null);
         const enriched = enrichAppointmentRecord(fullAppt || { ...appointment, status: 'CONFIRMED' });
         const docName = enriched.dentist_name || 'your doctor';
@@ -1207,7 +1280,7 @@ exports.acceptAppointment = async (req, res) => {
     }
 };
 
-// 4. DENTIST: REJECT APPOINTMENT [PENDING -> REJECTED]
+// 4. DENTIST / CLINIC / ADMIN: REJECT APPOINTMENT [PENDING -> REJECTED]
 exports.rejectAppointment = async (req, res) => {
     const { id } = req.params;
     const { reason } = req.body;
@@ -1217,7 +1290,20 @@ exports.rejectAppointment = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Appointment not found.' });
         }
 
+        const authResult = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: false });
+        if (!authResult.authorized) {
+            return res.status(authResult.status).json({ success: false, message: authResult.message });
+        }
+
         await Appointment.findByIdAndUpdate(id, { status: 'REJECTED' });
+        await AppointmentStatusHistory.logTransition({
+            appointmentId: id,
+            previousStatus: appointment.status,
+            newStatus: 'REJECTED',
+            changedByUserId: req.user?.id || null,
+            changedByRole: req.user?.role || 'STAFF',
+            reason: reason || 'Appointment declined'
+        });
         const fullAppt = await Appointment.findById(id).catch(() => null);
         const enriched = enrichAppointmentRecord(fullAppt || { ...appointment, status: 'REJECTED' });
         const docName = enriched.dentist_name || 'Doctor';
@@ -1270,25 +1356,12 @@ exports.rescheduleAppointment = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Appointment not found.' });
         }
 
-        if (req.user) {
-            const role = (req.user.role || '').toLowerCase();
-            const isSystemAdmin = role === 'admin' || role === 'super_admin' || role === 'superadmin' || role === 'sub-admin' || role === 'subadmin';
-            const isOwnerPatient = String(appointment.patient_id) === String(req.user.id);
-            const isAssignedDoctor = String(appointment.dentist_id) === String(req.user.id) ||
-                String(appointment.dentist?.user_id || '') === String(req.user.id);
-            let isClinicAdmin = false;
-            if (role === 'clinic' || role === 'clinic_admin') {
-                try {
-                    const clinic = await Clinic.findOne({ user_id: req.user.id }) || await Clinic.findOne({ id: req.user.id });
-                    if (clinic && String(appointment.clinic_id) === String(clinic.id)) isClinicAdmin = true;
-                } catch (_) {}
-            }
-            if (!isSystemAdmin && !isOwnerPatient && !isAssignedDoctor && !isClinicAdmin) {
-                return res.status(403).json({
-                    success: false,
-                    message: 'Access Denied: You are not authorized to reschedule this appointment.'
-                });
-            }
+        const authResult = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: true });
+        if (!authResult.authorized) {
+            return res.status(authResult.status).json({
+                success: false,
+                message: authResult.message || 'Access Denied: You are not authorized to reschedule this appointment.'
+            });
         }
 
         const newDateStr = date ? DoctorAvailability.extractDateYmd(date) : (appointment.date ? DoctorAvailability.extractDateYmd(appointment.date) : '');
@@ -1481,26 +1554,13 @@ exports.cancelAppointment = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Appointment not found.' });
         }
 
-        // Role Authorization Guard: User must be admin, patient owner, assigned doctor, or associated clinic
-        if (req.user) {
-            const role = (req.user.role || '').toLowerCase();
-            const isSystemAdmin = role === 'admin' || role === 'super_admin' || role === 'sub-admin' || role === 'subadmin';
-            const isOwnerPatient = String(appointment.patient_id) === String(req.user.id);
-            const isAssignedDoctor = String(appointment.dentist_id) === String(req.user.id) ||
-                String(appointment.dentist?.user_id || '') === String(req.user.id);
-            let isClinicAdmin = false;
-            if (role === 'clinic' || role === 'clinic_admin') {
-                try {
-                    const clinic = await Clinic.findOne({ user_id: req.user.id }) || await Clinic.findOne({ id: req.user.id });
-                    if (clinic && String(appointment.clinic_id) === String(clinic.id)) isClinicAdmin = true;
-                } catch (_) {}
-            }
-            if (!isSystemAdmin && !isOwnerPatient && !isAssignedDoctor && !isClinicAdmin) {
-                return res.status(403).json({
-                    success: false,
-                    message: 'Access Denied: You are not authorized to cancel this appointment.'
-                });
-            }
+        // Strict Role & Ownership Authorization Guard (Fail-Closed: never allows unauthenticated access)
+        const authResult = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: true });
+        if (!authResult.authorized) {
+            return res.status(authResult.status).json({
+                success: false,
+                message: authResult.message || 'Access Denied: You are not authorized to cancel this appointment.'
+            });
         }
 
         await Appointment.findByIdAndUpdate(id, {
@@ -1508,6 +1568,14 @@ exports.cancelAppointment = async (req, res) => {
             qr_code_string: encodeAppointmentQrWithMeta(appointment.qr_code_string, {
                 cancelledAt: new Date().toISOString(),
             }),
+        });
+        await AppointmentStatusHistory.logTransition({
+            appointmentId: id,
+            previousStatus: appointment.status,
+            newStatus: 'CANCELLED',
+            changedByUserId: req.user?.id || null,
+            changedByRole: req.user?.role || 'USER',
+            reason: req.body?.reason || 'Appointment cancelled'
         });
         const prevApptStatus = String(appointment.status || '').trim().toUpperCase();
         if ((prevApptStatus === 'IN_PROGRESS' || prevApptStatus === 'DELAYED') && appointment.dentist_id) {
@@ -1597,22 +1665,112 @@ async function _updateDoctorLiveStatus(dentistId, liveStatus) {
     }
 }
 
-function _isStaffAuthorizedForAppointment(req, appointment) {
-    if (!req.user) return true;
+async function _verifyAppointmentAccess(req, appointment, { allowPatientOwner = false } = {}) {
+    if (!req.user || !req.user.id) {
+        return {
+            authorized: false,
+            status: 401,
+            message: 'Authentication required for this appointment operation.'
+        };
+    }
+
     const role = (req.user.role || '').toString().trim().toLowerCase();
-    if (role === 'patient') return false;
-    if (role === 'admin' || role === 'super_admin' || role === 'superadmin' || role === 'sub-admin' || role === 'subadmin' || role === 'primaryadmin') {
-        return true;
-    }
     const callerId = String(req.user.id || '').trim();
+
+    if (role === 'admin' || role === 'super_admin' || role === 'superadmin' || role === 'primaryadmin' || role === 'primary_admin') {
+        return { authorized: true, status: 200 };
+    }
+
+    if (role === 'sub-admin' || role === 'subadmin' || role === 'sub_admin' || role === 'coordinator') {
+        const callerCtx = await resolveCallerAccessContext(req);
+        const targetPatient = appointment.patient_id ? await User.findById(appointment.patient_id).catch(() => null) : null;
+        if (!targetPatient) {
+            return {
+                authorized: false,
+                status: 403,
+                message: 'Access Denied: Unable to verify patient district for this appointment.'
+            };
+        }
+        const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, targetPatient);
+        if (!check.allowed) {
+            return {
+                authorized: false,
+                status: 403,
+                message: 'Access Denied: You cannot manage appointments outside your assigned district.'
+            };
+        }
+        return { authorized: true, status: 200 };
+    }
+
+    if (role === 'patient') {
+        if (!allowPatientOwner) {
+            return {
+                authorized: false,
+                status: 403,
+                message: 'Access Denied: Only authorized clinical staff or Admin can perform this action.'
+            };
+        }
+        if (callerId && callerId === String(appointment.patient_id || '').trim()) {
+            return { authorized: true, status: 200 };
+        }
+        return {
+            authorized: false,
+            status: 403,
+            message: 'Access Denied: You can only manage your own appointments.'
+        };
+    }
+
     if (role === 'dentist' || role === 'doctor') {
-        return callerId === String(appointment.dentist_id || '').trim() ||
-            callerId === String(appointment.dentist?.user_id || '').trim();
+        const resolvedDoc = await resolveDentistIds(callerId).catch(() => ({ allIds: [] }));
+        const dentistRow = await Dentist.findById(callerId).catch(() => null)
+            || await Dentist.findOne({ user_id: callerId }).catch(() => null);
+        const allowedDocIds = new Set([
+            callerId,
+            ...((resolvedDoc.allIds || []).map(String)),
+            ...(dentistRow?.id ? [String(dentistRow.id).trim()] : []),
+            ...(dentistRow?.user_id ? [String(dentistRow.user_id).trim()] : []),
+        ]);
+        const apptDocId = String(appointment.dentist_id || '').trim();
+        const apptDocUserId = String(appointment.dentist?.user_id || '').trim();
+        if ((apptDocId && allowedDocIds.has(apptDocId)) || (apptDocUserId && allowedDocIds.has(apptDocUserId))) {
+            return { authorized: true, status: 200 };
+        }
+        return {
+            authorized: false,
+            status: 403,
+            message: 'Access Denied: Only the assigned doctor can manage this appointment.'
+        };
     }
+
     if (role === 'clinic' || role === 'clinic_admin') {
-        return true;
+        let resolvedClinic = await resolveClinicRecordAndDoctorIds(callerId).catch(() => ({ clinicId: null, doctorIds: [] }));
+        if (!resolvedClinic?.clinicId) {
+            const ownClinicRow = await Clinic.findOne({ user_id: callerId }).catch(() => null)
+                || await Clinic.findById(callerId).catch(() => null);
+            if (ownClinicRow?.id) {
+                resolvedClinic = { clinicId: String(ownClinicRow.id), doctorIds: [] };
+            }
+        }
+        const ownClinicId = String(resolvedClinic?.clinicId || '').trim();
+        const ownDoctorIds = new Set((resolvedClinic?.doctorIds || []).map(String));
+        const apptClinicId = String(appointment.clinic_id || '').trim();
+        const apptDocId = String(appointment.dentist_id || '').trim();
+        if ((ownClinicId && apptClinicId && ownClinicId === apptClinicId) ||
+            (apptDocId && ownDoctorIds.has(apptDocId))) {
+            return { authorized: true, status: 200 };
+        }
+        return {
+            authorized: false,
+            status: 403,
+            message: "Access Denied: You can only manage appointments belonging to your own clinic."
+        };
     }
-    return false;
+
+    return {
+        authorized: false,
+        status: 403,
+        message: 'Access Denied: You are not authorized for this appointment.'
+    };
 }
 
 // 7. DENTIST: COMPLETE CONSULTATION [CONFIRMED / IN_PROGRESS / DELAYED -> COMPLETED]
@@ -1624,8 +1782,9 @@ exports.completeConsultation = async (req, res) => {
         if (!appointment) {
             return res.status(404).json({ success: false, message: 'Appointment not found.' });
         }
-        if (!_isStaffAuthorizedForAppointment(req, appointment)) {
-            return res.status(403).json({ success: false, message: 'Forbidden: Only authorized clinical staff or Admin can complete a consultation.' });
+        const staffAuth = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: false });
+        if (!staffAuth.authorized) {
+            return res.status(staffAuth.status).json({ success: false, message: staffAuth.message });
         }
 
         const rules = getBookingRulesConfig();
@@ -1724,18 +1883,54 @@ exports.completeConsultation = async (req, res) => {
             } catch (_) {}
         }
 
-        // 2. Create Medical Record & E-Prescription
+        // 2. Create Medical Record & E-Prescription (persist structured clinical metadata so symptoms, treatment, attachments & follow-up date are never dropped)
+        const cleanAttachments = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
+        const cleanFollowUpIso = followUpDate ? new Date(followUpDate).toISOString() : '';
+        const cleanDiagnosis = String(diagnosis || appointment.treatment || 'Medical Consultation').trim();
+        const cleanTreatment = String(treatmentPlan || treatmentNotes || appointment.treatment || '').trim();
+        const consultationNotesMeta = {
+            recordSource: 'doctor_issued',
+            type: Array.isArray(prescriptions) && prescriptions.length > 0 ? 'prescription' : 'consultation',
+            category: Array.isArray(prescriptions) && prescriptions.length > 0 ? 'Prescription' : 'Clinical Document',
+            title: cleanDiagnosis,
+            diagnosis: cleanDiagnosis,
+            symptoms: String(symptoms || '').trim(),
+            treatment: cleanTreatment,
+            treatmentPlan: String(treatmentPlan || '').trim(),
+            treatmentNotes: String(treatmentNotes || '').trim(),
+            description: String(treatmentNotes || treatmentPlan || '').trim(),
+            instructions: String(treatmentNotes || '').trim(),
+            attachments: cleanAttachments,
+            followUpDate: cleanFollowUpIso,
+            dentistId: appointment.dentist_id || '',
+            doctorName: docName || '',
+            clinicName: enriched.clinic_name || '',
+            appointmentId: String(id),
+            approvedByDoctor: true,
+            uploadedAt: completedAtIso,
+            updatedAt: completedAtIso,
+            sharedWith: []
+        };
+
         const newRecord = await MedicalRecord.create({
             patient_id: appointment.patient_id,
             dentist_id: appointment.dentist_id,
             appointment_id: id,
-            diagnosis: diagnosis || appointment.treatment || 'Medical Consultation',
-            symptoms: symptoms || '',
-            treatment: treatmentPlan || treatmentNotes || appointment.treatment,
-            notes: treatmentNotes || '',
+            diagnosis: cleanDiagnosis,
+            symptoms: String(symptoms || '').trim(),
+            treatment: cleanTreatment,
+            follow_up_date: cleanFollowUpIso || null,
+            notes: JSON.stringify(consultationNotesMeta),
             prescriptions: prescriptions || [],
-            attachments: attachments || [],
-            follow_up_date: followUpDate ? new Date(followUpDate).toISOString() : null
+            lab_report_urls: cleanAttachments
+        });
+        await AppointmentStatusHistory.logTransition({
+            appointmentId: id,
+            previousStatus: appointment.status,
+            newStatus: 'COMPLETED',
+            changedByUserId: req.user?.id || null,
+            changedByRole: req.user?.role || 'STAFF',
+            reason: cleanDiagnosis
         });
 
         // 3. Dispatch Notifications to Patient & Admin
@@ -1829,8 +2024,9 @@ exports.startConsultation = async (req, res) => {
         if (!appointment) {
             return res.status(404).json({ success: false, message: 'Appointment not found.' });
         }
-        if (!_isStaffAuthorizedForAppointment(req, appointment)) {
-            return res.status(403).json({ success: false, message: 'Forbidden: Only assigned Doctor or Admin can start consultation.' });
+        const staffAuth = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: false });
+        if (!staffAuth.authorized) {
+            return res.status(staffAuth.status).json({ success: false, message: staffAuth.message });
         }
 
         const prevMeta = extractAppointmentScheduleMeta(appointment);
@@ -1854,6 +2050,14 @@ exports.startConsultation = async (req, res) => {
             status: 'IN_PROGRESS',
             actual_start_at: actualStartIso,
             qr_code_string: nextQr,
+        });
+        await AppointmentStatusHistory.logTransition({
+            appointmentId: id,
+            previousStatus: appointment.status,
+            newStatus: 'IN_PROGRESS',
+            changedByUserId: req.user?.id || null,
+            changedByRole: req.user?.role || 'STAFF',
+            reason: 'Consultation started'
         });
         if (appointment.dentist_id) {
             await _updateDoctorLiveStatus(appointment.dentist_id, doctorBusyStatus);
@@ -1897,8 +2101,9 @@ exports.markConsultationDelayed = async (req, res) => {
         if (!appointment) {
             return res.status(404).json({ success: false, message: 'Appointment not found.' });
         }
-        if (!_isStaffAuthorizedForAppointment(req, appointment)) {
-            return res.status(403).json({ success: false, message: 'Forbidden: Only assigned Doctor or Admin can mark delay.' });
+        const staffAuth = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: false });
+        if (!staffAuth.authorized) {
+            return res.status(staffAuth.status).json({ success: false, message: staffAuth.message });
         }
 
         const rules = getBookingRulesConfig();
@@ -2021,8 +2226,9 @@ exports.markPatientNoShow = async (req, res) => {
         if (!appointment) {
             return res.status(404).json({ success: false, message: 'Appointment not found.' });
         }
-        if (!_isStaffAuthorizedForAppointment(req, appointment)) {
-            return res.status(403).json({ success: false, message: 'Forbidden: Only assigned Doctor or Admin can mark patient no-show.' });
+        const staffAuth = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: false });
+        if (!staffAuth.authorized) {
+            return res.status(staffAuth.status).json({ success: false, message: staffAuth.message });
         }
 
         const noShowQr = encodeAppointmentQrWithMeta(appointment.qr_code_string, {
@@ -2032,6 +2238,14 @@ exports.markPatientNoShow = async (req, res) => {
         await Appointment.findByIdAndUpdate(id, {
             status: 'NO_SHOW',
             qr_code_string: noShowQr,
+        });
+        await AppointmentStatusHistory.logTransition({
+            appointmentId: id,
+            previousStatus: appointment.status,
+            newStatus: 'NO_SHOW',
+            changedByUserId: req.user?.id || null,
+            changedByRole: req.user?.role || 'STAFF',
+            reason: 'Marked patient no-show'
         });
         if (appointment.dentist_id) {
             await _updateDoctorLiveStatus(appointment.dentist_id, 'Available');
@@ -2073,6 +2287,14 @@ exports.submitPatientDelayResponse = async (req, res) => {
         const appointment = await Appointment.findById(id);
         if (!appointment) {
             return res.status(404).json({ success: false, message: 'Appointment not found.' });
+        }
+        const delayAuth = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: true });
+        if (!delayAuth.authorized) {
+            return res.status(delayAuth.status).json({ success: false, message: delayAuth.message });
+        }
+        const delayRoleLower = String(req.user?.role || '').trim().toLowerCase();
+        if (delayRoleLower !== 'patient' && !['admin', 'super_admin', 'superadmin', 'primaryadmin', 'primary_admin', 'sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(delayRoleLower)) {
+            return res.status(403).json({ success: false, message: 'Access Denied: Only the appointment patient or Admin can submit a delay response.' });
         }
         const normalizedAction = String(action || choice || (requestedDate || requestedTimeSlot ? 'REQUEST_RESCHEDULE' : 'WAIT'))
             .trim()
@@ -2160,9 +2382,16 @@ exports.submitPatientDelayResponse = async (req, res) => {
     }
 };
 
-// 7F. LIVE SCHEDULING MONITOR FOR ADMIN DASHBOARD
+// 7F. LIVE SCHEDULING MONITOR FOR ADMIN / STAFF DASHBOARD
 exports.getLiveSchedulingStatus = async (req, res) => {
     try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required to view live scheduling status.' });
+        }
+        const liveRoleLower = String(req.user.role || '').trim().toLowerCase();
+        if (liveRoleLower === 'patient') {
+            return res.status(403).json({ success: false, message: 'Access Denied: Live scheduling monitor is restricted to staff and administrators.' });
+        }
         const rules = getBookingRulesConfig();
         const now = req.query.now ? new Date(req.query.now) : new Date();
         const nowParts = getNowPartsInTimezone(now, rules.timezone);
@@ -2422,57 +2651,100 @@ exports.getLiveSchedulingStatus = async (req, res) => {
     }
 };
 
-// 8. GET PERSISTENT NOTIFICATIONS (Patient, Doctor, Admin)
+// 8. GET PERSISTENT NOTIFICATIONS (Patient, Doctor, Clinic, Admin — Strict Authenticated Ownership)
 exports.getNotifications = async (req, res) => {
     try {
-        const queryRole = (req.query.role || req.user?.role || '').toString().trim();
-        const queryUserId = (req.query.userId || req.user?.id || '').toString().trim();
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to fetch notifications.'
+            });
+        }
 
-        // Enforce role-based access if JWT user is present
-        let effectiveRole = queryRole;
-        let effectiveUserId = queryUserId;
+        const callerRole = String(req.user.role || '').trim();
+        const callerRoleLower = callerRole.toLowerCase();
+        const callerId = String(req.user.id).trim();
+        const isMainAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(callerRoleLower);
+        const isSubAdmin = ['sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(callerRoleLower);
 
-        if (req.user) {
-            const callerRoleLower = (req.user.role || '').toString().trim().toLowerCase();
-            const isCallerAdmin = callerRoleLower === 'admin' || callerRoleLower === 'sub-admin' || callerRoleLower === 'subadmin' || callerRoleLower === 'primaryadmin' || callerRoleLower === 'superadmin';
-            if (!isCallerAdmin) {
-                // Non-admin caller can only query notifications for their own role & user/dentist identity
-                effectiveRole = req.user.role;
-                if (!effectiveUserId) {
-                    effectiveUserId = req.user.id;
-                } else if (String(effectiveUserId) !== String(req.user.id)) {
-                    // For doctors, allow passing only their own users.id or dentists.id
-                    if (callerRoleLower === 'dentist' || callerRoleLower === 'doctor') {
-                        const resolvedDoc = await resolveDentistIds(req.user.id).catch(() => ({ allIds: [] }));
-                        const allowedIds = new Set([String(req.user.id), ...((resolvedDoc.allIds || []).map(String))]);
-                        if (!allowedIds.has(String(effectiveUserId))) {
-                            effectiveUserId = req.user.id;
-                        }
-                    } else if (callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin') {
-                        const resolvedClinic = await resolveClinicIds(req.user.id);
-                        const allowedIds = new Set((resolvedClinic.allIds || []).map(String));
-                        if (!allowedIds.has(String(effectiveUserId))) {
-                            effectiveUserId = resolvedClinic.clinicId || req.user.id;
-                        }
-                    } else {
-                        effectiveUserId = req.user.id;
-                    }
-                }
+        const queryRole = (req.query.role || '').toString().trim();
+        const queryUserId = (req.query.userId || '').toString().trim();
+
+        let effectiveRole = callerRole;
+        let effectiveUserId = callerId;
+
+        if (isMainAdmin) {
+            effectiveRole = queryRole || callerRole;
+            effectiveUserId = queryUserId || callerId;
+        } else if (isSubAdmin) {
+            if (queryRole && !['admin', 'sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(queryRole.toLowerCase())) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: Coordinators cannot read notifications belonging to other user roles.'
+                });
             }
-        }
-
-        if (!effectiveRole && !effectiveUserId) {
-            return res.json({ success: true, count: 0, unreadCount: 0, notifications: [] });
-        }
-
-        // Unregistered / unauthenticated patient requests must NEVER receive patient notifications
-        const effRoleLower = effectiveRole.toLowerCase();
-        if (effRoleLower === 'patient' && (!effectiveUserId || effectiveUserId.toUpperCase() === 'ALL')) {
-            return res.json({ success: true, count: 0, unreadCount: 0, notifications: [] });
-        }
-        if ((effRoleLower === 'dentist' || effRoleLower === 'doctor' || effRoleLower === 'clinic' || effRoleLower === 'clinic_admin') &&
-            (!effectiveUserId || effectiveUserId.toUpperCase() === 'ALL')) {
-            return res.json({ success: true, count: 0, unreadCount: 0, notifications: [] });
+            if (queryUserId && queryUserId !== callerId && queryUserId.toUpperCase() !== 'ALL_ADMINS') {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only view your own authorized coordinator notifications.'
+                });
+            }
+            effectiveRole = callerRole;
+            effectiveUserId = callerId;
+        } else if (callerRoleLower === 'dentist' || callerRoleLower === 'doctor') {
+            if (queryRole && !['dentist', 'doctor'].includes(queryRole.toLowerCase())) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only access notifications for your own doctor role.'
+                });
+            }
+            const resolvedDoc = await resolveDentistIds(callerId).catch(() => ({ allIds: [] }));
+            const allowedIds = new Set([callerId, ...((resolvedDoc.allIds || []).map(String))]);
+            if (queryUserId && !allowedIds.has(queryUserId)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access Denied: You cannot view another doctor's notifications."
+                });
+            }
+            effectiveRole = callerRole;
+            effectiveUserId = queryUserId || callerId;
+        } else if (callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin') {
+            if (queryRole && !['clinic', 'clinic_admin'].includes(queryRole.toLowerCase())) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only access notifications for your own clinic role.'
+                });
+            }
+            const resolvedClinic = await resolveClinicIds(callerId);
+            const allowedIds = new Set([callerId, ...((resolvedClinic.allIds || []).map(String))]);
+            if (queryUserId && !allowedIds.has(queryUserId)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access Denied: You cannot view another clinic's notifications."
+                });
+            }
+            effectiveRole = callerRole;
+            effectiveUserId = queryUserId || resolvedClinic.clinicId || callerId;
+        } else if (callerRoleLower === 'patient') {
+            if (queryRole && queryRole.toLowerCase() !== 'patient') {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: Patients can only access their own notifications.'
+                });
+            }
+            if (queryUserId && queryUserId !== callerId) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access Denied: You cannot view another patient's notifications."
+                });
+            }
+            effectiveRole = 'Patient';
+            effectiveUserId = callerId;
+        } else {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Role not authorized for notifications.'
+            });
         }
 
         const list = await Notification.findForUser({
@@ -2493,13 +2765,54 @@ exports.getNotifications = async (req, res) => {
     }
 };
 
-// 9. MARK NOTIFICATION AS READ
+// 9. MARK NOTIFICATION AS READ (STRICT OWNERSHIP VERIFICATION)
 exports.markNotificationRead = async (req, res) => {
     const { id } = req.params;
     try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required to update notifications.' });
+        }
         if (!id) {
             return res.status(400).json({ success: false, message: 'Notification ID is required.' });
         }
+
+        const existing = await Notification.findById(id);
+        if (!existing) {
+            return res.status(404).json({ success: false, message: 'Notification not found.' });
+        }
+
+        const callerRoleLower = String(req.user.role || '').trim().toLowerCase();
+        const callerId = String(req.user.id).trim();
+        const nRoleLower = String(existing.recipient_role || '').trim().toLowerCase();
+        const nRecId = String(existing.recipient_id || '').trim();
+        const nRecUpper = nRecId.toUpperCase();
+
+        let authorized = false;
+        if (['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(callerRoleLower)) {
+            authorized = true;
+        } else if (['sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(callerRoleLower)) {
+            authorized = nRecId === callerId ||
+                ((nRoleLower === 'admin' || nRoleLower === 'sub-admin' || nRoleLower === 'subadmin') &&
+                    (nRecUpper === 'ALL' || nRecUpper === 'ALL_ADMINS'));
+        } else if (callerRoleLower === 'dentist' || callerRoleLower === 'doctor') {
+            const resolvedDoc = await resolveDentistIds(callerId).catch(() => ({ allIds: [] }));
+            const allowedIds = new Set([callerId, ...((resolvedDoc.allIds || []).map(String))]);
+            authorized = (nRoleLower === 'dentist' || nRoleLower === 'doctor' || nRoleLower === 'all') && allowedIds.has(nRecId);
+        } else if (callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin') {
+            const resolvedClinic = await resolveClinicIds(callerId);
+            const allowedIds = new Set([callerId, ...((resolvedClinic.allIds || []).map(String))]);
+            authorized = (nRoleLower === 'clinic' || nRoleLower === 'clinic_admin' || nRoleLower === 'all') && allowedIds.has(nRecId);
+        } else if (callerRoleLower === 'patient') {
+            authorized = (nRoleLower === 'patient' || nRoleLower === 'all') && nRecId === callerId;
+        }
+
+        if (!authorized) {
+            return res.status(403).json({
+                success: false,
+                message: "Access Denied: You cannot mark another user's notification as read."
+            });
+        }
+
         const updated = await Notification.markAsRead(id);
         res.json({
             success: true,
@@ -2512,12 +2825,50 @@ exports.markNotificationRead = async (req, res) => {
     }
 };
 
-// 10. MARK ALL NOTIFICATIONS AS READ FOR USER
+// 10. MARK ALL NOTIFICATIONS AS READ FOR AUTHENTICATED USER ONLY
 exports.markAllNotificationsRead = async (req, res) => {
     try {
-        const role = (req.body?.role || req.query?.role || req.user?.role || '').toString().trim();
-        const userId = (req.body?.userId || req.query?.userId || req.user?.id || '').toString().trim();
-        const updatedCount = await Notification.markAllAsReadForUser({ role, userId });
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required to update notifications.' });
+        }
+
+        const callerRole = String(req.user.role || '').trim();
+        const callerRoleLower = callerRole.toLowerCase();
+        const callerId = String(req.user.id).trim();
+        const isMainAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(callerRoleLower);
+
+        const requestedUserId = String(req.body?.userId || req.query?.userId || '').trim();
+        const requestedRole = String(req.body?.role || req.query?.role || '').trim();
+
+        let effectiveRole = callerRole;
+        let effectiveUserId = callerId;
+
+        if (isMainAdmin) {
+            effectiveRole = requestedRole || callerRole;
+            effectiveUserId = requestedUserId || callerId;
+        } else if (callerRoleLower === 'dentist' || callerRoleLower === 'doctor') {
+            const resolvedDoc = await resolveDentistIds(callerId).catch(() => ({ allIds: [] }));
+            const allowedIds = new Set([callerId, ...((resolvedDoc.allIds || []).map(String))]);
+            if (requestedUserId && !allowedIds.has(requestedUserId)) {
+                return res.status(403).json({ success: false, message: "Access Denied: Cannot mark another user's notifications as read." });
+            }
+            effectiveUserId = requestedUserId || callerId;
+        } else if (callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin') {
+            const resolvedClinic = await resolveClinicIds(callerId);
+            const allowedIds = new Set([callerId, ...((resolvedClinic.allIds || []).map(String))]);
+            if (requestedUserId && !allowedIds.has(requestedUserId)) {
+                return res.status(403).json({ success: false, message: "Access Denied: Cannot mark another clinic's notifications as read." });
+            }
+            effectiveUserId = requestedUserId || resolvedClinic.clinicId || callerId;
+        } else if (callerRoleLower === 'patient') {
+            if (requestedUserId && requestedUserId !== callerId) {
+                return res.status(403).json({ success: false, message: "Access Denied: Cannot mark another patient's notifications as read." });
+            }
+            effectiveRole = 'Patient';
+            effectiveUserId = callerId;
+        }
+
+        const updatedCount = await Notification.markAllAsReadForUser({ role: effectiveRole, userId: effectiveUserId });
         res.json({
             success: true,
             message: 'All notifications marked as read.',

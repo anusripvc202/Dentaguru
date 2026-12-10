@@ -9,6 +9,23 @@ const {
 } = require('../models/Schemas');
 const supabaseStorageService = require('../services/supabaseStorageService');
 const { resolveCallerAccessContext } = require('../middleware/auth');
+const { isPatientAuthorizedForDoctor } = require('../utils/doctorPatientAccessHelper');
+
+function normalizeCallerRole(role) {
+    return String(role || '').trim().toLowerCase();
+}
+
+function isMainAdminRole(roleLower) {
+    return ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(roleLower);
+}
+
+function isSubAdminRole(roleLower) {
+    return ['sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(roleLower);
+}
+
+function isDoctorRole(roleLower) {
+    return roleLower === 'dentist' || roleLower === 'doctor';
+}
 
 const ALLOWED_CATEGORIES = [
     'Health Record',
@@ -75,6 +92,15 @@ function formatRecord(r) {
         department: parsedNotes.department || '',
         diagnosis: parsedNotes.diagnosis || r.diagnosis || title,
         symptoms: parsedNotes.symptoms || '',
+        treatment: parsedNotes.treatment || parsedNotes.treatmentPlan || parsedNotes.treatmentNotes || '',
+        treatmentPlan: parsedNotes.treatmentPlan || parsedNotes.treatment || '',
+        treatmentNotes: parsedNotes.treatmentNotes || parsedNotes.description || '',
+        attachments: Array.isArray(parsedNotes.attachments)
+            ? parsedNotes.attachments
+            : [
+                ...(Array.isArray(r.xray_urls) ? r.xray_urls : []),
+                ...(Array.isArray(r.lab_report_urls) ? r.lab_report_urls : [])
+            ].filter(Boolean),
         clinicalSections: parsedNotes.clinicalSections && typeof parsedNotes.clinicalSections === 'object' ? parsedNotes.clinicalSections : {},
         followUpDate: parsedNotes.followUpDate || '',
         instructions: parsedNotes.instructions || '',
@@ -155,19 +181,36 @@ async function buildDoctorIdentifierSet(rawDoctorId, reqUser) {
 exports.getPatientRecords = async (req, res) => {
     const { patientId, doctorId } = req.query;
     try {
-        const callerRole = String(req.user?.role || req.headers['x-user-role'] || '').trim().toLowerCase();
-        const callerId = req.user?.id || req.headers['x-user-id'] || null;
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to fetch health records.'
+            });
+        }
 
-        // If a doctor is querying records, enforce doctor-level filtering
-        if (doctorId || callerRole === 'dentist' || callerRole === 'doctor') {
-            const docIdSet = await buildDoctorIdentifierSet(doctorId || callerId, req.user);
-            let query = {};
+        const callerRole = normalizeCallerRole(req.user.role);
+        const callerId = String(req.user.id).trim();
+        const callerIsMainAdmin = isMainAdminRole(callerRole);
+        const callerIsSubAdmin = isSubAdminRole(callerRole);
+        const callerIsDoctor = isDoctorRole(callerRole);
+        const callerIsPatient = callerRole === 'patient';
+
+        // Strict Doctor isolation: Doctors can ONLY view records they authored or that were explicitly shared with them
+        if (callerIsDoctor) {
+            const docIdSet = await buildDoctorIdentifierSet(callerId, req.user);
+            if (doctorId && !docIdSet.has(String(doctorId).trim().toLowerCase())) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only view medical records authorized for your own doctor account.'
+                });
+            }
+            const query = {};
             if (patientId) {
-                query.patient_id = patientId;
+                const resolvedPatientId = await resolveUserUuid(patientId).catch(() => null);
+                query.patient_id = resolvedPatientId || patientId;
             }
             const records = await MedicalRecord.find(query);
             const formatted = records.map(formatRecord).filter(rec => {
-                // Allow doctor's own issued prescriptions OR patient records explicitly shared with this doctor
                 if (rec.recordSource === 'doctor_issued' && rec.dentistId && docIdSet.has(String(rec.dentistId).toLowerCase())) {
                     return true;
                 }
@@ -181,30 +224,65 @@ exports.getPatientRecords = async (req, res) => {
             });
         }
 
-        // Patient ownership check
-        const targetId = patientId || callerId;
-        if (!targetId) {
+        // Strict Patient isolation: Patients can ONLY view their own records
+        if (callerIsPatient) {
+            const resolvedCallerUuid = await resolveUserUuid(callerId);
+            const effectiveCallerId = resolvedCallerUuid || callerId;
+            if (patientId) {
+                const resolvedRequestedUuid = await resolveUserUuid(patientId);
+                const effectiveRequestedId = resolvedRequestedUuid || String(patientId).trim();
+                if (String(effectiveCallerId) !== String(effectiveRequestedId)) {
+                    return res.status(403).json({
+                        success: false,
+                        message: 'Access Denied: You can only view your own health records.'
+                    });
+                }
+            }
+            const records = await MedicalRecord.find({ patient_id: effectiveCallerId });
+            const formatted = records.map(formatRecord);
+            return res.json({
+                success: true,
+                count: formatted.length,
+                records: formatted
+            });
+        }
+
+        // Admin / Sub-Admin access (Main Admin full, Sub-Admin district-scoped)
+        if (!callerIsMainAdmin && !callerIsSubAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Your role is not authorized to view patient medical records.'
+            });
+        }
+
+        // Main Admin querying records shared with / authored by a specific doctor
+        if (callerIsMainAdmin && doctorId && !patientId) {
+            const docIdSet = await buildDoctorIdentifierSet(doctorId, null);
+            const records = await MedicalRecord.find({});
+            const formatted = records.map(formatRecord).filter(rec => {
+                if (rec.recordSource === 'doctor_issued' && rec.dentistId && docIdSet.has(String(rec.dentistId).toLowerCase())) {
+                    return true;
+                }
+                return isDoctorAuthorizedForRecord(rec, docIdSet);
+            });
+            return res.json({
+                success: true,
+                count: formatted.length,
+                records: formatted
+            });
+        }
+
+        if (!patientId) {
             return res.status(400).json({
                 success: false,
                 message: 'patientId is required to fetch health records.'
             });
         }
 
-        const resolvedTargetUuid = await resolveUserUuid(targetId);
-        if (callerRole === 'patient' && callerId) {
-            const resolvedCallerUuid = await resolveUserUuid(callerId);
-            if (resolvedCallerUuid && resolvedTargetUuid && resolvedCallerUuid !== resolvedTargetUuid) {
-                return res.status(403).json({
-                    success: false,
-                    message: 'Access Denied: You can only view your own health records.'
-                });
-            }
-        }
-
-        // Strict Sub-Admin District Access Check for Patient Health Records
+        const resolvedTargetUuid = await resolveUserUuid(patientId);
         const callerCtx = await resolveCallerAccessContext(req);
         if (callerCtx.isSubAdmin) {
-            const targetPatient = await User.findById(resolvedTargetUuid || targetId).catch(() => null);
+            const targetPatient = await User.findById(resolvedTargetUuid || patientId).catch(() => null);
             if (!targetPatient) {
                 return res.status(404).json({
                     success: false,
@@ -221,10 +299,10 @@ exports.getPatientRecords = async (req, res) => {
             }
         }
 
-        const records = await MedicalRecord.find({ patient_id: resolvedTargetUuid || targetId });
+        const records = await MedicalRecord.find({ patient_id: resolvedTargetUuid || patientId });
         const formatted = records.map(formatRecord);
 
-        res.json({
+        return res.json({
             success: true,
             count: formatted.length,
             records: formatted
@@ -237,28 +315,46 @@ exports.getPatientRecords = async (req, res) => {
 
 // 2. GET RECORDS EXPLICITLY SHARED WITH A DOCTOR
 exports.getSharedRecordsForDoctor = async (req, res) => {
-    const rawDoctorId = req.query.doctorId || req.headers['x-doctor-id'] || req.user?.id;
-    const { patientId } = req.query;
-
-    if (!rawDoctorId) {
-        return res.status(400).json({
+    if (!req.user || !req.user.id) {
+        return res.status(401).json({
             success: false,
-            message: 'doctorId is required to fetch shared patient records.'
+            message: 'Authentication required to fetch shared patient records.'
         });
     }
 
+    const callerRole = normalizeCallerRole(req.user.role);
+    const callerIsDoctor = isDoctorRole(callerRole);
+    const callerIsMainAdmin = isMainAdminRole(callerRole);
+    if (!callerIsDoctor && !callerIsMainAdmin) {
+        return res.status(403).json({
+            success: false,
+            message: 'Access Denied: Only authorized doctors or Main Admin can fetch shared doctor records.'
+        });
+    }
+
+    const requestedDoctorId = req.query.doctorId ? String(req.query.doctorId).trim() : '';
+    const { patientId } = req.query;
+
     try {
-        const docIdSet = await buildDoctorIdentifierSet(rawDoctorId, req.user);
+        const effectiveDoctorId = callerIsMainAdmin && requestedDoctorId ? requestedDoctorId : req.user.id;
+        const docIdSet = await buildDoctorIdentifierSet(effectiveDoctorId, callerIsDoctor ? req.user : null);
         if (docIdSet.size === 0) {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: Unable to verify doctor identity.'
             });
         }
+        if (callerIsDoctor && requestedDoctorId && !docIdSet.has(requestedDoctorId.toLowerCase())) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You cannot view records shared with another doctor.'
+            });
+        }
 
         const query = {};
         if (patientId) {
-            query.patient_id = patientId;
+            const resolvedPatientUuid = await resolveUserUuid(patientId).catch(() => null);
+            query.patient_id = resolvedPatientUuid || patientId;
         }
 
         const allRecords = await MedicalRecord.find(query);
@@ -317,7 +413,27 @@ exports.createRecord = async (req, res) => {
     } = req.body;
 
     try {
-        const effectivePatientId = patientId || req.user?.id;
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to create a health record.'
+            });
+        }
+
+        const callerRole = normalizeCallerRole(req.user.role);
+        const callerIsPatient = callerRole === 'patient';
+        const callerIsDoctor = isDoctorRole(callerRole);
+        const callerIsMainAdmin = isMainAdminRole(callerRole);
+        const callerIsSubAdmin = isSubAdminRole(callerRole);
+
+        if (!callerIsPatient && !callerIsDoctor && !callerIsMainAdmin && !callerIsSubAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Your role is not authorized to create medical records.'
+            });
+        }
+
+        const effectivePatientId = callerIsPatient ? (patientId || req.user.id) : patientId;
         if (!effectivePatientId) {
             return res.status(400).json({
                 success: false,
@@ -333,13 +449,38 @@ exports.createRecord = async (req, res) => {
             });
         }
 
-        // Enforce patient ownership if called by a logged-in patient
-        if (req.user && String(req.user.role || '').toLowerCase() === 'patient') {
+        // Enforce patient ownership strictly from verified token identity
+        if (callerIsPatient) {
             const resolvedCallerUuid = await resolveUserUuid(req.user.id);
-            if (resolvedCallerUuid && resolvedCallerUuid !== resolvedPatientUuid) {
+            if (!resolvedCallerUuid || String(resolvedCallerUuid) !== String(resolvedPatientUuid)) {
                 return res.status(403).json({
                     success: false,
                     message: 'Access Denied: You can only upload records to your own profile.'
+                });
+            }
+        }
+
+        // Enforce doctor-patient authorization before issuing clinical records/prescriptions
+        if (callerIsDoctor) {
+            const docAuth = await isPatientAuthorizedForDoctor(req.user.id, { patientId: resolvedPatientUuid });
+            if (!docAuth.authorized) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only create medical records for patients assigned or associated with your practice.'
+                });
+            }
+        }
+
+        // Enforce Sub-Admin district authorization
+        if (callerIsSubAdmin) {
+            const callerCtx = await resolveCallerAccessContext(req);
+            const targetPatient = await User.findById(resolvedPatientUuid).catch(() => null);
+            const check = targetPatient ? SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, targetPatient) : { allowed: false };
+            if (!check.allowed) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DISTRICT_ACCESS_DENIED',
+                    message: 'Access Denied: You cannot create medical records for patients outside your assigned district.'
                 });
             }
         }
@@ -405,7 +546,7 @@ exports.createRecord = async (req, res) => {
         }
 
         // Dynamically resolve doctor's dentist_id & specialization when issuing clinical prescriptions
-        const rawDocId = dentistId || doctorId || ((req.user && ['dentist', 'doctor'].includes(String(req.user.role || '').toLowerCase())) ? req.user.id : null);
+        const rawDocId = callerIsDoctor ? req.user.id : (dentistId || doctorId || null);
         let resolvedDentistUuid = null;
         let resolvedSpecialty = String(specialty || speciality || '').trim();
         let resolvedDepartment = String(department || '').trim();
@@ -497,16 +638,19 @@ exports.createRecord = async (req, res) => {
 // 4. UPDATE DENTAL HEALTH RECORD DETAILS (PATIENT OWNER ONLY)
 exports.updateRecord = async (req, res) => {
     const { id } = req.params;
-    const { patientId, title, category, description } = req.body;
+    const { title, category, description } = req.body;
 
     try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required to update a health record.' });
+        }
+
         const existing = await MedicalRecord.findById(id);
         if (!existing) {
             return res.status(404).json({ success: false, message: 'Health record not found.' });
         }
 
-        const callerId = patientId || req.user?.id || req.headers['x-user-id'];
-        const resolvedCallerUuid = callerId ? await resolveUserUuid(callerId) : null;
+        const resolvedCallerUuid = await resolveUserUuid(req.user.id);
         if (!resolvedCallerUuid || String(existing.patient_id) !== String(resolvedCallerUuid)) {
             return res.status(403).json({
                 success: false,
@@ -554,15 +698,18 @@ exports.updateRecord = async (req, res) => {
 // 5. DELETE DENTAL HEALTH RECORD (PATIENT OWNER ONLY)
 exports.deleteRecord = async (req, res) => {
     const { id } = req.params;
-    const patientId = req.query.patientId || req.body?.patientId || req.user?.id || req.headers['x-user-id'];
 
     try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required to delete a health record.' });
+        }
+
         const existing = await MedicalRecord.findById(id);
         if (!existing) {
             return res.status(404).json({ success: false, message: 'Health record not found.' });
         }
 
-        const resolvedCallerUuid = patientId ? await resolveUserUuid(patientId) : null;
+        const resolvedCallerUuid = await resolveUserUuid(req.user.id);
         if (!resolvedCallerUuid || String(existing.patient_id) !== String(resolvedCallerUuid)) {
             return res.status(403).json({
                 success: false,
@@ -623,8 +770,14 @@ exports.shareRecordsWithDoctor = async (req, res) => {
     }
 
     try {
-        const callerId = patientId || req.user?.id || req.headers['x-user-id'];
-        const resolvedCallerUuid = callerId ? await resolveUserUuid(callerId) : null;
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to share health records.'
+            });
+        }
+
+        const resolvedCallerUuid = await resolveUserUuid(req.user.id);
         if (!resolvedCallerUuid) {
             return res.status(401).json({
                 success: false,
@@ -719,7 +872,10 @@ exports.shareRecordsWithDoctor = async (req, res) => {
 exports.revokeRecordShare = async (req, res) => {
     const { id } = req.params;
     const doctorId = req.params.doctorId || req.body?.doctorId || req.query?.doctorId;
-    const patientId = req.body?.patientId || req.query?.patientId || req.user?.id || req.headers['x-user-id'];
+
+    if (!req.user || !req.user.id) {
+        return res.status(401).json({ success: false, message: 'Authentication required to revoke sharing permission.' });
+    }
 
     if (!doctorId) {
         return res.status(400).json({ success: false, message: 'doctorId is required to revoke sharing permission.' });
@@ -731,7 +887,7 @@ exports.revokeRecordShare = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Health record not found.' });
         }
 
-        const resolvedCallerUuid = patientId ? await resolveUserUuid(patientId) : null;
+        const resolvedCallerUuid = await resolveUserUuid(req.user.id);
         if (!resolvedCallerUuid || String(existing.patient_id) !== String(resolvedCallerUuid)) {
             return res.status(403).json({
                 success: false,
@@ -771,43 +927,61 @@ exports.revokeRecordShare = async (req, res) => {
     }
 };
 
-// 8. VERIFY ACCESS & GENERATE SIGNED VIEW/DOWNLOAD URL (PATIENT OWNER OR AUTHORIZED SHARED DOCTOR ONLY)
+// 8. VERIFY ACCESS & GENERATE SIGNED VIEW/DOWNLOAD URL (PATIENT OWNER, AUTHORIZED SHARED DOCTOR, OR AUTHORIZED ADMIN ONLY)
 exports.getRecordFileAccess = async (req, res) => {
     const { id } = req.params;
-    const requesterId = req.query.requesterId || req.query.patientId || req.query.doctorId || req.user?.id || req.headers['x-user-id'];
-    const requesterRole = String(req.query.role || req.user?.role || req.headers['x-user-role'] || '').trim().toLowerCase();
 
     try {
-        const existing = await MedicalRecord.findById(id);
-        if (!existing) {
-            return res.status(404).json({ success: false, message: 'Health record not found.' });
-        }
-
-        const formatted = formatRecord(existing);
-        if (!requesterId) {
+        if (!req.user || !req.user.id) {
             return res.status(401).json({
                 success: false,
                 message: 'Authentication required to view or download this record.'
             });
         }
 
+        const requesterId = String(req.user.id).trim();
+        const requesterRole = normalizeCallerRole(req.user.role);
+
+        const existing = await MedicalRecord.findById(id);
+        if (!existing) {
+            return res.status(404).json({ success: false, message: 'Health record not found.' });
+        }
+
+        const formatted = formatRecord(existing);
         let isAuthorized = false;
 
-        // Check 1: Is requester the patient owner?
-        if (requesterRole !== 'dentist' && requesterRole !== 'doctor' && requesterRole !== 'clinic') {
+        // Check 1: Patient owner
+        if (requesterRole === 'patient') {
             const resolvedRequesterUuid = await resolveUserUuid(requesterId);
             if (resolvedRequesterUuid && String(existing.patient_id) === String(resolvedRequesterUuid)) {
                 isAuthorized = true;
             }
         }
 
-        // Check 2: Is requester an authorized shared doctor?
-        if (!isAuthorized && (requesterRole === 'dentist' || requesterRole === 'doctor' || req.query.doctorId)) {
-            const docIdSet = await buildDoctorIdentifierSet(req.query.doctorId || requesterId, req.user);
+        // Check 2: Authorized Doctor (explicitly shared or doctor-authored)
+        if (!isAuthorized && isDoctorRole(requesterRole)) {
+            const docIdSet = await buildDoctorIdentifierSet(requesterId, req.user);
             if (isDoctorAuthorizedForRecord(formatted, docIdSet)) {
                 isAuthorized = true;
             } else if (formatted.recordSource === 'doctor_issued' && formatted.dentistId && docIdSet.has(String(formatted.dentistId).toLowerCase())) {
                 isAuthorized = true;
+            }
+        }
+
+        // Check 3: Main Admin (full oversight)
+        if (!isAuthorized && isMainAdminRole(requesterRole)) {
+            isAuthorized = true;
+        }
+
+        // Check 4: Sub-Admin / Coordinator strictly within assigned district
+        if (!isAuthorized && isSubAdminRole(requesterRole)) {
+            const callerCtx = await resolveCallerAccessContext(req);
+            const targetPatient = await User.findById(existing.patient_id).catch(() => null);
+            if (targetPatient) {
+                const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, targetPatient);
+                if (check.allowed) {
+                    isAuthorized = true;
+                }
             }
         }
 
@@ -839,3 +1013,5 @@ exports.getRecordFileAccess = async (req, res) => {
         res.status(500).json({ success: false, message: 'Failed to authorize record file access.' });
     }
 };
+
+exports.formatRecord = formatRecord;

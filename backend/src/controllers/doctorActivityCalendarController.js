@@ -123,25 +123,6 @@ async function resolveAdminCalendarCaller(req) {
             fromJwt: true,
         };
     }
-    const headerUserId = (req.headers && req.headers['x-user-id'])
-        ? String(req.headers['x-user-id']).trim()
-        : '';
-    if (!headerUserId) return null;
-
-    const u = await User.findById(headerUserId).catch(() => null);
-    if (u && u.id) {
-        let perms = u.permissions || [];
-        const rLower = String(u.role || '').trim().toLowerCase();
-        if ((!perms || perms.length === 0) && SUB_ADMIN_ROLES.has(rLower)) {
-            perms = await SubAdminPermission.getPermissionsForUser(u.id).catch(() => []);
-        }
-        return {
-            id: String(u.id).trim(),
-            role: String(u.role || '').trim(),
-            permissions: perms,
-            fromJwt: false,
-        };
-    }
     return null;
 }
 
@@ -702,18 +683,18 @@ exports.getDoctorActivityCalendar = async (req, res) => {
         const nowParts = getNowPartsInTimezone(rules.debugNowOverride || new Date(), tz);
 
         const caller = await resolveAdminCalendarCaller(req);
-        if (!caller && isCloudEnv()) {
+        if (!caller) {
             return res.status(401).json({
                 success: false,
                 message: 'Authentication required to access the Doctor Activity Calendar.',
             });
         }
 
-        const callerRoleLower = String(caller?.role || '').trim().toLowerCase();
-        const isMainAdmin = !caller || MAIN_ADMIN_ROLES.has(callerRoleLower);
+        const callerRoleLower = String(caller.role || '').trim().toLowerCase();
+        const isMainAdmin = MAIN_ADMIN_ROLES.has(callerRoleLower);
         const isSubAdmin = SUB_ADMIN_ROLES.has(callerRoleLower);
 
-        if (caller && !isMainAdmin && !isSubAdmin) {
+        if (!isMainAdmin && !isSubAdmin) {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: Only Administrators and authorized Coordinators can access the Doctor Activity Calendar.',

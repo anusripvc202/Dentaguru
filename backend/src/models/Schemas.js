@@ -1271,10 +1271,12 @@ const _inMemoryPermissionHistory = [];
 
 const PermissionChangeHistory = {
     async logChange({ subAdminUserId, changedByUserId, changedByRole = 'Admin', action, permissionKey, previousState = null, newState = null, reason = '' }) {
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const toUuidOrNull = (val) => (val && uuidRe.test(String(val).trim())) ? String(val).trim() : null;
         const record = {
-            id: `pch-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            sub_admin_user_id: subAdminUserId,
-            changed_by_user_id: changedByUserId,
+            id: crypto.randomUUID(),
+            sub_admin_user_id: toUuidOrNull(subAdminUserId),
+            changed_by_user_id: toUuidOrNull(changedByUserId),
             changed_by_role: changedByRole,
             action: action || 'MODIFIED',
             permission_key: permissionKey,
@@ -1285,8 +1287,21 @@ const PermissionChangeHistory = {
         };
 
         try {
-            await supabaseAdmin.from('permission_change_history').insert(record);
-        } catch (_) { }
+            const { data, error } = await supabaseAdmin
+                .from('permission_change_history')
+                .insert(record)
+                .select()
+                .single();
+            if (!error && data) {
+                _inMemoryPermissionHistory.unshift(data);
+                return data;
+            }
+            if (error) {
+                console.error('❌ Supabase PermissionChangeHistory Insert Error:', error.message);
+            }
+        } catch (err) {
+            console.error('❌ Supabase PermissionChangeHistory Exception:', err.message);
+        }
 
         _inMemoryPermissionHistory.unshift(record);
         return record;
@@ -1325,38 +1340,54 @@ const PatientAssignmentHistory = {
         assignmentReason = '',
         status = 'ASSIGNED'
     }) {
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const toUuidOrNull = (val) => (val && uuidRe.test(String(val).trim())) ? String(val).trim() : null;
+
+        const resolvedPatientId = toUuidOrNull(patientId) || await resolveUserUuid(patientId).catch(() => null);
+        const resolvedDoctorId = toUuidOrNull(doctorId) || await resolveDentistUuid(doctorId).catch(() => null);
+        if (!resolvedPatientId || !resolvedDoctorId) {
+            const msg = 'Valid patient UUID and doctor UUID are required to persist patient assignment history.';
+            console.error('❌ PatientAssignmentHistory validation error:', msg, { patientId, doctorId });
+            throw new Error(msg);
+        }
+
+        let resolvedAssignedByUuid = toUuidOrNull(assignedByUserId);
+        if (!resolvedAssignedByUuid && assignedByUserId) {
+            resolvedAssignedByUuid = await resolveUserUuid(assignedByUserId).catch(() => null);
+        }
+
         const record = {
-            id: `pah-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
-            patient_id: patientId,
-            doctor_id: doctorId,
-            appointment_id: appointmentId,
-            request_id: requestId,
-            assigned_by_user_id: assignedByUserId,
+            id: crypto.randomUUID(),
+            patient_id: resolvedPatientId,
+            doctor_id: resolvedDoctorId,
+            appointment_id: toUuidOrNull(appointmentId),
+            request_id: toUuidOrNull(requestId),
+            assigned_by_user_id: resolvedAssignedByUuid,
             assigned_by_name: assignedByName,
             assigned_by_role: assignedByRole,
             assignment_source: assignmentSource,
-            district_id: districtId,
+            district_id: toUuidOrNull(districtId),
             district_name: districtName,
-            previous_assignment_id: previousAssignmentId,
+            previous_assignment_id: toUuidOrNull(previousAssignmentId),
             assignment_reason: assignmentReason,
             status: status,
             created_at: new Date().toISOString()
         };
 
-        try {
-            const { data, error } = await supabaseAdmin
-                .from('patient_assignment_history')
-                .insert(record)
-                .select()
-                .single();
-            if (!error && data) {
-                _inMemoryAssignmentHistory.unshift(data);
-                return data;
-            }
-        } catch (_) { }
+        const { data, error } = await supabaseAdmin
+            .from('patient_assignment_history')
+            .insert(record)
+            .select()
+            .single();
 
-        _inMemoryAssignmentHistory.unshift(record);
-        return record;
+        if (error || !data) {
+            const errMsg = error ? error.message : 'Database insert returned no row.';
+            console.error('❌ Supabase PatientAssignmentHistory Insert Error:', errMsg);
+            throw new Error(`Failed to persist patient assignment history: ${errMsg}`);
+        }
+
+        _inMemoryAssignmentHistory.unshift(data);
+        return data;
     },
 
     async getHistory(filters = {}) {
@@ -3190,11 +3221,28 @@ const MedicalRecord = {
             notes: notesVal,
             prescriptions: prescriptionsVal,
             xray_urls: xrayUrls,
-            lab_report_urls: labReportUrls
+            lab_report_urls: labReportUrls,
+            ...(recordData.symptoms !== undefined ? { symptoms: String(recordData.symptoms || '').trim() } : {}),
+            ...(recordData.treatment !== undefined ? { treatment: String(recordData.treatment || '').trim() } : {}),
+            ...(recordData.follow_up_date ? { follow_up_date: recordData.follow_up_date } : {})
         };
 
         const { data, error } = await supabaseAdmin.from('medical_records').insert(payload).select().single();
         if (error) {
+            // Graceful fallback if Migration 09 optional clinical columns aren't applied yet
+            const msgLower = String(error.message || '').toLowerCase();
+            if (msgLower.includes('symptoms') || msgLower.includes('treatment') || msgLower.includes('follow_up_date') || msgLower.includes('schema cache')) {
+                const legacyPayload = { ...payload };
+                delete legacyPayload.symptoms;
+                delete legacyPayload.treatment;
+                delete legacyPayload.follow_up_date;
+                const { data: legacyData, error: legacyErr } = await supabaseAdmin.from('medical_records').insert(legacyPayload).select().single();
+                if (legacyErr) {
+                    console.error('❌ Supabase MedicalRecord Insert Error:', legacyErr.message);
+                    throw legacyErr;
+                }
+                return legacyData;
+            }
             console.error('❌ Supabase MedicalRecord Insert Error:', error.message);
             throw error;
         }
@@ -4632,6 +4680,29 @@ const Notification = {
             console.warn('⚠️ Notification.findForUser warning:', e.message);
             return [];
         }
+    },
+
+    async countUnreadForUser(options = {}) {
+        try {
+            const list = await this.findForUser(options);
+            return list.filter(n => !(n.read === true || n.is_read === true)).length;
+        } catch (e) {
+            console.warn('⚠️ Notification.countUnreadForUser warning:', e.message);
+            return 0;
+        }
+    },
+
+    async findById(id) {
+        if (!id) return null;
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('notifications')
+                .select('*')
+                .eq('id', id)
+                .single();
+            if (!error && data) return data;
+        } catch (_) { }
+        return null;
     },
 
     async markAsRead(id) {
@@ -7421,6 +7492,80 @@ function normalizeAvailabilityStatus(input) {
     return null;
 }
 
+// 1g. GRANULAR APPOINTMENT STATUS TRANSITION HISTORY MODEL (Migration 09)
+const AppointmentStatusHistory = {
+    async logTransition({
+        appointmentId,
+        previousStatus = null,
+        newStatus,
+        changedByUserId = null,
+        changedByRole = 'SYSTEM',
+        reason = ''
+    }) {
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const cleanApptId = appointmentId ? String(appointmentId).trim() : '';
+        if (!uuidRe.test(cleanApptId) || !newStatus) return null;
+
+        const cleanActorUuid = (changedByUserId && uuidRe.test(String(changedByUserId).trim()))
+            ? String(changedByUserId).trim()
+            : null;
+
+        const record = {
+            id: crypto.randomUUID(),
+            appointment_id: cleanApptId,
+            previous_status: previousStatus ? String(previousStatus).trim().toUpperCase() : null,
+            new_status: String(newStatus).trim().toUpperCase(),
+            changed_by_user_id: cleanActorUuid,
+            changed_by_role: String(changedByRole || 'SYSTEM').trim(),
+            reason: String(reason || '').trim(),
+            created_at: new Date().toISOString()
+        };
+
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('appointment_status_history')
+                .insert(record)
+                .select()
+                .single();
+            if (!error && data) return data;
+            if (error) {
+                const msg = String(error.message || '').toLowerCase();
+                if (!msg.includes('appointment_status_history') && !msg.includes('does not exist') && !msg.includes('schema cache')) {
+                    console.warn('⚠️ AppointmentStatusHistory insert warning:', error.message);
+                }
+            }
+        } catch (_) { }
+        return null;
+    },
+
+    async getByAppointmentIds(appointmentIds = []) {
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const cleanIds = Array.from(new Set(
+            (appointmentIds || []).map(id => String(id || '').trim()).filter(id => uuidRe.test(id))
+        ));
+        if (cleanIds.length === 0) {
+            return { rows: [], tableAvailable: true };
+        }
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('appointment_status_history')
+                .select('*')
+                .in('appointment_id', cleanIds)
+                .order('created_at', { ascending: false });
+            if (error) {
+                const msg = String(error.message || '').toLowerCase();
+                if (msg.includes('appointment_status_history') || msg.includes('does not exist') || msg.includes('schema cache')) {
+                    return { rows: [], tableAvailable: false };
+                }
+                return { rows: [], tableAvailable: false };
+            }
+            return { rows: Array.isArray(data) ? data : [], tableAvailable: true };
+        } catch (_) {
+            return { rows: [], tableAvailable: false };
+        }
+    }
+};
+
 module.exports = {
     User,
     SubAdminPermission,
@@ -7452,6 +7597,7 @@ module.exports = {
     SubAdminDistrict,
     PermissionChangeHistory,
     PatientAssignmentHistory,
+    AppointmentStatusHistory,
     ASSIGNMENT_SOURCES,
     isDentalSpecialtyText,
     getDefaultQualificationForSpecialty,

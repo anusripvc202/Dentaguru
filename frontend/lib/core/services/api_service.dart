@@ -37,6 +37,46 @@ class ApiService {
   @visibleForTesting
   static Future<Map<String, dynamic>> Function(String refreshToken)? debugRefreshAuthTokenOverride;
 
+  @visibleForTesting
+  static http.Client? debugHttpClient;
+
+  /// Explicit Migration 09 safe-column projection for direct PostgREST `public.users` reads.
+  /// Strictly excludes `password`, `password_hash`, `refresh_tokens`, `device_token`,
+  /// `biometric_token`, and `permissions`.
+  static const String _safeUsersSelectColumns =
+      'id, name, email, phone, role, status, state, city, pincode, latitude, longitude, '
+      'age, gender, blood_group, emergency_contact, referral_code, wallet_balance, '
+      'loyalty_points, created_at, updated_at';
+
+  /// Explicit Migration 09 safe-column projection for embedded PostgREST `users(...)` joins.
+  static const String _safeUsersJoinColumns =
+      'id, name, email, phone, role, status, state, city, pincode, latitude, longitude, created_at';
+
+  Future<http.Response> _httpGet(Uri uri, {Map<String, String>? headers}) {
+    final override = debugHttpClient;
+    return override != null ? override.get(uri, headers: headers) : http.get(uri, headers: headers);
+  }
+
+  Future<http.Response> _httpPost(Uri uri, {Map<String, String>? headers, Object? body}) {
+    final override = debugHttpClient;
+    return override != null ? override.post(uri, headers: headers, body: body) : http.post(uri, headers: headers, body: body);
+  }
+
+  Future<http.Response> _httpPut(Uri uri, {Map<String, String>? headers, Object? body}) {
+    final override = debugHttpClient;
+    return override != null ? override.put(uri, headers: headers, body: body) : http.put(uri, headers: headers, body: body);
+  }
+
+  Future<http.Response> _httpPatch(Uri uri, {Map<String, String>? headers, Object? body}) {
+    final override = debugHttpClient;
+    return override != null ? override.patch(uri, headers: headers, body: body) : http.patch(uri, headers: headers, body: body);
+  }
+
+  Future<http.Response> _httpDelete(Uri uri, {Map<String, String>? headers, Object? body}) {
+    final override = debugHttpClient;
+    return override != null ? override.delete(uri, headers: headers, body: body) : http.delete(uri, headers: headers, body: body);
+  }
+
   /// Exchanges a stored refresh token for a fresh JWT access token (+ rotated refresh token).
   Future<Map<String, dynamic>> refreshAuthToken(String refreshToken) async {
     final cleanRefresh = refreshToken.trim();
@@ -269,16 +309,11 @@ class ApiService {
     final cleanLocation = (location != null && location.trim().isNotEmpty) ? location.trim() : null;
     final cleanClinicAddress = (clinicAddress != null && clinicAddress.trim().isNotEmpty) ? clinicAddress.trim() : null;
     final cleanState = (state != null && state.trim().isNotEmpty) ? state.trim() : null;
-    final effectiveLocation = cleanLocation ?? cleanClinicAddress ?? cleanState ?? '';
 
     final cleanEmail = (email != null && email.trim().isNotEmpty && email.contains('@'))
         ? email.trim()
         : 'user_${cleanDigits.isNotEmpty ? cleanDigits : DateTime.now().millisecondsSinceEpoch}@dentaguru.internal';
     final cleanPassword = (password != null && password.trim().isNotEmpty) ? password.trim() : 'Passwordless_${cleanPhone.replaceAll('+', '')}';
-
-    final prefix = name.trim().length >= 3 ? name.trim().substring(0, 3).toUpperCase() : name.trim().toUpperCase();
-    final sfx = cleanDigits.length >= 4 ? cleanDigits.substring(cleanDigits.length - 4) : '2026';
-    final generatedRefCode = 'DG-${prefix.isNotEmpty ? prefix : 'PAT'}$sfx';
 
     final payload = jsonEncode({
       'name': name.trim(),
@@ -337,316 +372,41 @@ class ApiService {
       final url = Uri.parse(ApiConstants.register);
       debugPrint('🌐 Sending Register Request to: $url');
 
-      final response = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: payload,
-      ).timeout(const Duration(seconds: 35));
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.post(url, headers: {'Content-Type': 'application/json'}, body: payload)
+              : http.post(url, headers: {'Content-Type': 'application/json'}, body: payload))
+          .timeout(const Duration(seconds: 35));
 
-      if (response.statusCode >= 500) {
-        throw Exception('Register server unavailable (HTTP ${response.statusCode})');
+      Map<String, dynamic> data = <String, dynamic>{};
+      if (response.body.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map) {
+            data = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
       }
 
-      final data = jsonDecode(response.body);
       if (response.statusCode == 200 || response.statusCode == 201) {
         if (data['accessToken'] != null) {
-          setAuthToken(data['accessToken']);
+          setAuthToken(data['accessToken'].toString());
         }
         return {'success': true, 'data': data};
-      } else {
-        final serverMsg = (data['message'] ?? 'Registration failed.').toString();
-        final lowerMsg = serverMsg.toLowerCase();
-        // If remote server returned a legacy optional-field rejection (Location/Address, Language, or omitted Pincode),
-        // fall through to direct Supabase PostgreSQL registration without sending dummy values.
-        if (lowerMsg.contains('location') ||
-            lowerMsg.contains('address') ||
-            lowerMsg.contains('language') ||
-            (lowerMsg.contains('pincode') && (pincode == null || pincode.trim().isEmpty))) {
-          throw Exception('Legacy optional field rejection on remote server: $serverMsg');
-        }
-        return {
-          'success': false,
-          if (data['code'] != null) 'code': data['code'].toString(),
-          'message': serverMsg,
-        };
       }
+
+      final serverMsg = (data['message'] ?? 'Registration failed.').toString();
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        if (data['code'] != null) 'code': data['code'].toString(),
+        if (data['existingRole'] != null) 'existingRole': data['existingRole'].toString(),
+        'message': serverMsg,
+      };
     } catch (e) {
-      debugPrint('⚠️ Primary Register URL notice ($e). Executing direct 24/7 Supabase PostgreSQL registration...');
-      try {
-        final client = Supabase.instance.client;
-        final existingByPhone = await _findSupabaseUserByIdentifier(phone, cleanPhone);
-        if (existingByPhone != null) {
-          return {
-            'success': false,
-            'code': 'MOBILE_ALREADY_REGISTERED',
-            'existingRole': existingByPhone['role'] ?? 'Patient',
-            'message': 'Phone number already registered. Please sign in with OTP.'
-          };
-        }
-
-        if (!cleanEmail.endsWith('@dentaguru.internal')) {
-          final existingByEmail = await client
-              .from('users')
-              .select('id, email, phone')
-              .ilike('email', cleanEmail)
-              .maybeSingle();
-          if (existingByEmail != null && existingByEmail['phone']?.toString() != cleanPhone) {
-            return {
-              'success': false,
-              'message': 'Email already registered.'
-            };
-          }
-        }
-
-        final bool isDoctorOrClinicReg = role == 'Dentist' ||
-            role.toLowerCase() == 'dentist' ||
-            role.toLowerCase() == 'doctor' ||
-            role == 'Clinic' ||
-            role.toLowerCase() == 'clinic';
-
-        final profileMeta = jsonEncode({
-          'age': age ?? '',
-          'gender': gender ?? '',
-          'bloodGroup': bloodGroup ?? '',
-          'emergencyContact': emergencyContact ?? '',
-          'city': city ?? '',
-          'state': cleanState ?? '',
-          if (district != null && district.trim().isNotEmpty) 'district': district.trim(),
-          if (districtId != null && districtId.trim().isNotEmpty) 'districtId': districtId.trim(),
-          'pincode': pincode ?? '',
-          'location': effectiveLocation,
-          'address': cleanClinicAddress ?? effectiveLocation,
-          if (isDoctorOrClinicReg && clinicName != null) 'clinicName': clinicName.trim(),
-          if (isDoctorOrClinicReg && cleanClinicAddress != null) 'clinicAddress': cleanClinicAddress,
-          if (latitude != null) 'latitude': latitude,
-          if (longitude != null) 'longitude': longitude,
-          'languages': effectiveLanguages,
-          'preferredLanguage': effectivePreferredLanguage,
-          'referral_code': generatedRefCode,
-          if (referralCode != null && referralCode.trim().isNotEmpty) 'referred_by_code': referralCode.trim().toUpperCase(),
-        });
-
-        final coreUserMap = <String, dynamic>{
-          'name': name.trim().isNotEmpty ? name.trim() : 'Patient',
-          'email': cleanEmail,
-          'password': cleanPassword,
-          'phone': cleanPhone,
-          'role': role,
-          'city': city?.trim() ?? '',
-          'pincode': pincode?.trim() ?? '',
-          'state': cleanState ?? '',
-          'device_token': profileMeta,
-          if (latitude != null) 'latitude': latitude,
-          if (longitude != null) 'longitude': longitude,
-          if (profilePhoto != null) 'biometric_token': profilePhoto,
-        };
-
-        Map<String, dynamic> insertedUser;
-        try {
-          insertedUser = await client
-              .from('users')
-              .insert({
-                ...coreUserMap,
-                'age': age ?? '',
-                'gender': gender ?? '',
-                'blood_group': bloodGroup ?? '',
-                'emergency_contact': emergencyContact ?? '',
-                'referral_code': generatedRefCode,
-              })
-              .select()
-              .single();
-        } catch (_) {
-          insertedUser = await client
-              .from('users')
-              .insert(coreUserMap)
-              .select()
-              .single();
-        }
-
-        final String newUserId = insertedUser['id'].toString();
-        String? registeredDentistId;
-        String? registeredClinicId = (clinicId != null && clinicId.trim().isNotEmpty) ? clinicId.trim() : null;
-
-        if (role == 'Dentist' || role.toLowerCase() == 'dentist' || role.toLowerCase() == 'doctor') {
-          try {
-            final rawLic = (licenseNumber ?? '').trim();
-            final lic = (rawLic.isNotEmpty &&
-                    rawLic.toLowerCase() != 'med-lic-reg' &&
-                    rawLic.toLowerCase() != 'med-lic-registered')
-                ? rawLic
-                : 'MED-LIC-${DateTime.now().millisecondsSinceEpoch}';
-            final effectiveSpec = (specialty != null && specialty.trim().isNotEmpty)
-                ? specialty.trim()
-                : 'General Medicine';
-            final effectiveQual = (qualification != null && qualification.trim().isNotEmpty)
-                ? qualification.trim()
-                : MedicalSpecialtyModel.getDefaultQualificationForSpecialty(effectiveSpec);
-            String? resolvedClinicId = registeredClinicId;
-            if (resolvedClinicId == null && clinicName != null && clinicName.trim().isNotEmpty) {
-              final existingClinic = await client
-                  .from('clinics')
-                  .select('id')
-                  .ilike('clinic_name', clinicName.trim())
-                  .limit(1);
-              if (existingClinic.isNotEmpty) {
-                resolvedClinicId = existingClinic.first['id']?.toString();
-              } else {
-                final createdClinic = await client.from('clinics').insert({
-                  'user_id': newUserId,
-                  'clinic_name': clinicName.trim(),
-                  'location': effectiveLocation,
-                  'verified': true,
-                  'services': [effectiveSpec, 'General Consultation'],
-                }).select('id').single();
-                resolvedClinicId = createdClinic['id']?.toString();
-              }
-            }
-            registeredClinicId = resolvedClinicId;
-            String? resolvedSpecId;
-            try {
-              final specRow = await client
-                  .from('medical_specialties')
-                  .select('id')
-                  .ilike('name', effectiveSpec)
-                  .maybeSingle();
-              if (specRow != null) {
-                resolvedSpecId = specRow['id']?.toString();
-              }
-            } catch (_) {}
-            final dentistInsertPayload = <String, dynamic>{
-              'user_id': newUserId,
-              if (resolvedClinicId != null && resolvedClinicId.isNotEmpty) 'clinic_id': resolvedClinicId,
-              if (clinicName != null && clinicName.trim().isNotEmpty) 'clinic_name': clinicName.trim(),
-              if (cleanClinicAddress != null && cleanClinicAddress.isNotEmpty) 'clinic_address': cleanClinicAddress,
-              'speciality': effectiveSpec,
-              if (resolvedSpecId != null) 'specialty_id': resolvedSpecId,
-              'license_number': lic,
-              'experience_years': experienceYears ?? 0,
-              'qualifications': effectiveQual,
-              'availability_status': 'Available',
-              if (consultationFee != null && consultationFee.trim().isNotEmpty) 'consultation_fee': consultationFee.trim(),
-              if (bio != null && bio.trim().isNotEmpty) 'bio': bio.trim(),
-              'languages': effectiveLanguages,
-              'state': cleanState ?? '',
-              'city': city?.trim() ?? '',
-              'pincode': pincode?.trim() ?? '',
-              if (latitude != null) 'latitude': latitude,
-              if (longitude != null) 'longitude': longitude,
-              'rating': 5.0,
-              'reviews_count': 0,
-            };
-            try {
-              final insertedDentist = await client.from('dentists').insert(dentistInsertPayload).select('id').single();
-              registeredDentistId = insertedDentist['id']?.toString();
-            } catch (_) {
-              final legacyPayload = Map<String, dynamic>.from(dentistInsertPayload)
-                ..remove('clinic_name')
-                ..remove('clinic_address');
-              final insertedDentist = await client.from('dentists').insert(legacyPayload).select('id').single();
-              registeredDentistId = insertedDentist['id']?.toString();
-            }
-          } catch (_) {}
-        } else if (role == 'Clinic' || role.toLowerCase() == 'clinic') {
-          try {
-            final cName = (clinicName != null && clinicName.trim().isNotEmpty)
-                ? clinicName.trim()
-                : (name.trim().isNotEmpty ? name.trim() : 'GS HEALTH Clinic');
-            final cAddr = cleanClinicAddress ?? effectiveLocation;
-            final existingClinic = await client
-                .from('clinics')
-                .select('id, user_id')
-                .ilike('clinic_name', cName)
-                .limit(1)
-                .maybeSingle();
-            if (existingClinic == null) {
-              final coreClinicMap = <String, dynamic>{
-                'user_id': newUserId,
-                'clinic_name': cName,
-                'location': cAddr.isNotEmpty ? cAddr : (city?.trim() ?? 'GS HEALTH Medical Center'),
-                'verified': true,
-                'rating': 5.0,
-                'reviews_count': 0,
-                'services': ['General Consultation'],
-              };
-              try {
-                final createdClinic = await client
-                    .from('clinics')
-                    .insert({
-                      ...coreClinicMap,
-                      'clinic_address': cAddr,
-                      'city': city?.trim() ?? '',
-                      'state': cleanState ?? '',
-                      'pincode': pincode?.trim() ?? '',
-                      if (latitude != null) 'latitude': latitude,
-                      if (longitude != null) 'longitude': longitude,
-                    })
-                    .select('id')
-                    .single();
-                registeredClinicId = createdClinic['id']?.toString();
-              } catch (_) {
-                final createdClinic = await client
-                    .from('clinics')
-                    .insert(coreClinicMap)
-                    .select('id')
-                    .single();
-                registeredClinicId = createdClinic['id']?.toString();
-              }
-            } else {
-              registeredClinicId = existingClinic['id']?.toString();
-              if (existingClinic['user_id'] == null || existingClinic['user_id'].toString().trim().isEmpty) {
-                await client.from('clinics').update({'user_id': newUserId}).eq('id', existingClinic['id']);
-              }
-            }
-          } catch (_) {}
-        } else if (role == 'Sub-Admin' || role.toLowerCase().contains('sub')) {
-          try {
-            final perms = ['PATIENT_VIEW'];
-            final rows = perms.map((p) => {'user_id': newUserId, 'permission': p}).toList();
-            await client.from('sub_admin_permissions').insert(rows);
-          } catch (_) {}
-        }
-
-        final String directToken = 'sb_direct_$newUserId';
-        setAuthToken(directToken);
-
-        return {
-          'success': true,
-          'data': {
-            'accessToken': directToken,
-            'user': {
-              'id': newUserId,
-              if (registeredDentistId != null) 'dentistId': registeredDentistId,
-              if (registeredClinicId != null) 'clinicId': registeredClinicId,
-              'name': insertedUser['name'] ?? name.trim(),
-              'email': insertedUser['email'] ?? cleanEmail,
-              'phone': insertedUser['phone'] ?? cleanPhone,
-              'role': insertedUser['role'] ?? role,
-              'age': age ?? '',
-              'gender': gender ?? '',
-              'bloodGroup': bloodGroup ?? '',
-              'emergencyContact': emergencyContact ?? '',
-              'city': city?.trim() ?? '',
-              'pincode': pincode?.trim() ?? '',
-              'state': cleanState ?? '',
-              'address': cleanClinicAddress ?? effectiveLocation,
-              if (clinicName != null && clinicName.trim().isNotEmpty) 'clinicName': clinicName.trim(),
-              if (cleanClinicAddress != null && cleanClinicAddress.isNotEmpty) 'clinicAddress': cleanClinicAddress,
-              if (latitude != null) 'latitude': latitude,
-              if (longitude != null) 'longitude': longitude,
-              if (specialty != null) 'specialty': specialty,
-              if (qualification != null) 'qualification': qualification,
-              if (experienceYears != null) 'experienceYears': experienceYears,
-              'languages': effectiveLanguages,
-              'preferredLanguage': effectivePreferredLanguage,
-              'preferred_language': effectivePreferredLanguage,
-              'referralCode': generatedRefCode,
-              'profilePhoto': profilePhoto,
-            }
-          }
-        };
-      } catch (sbErr) {
-        debugPrint('Direct 24/7 Supabase DB registration error: $sbErr');
-      }
+      debugPrint('⚠️ Primary Register URL error ($e).');
+      // Direct Supabase users.insert fallback removed:
+      // Express POST /auth/register enforces bcrypt hashing, duplicate checks, role integrity, and audit rules.
       return {'success': false, 'message': 'Registration error. Please check your phone number and network.'};
     }
   }
@@ -732,37 +492,16 @@ class ApiService {
       return result;
     }
 
-    // 1. Fast-Path Direct 24/7 Supabase Cloud PostgreSQL Authentication (~150ms) — Localhost debug convenience only
-    if (!kReleaseMode &&
-        ApiConstants.isUsingLocalhostBackend &&
-        cleanPassword.isEmpty &&
-        otpCode.isEmpty) {
-      try {
-        final u = await _findSupabaseUserByIdentifier(rawIdentifier, identifier, requestedRole: role);
-        if (u != null) {
-          return await buildDirectLoginResult(u);
-        } else {
-          return {
-            'success': false,
-            'code': 'ACCOUNT_NOT_FOUND',
-            'accountExists': false,
-            'message': 'Invalid credentials. User not registered in system.'
-          };
-        }
-      } catch (directErr) {
-        debugPrint('ℹ️ Direct Supabase login check notice ($directErr), falling back to Express API...');
-      }
-    }
-
-    // 2. Central Express Backend API with 35s Cold-Start Timeout & Supabase Fallback
+    // 1. Central Express Backend API with 35s Cold-Start Timeout & Supabase Fallback
+    // (Localhost anonymous direct-users fast-path removed; always authenticate via Express first)
     try {
       final url = Uri.parse(ApiConstants.login);
       debugPrint('🌐 Sending Login Request to: $url');
-      final response = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: payload,
-      ).timeout(const Duration(seconds: 35));
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.post(url, headers: {'Content-Type': 'application/json'}, body: payload)
+              : http.post(url, headers: {'Content-Type': 'application/json'}, body: payload))
+          .timeout(const Duration(seconds: 35));
 
       if (response.statusCode >= 500) {
         throw Exception('Register server unavailable (HTTP ${response.statusCode})');
@@ -829,7 +568,7 @@ class ApiService {
     if (client == null) return null;
     final isEmail = normId.contains('@');
     if (isEmail) {
-      return await client.from('users').select('*').ilike('email', normId).limit(1).maybeSingle();
+      return await client.from('users').select(_safeUsersSelectColumns).ilike('email', normId).limit(1).maybeSingle();
     }
 
     final reqRoleLower = (requestedRole ?? '').trim().toLowerCase();
@@ -847,7 +586,7 @@ class ApiService {
     final last10 = normId.length >= 10 ? normId.substring(normId.length - 10) : normId;
     if (last10.length >= 10) {
       final last4 = last10.substring(last10.length - 4);
-      final spacedCandidates = await client.from('users').select('*').ilike('phone', '%$last4%').limit(50);
+      final spacedCandidates = await client.from('users').select(_safeUsersSelectColumns).ilike('phone', '%$last4%').limit(50);
       for (final cand in spacedCandidates) {
         final cDigits = (cand['phone'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
         final c10 = cDigits.length >= 10 ? cDigits.substring(cDigits.length - 10) : cDigits;
@@ -862,7 +601,7 @@ class ApiService {
           final c10 = cDigits.length >= 10 ? cDigits.substring(cDigits.length - 10) : cDigits;
           final ownerId = (c['user_id'] ?? '').toString().trim();
           if (c10 == last10 && ownerId.isNotEmpty && !candidatesById.containsKey(ownerId)) {
-            final owner = await client.from('users').select('*').eq('id', ownerId).limit(1).maybeSingle();
+            final owner = await client.from('users').select(_safeUsersSelectColumns).eq('id', ownerId).limit(1).maybeSingle();
             if (owner != null && (owner['role'] ?? '').toString().toLowerCase().contains('clinic')) {
               addCand(owner);
             }
@@ -870,34 +609,13 @@ class ApiService {
         }
       } catch (_) {}
 
-      // Also resolve Doctor accounts by registered clinic_phone or personal_phone in doctorContacts metadata
-      try {
-        final metaCandidates = await client.from('users').select('*').ilike('device_token', '%$last10%').limit(25);
-        for (final cand in metaCandidates) {
-          final rLower = (cand['role'] ?? '').toString().toLowerCase();
-          if (!rLower.contains('doctor') && !rLower.contains('dentist')) continue;
-          final rawTok = (cand['device_token'] ?? '').toString().trim();
-          if (!rawTok.startsWith('{')) continue;
-          try {
-            final parsed = jsonDecode(rawTok);
-            if (parsed is Map && parsed['doctorContacts'] is Map) {
-              final dc = parsed['doctorContacts'] as Map;
-              final cpDigits = (dc['clinic_phone'] ?? dc['clinicPhone'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
-              final ppDigits = (dc['personal_phone'] ?? dc['personalPhone'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
-              final cp10 = cpDigits.length >= 10 ? cpDigits.substring(cpDigits.length - 10) : cpDigits;
-              final pp10 = ppDigits.length >= 10 ? ppDigits.substring(ppDigits.length - 10) : ppDigits;
-              if (cp10 == last10 || pp10 == last10) {
-                addCand(cand);
-              }
-            }
-          } catch (_) {}
-        }
-      } catch (_) {}
+      // Note: Doctor clinic_phone/personal_phone metadata lookup in `users.device_token` is handled
+      // exclusively server-side by Express `/auth/login` (`service_role`), never via client PostgREST.
     } else {
-      final exact = await client.from('users').select('*').eq('phone', normId).limit(1).maybeSingle();
+      final exact = await client.from('users').select(_safeUsersSelectColumns).eq('phone', normId).limit(1).maybeSingle();
       if (exact != null) addCand(exact);
       if (candidatesById.isEmpty && rawId != normId) {
-        final rawMatch = await client.from('users').select('*').eq('phone', rawId).limit(1).maybeSingle();
+        final rawMatch = await client.from('users').select(_safeUsersSelectColumns).eq('phone', rawId).limit(1).maybeSingle();
         if (rawMatch != null) addCand(rawMatch);
       }
     }
@@ -973,39 +691,12 @@ class ApiService {
       };
     }
 
-    List<dynamic> userPerms = (u['permissions'] is List && (u['permissions'] as List).isNotEmpty)
+    final List<dynamic> userPerms = (u['permissions'] is List && (u['permissions'] as List).isNotEmpty)
         ? u['permissions']
         : (tokenMeta['permissions'] is List ? tokenMeta['permissions'] : []);
-    if (isSubAdminUser && userPerms.isEmpty && client != null) {
-      try {
-        final permRows = await client
-            .from('sub_admin_permissions')
-            .select('permission')
-            .eq('user_id', u['id']);
-        if (permRows.isNotEmpty) {
-          userPerms = permRows.map((r) => (r['permission'] ?? r['permission_key'] ?? '').toString()).where((p) => p.isNotEmpty).toList();
-        }
-      } catch (_) {}
-    }
-
-    List<dynamic> assignedDistricts = [];
-    if (isSubAdminUser && client != null) {
-      try {
-        final dRows = await client
-            .from('sub_admin_districts')
-            .select('districts(*)')
-            .eq('sub_admin_user_id', u['id']);
-        assignedDistricts = dRows.map((r) => r['districts']).whereType<Map>().toList();
-      } catch (_) {
-        try {
-          final dRows = await client
-              .from('sub_admin_districts')
-              .select('districts(*)')
-              .eq('sub_admin_id', u['id']);
-          assignedDistricts = dRows.map((r) => r['districts']).whereType<Map>().toList();
-        } catch (_) {}
-      }
-    }
+    // Direct client reads on sub_admin_permissions and sub_admin_districts are revoked
+    // under Migration 09; authoritative Sub-Admin permissions and districts are returned by Express.
+    final List<dynamic> assignedDistricts = [];
 
     final Map<String, dynamic> doctorExtra = {};
     if ((userRoleLower.contains('dentist') || userRoleLower.contains('doctor')) && client != null) {
@@ -1443,8 +1134,7 @@ class ApiService {
         _localTestingOtpChallenges.remove(normKey);
 
         try {
-          var u = await _findSupabaseUserByIdentifier(rawId, normKey, requestedRole: role);
-          bool isNewPatient = false;
+          final u = await _findSupabaseUserByIdentifier(rawId, normKey, requestedRole: role);
           final roleLower = (role ?? '').trim().toLowerCase();
           final isAdminLoginFlow = roleLower == 'admin' ||
               roleLower == 'primaryadmin' ||
@@ -1491,50 +1181,12 @@ class ApiService {
               autoCreatePatient &&
               (roleLower.isEmpty || roleLower == 'patient') &&
               RegExp(r'^\d{10}$').hasMatch(normKey)) {
-            final sbClient = SupabaseService.safeClient;
-            if (sbClient != null) {
-              final cleanEmail = (email.trim().isNotEmpty && email.contains('@'))
-                  ? email.trim().toLowerCase()
-                  : 'user_$normKey@dentaguru.internal';
-              final refCode = 'DG-PAT${normKey.substring(normKey.length - 4)}';
-              final metaJson = jsonEncode({
-                'age': '',
-                'gender': '',
-                'pincode': '',
-                'city': '',
-                'languages': <String>[],
-                'preferredLanguage': '',
-                'referral_code': refCode,
-                'profileCompleted': false,
-              });
-              try {
-                u = await sbClient.from('users').insert({
-                  'name': 'Patient',
-                  'email': cleanEmail,
-                  'password': 'OTP_SECURE_${Random.secure().nextInt(999999)}',
-                  'phone': normKey,
-                  'role': 'Patient',
-                  'city': '',
-                  'pincode': '',
-                  'age': '',
-                  'gender': '',
-                  'referral_code': refCode,
-                  'device_token': metaJson,
-                }).select().single();
-              } catch (_) {
-                u = await sbClient.from('users').insert({
-                  'name': 'Patient',
-                  'email': cleanEmail,
-                  'password': 'OTP_SECURE_${Random.secure().nextInt(999999)}',
-                  'phone': normKey,
-                  'role': 'Patient',
-                  'city': '',
-                  'pincode': '',
-                  'device_token': metaJson,
-                }).select().single();
-              }
-              isNewPatient = true;
-            }
+            // Direct Supabase public.users INSERT is revoked under Migration 09;
+            // new patient auto-creation requires the authoritative Express /auth/verify-otp endpoint.
+            return {
+              'success': false,
+              'message': 'Unable to create your patient account while the server is unreachable. Please retry in a moment.',
+            };
           }
           if (u != null) {
             final authResult = await _buildDirectSupabaseAuthData(
@@ -1572,7 +1224,6 @@ class ApiService {
               'accessToken': data['accessToken'],
               'isAdmin': isDbMainAdmin || challenge.isAdmin,
               if (isDbSubAdmin) 'isSubAdmin': true,
-              if (isNewPatient) 'isNewPatient': true,
             };
           }
           return {
@@ -1639,7 +1290,7 @@ class ApiService {
     try {
       final sbClient = SupabaseService.safeClient;
       if (sbClient == null) return null;
-      final row = await sbClient.from('users').select('*').eq('id', targetId).maybeSingle();
+      final row = await sbClient.from('users').select(_safeUsersSelectColumns).eq('id', targetId).maybeSingle();
       if (row == null) return null;
       final built = await _buildDirectSupabaseAuthData(row, fallbackIdentifier: _cleanField(row['phone']));
       final user = (built['data'] is Map) ? (built['data'] as Map)['user'] : null;
@@ -1718,96 +1369,11 @@ class ApiService {
         };
       }
     } catch (e) {
-      debugPrint('⚠️ updatePatientProfileApi HTTP notice ($e). Falling back to direct Supabase user update...');
+      debugPrint('⚠️ updatePatientProfileApi HTTP notice ($e).');
     }
 
-    // 24/7 Direct Supabase fallback updating ONLY existing patient row by ID (never insert)
-    final cleanId = patientId.trim();
-    if (cleanId.isEmpty) {
-      return {'success': false, 'message': 'Authenticated patient ID is missing.'};
-    }
-    try {
-      final sbClient = SupabaseService.safeClient;
-      if (sbClient == null) {
-        return {'success': false, 'message': 'Unable to reach server. Please try again.'};
-      }
-
-      Map<String, dynamic> meta = {};
-      try {
-        final existing = await sbClient.from('users').select('device_token').eq('id', cleanId).maybeSingle();
-        final rawDt = existing?['device_token']?.toString() ?? '';
-        if (rawDt.trim().startsWith('{')) {
-          meta = Map<String, dynamic>.from(jsonDecode(rawDt) as Map);
-        }
-      } catch (_) {}
-
-      if (age != null) meta['age'] = age.trim();
-      if (gender != null) meta['gender'] = gender.trim();
-      if (pincode != null) meta['pincode'] = pincode.trim();
-      if (city != null) meta['city'] = city.trim();
-      if (address != null) meta['address'] = address.trim();
-      if (bloodGroup != null) meta['bloodGroup'] = bloodGroup.trim();
-      if (emergencyContact != null) meta['emergencyContact'] = emergencyContact.trim();
-      if (languages != null) {
-        final cleanedFallbackLangs = languages
-            .map((e) => e.trim())
-            .where((e) => e.isNotEmpty)
-            .toList();
-        meta['languages'] = cleanedFallbackLangs;
-        meta['preferredLanguage'] = (preferredLanguage != null && preferredLanguage.trim().isNotEmpty)
-            ? preferredLanguage.trim()
-            : cleanedFallbackLangs.join(', ');
-      } else if (preferredLanguage != null) {
-        final cleanPref = preferredLanguage.trim();
-        meta['preferredLanguage'] = cleanPref;
-        if (cleanPref.isNotEmpty) {
-          meta['languages'] = cleanPref
-              .split(RegExp(r'[,;/|]+'))
-              .map((e) => e.trim())
-              .where((e) => e.isNotEmpty)
-              .toList();
-        }
-      }
-      if (profilePhoto != null && profilePhoto.trim().isNotEmpty) {
-        meta['profilePhoto'] = profilePhoto.trim();
-      }
-      meta['profileCompleted'] = completeProfile;
-
-      final updateMap = <String, dynamic>{
-        if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
-        if (city != null) 'city': city.trim(),
-        if (pincode != null) 'pincode': pincode.trim(),
-        if (age != null) 'age': age.trim(),
-        if (gender != null) 'gender': gender.trim(),
-        if (bloodGroup != null) 'blood_group': bloodGroup.trim(),
-        if (emergencyContact != null) 'emergency_contact': emergencyContact.trim(),
-        if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'biometric_token': profilePhoto.trim(),
-        'device_token': jsonEncode(meta),
-      };
-
-      Map<String, dynamic>? updatedRow;
-      try {
-        updatedRow = await sbClient.from('users').update(updateMap).eq('id', cleanId).select().maybeSingle();
-      } catch (_) {
-        final coreUpdate = <String, dynamic>{
-          if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
-          if (city != null) 'city': city.trim(),
-          if (pincode != null) 'pincode': pincode.trim(),
-          if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'biometric_token': profilePhoto.trim(),
-          'device_token': jsonEncode(meta),
-        };
-        updatedRow = await sbClient.from('users').update(coreUpdate).eq('id', cleanId).select().maybeSingle();
-      }
-
-      if (updatedRow != null) {
-        final built = await _buildDirectSupabaseAuthData(updatedRow, fallbackIdentifier: _cleanField(updatedRow['phone']));
-        final user = (built['data'] is Map) ? (built['data'] as Map)['user'] : null;
-        return {'success': true, 'user': user};
-      }
-    } catch (sbErr) {
-      debugPrint('⚠️ Direct Supabase patient profile update error: $sbErr');
-    }
-
+    // Direct Supabase users.update / users.device_token fallback removed:
+    // Express PUT /auth/patient/profile is the authoritative persistence path.
     return {'success': false, 'message': 'Unable to save patient profile right now. Please try again.'};
   }
 
@@ -1995,7 +1561,7 @@ class ApiService {
     // 2. Direct Supabase fallback (when Express is unreachable)
     try {
       final client = Supabase.instance.client;
-      var query = client.from('dentists').select('*, users!user_id(*), clinics!clinic_id(*)');
+      var query = client.from('dentists').select('*, users!user_id($_safeUsersJoinColumns), clinics!clinic_id(*)');
       if (state != null && state.trim().isNotEmpty) query = query.ilike('state', '%${state.trim()}%');
       if (city != null && city.trim().isNotEmpty) query = query.ilike('city', '%${city.trim()}%');
       if (pincode != null && pincode.trim().isNotEmpty) query = query.ilike('pincode', '%${pincode.trim()}%');
@@ -2151,7 +1717,7 @@ class ApiService {
       final client = Supabase.instance.client;
       final res = await client
           .from('dentists')
-          .select('*, users!user_id(*), clinics!clinic_id(*)')
+          .select('*, users!user_id($_safeUsersJoinColumns), clinics!clinic_id(*)')
           .order('created_at', ascending: false);
 
       final seenIds = <String>{};
@@ -2177,7 +1743,7 @@ class ApiService {
       try {
         final docUsers = await client
             .from('users')
-            .select('*')
+            .select(_safeUsersSelectColumns)
             .inFilter('role', ['DOCTOR', 'Doctor', 'doctor', 'Dentist', 'DENTIST', 'dentist'])
             .order('created_at', ascending: false);
         for (final u in docUsers) {
@@ -2247,7 +1813,7 @@ class ApiService {
     // Fallback: extract distinct languages from direct Supabase query
     try {
       final client = Supabase.instance.client;
-      final res = await client.from('dentists').select('languages, availability_status, users!user_id(device_token)');
+      final res = await client.from('dentists').select('languages, availability_status');
       final List<String> extracted = [];
       for (final row in res) {
         final status = (row['availability_status'] ?? 'Available').toString().trim().toLowerCase();
@@ -2587,41 +2153,19 @@ class ApiService {
       debugPrint('Fetch My Favourite Clinics API error (falling back to Supabase): $e');
     }
 
-    // 2. Direct Supabase fallback (patient_clinics table first, then per-patient users.device_token metadata)
+    // 2. Direct Supabase fallback (patient_clinics table only; never query users.device_token)
     try {
       final client = SupabaseService.safeClient;
       if (client != null) {
-        try {
-          final res = await client
-              .from('patient_clinics')
-              .select('clinic_id')
-              .eq('patient_id', cleanPId);
-          return (res as List)
-              .map((r) => r['clinic_id']?.toString().trim() ?? '')
-              .where((id) => id.isNotEmpty)
-              .toSet()
-              .toList();
-        } catch (_) {
-          final userRow = await client
-              .from('users')
-              .select('device_token')
-              .eq('id', cleanPId)
-              .maybeSingle();
-          if (userRow != null && userRow['device_token'] is String) {
-            final raw = (userRow['device_token'] as String).trim();
-            if (raw.startsWith('{')) {
-              final decoded = jsonDecode(raw);
-              if (decoded is Map && decoded['favouriteClinicIds'] is List) {
-                return (decoded['favouriteClinicIds'] as List)
-                    .map((id) => id.toString().trim())
-                    .where((id) => id.isNotEmpty)
-                    .toSet()
-                    .toList();
-              }
-            }
-            return <String>[];
-          }
-        }
+        final res = await client
+            .from('patient_clinics')
+            .select('clinic_id')
+            .eq('patient_id', cleanPId);
+        return (res as List)
+            .map((r) => r['clinic_id']?.toString().trim() ?? '')
+            .where((id) => id.isNotEmpty)
+            .toSet()
+            .toList();
       }
     } catch (e) {
       debugPrint('Supabase direct fetchMyFavouriteClinics notice: $e');
@@ -2662,40 +2206,15 @@ class ApiService {
       debugPrint('Add My Favourite Clinic API error (falling back to Supabase): $e');
     }
 
-    // 2. Direct Supabase fallback
+    // 2. Direct Supabase fallback (patient_clinics table only; never mutate users.device_token)
     try {
       final client = SupabaseService.safeClient;
       if (client != null) {
-        try {
-          await client.from('patient_clinics').upsert(
-            {'patient_id': cleanPId, 'clinic_id': cleanCId},
-            onConflict: 'patient_id,clinic_id',
-          );
-          return true;
-        } catch (_) {
-          final userRow = await client
-              .from('users')
-              .select('device_token')
-              .eq('id', cleanPId)
-              .maybeSingle();
-          if (userRow != null) {
-            Map<String, dynamic> meta = {};
-            final raw = (userRow['device_token'] ?? '').toString().trim();
-            if (raw.startsWith('{')) {
-              try {
-                final decoded = jsonDecode(raw);
-                if (decoded is Map) meta = Map<String, dynamic>.from(decoded);
-              } catch (_) {}
-            }
-            final current = meta['favouriteClinicIds'] is List
-                ? (meta['favouriteClinicIds'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toSet()
-                : <String>{};
-            current.add(cleanCId);
-            meta['favouriteClinicIds'] = current.toList();
-            await client.from('users').update({'device_token': jsonEncode(meta)}).eq('id', cleanPId);
-            return true;
-          }
-        }
+        await client.from('patient_clinics').upsert(
+          {'patient_id': cleanPId, 'clinic_id': cleanCId},
+          onConflict: 'patient_id,clinic_id',
+        );
+        return true;
       }
     } catch (e) {
       debugPrint('Supabase direct addClinicToMyFavourites notice: $e');
@@ -2727,41 +2246,16 @@ class ApiService {
       debugPrint('Remove My Favourite Clinic API error (falling back to Supabase): $e');
     }
 
-    // 2. Direct Supabase fallback
+    // 2. Direct Supabase fallback (patient_clinics table only; never mutate users.device_token)
     try {
       final client = SupabaseService.safeClient;
       if (client != null) {
-        try {
-          await client
-              .from('patient_clinics')
-              .delete()
-              .eq('patient_id', cleanPId)
-              .eq('clinic_id', cleanCId);
-          return true;
-        } catch (_) {
-          final userRow = await client
-              .from('users')
-              .select('device_token')
-              .eq('id', cleanPId)
-              .maybeSingle();
-          if (userRow != null) {
-            Map<String, dynamic> meta = {};
-            final raw = (userRow['device_token'] ?? '').toString().trim();
-            if (raw.startsWith('{')) {
-              try {
-                final decoded = jsonDecode(raw);
-                if (decoded is Map) meta = Map<String, dynamic>.from(decoded);
-              } catch (_) {}
-            }
-            final current = meta['favouriteClinicIds'] is List
-                ? (meta['favouriteClinicIds'] as List).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toSet()
-                : <String>{};
-            current.remove(cleanCId);
-            meta['favouriteClinicIds'] = current.toList();
-            await client.from('users').update({'device_token': jsonEncode(meta)}).eq('id', cleanPId);
-            return true;
-          }
-        }
+        await client
+            .from('patient_clinics')
+            .delete()
+            .eq('patient_id', cleanPId)
+            .eq('clinic_id', cleanCId);
+        return true;
       }
     } catch (e) {
       debugPrint('Supabase direct removeClinicFromMyFavourites notice: $e');
@@ -2774,10 +2268,11 @@ class ApiService {
   Future<Map<String, dynamic>> deleteMyAccount() async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/auth/delete-account');
-      final response = await http.delete(
-        url,
-        headers: _headersWithUser(),
-      ).timeout(const Duration(seconds: 35));
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.delete(url, headers: _headersWithUser())
+              : http.delete(url, headers: _headersWithUser()))
+          .timeout(const Duration(seconds: 35));
       Map<String, dynamic> data = <String, dynamic>{};
       try {
         final decoded = jsonDecode(response.body);
@@ -2797,83 +2292,63 @@ class ApiService {
     }
   }
 
-  /// Delete a doctor / dentist permanently from Supabase & Backend API
+  /// Delete a doctor / dentist permanently via authoritative Express Backend API
   Future<bool> deleteDoctor(String doctorId) async {
     if (doctorId.trim().isEmpty) return false;
     final cleanId = doctorId.trim();
 
-    // 1. Primary Express Backend API (runs full FK-safe cascade purge + Auth deletion)
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/dentists/$cleanId');
-      final response = await http.delete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.delete(url, headers: _headersWithUser())
+              : http.delete(url, headers: _headersWithUser()))
+          .timeout(const Duration(seconds: 35));
       if (response.statusCode == 200 || response.statusCode == 204) return true;
     } catch (e) {
       debugPrint('deleteDoctor API error: $e');
     }
 
-    // 2. Direct Supabase Fallback
-    try {
-      final docRes = await Supabase.instance.client
-          .from('dentists')
-          .select('id, user_id')
-          .or('id.eq.$cleanId,user_id.eq.$cleanId')
-          .maybeSingle();
-
-      final dTableId = docRes?['id']?.toString() ?? cleanId;
-      final uId = docRes?['user_id']?.toString();
-
-      try {
-        await Supabase.instance.client.from('referrals').delete().or('doctor_id.eq.$dTableId,assigned_doctor_id.eq.$dTableId,doctor_id.eq.$cleanId');
-      } catch (_) {}
-      await Supabase.instance.client.from('patient_doctors').delete().or('doctor_id.eq.$dTableId,doctor_id.eq.$cleanId');
-      await Supabase.instance.client.from('dentists').delete().or('id.eq.$dTableId,user_id.eq.$cleanId,id.eq.$cleanId');
-
-      if (uId != null && uId.isNotEmpty) {
-        await Supabase.instance.client.from('users').delete().eq('id', uId);
-      } else {
-        await Supabase.instance.client.from('users').delete().eq('id', cleanId);
-      }
-    } catch (sErr) {
-      debugPrint('Supabase direct delete doctor notice: $sErr');
-    }
-    return true;
+    // Direct Supabase fallback & false-success return removed:
+    // Express DELETE /dentists/:id runs full RBAC & FK-safe cascade purge.
+    return false;
   }
 
-  /// Delete a clinic permanently from Supabase & Backend API
+  /// Delete a clinic permanently via authoritative Express Backend API
   Future<bool> deleteClinic(String clinicId) async {
     if (clinicId.trim().isEmpty) return false;
     final cleanId = clinicId.trim();
 
-    // 1. Primary Express Backend API (runs full FK-safe cascade purge + Auth deletion)
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId');
-      final response = await http.delete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.delete(url, headers: _headersWithUser())
+              : http.delete(url, headers: _headersWithUser()))
+          .timeout(const Duration(seconds: 35));
       if (response.statusCode == 200 || response.statusCode == 204) return true;
     } catch (e) {
       debugPrint('deleteClinic API error: $e');
     }
 
-    // 2. Direct Supabase Fallback
-    try {
-      await Supabase.instance.client.from('clinics').delete().eq('id', cleanId);
-    } catch (sErr) {
-      debugPrint('Supabase direct delete clinic notice: $sErr');
-    }
-    return true;
+    // Direct Supabase fallback & false-success return removed:
+    // Express DELETE /clinics/:id runs full RBAC & FK-safe cascade purge.
+    return false;
   }
 
-  /// Delete a problem request from Supabase via backend API
+  /// Delete a problem request via authoritative Express Backend API (Express-first)
   Future<bool> deleteProblemRequest(String id) async {
-    try {
-      await Supabase.instance.client.from('patient_problem_requests').delete().eq('id', id);
-    } catch (sErr) {
-      debugPrint('Supabase direct delete problem request notice: $sErr');
-    }
+    if (id.trim().isEmpty) return false;
+    final cleanId = id.trim();
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/problem-requests/$id');
-      final response = await http.delete(url, headers: _headers).timeout(const Duration(seconds: 10));
-      return response.statusCode == 200;
+      final url = Uri.parse('${ApiConstants.baseUrl}/admin/problem-requests/$cleanId');
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.delete(url, headers: _headers)
+              : http.delete(url, headers: _headers))
+          .timeout(const Duration(seconds: 35));
+      return response.statusCode == 200 || response.statusCode == 204;
     } catch (e) {
       debugPrint('deleteProblemRequest API error: $e');
       return false;
@@ -2908,7 +2383,7 @@ class ApiService {
     try {
       final res = await Supabase.instance.client
           .from('dentists')
-          .select('*, users!user_id(*), clinics!clinic_id(*)')
+          .select('*, users!user_id($_safeUsersJoinColumns), clinics!clinic_id(*)')
           .eq('clinic_id', cleanClinicId)
           .order('created_at', ascending: false);
       return List<dynamic>.from(res);
@@ -3006,7 +2481,7 @@ class ApiService {
   }) async {
     try {
       final url = Uri.parse(ApiConstants.appointments);
-      final response = await http.post(
+      final response = await _httpPost(
         url,
         headers: _headers,
         body: jsonEncode({
@@ -3034,99 +2509,13 @@ class ApiService {
       }
       return resData;
     } catch (e) {
-      // Direct 24/7 Supabase Cloud Fallback (Rule 7)
-      try {
-        final client = Supabase.instance.client;
-        final dateOnly = date.contains('T') ? date.split('T').first : date;
-        String resolvedDentistId = dentistId;
-        String resolvedClinicId = clinicId.trim();
-        if (dentistId.isNotEmpty) {
-          final idsToMatch = <String>{dentistId};
-          try {
-            final dRow = await client
-                .from('dentists')
-                .select('id, user_id, clinic_id')
-                .or('id.eq.$dentistId,user_id.eq.$dentistId')
-                .limit(1)
-                .maybeSingle();
-            if (dRow != null) {
-              if (dRow['id'] != null) {
-                resolvedDentistId = dRow['id'].toString();
-                idsToMatch.add(resolvedDentistId);
-              }
-              if (dRow['user_id'] != null) idsToMatch.add(dRow['user_id'].toString());
-              if (resolvedClinicId.isEmpty && dRow['clinic_id'] != null) {
-                resolvedClinicId = dRow['clinic_id'].toString();
-              }
-            }
-          } catch (_) {}
-
-          final idFilter = idsToMatch.map((id) => 'dentist_id.eq.$id').join(',');
-          final availRec = await client
-              .from('doctor_availability')
-              .select('is_blocked, blocked_reason')
-              .or(idFilter)
-              .eq('date', dateOnly)
-              .limit(1)
-              .maybeSingle()
-              .catchError((_) => null);
-          if (availRec != null && availRec['is_blocked'] == true) {
-            return {
-              'success': false,
-              'isBlocked': true,
-              'message': 'The doctor is unavailable on this date (${availRec['blocked_reason'] ?? 'Blocked / On Leave'}). Please choose another date.',
-            };
-          }
-
-          final existing = await client.from('appointments').select('*').eq('dentist_id', resolvedDentistId).eq('time_slot', timeSlot);
-          final conflict = (existing as List).any((a) {
-            final s = (a['status'] ?? '').toString().toUpperCase();
-            if (s == 'CANCELLED' || s == 'REJECTED') return false;
-            final aDate = (a['date'] ?? '').toString().split('T').first;
-            return aDate == dateOnly;
-          });
-          if (conflict) {
-            return {
-              'success': false,
-              'message': 'The time slot ($timeSlot) is already booked for this doctor on this date. Please select another slot.'
-            };
-          }
-        }
-        final res = await client.from('appointments').insert({
-          'patient_id': patientId,
-          'dentist_id': resolvedDentistId.isNotEmpty ? resolvedDentistId : null,
-          'clinic_id': resolvedClinicId.isNotEmpty ? resolvedClinicId : null,
-          'date': date,
-          'time_slot': timeSlot,
-          'treatment': treatment,
-          'status': 'PENDING',
-        }).select().single();
-        if (resolvedDentistId.isNotEmpty) {
-          try {
-            await client.from('notifications').insert({
-              'recipient_role': 'Dentist',
-              'recipient_id': resolvedDentistId,
-              'title': 'New Appointment Booking',
-              'message': 'Patient booked an appointment ($treatment) on $dateOnly at $timeSlot. Status: PENDING.',
-              'type': 'appointment_request',
-            });
-          } catch (_) {}
-        }
-        if (resolvedClinicId.isNotEmpty) {
-          try {
-            await client.from('notifications').insert({
-              'recipient_role': 'Clinic',
-              'recipient_id': resolvedClinicId,
-              'title': 'New Appointment Booking',
-              'message': 'A patient booked an appointment on $dateOnly at $timeSlot. Status: PENDING.',
-              'type': 'clinic_appointment_booked',
-            });
-          } catch (_) {}
-        }
-        return {'success': true, 'message': 'Appointment request submitted successfully.', 'appointment': res};
-      } catch (err) {
-        return {'success': false, 'message': 'Failed to create appointment: $err'};
-      }
+      debugPrint('Create appointment API error: $e');
+      // Direct Supabase appointments/notifications INSERT fallback removed:
+      // Migration 09 restricts client writes; Express POST /appointments enforces slot locks & notifications.
+      return {
+        'success': false,
+        'message': 'Unable to create appointment right now. Please check your connection and try again.',
+      };
     }
   }
 
@@ -3171,7 +2560,7 @@ class ApiService {
       final client = Supabase.instance.client;
       var query = client.from('appointments').select(
         '*, patient:users!patient_id(id, name, email, phone, city, pincode, age, gender), '
-        'dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users(id, name, phone, email, biometric_token), clinics(id, clinic_name, location)), '
+        'dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users(id, name, phone, email), clinics(id, clinic_name, location)), '
         'clinic:clinics!clinic_id(id, clinic_name, location)',
       );
       if (clinicId != null && clinicId.isNotEmpty) {
@@ -3261,7 +2650,7 @@ class ApiService {
           .from('appointments')
           .select(
             '*, patient:users!patient_id(id, name, email, phone), '
-            'dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, users(id, name, phone, email, biometric_token), clinics(id, clinic_name, location)), '
+            'dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, users(id, name, phone, email), clinics(id, clinic_name, location)), '
             'clinic:clinics!clinic_id(id, clinic_name, location)',
           )
           .order('created_at', ascending: false)
@@ -4249,102 +3638,62 @@ class ApiService {
       'sharedWith': <Map<String, dynamic>>[],
     };
 
-    final isXray = category == 'Dental X-ray' || category == 'X-Ray / Scan';
+    // 2. Save metadata + storageKey via authoritative Express POST /records
+    // (Direct Supabase medical_records INSERT is revoked under Migration 09).
+    try {
+      final response = await _httpPost(
+        Uri.parse(ApiConstants.records),
+        headers: _headers,
+        body: jsonEncode({
+          'patientId': resolvedPatientId,
+          'patientName': patientName.trim(),
+          'recordSource': 'patient_upload',
+          'type': notesMeta['type'],
+          'title': cleanTitle,
+          'category': category,
+          'description': description.trim(),
+          if (doctorName.trim().isNotEmpty) 'doctorName': doctorName.trim(),
+          if (hospitalOrLabName.trim().isNotEmpty) 'clinicName': hospitalOrLabName.trim(),
+          if (hospitalOrLabName.trim().isNotEmpty) 'hospitalOrLabName': hospitalOrLabName.trim(),
+          if (recordDate.trim().isNotEmpty) 'recordDate': recordDate.trim(),
+          'captureSource': notesMeta['captureSource'],
+          'pageCount': notesMeta['pageCount'],
+          'fileName': fileName.trim(),
+          'fileType': ext.toUpperCase(),
+          'mimeType': notesMeta['mimeType'],
+          'fileSize': fileSize,
+          'storageKey': storageKey,
+        }),
+      ).timeout(const Duration(seconds: 35));
 
-    // 2. Save metadata + storageKey directly to Supabase PostgreSQL public.medical_records
-    final client = SupabaseService.safeClient;
-    if (client != null) {
-      try {
-        final inserted = await client
-          .from('medical_records')
-          .insert({
-            'patient_id': resolvedPatientId,
-            'diagnosis': cleanTitle,
-            'notes': jsonEncode(notesMeta),
-            'prescriptions': <dynamic>[],
-            'xray_urls': isXray ? <String>[storageKey] : <String>[],
-            'lab_report_urls': !isXray ? <String>[storageKey] : <String>[],
-          })
-          .select()
-          .single();
-
-      onProgress?.call(1.0);
-      final formatted = formatMedicalRecordRow(Map<String, dynamic>.from(inserted));
-      _fallbackMedicalRecords.removeWhere((r) => r['id'] == formatted['id']);
-      _fallbackMedicalRecords.insert(0, formatted);
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : null;
+      if ((response.statusCode == 200 || response.statusCode == 201) &&
+          decoded is Map &&
+          decoded['success'] == true &&
+          decoded['record'] is Map) {
+        onProgress?.call(1.0);
+        final formatted = formatMedicalRecordRow(Map<String, dynamic>.from(decoded['record']));
+        _fallbackMedicalRecords.removeWhere((r) => r['id'] == formatted['id']);
+        _fallbackMedicalRecords.insert(0, formatted);
         return {
           'success': true,
           'message': 'Health record uploaded successfully.',
           'record': formatted,
         };
-      } catch (supaErr) {
-        debugPrint('Supabase direct insert medical_record notice: $supaErr');
       }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (decoded is Map ? decoded['message']?.toString() : null) ??
+            'Failed to save health record (HTTP ${response.statusCode}).',
+      };
+    } catch (e) {
+      debugPrint('Upload medical record API error: $e');
+      return {
+        'success': false,
+        'message': 'Unable to save health record right now. Please check your connection and try again.',
+      };
     }
-
-    // 3. Express Backend API fallback
-    try {
-      final response = await http
-          .post(
-            Uri.parse(ApiConstants.records),
-            headers: _headers,
-            body: jsonEncode({
-              'patientId': resolvedPatientId,
-              'patientName': patientName.trim(),
-              'recordSource': 'patient_upload',
-              'type': notesMeta['type'],
-              'title': cleanTitle,
-              'category': category,
-              'description': description.trim(),
-              if (doctorName.trim().isNotEmpty) 'doctorName': doctorName.trim(),
-              if (hospitalOrLabName.trim().isNotEmpty) 'clinicName': hospitalOrLabName.trim(),
-              if (hospitalOrLabName.trim().isNotEmpty) 'hospitalOrLabName': hospitalOrLabName.trim(),
-              if (recordDate.trim().isNotEmpty) 'recordDate': recordDate.trim(),
-              'captureSource': notesMeta['captureSource'],
-              'pageCount': notesMeta['pageCount'],
-              'fileName': fileName.trim(),
-              'fileType': ext.toUpperCase(),
-              'mimeType': notesMeta['mimeType'],
-              'fileSize': fileSize,
-              'storageKey': storageKey,
-            }),
-          )
-          .timeout(const Duration(seconds: 35));
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true && data['record'] is Map) {
-          onProgress?.call(1.0);
-          final formatted = formatMedicalRecordRow(Map<String, dynamic>.from(data['record']));
-          _fallbackMedicalRecords.removeWhere((r) => r['id'] == formatted['id']);
-          _fallbackMedicalRecords.insert(0, formatted);
-          return {
-            'success': true,
-            'message': 'Health record uploaded successfully.',
-            'record': formatted,
-          };
-        }
-      }
-    } catch (_) {}
-
-    // 4. Resilient local/test persistence fallback
-    final fallbackRow = formatMedicalRecordRow({
-      'id': 'rec-${DateTime.now().millisecondsSinceEpoch}',
-      'patient_id': resolvedPatientId,
-      'diagnosis': cleanTitle,
-      'notes': jsonEncode(notesMeta),
-      'xray_urls': isXray ? <String>[storageKey] : <String>[],
-      'lab_report_urls': !isXray ? <String>[storageKey] : <String>[],
-      'created_at': nowIso,
-      'updated_at': nowIso,
-    });
-    _fallbackMedicalRecords.insert(0, fallbackRow);
-    onProgress?.call(1.0);
-    return {
-      'success': true,
-      'message': 'Health record uploaded successfully.',
-      'record': fallbackRow,
-    };
   }
 
   /// Patient: Edit record details (Record Name, Category, Description) — Patient Owner Only
@@ -4366,54 +3715,39 @@ class ApiService {
     final resolvedPatientId = (await _resolvePatientUuid(patientId)) ?? patientId.trim();
     final nowIso = DateTime.now().toIso8601String();
 
-    // 1. Direct Supabase ownership check & update
+    // 1. Primary: Authenticated Express Backend API (enforces JWT ownership & bypasses strict RLS via service_role)
     try {
-      final client = Supabase.instance.client;
-      final existing = await client.from('medical_records').select('*').eq('id', recordId).maybeSingle();
-      if (existing != null) {
-        final ownerId = (existing['patient_id'] ?? '').toString();
-        if (ownerId.isNotEmpty && ownerId != resolvedPatientId && ownerId != patientId.trim()) {
-          return {
-            'success': false,
-            'statusCode': 403,
-            'message': 'Access Denied: Only the patient owner can edit this record.',
-          };
+      final url = Uri.parse('${ApiConstants.records}/$recordId');
+      final response = await _httpPut(
+        url,
+        headers: _headers,
+        body: jsonEncode({
+          'title': cleanTitle,
+          'category': category,
+          'description': description.trim(),
+        }),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200 && decoded is Map && decoded['success'] == true) {
+        final rec = decoded['record'] is Map ? Map<String, dynamic>.from(decoded['record'] as Map) : null;
+        if (rec != null) {
+          final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recordId);
+          if (idx != -1) _fallbackMedicalRecords[idx] = rec;
         }
-        final notesMeta = _parseNotesJson(existing['notes']);
-        notesMeta['title'] = cleanTitle;
-        notesMeta['category'] = category;
-        notesMeta['description'] = description.trim();
-        notesMeta['subtitle'] = description.trim().isNotEmpty ? description.trim() : category;
-        notesMeta['type'] = category == 'Dental X-ray'
-            ? 'xray'
-            : (category == 'Prescription' ? 'prescription' : 'document');
-        notesMeta['updatedAt'] = nowIso;
-
-        final updated = await client
-            .from('medical_records')
-            .update({
-              'diagnosis': cleanTitle,
-              'notes': jsonEncode(notesMeta),
-              'updated_at': nowIso,
-            })
-            .eq('id', recordId)
-            .select()
-            .single();
-
-        final formatted = formatMedicalRecordRow(Map<String, dynamic>.from(updated));
-        final idx = _fallbackMedicalRecords.indexWhere((r) => r['id'] == recordId);
-        if (idx != -1) _fallbackMedicalRecords[idx] = formatted;
+        return Map<String, dynamic>.from(decoded);
+      }
+      if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
         return {
-          'success': true,
-          'message': 'Record details updated successfully.',
-          'record': formatted,
+          'success': false,
+          'statusCode': response.statusCode,
+          'message': (decoded is Map ? decoded['message']?.toString() : null) ?? 'Failed to update record.',
         };
       }
     } catch (e) {
-      debugPrint('Supabase direct update medical_record notice: $e');
+      debugPrint('Express updatePatientDentalRecord notice: $e');
     }
 
-    // 2. Fallback in-memory / backend update
+    // 2. Fallback in-memory check (unit/offline test environments)
     final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recordId);
     if (idx != -1) {
       final existing = _fallbackMedicalRecords[idx];
@@ -4452,30 +3786,24 @@ class ApiService {
   }) async {
     final resolvedPatientId = (await _resolvePatientUuid(patientId)) ?? patientId.trim();
 
-    // 1. Direct Supabase ownership check & delete
+    // 1. Primary: Authenticated Express Backend API (enforces JWT ownership & cascades storage cleanup via service_role)
     try {
-      final client = Supabase.instance.client;
-      final existing = await client.from('medical_records').select('*').eq('id', recordId).maybeSingle();
-      if (existing != null) {
-        final ownerId = (existing['patient_id'] ?? '').toString();
-        if (ownerId.isNotEmpty && ownerId != resolvedPatientId && ownerId != patientId.trim()) {
-          return {
-            'success': false,
-            'statusCode': 403,
-            'message': 'Access Denied: Only the patient owner can delete this record.',
-          };
-        }
-        final formatted = formatMedicalRecordRow(Map<String, dynamic>.from(existing));
-        final storageKey = (formatted['storageKey'] ?? '').toString();
-        if (storageKey.isNotEmpty) {
-          _recordBytesCache.remove(storageKey);
-        }
-        await client.from('medical_records').delete().eq('id', recordId);
+      final url = Uri.parse('${ApiConstants.records}/$recordId');
+      final response = await _httpDelete(url, headers: _headers).timeout(const Duration(seconds: 35));
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200 && decoded is Map && decoded['success'] == true) {
         _fallbackMedicalRecords.removeWhere((r) => r['id']?.toString() == recordId);
-        return {'success': true, 'message': 'Health record deleted.'};
+        return Map<String, dynamic>.from(decoded);
+      }
+      if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
+        return {
+          'success': false,
+          'statusCode': response.statusCode,
+          'message': (decoded is Map ? decoded['message']?.toString() : null) ?? 'Failed to delete record.',
+        };
       }
     } catch (e) {
-      debugPrint('Supabase direct delete medical_record notice: $e');
+      debugPrint('Express deletePatientDentalRecord notice: $e');
     }
 
     // 2. Fallback in-memory check & delete
@@ -4525,18 +3853,53 @@ class ApiService {
 
     String effectiveDocId = doctorId.trim();
     String effectiveDocUserId = (doctorUserId ?? '').trim();
-    try {
-      final client = Supabase.instance.client;
-      final uuidRegex = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
-      if (uuidRegex.hasMatch(effectiveDocId)) {
-        final d = await client.from('dentists').select('id, user_id').or('id.eq.$effectiveDocId,user_id.eq.$effectiveDocId').maybeSingle();
-        if (d != null) {
-          effectiveDocId = d['id']?.toString() ?? effectiveDocId;
-          effectiveDocUserId = d['user_id']?.toString() ?? effectiveDocUserId;
-        }
-      }
-    } catch (_) {}
 
+    // 1. Primary: Authenticated Express Backend API (persists share metadata & dispatches RECORD_SHARED notification server-side)
+    try {
+      final url = Uri.parse('${ApiConstants.records}/share');
+      final response = await _httpPost(
+        url,
+        headers: _headers,
+        body: jsonEncode({
+          'patientId': resolvedPatientId,
+          'patientName': patientName.trim().isNotEmpty ? patientName.trim() : 'Patient',
+          'recordIds': recordIds,
+          'doctorId': effectiveDocId,
+          if (effectiveDocUserId.isNotEmpty) 'doctorUserId': effectiveDocUserId,
+          if (doctorEmail != null && doctorEmail.trim().isNotEmpty) 'doctorEmail': doctorEmail.trim().toLowerCase(),
+          'doctorName': doctorName.trim().isNotEmpty ? doctorName.trim() : 'Doctor',
+          if (doctorSpecialty != null && doctorSpecialty.trim().isNotEmpty) 'doctorSpecialty': doctorSpecialty.trim(),
+          if (doctorClinic != null && doctorClinic.trim().isNotEmpty) 'doctorClinic': doctorClinic.trim(),
+        }),
+      ).timeout(const Duration(seconds: 35));
+
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200 && decoded is Map && decoded['success'] == true) {
+        final rawRecords = decoded['records'];
+        if (rawRecords is List) {
+          for (final item in rawRecords) {
+            if (item is Map) {
+              final recMap = Map<String, dynamic>.from(item);
+              final recId = recMap['id']?.toString() ?? '';
+              final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recId);
+              if (idx != -1) _fallbackMedicalRecords[idx] = recMap;
+            }
+          }
+        }
+        return Map<String, dynamic>.from(decoded);
+      }
+      if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
+        return {
+          'success': false,
+          'statusCode': response.statusCode,
+          'message': (decoded is Map ? decoded['message']?.toString() : null) ?? 'Failed to share selected records.',
+        };
+      }
+    } catch (e) {
+      debugPrint('Express shareDentalRecordsWithDoctor notice: $e');
+    }
+
+    // 2. Offline / unit-test in-memory fallback (never performs direct client notifications INSERT)
     final shareEntry = <String, dynamic>{
       'doctorId': effectiveDocId,
       'doctorUserId': effectiveDocUserId,
@@ -4552,110 +3915,45 @@ class ApiService {
     final updatedList = <Map<String, dynamic>>[];
 
     for (final recId in recordIds) {
-      bool updatedInSupabase = false;
-      try {
-        final client = Supabase.instance.client;
-        final existing = await client.from('medical_records').select('*').eq('id', recId).maybeSingle();
-        if (existing != null) {
-          final ownerId = (existing['patient_id'] ?? '').toString();
-          if (ownerId.isNotEmpty && ownerId != resolvedPatientId && ownerId != patientId.trim()) {
-            return {
-              'success': false,
-              'statusCode': 403,
-              'message': 'Access Denied: You can only share your own health records.',
-            };
-          }
-          final notesMeta = _parseNotesJson(existing['notes']);
-          final List<Map<String, dynamic>> currentShares = [];
-          if (notesMeta['sharedWith'] is List) {
-            for (final s in (notesMeta['sharedWith'] as List)) {
-              if (s is Map) {
-                final sDocId = (s['doctorId'] ?? '').toString().toLowerCase();
-                final sUserId = (s['doctorUserId'] ?? '').toString().toLowerCase();
-                final matchesTarget = (effectiveDocId.isNotEmpty && (sDocId == effectiveDocId.toLowerCase() || sUserId == effectiveDocId.toLowerCase())) ||
-                    (effectiveDocUserId.isNotEmpty && (sDocId == effectiveDocUserId.toLowerCase() || sUserId == effectiveDocUserId.toLowerCase()));
-                if (!matchesTarget) {
-                  currentShares.add(Map<String, dynamic>.from(s));
-                }
+      final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recId);
+      if (idx != -1) {
+        final existing = _fallbackMedicalRecords[idx];
+        final ownerId = (existing['patientId'] ?? '').toString();
+        if (ownerId.isNotEmpty && ownerId != resolvedPatientId && ownerId != patientId.trim()) {
+          return {
+            'success': false,
+            'statusCode': 403,
+            'message': 'Access Denied: You can only share your own health records.',
+          };
+        }
+        final updated = Map<String, dynamic>.from(existing);
+        final List<Map<String, dynamic>> currentShares = [];
+        if (updated['sharedWith'] is List) {
+          for (final s in (updated['sharedWith'] as List)) {
+            if (s is Map) {
+              final sDocId = (s['doctorId'] ?? '').toString().toLowerCase();
+              final sUserId = (s['doctorUserId'] ?? '').toString().toLowerCase();
+              final matchesTarget = (effectiveDocId.isNotEmpty && (sDocId == effectiveDocId.toLowerCase() || sUserId == effectiveDocId.toLowerCase())) ||
+                  (effectiveDocUserId.isNotEmpty && (sDocId == effectiveDocUserId.toLowerCase() || sUserId == effectiveDocUserId.toLowerCase()));
+              if (!matchesTarget) {
+                currentShares.add(Map<String, dynamic>.from(s));
               }
             }
           }
-          currentShares.add(shareEntry);
-          notesMeta['sharedWith'] = currentShares;
-          notesMeta['updatedAt'] = sharedAt;
-
-          final updated = await client
-              .from('medical_records')
-              .update({
-                'notes': jsonEncode(notesMeta),
-                'updated_at': sharedAt,
-              })
-              .eq('id', recId)
-              .select()
-              .single();
-
-          final formatted = formatMedicalRecordRow(Map<String, dynamic>.from(updated));
-          updatedList.add(formatted);
-          final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recId);
-          if (idx != -1) _fallbackMedicalRecords[idx] = formatted;
-          updatedInSupabase = true;
         }
-      } catch (e) {
-        debugPrint('Supabase direct share record notice: $e');
+        currentShares.add(shareEntry);
+        updated['sharedWith'] = currentShares;
+        updated['updatedAt'] = sharedAt;
+        _fallbackMedicalRecords[idx] = updated;
+        updatedList.add(updated);
       }
-
-      if (!updatedInSupabase) {
-        final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recId);
-        if (idx != -1) {
-          final existing = _fallbackMedicalRecords[idx];
-          final ownerId = (existing['patientId'] ?? '').toString();
-          if (ownerId.isNotEmpty && ownerId != resolvedPatientId && ownerId != patientId.trim()) {
-            return {
-              'success': false,
-              'statusCode': 403,
-              'message': 'Access Denied: You can only share your own health records.',
-            };
-          }
-          final updated = Map<String, dynamic>.from(existing);
-          final List<Map<String, dynamic>> currentShares = [];
-          if (updated['sharedWith'] is List) {
-            for (final s in (updated['sharedWith'] as List)) {
-              if (s is Map) {
-                final sDocId = (s['doctorId'] ?? '').toString().toLowerCase();
-                final sUserId = (s['doctorUserId'] ?? '').toString().toLowerCase();
-                final matchesTarget = (effectiveDocId.isNotEmpty && (sDocId == effectiveDocId.toLowerCase() || sUserId == effectiveDocId.toLowerCase())) ||
-                    (effectiveDocUserId.isNotEmpty && (sDocId == effectiveDocUserId.toLowerCase() || sUserId == effectiveDocUserId.toLowerCase()));
-                if (!matchesTarget) {
-                  currentShares.add(Map<String, dynamic>.from(s));
-                }
-              }
-            }
-          }
-          currentShares.add(shareEntry);
-          updated['sharedWith'] = currentShares;
-          updated['updatedAt'] = sharedAt;
-          _fallbackMedicalRecords[idx] = updated;
-          updatedList.add(updated);
-        }
-      }
-    }
-
-    // Notify Doctor asynchronously
-    if (updatedList.isNotEmpty) {
-      createInAppNotification(
-        recipientRole: 'Dentist',
-        recipientId: effectiveDocId.isNotEmpty ? effectiveDocId : effectiveDocUserId,
-        title: 'New Health Records Shared',
-        message: '${patientName.trim().isNotEmpty ? patientName.trim() : "A patient"} shared ${updatedList.length} health record(s) with you.',
-        type: 'RECORD_SHARED',
-      );
     }
 
     return {
       'success': updatedList.isNotEmpty,
       'message': updatedList.isNotEmpty
           ? 'Shared ${updatedList.length} record(s) with $doctorName.'
-          : 'Could not find selected records to share.',
+          : 'Could not share selected records.',
       'records': updatedList,
     };
   }
@@ -4670,71 +3968,35 @@ class ApiService {
     final cleanDocId = doctorId.trim().toLowerCase();
     final nowIso = DateTime.now().toIso8601String();
 
-    final targetDocIds = <String>{cleanDocId};
+    // 1. Primary: Authenticated Express Backend API
     try {
-      final client = Supabase.instance.client;
-      final uuidRegex = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
-      if (uuidRegex.hasMatch(doctorId.trim())) {
-        final d = await client.from('dentists').select('id, user_id').or('id.eq.${doctorId.trim()},user_id.eq.${doctorId.trim()}').maybeSingle();
-        if (d != null) {
-          if (d['id'] != null) targetDocIds.add(d['id'].toString().toLowerCase());
-          if (d['user_id'] != null) targetDocIds.add(d['user_id'].toString().toLowerCase());
+      final url = Uri.parse('${ApiConstants.records}/$recordId/revoke-share');
+      final response = await _httpPost(
+        url,
+        headers: _headers,
+        body: jsonEncode({'doctorId': doctorId.trim()}),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = jsonDecode(response.body);
+      if (response.statusCode == 200 && decoded is Map && decoded['success'] == true) {
+        final rec = decoded['record'] is Map ? Map<String, dynamic>.from(decoded['record'] as Map) : null;
+        if (rec != null) {
+          final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recordId);
+          if (idx != -1) _fallbackMedicalRecords[idx] = rec;
         }
+        return Map<String, dynamic>.from(decoded);
       }
-    } catch (_) {}
-
-    // 1. Direct Supabase ownership check & revoke
-    try {
-      final client = Supabase.instance.client;
-      final existing = await client.from('medical_records').select('*').eq('id', recordId).maybeSingle();
-      if (existing != null) {
-        final ownerId = (existing['patient_id'] ?? '').toString();
-        if (ownerId.isNotEmpty && ownerId != resolvedPatientId && ownerId != patientId.trim()) {
-          return {
-            'success': false,
-            'statusCode': 403,
-            'message': 'Access Denied: Only the patient owner can revoke sharing permissions.',
-          };
-        }
-        final notesMeta = _parseNotesJson(existing['notes']);
-        final List<Map<String, dynamic>> remainingShares = [];
-        if (notesMeta['sharedWith'] is List) {
-          for (final s in (notesMeta['sharedWith'] as List)) {
-            if (s is Map) {
-              final sDocId = (s['doctorId'] ?? '').toString().trim().toLowerCase();
-              final sUserId = (s['doctorUserId'] ?? '').toString().trim().toLowerCase();
-              final sEmail = (s['doctorEmail'] ?? '').toString().trim().toLowerCase();
-              if (!targetDocIds.contains(sDocId) && !targetDocIds.contains(sUserId) && !targetDocIds.contains(sEmail)) {
-                remainingShares.add(Map<String, dynamic>.from(s));
-              }
-            }
-          }
-        }
-        notesMeta['sharedWith'] = remainingShares;
-        notesMeta['updatedAt'] = nowIso;
-
-        final updated = await client
-            .from('medical_records')
-            .update({
-              'notes': jsonEncode(notesMeta),
-              'updated_at': nowIso,
-            })
-            .eq('id', recordId)
-            .select()
-            .single();
-
-        final formatted = formatMedicalRecordRow(Map<String, dynamic>.from(updated));
-        final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recordId);
-        if (idx != -1) _fallbackMedicalRecords[idx] = formatted;
+      if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
         return {
-          'success': true,
-          'message': 'Sharing permission revoked.',
-          'record': formatted,
+          'success': false,
+          'statusCode': response.statusCode,
+          'message': (decoded is Map ? decoded['message']?.toString() : null) ?? 'Failed to revoke sharing permission.',
         };
       }
     } catch (e) {
-      debugPrint('Supabase direct revoke share notice: $e');
+      debugPrint('Express revokeDentalRecordShare notice: $e');
     }
+
+    final targetDocIds = <String>{cleanDocId};
 
     // 2. Fallback in-memory revoke
     final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recordId);
@@ -4924,98 +4186,57 @@ class ApiService {
     String? doctorQualification,
     bool approvedByDoctor = true,
   }) async {
-    // 1. Express backend API first (resolves doctor specialization, UUIDs & appointment link)
+    // 1. Authoritative Express backend API (resolves doctor specialization, UUIDs & appointment link;
+    // direct Supabase medical_records INSERT is revoked under Migration 09).
     try {
       final url = Uri.parse(ApiConstants.records);
-      final response = await http
-          .post(
-            url,
-            headers: _headers,
-            body: jsonEncode({
-              'patientId': patientId,
-              if (patientName != null && patientName.trim().isNotEmpty) 'patientName': patientName.trim(),
-              if (dentistId != null && dentistId.trim().isNotEmpty) 'dentistId': dentistId.trim(),
-              if (appointmentId != null && appointmentId.trim().isNotEmpty) 'appointmentId': appointmentId.trim(),
-              'recordSource': 'doctor_issued',
-              'type': type,
-              'category': type == 'xray' ? 'Dental X-ray' : (type == 'prescription' ? 'Prescription' : 'Other'),
-              'title': title,
-              'subtitle': subtitle,
-              'doctorName': doctorName,
-              'clinicName': clinicName,
-              if (specialty != null && specialty.trim().isNotEmpty) 'specialty': specialty.trim(),
-              if (department != null && department.trim().isNotEmpty) 'department': department.trim(),
-              if (diagnosis != null && diagnosis.trim().isNotEmpty) 'diagnosis': diagnosis.trim(),
-              if (symptoms != null && symptoms.trim().isNotEmpty) 'symptoms': symptoms.trim(),
-              if (clinicalSections != null && clinicalSections.isNotEmpty) 'clinicalSections': clinicalSections,
-              if (followUpDate != null && followUpDate.trim().isNotEmpty) 'followUpDate': followUpDate.trim(),
-              if (instructions != null && instructions.trim().isNotEmpty) 'instructions': instructions.trim(),
-              if (doctorQualification != null && doctorQualification.trim().isNotEmpty)
-                'doctorQualification': doctorQualification.trim(),
-              'approvedByDoctor': approvedByDoctor,
-              'items': items,
-            }),
-          )
-          .timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        final decoded = jsonDecode(response.body);
-        if (decoded is Map<String, dynamic> && decoded['success'] == true) {
-          return decoded;
-        }
+      final response = await _httpPost(
+        url,
+        headers: _headers,
+        body: jsonEncode({
+          'patientId': patientId,
+          if (patientName != null && patientName.trim().isNotEmpty) 'patientName': patientName.trim(),
+          if (dentistId != null && dentistId.trim().isNotEmpty) 'dentistId': dentistId.trim(),
+          if (appointmentId != null && appointmentId.trim().isNotEmpty) 'appointmentId': appointmentId.trim(),
+          'recordSource': 'doctor_issued',
+          'type': type,
+          'category': type == 'xray' ? 'Dental X-ray' : (type == 'prescription' ? 'Prescription' : 'Other'),
+          'title': title,
+          'subtitle': subtitle,
+          'doctorName': doctorName,
+          'clinicName': clinicName,
+          if (specialty != null && specialty.trim().isNotEmpty) 'specialty': specialty.trim(),
+          if (department != null && department.trim().isNotEmpty) 'department': department.trim(),
+          if (diagnosis != null && diagnosis.trim().isNotEmpty) 'diagnosis': diagnosis.trim(),
+          if (symptoms != null && symptoms.trim().isNotEmpty) 'symptoms': symptoms.trim(),
+          if (clinicalSections != null && clinicalSections.isNotEmpty) 'clinicalSections': clinicalSections,
+          if (followUpDate != null && followUpDate.trim().isNotEmpty) 'followUpDate': followUpDate.trim(),
+          if (instructions != null && instructions.trim().isNotEmpty) 'instructions': instructions.trim(),
+          if (doctorQualification != null && doctorQualification.trim().isNotEmpty)
+            'doctorQualification': doctorQualification.trim(),
+          'approvedByDoctor': approvedByDoctor,
+          'items': items,
+        }),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : null;
+      if ((response.statusCode == 200 || response.statusCode == 201) &&
+          decoded is Map<String, dynamic> &&
+          decoded['success'] == true) {
+        return decoded;
       }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (decoded is Map ? decoded['message']?.toString() : null) ??
+            'Failed to create medical record (HTTP ${response.statusCode}).',
+      };
     } catch (e) {
       debugPrint('Create medical record API notice: $e');
-    }
-
-    // 2. Direct Supabase fallback
-    final resolvedPatientId = (await _resolvePatientUuid(patientId)) ?? patientId.trim();
-    final nowIso = DateTime.now().toIso8601String();
-    final notesMeta = {
-      'recordSource': 'doctor_issued',
-      'type': type,
-      'title': title,
-      'category': type == 'xray' ? 'Dental X-ray' : (type == 'prescription' ? 'Prescription' : 'Other'),
-      'description': subtitle,
-      'subtitle': subtitle,
-      if (patientName != null && patientName.trim().isNotEmpty) 'patientName': patientName.trim(),
-      if (dentistId != null && dentistId.trim().isNotEmpty) 'dentistId': dentistId.trim(),
-      if (appointmentId != null && appointmentId.trim().isNotEmpty) 'appointmentId': appointmentId.trim(),
-      if (specialty != null && specialty.trim().isNotEmpty) 'specialty': specialty.trim(),
-      if (department != null && department.trim().isNotEmpty) 'department': department.trim(),
-      'diagnosis': (diagnosis ?? title).trim(),
-      if (symptoms != null && symptoms.trim().isNotEmpty) 'symptoms': symptoms.trim(),
-      if (clinicalSections != null && clinicalSections.isNotEmpty) 'clinicalSections': clinicalSections,
-      if (followUpDate != null && followUpDate.trim().isNotEmpty) 'followUpDate': followUpDate.trim(),
-      if (instructions != null && instructions.trim().isNotEmpty) 'instructions': instructions.trim(),
-      if (doctorQualification != null && doctorQualification.trim().isNotEmpty)
-        'doctorQualification': doctorQualification.trim(),
-      'approvedByDoctor': approvedByDoctor,
-      'doctorName': doctorName,
-      'clinicName': clinicName,
-      'uploadedAt': nowIso,
-      'updatedAt': nowIso,
-      'sharedWith': <Map<String, dynamic>>[],
-    };
-
-    try {
-      final uuidRegex = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
-      final insertPayload = <String, dynamic>{
-        'patient_id': resolvedPatientId,
-        if (dentistId != null && uuidRegex.hasMatch(dentistId.trim())) 'dentist_id': dentistId.trim(),
-        if (appointmentId != null && uuidRegex.hasMatch(appointmentId.trim())) 'appointment_id': appointmentId.trim(),
-        'diagnosis': (diagnosis ?? title).trim(),
-        'notes': jsonEncode(notesMeta),
-        'prescriptions': items,
+      return {
+        'success': false,
+        'message': 'Unable to create medical record right now. Please check your connection and try again.',
       };
-      final inserted = await Supabase.instance.client
-          .from('medical_records')
-          .insert(insertPayload)
-          .select()
-          .single();
-      return {'success': true, 'record': formatMedicalRecordRow(Map<String, dynamic>.from(inserted))};
-    } catch (_) {}
-
-    return {'success': false, 'message': 'Failed to create medical record.'};
+    }
   }
 
   /// Fetch dynamic specialty clinical config (triage categories & prescription schema) for a specialty or doctor.
@@ -5099,108 +4320,101 @@ class ApiService {
     String? referringDentistName,
     String? escalationType,
   }) async {
-    final bool isDirectReferral = preferredDoctorId != null && preferredDoctorId.isNotEmpty;
-    final bool isCoordEscalation = !isDirectReferral && escalationType?.toUpperCase() == 'COORDINATOR_ASSISTANCE';
-    final String initialStatus = isDirectReferral
-        ? 'DENTIST_ASSIGNED'
-        : (isCoordEscalation ? 'SUBMITTED' : 'PENDING_ADMIN_REVIEW');
+    final Map<String, dynamic> expressPayload = {
+      'problemCategory': problemCategory,
+      'problemDescription': problemDescription,
+      if (specialty != null && specialty.trim().isNotEmpty) 'specialty': specialty.trim(),
+      if (escalationType != null && escalationType.trim().isNotEmpty) 'escalationType': escalationType.trim(),
+      if (symptoms != null) 'symptoms': symptoms,
+      if (preferredLocation != null) 'preferredLocation': preferredLocation,
+      if (attachments != null) 'attachments': attachments,
+      if (patientName != null) 'patientName': patientName,
+      if (patientPhone != null) 'patientPhone': patientPhone,
+      if (city != null) 'city': city,
+      if (pincode != null) 'pincode': pincode,
+      if (state != null) 'state': state,
+      if (preferredDoctorId != null && preferredDoctorId.trim().isNotEmpty)
+        'preferredDoctorId': preferredDoctorId.trim(),
+      if (preferredDoctorName != null && preferredDoctorName.trim().isNotEmpty)
+        'preferredDoctorName': preferredDoctorName.trim(),
+      if (preferredDoctorClinic != null && preferredDoctorClinic.trim().isNotEmpty)
+        'preferredDoctorClinic': preferredDoctorClinic.trim(),
+      if (referringDentistId != null && referringDentistId.trim().isNotEmpty)
+        'referringDentistId': referringDentistId.trim(),
+      if (referringDentistName != null && referringDentistName.trim().isNotEmpty)
+        'referringDentistName': referringDentistName.trim(),
+    };
 
-    // 1. Try Supabase direct first
-    try {
-      final currentUserId = SupabaseService.safeCurrentUser?.id;
-      final payload = {
-        if (currentUserId != null && currentUserId.isNotEmpty) 'patient_id': currentUserId,
-        'problem_category': problemCategory,
-        'problem_description': problemDescription,
-        'symptoms': [
-          if (specialty != null && specialty.trim().isNotEmpty) 'Specialty: ${specialty.trim()}',
-          if (isCoordEscalation) 'Coordinator Assistance Escalation',
-          if (symptoms != null && symptoms.trim().isNotEmpty) symptoms.trim(),
-        ].join(' • '),
-        'preferred_location': preferredLocation ?? '',
-        'attachments': attachments ?? [],
-        'city': city ?? '',
-        'pincode': pincode ?? '',
-        'state': state ?? '',
-        'status': initialStatus,
-        if (isDirectReferral) ...{
-          'suggested_dentist_id': preferredDoctorId,
-          'admin_notes': 'Referral directly assigned to ${preferredDoctorName ?? 'Specialist'}',
-        },
-        if (isCoordEscalation)
-          'admin_notes': 'Coordinator assistance requested${specialty != null && specialty.isNotEmpty ? ' for $specialty' : ''}.\nCOORD_META:${jsonEncode({'escalationType': 'COORDINATOR_ASSISTANCE', 'specialty': specialty ?? '', 'coordinatorStatus': 'Submitted', 'followUpNotes': []})}',
-      };
-      final res = await Supabase.instance.client.from('patient_problem_requests').insert(payload).select().single();
-      if (res.isNotEmpty) {
-        // Also dispatch asynchronously to Express backend DB so both central DBs stay 100% in sync
-        http.post(
-          Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests'),
-          headers: _headers,
-          body: jsonEncode({
-            'problemCategory': problemCategory,
-            'problemDescription': problemDescription,
-            if (specialty != null && specialty.trim().isNotEmpty) 'specialty': specialty.trim(),
-            if (escalationType != null && escalationType.trim().isNotEmpty) 'escalationType': escalationType.trim(),
-            if (symptoms != null) 'symptoms': symptoms,
-            'patientName': patientName,
-            'patientPhone': patientPhone,
-            'city': city,
-            'pincode': pincode,
-            'state': state,
-            if (preferredDoctorId != null && preferredDoctorId.isNotEmpty) 'preferredDoctorId': preferredDoctorId,
-            if (preferredDoctorName != null && preferredDoctorName.isNotEmpty) 'preferredDoctorName': preferredDoctorName,
-          }),
-        ).timeout(const Duration(seconds: 10)).catchError((_) => http.Response('', 500));
-        return {'success': true, 'request': res};
-      }
-    } catch (e) {
-      debugPrint('Supabase direct insert problem request notice: $e');
-    }
-
-    // 2. Fallback: Express backend API
+    // 1. Primary: Authenticated Express Backend API (enforces RLS-safe service_role write + direct-doctor preservation + notifications)
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests');
-      final response = await http.post(
+      final response = await _httpPost(
         url,
         headers: _headers,
-        body: jsonEncode({
-          'problemCategory': problemCategory,
-          'problemDescription': problemDescription,
-          if (specialty != null && specialty.trim().isNotEmpty) 'specialty': specialty.trim(),
-          if (escalationType != null && escalationType.trim().isNotEmpty) 'escalationType': escalationType.trim(),
-          if (symptoms != null) 'symptoms': symptoms,
-          if (preferredLocation != null) 'preferredLocation': preferredLocation,
-          if (attachments != null) 'attachments': attachments,
-          if (patientName != null) 'patientName': patientName,
-          if (patientPhone != null) 'patientPhone': patientPhone,
-          if (city != null) 'city': city,
-          if (pincode != null) 'pincode': pincode,
-          if (state != null) 'state': state,
-        }),
+        body: jsonEncode(expressPayload),
       ).timeout(const Duration(seconds: 35));
-      return jsonDecode(response.body);
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        final resultMap = Map<String, dynamic>.from(decoded);
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          return resultMap;
+        }
+        if (response.statusCode == 400 ||
+            response.statusCode == 401 ||
+            response.statusCode == 403 ||
+            response.statusCode == 409) {
+          return {
+            ...resultMap,
+            'success': false,
+            'statusCode': response.statusCode,
+          };
+        }
+      }
     } catch (e) {
-      return {'success': false, 'message': 'Failed to submit problem request.'};
+      debugPrint('Express createProblemRequest notice: $e');
     }
+
+    // Direct Supabase patient_problem_requests INSERT fallback removed:
+    // Migration 09 revokes client INSERT privileges; Express POST /patient/problem-requests is authoritative.
+    return {
+      'success': false,
+      'message': 'Failed to submit problem request. Please check your connection and try again.',
+    };
   }
 
-  /// Patient: Fetch own Dental Problem Requests ONLY (Strictly filtered by authenticated patient ID)
+  /// Patient: Fetch own Problem Requests ONLY (Authoritative Express API first; never short-circuits on empty anon Supabase response)
   Future<List<dynamic>> fetchPatientProblemRequests({String? patientId}) async {
-    final client = Supabase.instance.client;
-    final currentUserId = client.auth.currentUser?.id;
-    final targetId = (patientId != null && patientId.isNotEmpty) ? patientId : currentUserId;
+    final currentUserId = SessionService().currentSession?.userId.trim().isNotEmpty == true
+        ? SessionService().currentSession!.userId.trim()
+        : SupabaseService.safeCurrentUser?.id;
+    final targetId = (patientId != null && patientId.trim().isNotEmpty) ? patientId.trim() : currentUserId;
 
     if (targetId == null || targetId.isEmpty) return [];
 
-    // 1. Always try Supabase directly first — strictly filters by logged-in patient's ID / Email
+    // 1. Primary: Authenticated Express Backend API (works for both Express-only JWT and GoTrue sessions)
     try {
-      final uuidRegex = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
-      final List<String> conds = [];
-      if (uuidRegex.hasMatch(targetId)) {
-        conds.add('patient_id.eq.$targetId');
+      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests').replace(queryParameters: {
+        'patientId': targetId,
+      });
+      final response = await _httpGet(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final list = data is Map ? (data['requests'] ?? []) : [];
+        if (list is List) return List<dynamic>.from(list);
+      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        return [];
       }
+    } catch (e) {
+      debugPrint('Fetch patient problem requests API notice: $e');
+    }
 
-      if (conds.isNotEmpty) {
+    // 2. Fallback: Direct Supabase ONLY when Express is unreachable AND a valid Supabase GoTrue session exists
+    try {
+      final client = SupabaseService.safeClient;
+      if (client == null || client.auth.currentSession == null) return [];
+      final uuidRegex = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+      if (uuidRegex.hasMatch(targetId)) {
         final res = await client
             .from('patient_problem_requests')
             .select('''
@@ -5213,7 +4427,7 @@ class ApiService {
                 clinics:clinic_id(clinic_name, location)
               )
             ''')
-            .or(conds.join(','))
+            .eq('patient_id', targetId)
             .order('created_at', ascending: false);
 
         return List<dynamic>.from(res);
@@ -5222,21 +4436,154 @@ class ApiService {
       debugPrint('Supabase direct fetch patient problem requests notice: $e');
     }
 
-    // 2. Fallback: Express backend API
-    try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests').replace(queryParameters: {
-        'patientId': targetId,
-      });
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data['requests'] ?? [];
-        if (list is List) return list;
-      }
-    } catch (e) {
-      debugPrint('Fetch patient problem requests error: $e');
-    }
     return [];
+  }
+
+  /// Main Admin: Update own editable profile fields (name, phone, location) via authenticated Express API
+  Future<Map<String, dynamic>> updateAdminProfile({
+    required String name,
+    required String phone,
+    required String location,
+  }) async {
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/auth/admin/profile');
+      final response = await _httpPut(
+        uri,
+        headers: _headers,
+        body: jsonEncode({
+          'name': name.trim(),
+          'phone': phone.trim(),
+          'location': location.trim(),
+        }),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        return {
+          ...Map<String, dynamic>.from(decoded),
+          'statusCode': response.statusCode,
+          'success': response.statusCode == 200 && decoded['success'] == true,
+        };
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': 'Unexpected response while updating admin profile.',
+      };
+    } catch (e) {
+      debugPrint('Update Admin Profile API error: $e');
+      return {'success': false, 'message': 'Unable to update profile. Please check your connection.'};
+    }
+  }
+
+  /// Clinic Manager: Update own editable profile fields (name, phone, location) via authenticated Express API
+  Future<Map<String, dynamic>> updateClinicManagerProfile({
+    required String name,
+    required String phone,
+    required String location,
+  }) async {
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/auth/clinic/profile');
+      final response = await _httpPut(
+        uri,
+        headers: _headers,
+        body: jsonEncode({
+          'name': name.trim(),
+          'phone': phone.trim(),
+          'location': location.trim(),
+        }),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        return {
+          ...Map<String, dynamic>.from(decoded),
+          'statusCode': response.statusCode,
+          'success': response.statusCode == 200 && decoded['success'] == true,
+        };
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': 'Unexpected response while updating clinic manager profile.',
+      };
+    } catch (e) {
+      debugPrint('Update Clinic Manager Profile API error: $e');
+      return {'success': false, 'message': 'Unable to update profile. Please check your connection.'};
+    }
+  }
+
+  /// Doctor: Decline an assigned consultation problem request via authenticated Express API
+  Future<Map<String, dynamic>> declineProblemRequest(
+    String requestId, {
+    String? reason,
+  }) async {
+    final cleanId = requestId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Request ID is required.'};
+    }
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/problem-requests/$cleanId/decline');
+      final response = await _httpPatch(
+        uri,
+        headers: _headers,
+        body: jsonEncode({
+          if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+        }),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        return {
+          ...Map<String, dynamic>.from(decoded),
+          'statusCode': response.statusCode,
+          'success': response.statusCode == 200 && decoded['success'] == true,
+        };
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': 'Failed to decline consultation request.',
+      };
+    } catch (e) {
+      debugPrint('Decline Problem Request API error: $e');
+      return {'success': false, 'message': 'Unable to decline consultation request. Please try again.'};
+    }
+  }
+
+  /// Clinic: Submit a Sponsored Banner / Advertisement Request via trusted Express backend
+  Future<Map<String, dynamic>> submitClinicAdRequest({
+    required String clinicName,
+    required String headline,
+    required String targetAudience,
+    String? notes,
+  }) async {
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/ad-requests');
+      final response = await _httpPost(
+        uri,
+        headers: _headers,
+        body: jsonEncode({
+          'clinicName': clinicName.trim(),
+          'headline': headline.trim(),
+          'targetAudience': targetAudience.trim(),
+          if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+        }),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        return {
+          ...Map<String, dynamic>.from(decoded),
+          'statusCode': response.statusCode,
+          'success': (response.statusCode == 200 || response.statusCode == 201) && decoded['success'] == true,
+        };
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': 'Failed to submit sponsored banner request.',
+      };
+    } catch (e) {
+      debugPrint('Submit Clinic Ad Request API error: $e');
+      return {'success': false, 'message': 'Unable to submit sponsored banner request. Please try again.'};
+    }
   }
 
   @visibleForTesting
@@ -5431,6 +4778,12 @@ class ApiService {
     String? search,
     String? state,
     String? districtId,
+    String? registeredFrom,
+    String? registeredTo,
+    String? status,
+    String? assignedDoctorId,
+    String? assignmentStatus,
+    String? location,
   }) async {
     if (debugFetchPatientsOverride != null) {
       return debugFetchPatientsOverride!(search: search, state: state, districtId: districtId);
@@ -5441,6 +4794,12 @@ class ApiService {
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
         if (state != null && state.trim().isNotEmpty && state != 'All') 'state': state.trim(),
         if (districtId != null && districtId.trim().isNotEmpty && districtId != 'All') 'districtId': districtId.trim(),
+        if (registeredFrom != null && registeredFrom.trim().isNotEmpty) 'registeredFrom': registeredFrom.trim(),
+        if (registeredTo != null && registeredTo.trim().isNotEmpty) 'registeredTo': registeredTo.trim(),
+        if (status != null && status.trim().isNotEmpty && status != 'All') 'status': status.trim(),
+        if (assignedDoctorId != null && assignedDoctorId.trim().isNotEmpty && assignedDoctorId != 'All') 'assignedDoctorId': assignedDoctorId.trim(),
+        if (assignmentStatus != null && assignmentStatus.trim().isNotEmpty && assignmentStatus != 'All') 'assignmentStatus': assignmentStatus.trim(),
+        if (location != null && location.trim().isNotEmpty && location != 'All') 'location': location.trim(),
       };
       final uri = Uri.parse('${ApiConstants.baseUrl}/admin/patients')
           .replace(queryParameters: qp.isNotEmpty ? qp : null);
@@ -5474,7 +4833,7 @@ class ApiService {
     try {
       final res = await Supabase.instance.client
           .from('users')
-          .select('*')
+          .select(_safeUsersSelectColumns)
           .ilike('role', 'Patient')
           .order('created_at', ascending: false);
       if (res.isNotEmpty) {
@@ -5831,29 +5190,35 @@ class ApiService {
 
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins');
-      final response = await http.post(
-        url,
-        headers: _headersWithUser(),
-        body: jsonEncode({
-          'name': cleanName,
-          'phone': cleanPhone10,
-          if (cleanEmail.isNotEmpty) 'email': cleanEmail,
-          if (customPassword != null) 'password': customPassword,
-          'status': status.trim().toUpperCase(),
-          'permissions': perms,
-          if (city != null && city.trim().isNotEmpty) 'city': city.trim(),
-          if (pincode != null && pincode.trim().isNotEmpty) 'pincode': pincode.trim(),
-          'languages': userLanguages,
-          if (districtIds != null && districtIds.isNotEmpty) 'districtIds': districtIds,
-          if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'profilePhoto': profilePhoto.trim(),
-        }),
-      ).timeout(const Duration(seconds: 35));
+      final body = jsonEncode({
+        'name': cleanName,
+        'phone': cleanPhone10,
+        if (cleanEmail.isNotEmpty) 'email': cleanEmail,
+        if (customPassword != null) 'password': customPassword,
+        'status': status.trim().toUpperCase(),
+        'permissions': perms,
+        if (city != null && city.trim().isNotEmpty) 'city': city.trim(),
+        if (pincode != null && pincode.trim().isNotEmpty) 'pincode': pincode.trim(),
+        'languages': userLanguages,
+        if (districtIds != null && districtIds.isNotEmpty) 'districtIds': districtIds,
+        if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'profilePhoto': profilePhoto.trim(),
+      });
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.post(url, headers: _headersWithUser(), body: body)
+              : http.post(url, headers: _headersWithUser(), body: body))
+          .timeout(const Duration(seconds: 35));
 
-      if (response.statusCode >= 500) {
-        throw Exception('Sub-Admin server error (${response.statusCode})');
+      Map<String, dynamic> data = <String, dynamic>{};
+      if (response.body.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map) {
+            data = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
       }
 
-      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
       if (response.statusCode == 200 || response.statusCode == 201) {
         return {
           'success': true,
@@ -5861,133 +5226,18 @@ class ApiService {
           'subAdmin': data['subAdmin'],
         };
       }
-      if (response.statusCode == 400 ||
-          response.statusCode == 401 ||
-          response.statusCode == 403 ||
-          response.statusCode == 409) {
-        return {
-          'success': false,
-          'statusCode': response.statusCode,
-          if (data['code'] != null) 'code': data['code'],
-          'message': data['message'] ?? 'Failed to create Coordinator.',
-        };
-      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        if (data['code'] != null) 'code': data['code'],
+        'message': data['message'] ?? 'Failed to create Coordinator.',
+      };
     } catch (e) {
       debugPrint('Create Sub-Admin backend notice: $e');
     }
 
-    // Direct Supabase Cloud 24/7 Fallback (only when Express backend is unreachable)
-    try {
-      final client = SupabaseService.safeClient;
-      if (client == null) {
-        return {'success': false, 'message': 'Failed to create Coordinator. Backend server unreachable.'};
-      }
-
-      final existingByPhone = await _findSupabaseUserByIdentifier(phone, cleanPhone10);
-      if (existingByPhone != null) {
-        return {
-          'success': false,
-          'code': 'MOBILE_ALREADY_REGISTERED',
-          'message': 'Phone number already registered.',
-        };
-      }
-
-      if (cleanEmail.isNotEmpty && !cleanEmail.endsWith('@dentaguru.internal')) {
-        final existingByEmail = await client
-            .from('users')
-            .select('id, email')
-            .ilike('email', cleanEmail)
-            .maybeSingle();
-        if (existingByEmail != null) {
-          return {
-            'success': false,
-            'code': 'EMAIL_ALREADY_REGISTERED',
-            'message': 'An account with this email already exists.',
-          };
-        }
-      }
-
-      final effectiveEmail = cleanEmail.isNotEmpty ? cleanEmail : 'user_$cleanPhone10@dentaguru.internal';
-      final normalizedStatus = status.trim().toUpperCase();
-      final fallbackPassword = customPassword ?? 'OTP_SUBADMIN_${Random.secure().nextInt(900000) + 100000}';
-      final meta = jsonEncode({
-        'permissions': perms,
-        'status': normalizedStatus,
-        if (city != null && city.trim().isNotEmpty) 'city': city.trim(),
-        if (pincode != null && pincode.trim().isNotEmpty) 'pincode': pincode.trim(),
-        'languages': userLanguages,
-        if (districtIds != null) 'districtIds': districtIds,
-        if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'profilePhoto': profilePhoto.trim(),
-      });
-
-      final coreInsert = <String, dynamic>{
-        'name': cleanName,
-        'email': effectiveEmail,
-        'password': fallbackPassword,
-        'phone': cleanPhone10,
-        'role': 'Sub-Admin',
-        'device_token': meta,
-        if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'biometric_token': profilePhoto.trim(),
-      };
-
-      Map<String, dynamic>? res;
-      try {
-        res = await client.from('users').insert({
-          ...coreInsert,
-          'status': normalizedStatus,
-          if (city != null && city.trim().isNotEmpty) 'city': city.trim(),
-          if (pincode != null && pincode.trim().isNotEmpty) 'pincode': pincode.trim(),
-        }).select().maybeSingle();
-      } catch (_) {
-        res = await client.from('users').insert(coreInsert).select().maybeSingle();
-      }
-
-      if (res != null) {
-        final subAdminId = res['id'].toString();
-        try {
-          final permRows = perms.map((p) => {'user_id': subAdminId, 'permission': p}).toList();
-          await client.from('sub_admin_permissions').insert(permRows);
-        } catch (_) {}
-
-        if (districtIds != null && districtIds.isNotEmpty) {
-          for (final dId in districtIds) {
-            try {
-              await client.from('sub_admin_districts').upsert({
-                'sub_admin_user_id': subAdminId,
-                'district_id': dId,
-              });
-            } catch (_) {
-              try {
-                await client.from('sub_admin_districts').upsert({
-                  'sub_admin_id': subAdminId,
-                  'district_id': dId,
-                });
-              } catch (_) {}
-            }
-          }
-        }
-      }
-
-      return {
-        'success': true,
-        'message': 'Coordinator account created successfully.',
-        'subAdmin': {
-          ...?res,
-          'name': cleanName,
-          'email': effectiveEmail,
-          'phone': cleanPhone10,
-          'role': 'Sub-Admin',
-          'status': normalizedStatus,
-          'permissions': perms,
-          'languages': userLanguages,
-          if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'profilePhoto': profilePhoto.trim(),
-          'assignedDistricts': districtIds ?? [],
-        },
-      };
-    } catch (e) {
-      debugPrint('Create Sub-Admin Supabase error: $e');
-    }
-
+    // Direct Supabase users.insert / sub_admin_permissions / sub_admin_districts fallback removed:
+    // Express POST /admin/sub-admins enforces Main Admin RBAC, bcrypt password hashing, and audit trail.
     return {'success': false, 'message': 'Failed to create Coordinator'};
   }
 
@@ -6032,7 +5282,7 @@ class ApiService {
     try {
       final res = await Supabase.instance.client
           .from('users')
-          .select('*')
+          .select(_safeUsersSelectColumns)
           .or('role.ilike.%sub-admin%,role.ilike.%subadmin%')
           .order('created_at', ascending: false);
       _lastFetchSubAdminsSucceeded = true;
@@ -6066,37 +5316,10 @@ class ApiService {
             map['profilePhoto'] = map['biometric_token'];
           }
           map['status'] = colStatus.isNotEmpty ? colStatus : (metaStatus != null && metaStatus.isNotEmpty ? metaStatus : 'ACTIVE');
-          if (map['permissions'] == null) {
-            try {
-              final pRows = await Supabase.instance.client
-                  .from('sub_admin_permissions')
-                  .select('permission')
-                  .eq('user_id', map['id'].toString());
-              if (pRows.isNotEmpty) {
-                map['permissions'] = pRows.map((r) => (r['permission'] ?? '').toString()).where((s) => s.isNotEmpty).toList();
-              }
-            } catch (_) {}
-            map['permissions'] ??= ['PATIENT_VIEW'];
-          }
-
-          // Try fetching assigned districts for this subadmin
-          try {
-            final saDistricts = await Supabase.instance.client
-                .from('sub_admin_districts')
-                .select('districts(*)')
-                .eq('sub_admin_user_id', map['id'].toString());
-            map['assignedDistricts'] = saDistricts.map((d) => d['districts']).whereType<Map>().toList();
-          } catch (_) {
-            try {
-              final saDistricts = await Supabase.instance.client
-                  .from('sub_admin_districts')
-                  .select('districts(*)')
-                  .eq('sub_admin_id', map['id'].toString());
-              map['assignedDistricts'] = saDistricts.map((d) => d['districts']).whereType<Map>().toList();
-            } catch (_) {
-              map['assignedDistricts'] = [];
-            }
-          }
+          // Direct client reads on sub_admin_permissions and sub_admin_districts are revoked under Migration 09;
+          // Express GET /admin/sub-admins is authoritative for full permissions and assigned districts.
+          map['permissions'] ??= ['PATIENT_VIEW'];
+          map['assignedDistricts'] ??= [];
 
           subAdminList.add(map);
         }
@@ -6175,11 +5398,12 @@ class ApiService {
       if (permissions != null) payload['permissions'] = permissions;
       if (districtIds != null) payload['districtIds'] = districtIds;
 
-      final response = await http.put(
-        url,
-        headers: _headersWithUser(),
-        body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 35));
+      final client = debugHttpClient;
+      final body = jsonEncode(payload);
+      final response = await (client != null
+              ? client.put(url, headers: _headersWithUser(), body: body)
+              : http.put(url, headers: _headersWithUser(), body: body))
+          .timeout(const Duration(seconds: 35));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -6200,72 +5424,11 @@ class ApiService {
         };
       }
     } catch (e) {
-      debugPrint('Update Sub-Admin backend API notice ($e), trying direct Supabase fallback...');
+      debugPrint('Update Sub-Admin backend API notice ($e).');
     }
 
-    // 2. Direct Supabase Cloud fallback
-    try {
-      final updateMap = <String, dynamic>{};
-      if (name != null) updateMap['name'] = name.trim();
-      if (cleanPhone10 != null) updateMap['phone'] = cleanPhone10;
-      if (cleanEmail != null) updateMap['email'] = cleanEmail;
-      if (password != null && password.trim().isNotEmpty) updateMap['password'] = password.trim();
-      if (profilePhoto != null && profilePhoto.trim().isNotEmpty) {
-        updateMap['biometric_token'] = profilePhoto.trim();
-      }
-
-      // Update meta in device_token
-      final u = await Supabase.instance.client.from('users').select('device_token').eq('id', id).maybeSingle();
-      Map<String, dynamic> meta = {};
-      if (u != null && u['device_token'] != null && u['device_token'].toString().startsWith('{')) {
-        try { meta = jsonDecode(u['device_token'].toString()); } catch (_) {}
-      }
-      if (normalizedStatus != null && normalizedStatus.isNotEmpty) meta['status'] = normalizedStatus;
-      if (permissions != null) meta['permissions'] = permissions;
-      if (districtIds != null) meta['districtIds'] = districtIds;
-      if (city != null) meta['city'] = city.trim();
-      if (pincode != null) meta['pincode'] = pincode.trim();
-      if (languages != null && languages.isNotEmpty) meta['languages'] = languages;
-      if (profilePhoto != null && profilePhoto.trim().isNotEmpty) meta['profilePhoto'] = profilePhoto.trim();
-      updateMap['device_token'] = jsonEncode(meta);
-
-      try {
-        await Supabase.instance.client.from('users').update({
-          ...updateMap,
-          if (normalizedStatus != null && normalizedStatus.isNotEmpty) 'status': normalizedStatus,
-          if (city != null) 'city': city.trim(),
-          if (pincode != null) 'pincode': pincode.trim(),
-        }).eq('id', id);
-      } catch (_) {
-        await Supabase.instance.client.from('users').update(updateMap).eq('id', id);
-      }
-
-      if (districtIds != null) {
-        try {
-          await Supabase.instance.client.from('sub_admin_districts').delete().eq('sub_admin_user_id', id);
-          for (final dId in districtIds) {
-            await Supabase.instance.client.from('sub_admin_districts').insert({
-              'sub_admin_user_id': id,
-              'district_id': dId,
-            });
-          }
-        } catch (_) {
-          try {
-            await Supabase.instance.client.from('sub_admin_districts').delete().eq('sub_admin_id', id);
-            for (final dId in districtIds) {
-              await Supabase.instance.client.from('sub_admin_districts').insert({
-                'sub_admin_id': id,
-                'district_id': dId,
-              });
-            }
-          } catch (_) {}
-        }
-      }
-      return {'success': true, 'message': 'Coordinator updated successfully.'};
-    } catch (e) {
-      debugPrint('Update Sub-Admin Supabase direct error: $e');
-    }
-
+    // Direct Supabase users.device_token / sub_admin_districts fallback removed:
+    // Express PUT /admin/sub-admins/:id enforces Main Admin RBAC, password hashing, and audit trail.
     return {'success': false, 'message': 'Failed to update Coordinator.'};
   }
 
@@ -6288,14 +5451,15 @@ class ApiService {
     // 1. Express Backend API first (persists status column + status_updated_at/by, revokes sessions, logs audit)
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$id/status');
-      final response = await http.patch(
-        url,
-        headers: _headersWithUser(),
-        body: jsonEncode({
-          'status': targetStatus,
-          'is_active': targetStatus == 'ACTIVE',
-        }),
-      ).timeout(const Duration(seconds: 35));
+      final body = jsonEncode({
+        'status': targetStatus,
+        'is_active': targetStatus == 'ACTIVE',
+      });
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.patch(url, headers: _headersWithUser(), body: body)
+              : http.patch(url, headers: _headersWithUser(), body: body))
+          .timeout(const Duration(seconds: 35));
 
       final Map<String, dynamic> data = response.body.isNotEmpty
           ? (jsonDecode(response.body) as Map<String, dynamic>? ?? {})
@@ -6312,77 +5476,28 @@ class ApiService {
       }
       _lastSubAdminToggleError = (data['message'] ?? 'Backend returned status ${response.statusCode}').toString();
     } catch (e) {
-      debugPrint('Toggle sub-admin status backend notice ($e), attempting direct Supabase fallback...');
+      debugPrint('Toggle sub-admin status backend notice ($e).');
+      _lastSubAdminToggleError = 'Unable to update status. Please check network connection.';
     }
 
-    // 2. Direct Supabase Cloud fallback ONLY if Express backend is unreachable
-    try {
-      final u = await Supabase.instance.client.from('users').select('id, device_token').eq('id', id).maybeSingle();
-      if (u == null) {
-        _lastSubAdminToggleError = 'Coordinator record not found.';
-        return false;
-      }
-      Map<String, dynamic> meta = {};
-      if (u['device_token'] != null && u['device_token'].toString().startsWith('{')) {
-        try {
-          meta = jsonDecode(u['device_token'].toString());
-        } catch (_) {}
-      }
-      meta['status'] = targetStatus;
-      meta['statusUpdatedAt'] = DateTime.now().toIso8601String();
-      if (targetStatus == 'INACTIVE') {
-        meta['revokedBefore'] = DateTime.now().millisecondsSinceEpoch;
-      } else {
-        meta.remove('revokedBefore');
-      }
-      try {
-        await Supabase.instance.client.from('users').update({
-          'status': targetStatus,
-          'device_token': jsonEncode(meta),
-          if (targetStatus == 'INACTIVE') 'refresh_tokens': [],
-        }).eq('id', id);
-      } catch (_) {
-        await Supabase.instance.client.from('users').update({
-          'device_token': jsonEncode(meta),
-        }).eq('id', id);
-      }
-      _lastSubAdminConfirmedStatus = targetStatus;
-      _lastSubAdminToggleError = null;
-      return true;
-    } catch (e) {
-      debugPrint('Toggle sub-admin status Supabase error: $e');
-      _lastSubAdminToggleError = 'Unable to update status. Please check network connection.';
-      return false;
-    }
+    // Direct Supabase users.device_token / refresh_tokens fallback removed:
+    // Express PATCH /admin/sub-admins/:id/status enforces RBAC, session revocation, and audit trail.
+    return false;
   }
 
-  /// Delete Sub-Admin
+  /// Delete Sub-Admin (Authoritative Express backend only; direct client deletes are revoked under Migration 09)
   Future<bool> deleteSubAdmin(String id) async {
-    // 1. Authoritative Express backend deletion first
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$id');
-      final response = await http.delete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final response = await _httpDelete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         return true;
       }
+      return false;
     } catch (e) {
       debugPrint('Delete Sub-Admin API notice: $e');
+      return false;
     }
-
-    // 2. Direct Supabase Delete Fallback
-    try {
-      await Supabase.instance.client.from('users').delete().eq('id', id);
-      try {
-        await Supabase.instance.client.from('sub_admin_districts').delete().eq('sub_admin_user_id', id);
-      } catch (_) {}
-      try {
-        await Supabase.instance.client.from('sub_admin_districts').delete().eq('sub_admin_id', id);
-      } catch (_) {}
-      return true;
-    } catch (e) {
-      debugPrint('Delete sub-admin Supabase error: $e');
-    }
-    return false;
   }
 
   // ==========================================
@@ -6563,11 +5678,11 @@ class ApiService {
     return true;
   }
 
-  /// Fetch assigned districts for a Sub-Admin
+  /// Fetch assigned districts for a Sub-Admin (Express-only; sub_admin_districts has zero client grants under Migration 09)
   Future<List<dynamic>> fetchSubAdminDistricts(String subAdminId) async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/districts');
-      final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data['success'] == true && data['districts'] is List) {
@@ -6579,38 +5694,19 @@ class ApiService {
     } catch (e) {
       debugPrint('Fetch Sub-Admin districts API notice: $e');
     }
-
-    // Direct Supabase query fallback
-    try {
-      final res = await Supabase.instance.client
-          .from('sub_admin_districts')
-          .select('district_id, districts(*)')
-          .eq('sub_admin_user_id', subAdminId);
-      if (res.isNotEmpty) {
-        return res.map((r) => r['districts'] ?? {'id': r['district_id']}).toList();
-      }
-    } catch (_) {
-      try {
-        final res = await Supabase.instance.client
-            .from('sub_admin_districts')
-            .select('district_id, districts(*)')
-            .eq('sub_admin_id', subAdminId);
-        if (res.isNotEmpty) {
-          return res.map((r) => r['districts'] ?? {'id': r['district_id']}).toList();
-        }
-      } catch (e) {
-        debugPrint('Fetch Sub-Admin districts Supabase notice: $e');
-      }
-    }
-
     return [];
   }
 
-  /// Assign multiple districts to a Sub-Admin (Main Admin only, with deduplication)
+  /// Assign multiple districts to a Sub-Admin (Main Admin only via Express; direct client writes are revoked under Migration 09)
   Future<Map<String, dynamic>> assignSubAdminDistricts(String subAdminId, List<String> districtIds) async {
+    final sessRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
+    if (sessRole.contains('sub-admin') || sessRole.contains('subadmin') || sessRole.contains('sub_admin')) {
+      return {'success': false, 'message': 'Coordinators cannot modify district assignments.'};
+    }
+
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/districts');
-      final response = await http.post(
+      final response = await _httpPost(
         url,
         headers: _headersWithUser(),
         body: jsonEncode({'districtIds': districtIds}),
@@ -6622,47 +5718,19 @@ class ApiService {
           'assignedDistricts': data['districts'] ?? data['assignedDistricts'] ?? [],
         };
       }
-      if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
-        final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
-        return {'success': false, 'message': data['message'] ?? 'Access Denied.'};
-      }
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message']?.toString() : null) ?? 'Failed to assign districts.',
+      };
     } catch (e) {
       debugPrint('Assign Sub-Admin districts API notice: $e');
+      return {'success': false, 'message': 'Unable to assign districts right now. Server unreachable.'};
     }
-
-    final sessRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
-    if (sessRole.contains('sub-admin') || sessRole.contains('subadmin') || sessRole.contains('sub_admin')) {
-      return {'success': false, 'message': 'Coordinators cannot modify district assignments.'};
-    }
-
-    // Direct Supabase Fallback (Main Admin only)
-    try {
-      try {
-        await Supabase.instance.client.from('sub_admin_districts').delete().eq('sub_admin_user_id', subAdminId);
-        for (final dId in districtIds) {
-          await Supabase.instance.client.from('sub_admin_districts').insert({
-            'sub_admin_user_id': subAdminId,
-            'district_id': dId,
-          });
-        }
-      } catch (_) {
-        await Supabase.instance.client.from('sub_admin_districts').delete().eq('sub_admin_id', subAdminId);
-        for (final dId in districtIds) {
-          await Supabase.instance.client.from('sub_admin_districts').insert({
-            'sub_admin_id': subAdminId,
-            'district_id': dId,
-          });
-        }
-      }
-      return {'success': true, 'message': 'Districts assigned successfully.'};
-    } catch (e) {
-      debugPrint('Assign Sub-Admin districts Supabase error: $e');
-    }
-
-    return {'success': false, 'message': 'Failed to assign districts'};
   }
 
-  /// Remove single district assignment from Sub-Admin (Main Admin only)
+  /// Remove single district assignment from Sub-Admin (Main Admin only via Express)
   Future<bool> removeSubAdminDistrict(String subAdminId, String districtId) async {
     final sessRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
     if (sessRole.contains('sub-admin') || sessRole.contains('subadmin') || sessRole.contains('sub_admin')) {
@@ -6671,31 +5739,13 @@ class ApiService {
 
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/districts/$districtId');
-      final res = await http.delete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final res = await _httpDelete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (res.statusCode == 200) return true;
-      if (res.statusCode == 401 || res.statusCode == 403) return false;
-    } catch (_) {}
-
-    try {
-      await Supabase.instance.client
-          .from('sub_admin_districts')
-          .delete()
-          .eq('sub_admin_user_id', subAdminId)
-          .eq('district_id', districtId);
-      return true;
-    } catch (_) {
-      try {
-        await Supabase.instance.client
-            .from('sub_admin_districts')
-            .delete()
-            .eq('sub_admin_id', subAdminId)
-            .eq('district_id', districtId);
-        return true;
-      } catch (e) {
-        debugPrint('Remove subadmin district Supabase error: $e');
-      }
+      return false;
+    } catch (e) {
+      debugPrint('Remove subadmin district API notice: $e');
+      return false;
     }
-    return false;
   }
 
   // ==========================================
@@ -6721,11 +5771,12 @@ class ApiService {
   Future<Map<String, dynamic>> updateSubAdminPermissions(String subAdminId, List<String> permissions) async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/permissions');
-      final response = await http.put(
-        url,
-        headers: _headersWithUser(),
-        body: jsonEncode({'permissions': permissions}),
-      ).timeout(const Duration(seconds: 35));
+      final body = jsonEncode({'permissions': permissions});
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.put(url, headers: _headersWithUser(), body: body)
+              : http.put(url, headers: _headersWithUser(), body: body))
+          .timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
       }
@@ -6737,28 +5788,16 @@ class ApiService {
       debugPrint('Update Sub-Admin permissions API notice: $e');
     }
 
-    // Supabase direct fallback
-    try {
-      final u = await Supabase.instance.client.from('users').select('device_token').eq('id', subAdminId).maybeSingle();
-      Map<String, dynamic> meta = {};
-      if (u != null && u['device_token'] != null && u['device_token'].toString().startsWith('{')) {
-        try { meta = jsonDecode(u['device_token'].toString()); } catch (_) {}
-      }
-      meta['permissions'] = permissions;
-      await Supabase.instance.client.from('users').update({'device_token': jsonEncode(meta)}).eq('id', subAdminId);
-      return {'success': true, 'message': 'Permissions updated successfully.', 'permissions': permissions};
-    } catch (e) {
-      debugPrint('Update Sub-Admin permissions Supabase error: $e');
-    }
-
+    // Direct Supabase users.device_token fallback removed:
+    // Express PUT /admin/sub-admins/:id/permissions enforces Main Admin RBAC and permission_change_history audit.
     return {'success': false, 'message': 'Failed to update permissions'};
   }
 
-  /// Fetch patient assignment history by a specific Sub-Admin
+  /// Fetch patient assignment history by a specific Sub-Admin (Express-only; zero client grants under Migration 09)
   Future<List<dynamic>> fetchSubAdminAssignmentHistory(String subAdminId) async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/assignment-history');
-      final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data['success'] == true && data['history'] is List) {
@@ -6768,19 +5807,6 @@ class ApiService {
     } catch (e) {
       debugPrint('Fetch Sub-Admin assignment history API notice: $e');
     }
-
-    // Direct Supabase fallback
-    try {
-      final res = await Supabase.instance.client
-          .from('patient_assignment_history')
-          .select()
-          .eq('assigned_by', subAdminId)
-          .order('created_at', ascending: false);
-      if (res.isNotEmpty) return res;
-    } catch (e) {
-      debugPrint('Fetch subadmin history Supabase notice: $e');
-    }
-
     return [];
   }
 
@@ -6788,7 +5814,7 @@ class ApiService {
   // PATIENT ASSIGNMENTS & IMMUTABLE AUDIT TRAIL
   // ==========================================
 
-  /// Assign a Patient to a Doctor (Main Admin or Sub-Admin)
+  /// Assign a Patient to a Doctor (Main Admin or Sub-Admin via Express; zero client grants under Migration 09)
   Future<Map<String, dynamic>> assignPatientToDoctor({
     required String patientId,
     required String dentistId,
@@ -6799,10 +5825,9 @@ class ApiService {
     String? scheduledDate,
     String? timeSlot,
   }) async {
-    // 1. Express backend API call
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/patient-assignments');
-      final response = await http.post(
+      final response = await _httpPost(
         url,
         headers: _headers,
         body: jsonEncode({
@@ -6815,8 +5840,8 @@ class ApiService {
           if (scheduledDate != null) 'scheduledDate': scheduledDate,
           if (timeSlot != null) 'timeSlot': timeSlot,
         }),
-      ).timeout(const Duration(seconds: 15));
-      final data = jsonDecode(response.body);
+      ).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
       if (response.statusCode == 200 || response.statusCode == 201) {
         return {
           'success': true,
@@ -6824,38 +5849,16 @@ class ApiService {
           'message': data['message'] ?? 'Patient assigned successfully.',
         };
       } else {
-        return {'success': false, 'message': data['message'] ?? 'Failed to assign patient'};
+        return {
+          'success': false,
+          'statusCode': response.statusCode,
+          'message': (data is Map ? data['message']?.toString() : null) ?? 'Failed to assign patient.',
+        };
       }
     } catch (e) {
       debugPrint('Assign patient API notice: $e');
+      return {'success': false, 'message': 'Unable to assign patient right now. Server unreachable.'};
     }
-
-    // 2. Direct Supabase Fallback
-    try {
-      final currentUserId = SupabaseService.safeCurrentUser?.id;
-      final res = await Supabase.instance.client.from('patient_assignment_history').insert({
-        'patient_id': patientId,
-        'dentist_id': dentistId,
-        if (clinicId != null) 'clinic_id': clinicId,
-        if (districtId != null) 'district_id': districtId,
-        'assigned_by': currentUserId ?? 'ADMIN',
-        'assigned_by_role': 'MAIN_ADMIN',
-        'assignment_source': 'MAIN_ADMIN_ASSIGNMENT',
-        'status': 'ACTIVE',
-        'reason': reason ?? 'Clinical specialist assignment',
-        'notes': notes ?? '',
-      }).select().maybeSingle();
-
-      return {
-        'success': true,
-        'assignment': res,
-        'message': 'Patient assigned successfully (Cloud fallback).',
-      };
-    } catch (e) {
-      debugPrint('Assign patient Supabase fallback error: $e');
-    }
-
-    return {'success': false, 'message': 'Failed to assign patient'};
   }
 
   /// Reassign a Patient to a different Doctor (Main Admin or Sub-Admin)
@@ -6922,9 +5925,10 @@ class ApiService {
       if (status != null && status.isNotEmpty) queryParams['status'] = status;
 
       final uri = Uri.parse('${ApiConstants.baseUrl}/patient-assignments/history').replace(queryParameters: queryParams);
-      final response = await http
-          .get(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
-          .timeout(const Duration(seconds: 35));
+      final response = await _httpGet(
+        uri,
+        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
       }
@@ -6932,33 +5936,76 @@ class ApiService {
       debugPrint('Fetch assignment history API notice: $e');
     }
 
-    // 2. Direct Supabase Fallback
-    try {
-      var query = Supabase.instance.client.from('patient_assignment_history').select();
-      if (patientId != null && patientId.isNotEmpty) query = query.eq('patient_id', patientId);
-      if (dentistId != null && dentistId.isNotEmpty) query = query.eq('dentist_id', dentistId);
-      if (districtId != null && districtId.isNotEmpty) query = query.eq('district_id', districtId);
-      if (assignmentSource != null && assignmentSource.isNotEmpty) query = query.eq('assignment_source', assignmentSource);
-
-      final res = await query.order('created_at', ascending: false).limit(limit);
-      return {
-        'success': true,
-        'history': res,
-        'total': res.length,
-      };
-    } catch (e) {
-      debugPrint('Fetch assignment history Supabase error: $e');
-    }
-
+    // Direct Supabase fallback removed: patient_assignment_history has zero client grants under Migration 09.
     return {'success': false, 'history': [], 'total': 0};
   }
 
-  /// Fetch chronological timeline for a specific patient
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(String patientId)? debugFetchAdminPatientTrackingOverride;
+
+  /// Admin / Authorized Sub-Admin: Fetch complete 7-section per-patient tracking bundle
+  Future<Map<String, dynamic>> fetchAdminPatientTracking(String patientId) async {
+    final cleanId = patientId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Patient ID is required.'};
+    }
+    if (debugFetchAdminPatientTrackingOverride != null) {
+      return debugFetchAdminPatientTrackingOverride!(cleanId);
+    }
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/admin/patients/$cleanId/tracking');
+      final response = await http
+          .get(url, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
+          .timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (decoded is Map ? decoded['message'] : null) ?? 'Failed to load patient tracking data.',
+      };
+    } catch (e) {
+      debugPrint('Fetch admin patient tracking error: $e');
+      return {
+        'success': false,
+        'message': 'Unable to reach server for patient tracking details. Please try again.',
+      };
+    }
+  }
+
+  /// Fetch authorized signed view/download URL for a medical record
+  Future<Map<String, dynamic>> fetchRecordFileAccess(String recordId) async {
+    final cleanId = recordId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Record ID is required.'};
+    }
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/records/$cleanId/access');
+      final response = await http
+          .get(url, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
+          .timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (decoded is Map ? decoded['message'] : null) ?? 'Access denied to medical record.',
+      };
+    } catch (e) {
+      debugPrint('Fetch record file access error: $e');
+      return {'success': false, 'message': 'Failed to authorize record access.'};
+    }
+  }
+
+  /// Fetch chronological timeline for a specific patient (Express-only; zero client grants under Migration 09)
   Future<List<dynamic>> fetchPatientAssignmentTimeline(String patientId) async {
-    // 1. Express backend API
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/patient-assignments/patient/$patientId');
-      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 5));
+      final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data['success'] == true && data['timeline'] is List) {
@@ -6968,19 +6015,6 @@ class ApiService {
     } catch (e) {
       debugPrint('Fetch patient timeline API notice: $e');
     }
-
-    // 2. Supabase Fallback
-    try {
-      final res = await Supabase.instance.client
-          .from('patient_assignment_history')
-          .select()
-          .eq('patient_id', patientId)
-          .order('created_at', ascending: false);
-      if (res.isNotEmpty) return res;
-    } catch (e) {
-      debugPrint('Fetch patient timeline Supabase notice: $e');
-    }
-
     return [];
   }
 
@@ -6988,7 +6022,7 @@ class ApiService {
   Future<Map<String, dynamic>> fetchAssignmentStatistics() async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/reports/assignment-statistics');
-      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 8));
+      final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data['success'] == true && data['statistics'] != null) {
@@ -7006,7 +6040,7 @@ class ApiService {
   Future<List<dynamic>> fetchDistrictReports() async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/reports/districts');
-      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 8));
+      final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data['success'] == true && data['reports'] is List) {
@@ -7024,11 +6058,12 @@ class ApiService {
   Future<Map<String, dynamic>> markAdminReviewed(String requestId, {String? notes}) async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/problem-requests/$requestId/review');
-      final response = await http.patch(
-        url,
-        headers: _headers,
-        body: jsonEncode({if (notes != null) 'notes': notes}),
-      );
+      final body = jsonEncode({if (notes != null) 'notes': notes});
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.patch(url, headers: _headers, body: body)
+              : http.patch(url, headers: _headers, body: body))
+          .timeout(const Duration(seconds: 35));
       return jsonDecode(response.body);
     } catch (e) {
       return {'success': false, 'message': 'Failed to mark request as reviewed.'};
@@ -7046,17 +6081,18 @@ class ApiService {
   }) async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/problem-requests/$requestId/suggest-dentist');
-      final response = await http.post(
-        url,
-        headers: _headers,
-        body: jsonEncode({
-          'dentistId': dentistId,
-          if (notes != null) 'notes': notes,
-          if (doctorName != null) 'doctorName': doctorName,
-          if (doctorSpecialty != null) 'doctorSpecialty': doctorSpecialty,
-          if (doctorClinic != null) 'doctorClinic': doctorClinic,
-        }),
-      );
+      final body = jsonEncode({
+        'dentistId': dentistId,
+        if (notes != null) 'notes': notes,
+        if (doctorName != null) 'doctorName': doctorName,
+        if (doctorSpecialty != null) 'doctorSpecialty': doctorSpecialty,
+        if (doctorClinic != null) 'doctorClinic': doctorClinic,
+      });
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.post(url, headers: _headers, body: body)
+              : http.post(url, headers: _headers, body: body))
+          .timeout(const Duration(seconds: 35));
       return jsonDecode(response.body);
     } catch (e) {
       return {'success': false, 'message': 'Failed to suggest doctor.'};
@@ -7099,14 +6135,15 @@ class ApiService {
   }) async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/problem-requests/$requestId/accept');
-      final response = await http.patch(
-        url,
-        headers: _headers,
-        body: jsonEncode({
-          if (timeSlot != null) 'timeSlot': timeSlot,
-          if (date != null) 'date': date,
-        }),
-      ).timeout(const Duration(seconds: 35));
+      final body = jsonEncode({
+        if (timeSlot != null) 'timeSlot': timeSlot,
+        if (date != null) 'date': date,
+      });
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.patch(url, headers: _headers, body: body)
+              : http.patch(url, headers: _headers, body: body))
+          .timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
       }
@@ -7122,9 +6159,9 @@ class ApiService {
       final url = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/accept');
       http.Response response;
       try {
-        response = await http.patch(url, headers: _headers).timeout(const Duration(seconds: 35));
+        response = await _httpPatch(url, headers: _headers).timeout(const Duration(seconds: 35));
       } catch (_) {
-        response = await http.put(url, headers: _headers).timeout(const Duration(seconds: 35));
+        response = await _httpPut(url, headers: _headers).timeout(const Duration(seconds: 35));
       }
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
@@ -7132,18 +6169,13 @@ class ApiService {
       }
       return {
         'success': false,
+        'statusCode': response.statusCode,
         'message': data['message'] ?? 'Failed to accept appointment.',
       };
     } catch (e) {
       debugPrint('Accept appointment API notice: $e');
-      try {
-        await Supabase.instance.client
-            .from('appointments')
-            .update({'status': 'CONFIRMED'})
-            .eq('id', appointmentId);
-        return {'success': true, 'message': 'Appointment confirmed successfully.'};
-      } catch (_) {}
-      return {'success': false, 'message': 'Failed to accept appointment.'};
+      // Direct Supabase appointments UPDATE fallback removed (revoked under Migration 09).
+      return {'success': false, 'message': 'Unable to accept appointment right now. Server unreachable.'};
     }
   }
 
@@ -7154,17 +6186,9 @@ class ApiService {
       final url = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/reject');
       http.Response response;
       try {
-        response = await http.patch(
-          url,
-          headers: _headers,
-          body: bodyJson,
-        ).timeout(const Duration(seconds: 35));
+        response = await _httpPatch(url, headers: _headers, body: bodyJson).timeout(const Duration(seconds: 35));
       } catch (_) {
-        response = await http.put(
-          url,
-          headers: _headers,
-          body: bodyJson,
-        ).timeout(const Duration(seconds: 35));
+        response = await _httpPut(url, headers: _headers, body: bodyJson).timeout(const Duration(seconds: 35));
       }
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
@@ -7172,18 +6196,13 @@ class ApiService {
       }
       return {
         'success': false,
+        'statusCode': response.statusCode,
         'message': data['message'] ?? 'Failed to reject appointment.',
       };
     } catch (e) {
       debugPrint('Reject appointment API notice: $e');
-      try {
-        await Supabase.instance.client
-            .from('appointments')
-            .update({'status': 'REJECTED'})
-            .eq('id', appointmentId);
-        return {'success': true, 'message': 'Appointment declined.'};
-      } catch (_) {}
-      return {'success': false, 'message': 'Failed to reject appointment.'};
+      // Direct Supabase appointments UPDATE fallback removed (revoked under Migration 09).
+      return {'success': false, 'message': 'Unable to reject appointment right now. Server unreachable.'};
     }
   }
 
@@ -7195,34 +6214,17 @@ class ApiService {
   }) async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/reschedule');
-      final response = await http
-          .patch(
-            url,
-            headers: _headers,
-            body: jsonEncode({'date': date, 'timeSlot': timeSlot}),
-          )
-          .timeout(const Duration(seconds: 35));
+      final response = await _httpPatch(
+        url,
+        headers: _headers,
+        body: jsonEncode({'date': date, 'timeSlot': timeSlot}),
+      ).timeout(const Duration(seconds: 35));
       final resData = jsonDecode(response.body);
       return resData;
     } catch (e) {
-      // Direct Supabase Fallback
-      try {
-        final client = Supabase.instance.client;
-        final res = await client
-            .from('appointments')
-            .update({
-              'date': date,
-              'time_slot': timeSlot,
-              'status': 'RESCHEDULED',
-              'updated_at': DateTime.now().toIso8601String(),
-            })
-            .eq('id', appointmentId)
-            .select()
-            .single();
-        return {'success': true, 'message': 'Appointment rescheduled successfully.', 'appointment': res};
-      } catch (err) {
-        return {'success': false, 'message': 'Failed to reschedule appointment: $err'};
-      }
+      debugPrint('Reschedule appointment API notice: $e');
+      // Direct Supabase appointments UPDATE fallback removed (revoked under Migration 09).
+      return {'success': false, 'message': 'Unable to reschedule appointment right now. Server unreachable.'};
     }
   }
 
@@ -7230,26 +6232,13 @@ class ApiService {
   Future<Map<String, dynamic>> cancelAppointment(String appointmentId) async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/cancel');
-      final response = await http.patch(url, headers: _headers).timeout(const Duration(seconds: 35));
+      final response = await _httpPatch(url, headers: _headers).timeout(const Duration(seconds: 35));
       final resData = jsonDecode(response.body);
       return resData;
     } catch (e) {
-      // Direct Supabase Fallback
-      try {
-        final client = Supabase.instance.client;
-        final res = await client
-            .from('appointments')
-            .update({
-              'status': 'CANCELLED',
-              'updated_at': DateTime.now().toIso8601String(),
-            })
-            .eq('id', appointmentId)
-            .select()
-            .single();
-        return {'success': true, 'message': 'Appointment cancelled successfully.', 'appointment': res};
-      } catch (err) {
-        return {'success': false, 'message': 'Failed to cancel appointment: $err'};
-      }
+      debugPrint('Cancel appointment API notice: $e');
+      // Direct Supabase appointments UPDATE fallback removed (revoked under Migration 09).
+      return {'success': false, 'message': 'Unable to cancel appointment right now. Server unreachable.'};
     }
   }
 
@@ -7547,8 +6536,8 @@ class ApiService {
       final authUser = client.auth.currentUser;
       final effectiveUserId = userId ?? authUser?.id ?? '';
 
-      // Fetch all users to resolve referrals
-      final allUsersRes = await client.from('users').select('*');
+      // Fetch safe user columns only to resolve referrals
+      final allUsersRes = await client.from('users').select(_safeUsersSelectColumns);
       final allUsers = List<Map<String, dynamic>>.from(allUsersRes);
 
       // Find current patient user record
@@ -7882,7 +6871,7 @@ class ApiService {
 
       // Tier C: Also include peer referral attribution users (if any)
       try {
-        final allUsersRes = await client.from('users').select('*');
+        final allUsersRes = await client.from('users').select(_safeUsersSelectColumns);
         final allUsers = List<Map<String, dynamic>>.from(allUsersRes);
 
         for (final u in allUsers) {
@@ -8202,14 +7191,16 @@ class ApiService {
     // 1. Primary Express Backend Call
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/referrals');
-      final response = await http.post(
-        url,
-        headers: {
-          ..._headers,
-          if (currentUserId.isNotEmpty) 'x-user-id': currentUserId,
-        },
-        body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 35));
+      final headers = {
+        ..._headers,
+        if (currentUserId.isNotEmpty) 'x-user-id': currentUserId,
+      };
+      final body = jsonEncode(payload);
+      final httpClient = debugHttpClient;
+      final response = await (httpClient != null
+              ? httpClient.post(url, headers: headers, body: body)
+              : http.post(url, headers: headers, body: body))
+          .timeout(const Duration(seconds: 35));
 
       Map<String, dynamic> data = <String, dynamic>{};
       try {
@@ -8250,270 +7241,12 @@ class ApiService {
       expressFailureMessage = 'Unable to connect to referral server. Please ensure you are signed in and connected.';
     }
 
-    // 2. Direct 24/7 Supabase Cloud Fallback (only when Supabase client is initialized)
-    final client = SupabaseService.safeClient;
-    if (client == null) {
-      return {
-        'success': false,
-        'message': expressFailureMessage ?? 'Failed to save referral to server. Please try again.',
-      };
-    }
-
-    String? linkedPatientId;
-    final supaPayload = <String, dynamic>{
-      'id': 'ref-${DateTime.now().millisecondsSinceEpoch}',
-      'referrer_patient_id': currentUserId.isNotEmpty ? currentUserId : null,
-      'referrer_id': currentUserId.isNotEmpty ? currentUserId : null,
-      'referred_patient_id': linkedPatientId,
-      'referred_user_id': linkedPatientId,
-      'referred_patient_name': referredPatientName.trim(),
-      'referred_patient_mobile': referredPatientMobile.trim(),
-      'referred_patient_age': cleanAge,
-      'referred_patient_gender': cleanGender,
-      'referred_patient_city': cleanCity,
-      'referred_patient_pincode': cleanPincode,
-      'referred_patient_location': cleanLocation,
-      'required_specialist': requiredSpecialist.trim(),
-      'clinical_complaint': clinicalComplaint.trim(),
-      if (trimmedDoctorId.isNotEmpty) 'doctor_id': trimmedDoctorId,
-      if (trimmedDoctorId.isNotEmpty) 'assigned_doctor_id': trimmedDoctorId,
-      'doctor_name': cleanDocName,
-      'doctorName': cleanDocName,
-      'doctorSpecialty': requiredSpecialist.trim(),
-      'doctorClinicName': doctorClinicName ?? '',
-      'doctorLocation': doctorLocation ?? cleanLocation,
-      'doctorCity': doctorCity ?? cleanCity,
-      'doctorPincode': doctorPincode ?? cleanPincode,
-      'doctorPhone': doctorPhone ?? '',
-      'status': 'Pending',
-      'whatsapp_status': sendWhatsApp ? 'Pending' : 'NotSent',
-      'referral_date': DateTime.now().toIso8601String(),
-      'created_at': DateTime.now().toIso8601String(),
+    // Direct Supabase users.insert / referrals.insert / notifications.insert fallback removed:
+    // Express POST /referrals enforces duplicate checks, slot locking, and trusted server-side notifications.
+    return {
+      'success': false,
+      'message': expressFailureMessage ?? 'Failed to save referral to server. Please try again.',
     };
-
-    try {
-      // Resolve canonical referrer user UUID & canonical dentist UUID
-      String? resolvedReferrerId = currentUserId.isNotEmpty ? currentUserId : null;
-      if (resolvedReferrerId != null) {
-        try {
-          final uCheck = await client.from('users').select('id').eq('id', resolvedReferrerId).maybeSingle();
-          if (uCheck == null) {
-            final dCheck = await client.from('dentists').select('user_id').eq('id', resolvedReferrerId).maybeSingle();
-            if (dCheck != null && dCheck['user_id'] != null) {
-              resolvedReferrerId = dCheck['user_id'].toString();
-            }
-          }
-        } catch (_) {}
-      }
-
-      String? resolvedDoctorId;
-      String? resolvedDoctorUserId;
-      if (doctorId.isNotEmpty) {
-        try {
-          final dRow = await client
-              .from('dentists')
-              .select('id, user_id')
-              .or('id.eq.$doctorId,user_id.eq.$doctorId')
-              .limit(1)
-              .maybeSingle();
-          if (dRow != null) {
-            resolvedDoctorId = dRow['id']?.toString();
-            resolvedDoctorUserId = dRow['user_id']?.toString();
-          }
-        } catch (_) {}
-      }
-
-      final cleanDigits = referredPatientMobile.replaceAll(RegExp(r'[^0-9]'), '');
-      final cleanPhone = cleanDigits.length >= 10 ? cleanDigits.substring(cleanDigits.length - 10) : cleanDigits;
-
-      // Duplicate Pending referral prevention (matches normalized 10-digit mobile + referrer + doctor)
-      if (resolvedReferrerId != null && cleanPhone.isNotEmpty) {
-        try {
-          var dupQuery = client
-              .from('referrals')
-              .select('id, referred_patient_mobile, doctor_id, assigned_doctor_id, status')
-              .eq('referrer_patient_id', resolvedReferrerId)
-              .eq('status', 'Pending');
-          final existingRows = await dupQuery.limit(50);
-          final targetDocId = resolvedDoctorId ?? trimmedDoctorId;
-          for (final row in existingRows) {
-            final rowDigits = (row['referred_patient_mobile'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
-            final row10 = rowDigits.length >= 10 ? rowDigits.substring(rowDigits.length - 10) : rowDigits;
-            final rowDoc = (row['doctor_id'] ?? row['assigned_doctor_id'] ?? '').toString().trim();
-            final sameDoc = targetDocId.isEmpty || rowDoc == targetDocId;
-            if (row10 == cleanPhone && sameDoc) {
-              return {
-                'success': false,
-                'isDuplicate': true,
-                'message': 'A pending referral for ${referredPatientName.trim()} to this doctor already exists.',
-              };
-            }
-          }
-        } catch (_) {}
-      }
-
-      // Check existing patient (only auto-create when NOT a friend referral and autoCreateReferredPatient is true)
-      try {
-        final existUser = await client.from('users').select('id').or('phone.eq.$cleanPhone,phone.eq.${referredPatientMobile.trim()}').maybeSingle();
-        if (existUser != null && existUser['id'] != null) {
-          linkedPatientId = existUser['id'].toString();
-        } else if (!isFriendReferral && autoCreateReferredPatient) {
-          // Legacy clinical referral flow: auto-insert referred patient into Supabase DB 'users' table
-          final userMeta = {
-            'age': referredPatientAge.trim(),
-            'gender': referredPatientGender.trim(),
-            'emergencyContact': referredPatientMobile.trim(),
-            'address': referredPatientLocation.trim(),
-          };
-          final insertedUser = await client.from('users').insert({
-            'name': referredPatientName.trim(),
-            'phone': cleanPhone.isNotEmpty ? cleanPhone : referredPatientMobile.trim(),
-            'email': cleanEmail.isNotEmpty
-                ? cleanEmail
-                : 'user_${cleanPhone.isNotEmpty ? cleanPhone : DateTime.now().millisecondsSinceEpoch}@dentaguru.internal',
-            'password': 'Password_${cleanPhone}_Secure!',
-            'role': 'Patient',
-            'city': referredPatientCity.trim(),
-            'pincode': referredPatientPincode.trim(),
-            'state': referredPatientLocation.trim(),
-            'device_token': jsonEncode(userMeta),
-          }).select('id').maybeSingle();
-          if (insertedUser != null && insertedUser['id'] != null) {
-            linkedPatientId = insertedUser['id'].toString();
-          }
-        }
-        supaPayload['referred_patient_id'] = linkedPatientId;
-        supaPayload['referred_user_id'] = linkedPatientId;
-        supaPayload['referrer_patient_id'] = resolvedReferrerId;
-        supaPayload['referrer_id'] = resolvedReferrerId;
-      } catch (err) {
-        debugPrint('⚠️ Error checking referred patient in users table: $err');
-      }
-
-      final nowUtc = DateTime.now();
-      final ymd = '${nowUtc.year}${nowUtc.month.toString().padLeft(2, '0')}${nowUtc.day.toString().padLeft(2, '0')}';
-      final randHex = (Random.secure().nextInt(0xFFFFFF)).toRadixString(16).padLeft(6, '0').toUpperCase();
-      final uniqueRefCode = 'REF-$ymd-$randHex';
-      final storedComplaint = cleanEmail.isNotEmpty
-          ? '${clinicalComplaint.trim()} | Friend Email: $cleanEmail'
-          : clinicalComplaint.trim();
-
-      // Insert ONLY valid columns of 'referrals' table
-      final dbReferralRow = <String, dynamic>{
-        'referrer_patient_id': resolvedReferrerId,
-        'referrer_id': resolvedReferrerId,
-        'referred_patient_id': linkedPatientId,
-        'referred_user_id': linkedPatientId,
-        'referred_patient_name': referredPatientName.trim(),
-        'referred_patient_mobile': cleanPhone.isNotEmpty ? cleanPhone : referredPatientMobile.trim(),
-        'referred_patient_age': cleanAge,
-        'referred_patient_gender': cleanGender,
-        'referred_patient_city': cleanCity,
-        'referred_patient_pincode': cleanPincode,
-        'referred_patient_location': cleanLocation,
-        'required_specialist': requiredSpecialist.trim(),
-        'clinical_complaint': storedComplaint,
-        'referral_code': uniqueRefCode,
-        if (resolvedDoctorId != null) 'doctor_id': resolvedDoctorId,
-        if (resolvedDoctorId != null) 'assigned_doctor_id': resolvedDoctorId,
-        'status': 'Pending',
-        'whatsapp_status': sendWhatsApp ? 'Pending' : 'NotSent',
-        'referral_date': nowUtc.toIso8601String(),
-      };
-
-      try {
-        final res = await client.from('referrals').insert(dbReferralRow).select().single();
-        final insertedId = res['id']?.toString() ?? '';
-
-        // Deduplicated in-app notifications for Receiving Doctor, Referring Patient, Referred Patient & Admin
-        try {
-          final seenKeys = <String>{};
-          final notifRows = <Map<String, dynamic>>[];
-          void addUniqueNotif(Map<String, dynamic> row) {
-            final key = '${row['recipient_role']}:${row['recipient_id']}:${row['type']}:$insertedId';
-            if ((row['recipient_id'] ?? '').toString().isEmpty || !seenKeys.add(key)) return;
-            notifRows.add(row);
-          }
-
-          if (resolvedDoctorId != null || trimmedDoctorId.isNotEmpty) {
-            addUniqueNotif({
-              'recipient_role': 'Dentist',
-              'recipient_id': resolvedDoctorUserId ?? resolvedDoctorId ?? trimmedDoctorId,
-              if (insertedId.isNotEmpty) 'referral_id': insertedId,
-              'title': 'New Patient Referral',
-              'message': 'A new referral for ${referredPatientName.trim()} (${requiredSpecialist.trim()}, ID: $uniqueRefCode) has been assigned to you.',
-              'type': 'NEW_REFERRAL',
-            });
-          }
-          if (resolvedReferrerId != null && resolvedReferrerId.isNotEmpty) {
-            addUniqueNotif({
-              'recipient_role': 'Patient',
-              'recipient_id': resolvedReferrerId,
-              if (insertedId.isNotEmpty) 'referral_id': insertedId,
-              'title': 'Referral Submitted Successfully',
-              'message': 'Your referral for ${referredPatientName.trim()} to $cleanDocName (ID: $uniqueRefCode) was submitted successfully.',
-              'type': 'REFERRAL_SUBMITTED',
-            });
-          }
-          if (linkedPatientId != null && linkedPatientId != resolvedReferrerId) {
-            addUniqueNotif({
-              'recipient_role': 'Patient',
-              'recipient_id': linkedPatientId,
-              if (insertedId.isNotEmpty) 'referral_id': insertedId,
-              'title': 'Specialist Referral Received',
-              'message': 'You have been referred for ${requiredSpecialist.trim()}${trimmedDoctorId.isNotEmpty ? ' with $cleanDocName' : ''} (ID: $uniqueRefCode).',
-              'type': 'NEW_REFERRAL',
-            });
-          }
-          addUniqueNotif({
-            'recipient_role': 'Admin',
-            'recipient_id': 'ALL_ADMINS',
-            if (insertedId.isNotEmpty) 'referral_id': insertedId,
-            'title': 'New Patient Referral Submitted',
-            'message': '${referredPatientName.trim()} was referred for ${requiredSpecialist.trim()}${trimmedDoctorId.isNotEmpty ? ' ($cleanDocName)' : ''} — ID: $uniqueRefCode.',
-            'type': 'NEW_REFERRAL',
-          });
-          if (notifRows.isNotEmpty) {
-            await client.from('notifications').insert(notifRows);
-          }
-        } catch (_) {}
-
-        final enrichedRes = Map<String, dynamic>.from(res);
-        enrichedRes['doctorName'] = cleanDocName;
-        enrichedRes['doctorClinicName'] = doctorClinicName ?? '';
-        enrichedRes['doctorSpecialty'] = requiredSpecialist.trim();
-        enrichedRes['referralCode'] = uniqueRefCode;
-        enrichedRes['displayReferralId'] = uniqueRefCode;
-        if (cleanEmail.isNotEmpty) enrichedRes['referredPatientEmail'] = cleanEmail;
-        return {'success': true, 'referral': enrichedRes, 'referralId': uniqueRefCode, 'message': 'Referral submitted successfully.'};
-      } catch (referralTableErr) {
-        debugPrint('⚠️ Referrals table insert error (trying problem requests fallback): $referralTableErr');
-
-        try {
-          final ppr = await client.from('patient_problem_requests').insert({
-            'patient_id': linkedPatientId ?? resolvedReferrerId,
-            'problem_category': requiredSpecialist.trim(),
-            'problem_description': 'Referral for ${referredPatientName.trim()} (${referredPatientMobile.trim()}): ${clinicalComplaint.trim()}',
-            if (resolvedDoctorId != null) 'suggested_dentist_id': resolvedDoctorId,
-            'status': 'DENTIST_ASSIGNED',
-            'admin_notes': 'REFERRAL_PAYLOAD:${jsonEncode(supaPayload)}',
-            'city': referredPatientCity.trim(),
-            'pincode': referredPatientPincode.trim(),
-          }).select().single();
-
-          if (ppr['id'] != null) {
-            supaPayload['id'] = ppr['id'].toString();
-          }
-          return {'success': true, 'referral': supaPayload, 'message': 'Referral submitted successfully.'};
-        } catch (pprErr) {
-          debugPrint('⚠️ Problem requests fallback error: $pprErr');
-          return {'success': false, 'message': 'Failed to save referral to database. Please try again.'};
-        }
-      }
-    } catch (supaErr) {
-      debugPrint('❌ Direct Supabase create referral error: $supaErr');
-      return {'success': false, 'message': 'Failed to save referral: $supaErr'};
-    }
   }
 
   /// Patient: Fetch Referrals created by the logged-in patient
@@ -9037,66 +7770,7 @@ class ApiService {
   static Future<Map<String, dynamic>> Function(String referralId, {String? rejectionReason})?
       debugRejectPatientReferralOverride;
 
-  /// Strict receiving-doctor ownership guard for Supabase direct fallback mutations.
-  /// Returns null when authorized (Admin/Clinic or matching receiving Doctor); returns an error map (403) otherwise.
-  Future<Map<String, dynamic>?> _verifyDoctorOwnsReferralForFallback(dynamic client, String referralId) async {
-    final sess = SessionService().currentSession;
-    final roleLower = (sess?.role ?? '').trim().toLowerCase();
-    if (roleLower == 'patient' || roleLower.isEmpty) {
-      return {
-        'success': false,
-        'statusCode': 403,
-        'message': 'Access Denied: Only the assigned receiving doctor or authorized clinic can update this referral.',
-      };
-    }
-    if (roleLower == 'dentist' || roleLower == 'doctor') {
-      final callerIds = <String>{
-        if ((sess?.userId ?? '').trim().isNotEmpty) sess!.userId.trim(),
-        if ((sess?.metadata['dentistId'] ?? '').toString().trim().isNotEmpty)
-          sess!.metadata['dentistId'].toString().trim(),
-      };
-      if (callerIds.isEmpty) {
-        return {'success': false, 'statusCode': 401, 'message': 'Authentication required.'};
-      }
-      try {
-        final d = await client
-            .from('dentists')
-            .select('id, user_id')
-            .or('id.eq.${callerIds.first},user_id.eq.${callerIds.first}')
-            .maybeSingle();
-        if (d != null) {
-          if ((d['id'] ?? '').toString().trim().isNotEmpty) callerIds.add(d['id'].toString().trim());
-          if ((d['user_id'] ?? '').toString().trim().isNotEmpty) callerIds.add(d['user_id'].toString().trim());
-        }
-        final refRow = await client
-            .from('referrals')
-            .select('id, doctor_id, assigned_doctor_id')
-            .eq('id', referralId)
-            .maybeSingle();
-        if (refRow != null) {
-          final assignedId = (refRow['assigned_doctor_id'] ?? '').toString().trim();
-          final docId = (refRow['doctor_id'] ?? '').toString().trim();
-          final receivingId = assignedId.isNotEmpty ? assignedId : docId;
-          if (receivingId.isEmpty || !callerIds.contains(receivingId)) {
-            return {
-              'success': false,
-              'statusCode': 403,
-              'message': 'Access Denied: Only the assigned receiving doctor can accept or decline this referral.',
-            };
-          }
-        }
-      } catch (_) {
-        return {
-          'success': false,
-          'statusCode': 403,
-          'message': 'Access Denied: Could not verify receiving doctor authorization.',
-        };
-      }
-    }
-    return null;
-  }
-
-  /// Doctor: Accept a patient referral
+  /// Doctor: Accept a patient referral (Authoritative Express endpoint; direct client writes revoked under Migration 09)
   Future<Map<String, dynamic>> acceptPatientReferral(
     String referralId, {
     String? confirmedDate,
@@ -9108,10 +7782,19 @@ class ApiService {
       return override(referralId, confirmedTimeSlot: confirmedTimeSlot);
     }
 
-    // 1. Express Backend Call
+    final sessionRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
+    if (sessionRole == 'patient') {
+      return {
+        'success': false,
+        'statusCode': 403,
+        'message': 'Patients cannot accept or reject referrals.'
+      };
+    }
+
+    // 1. Authoritative Express Backend Call
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/accept');
-      final response = await http.patch(
+      final response = await _httpPatch(
         url,
         headers: _headersWithUser(),
         body: jsonEncode({
@@ -9124,25 +7807,34 @@ class ApiService {
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
       }
-      if (response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404 || response.statusCode == 409) {
-        try {
-          final body = jsonDecode(response.body);
-          if (body is Map<String, dynamic>) return {'success': false, 'statusCode': response.statusCode, ...body};
-        } catch (_) {}
-        return {
-          'success': false,
-          'statusCode': response.statusCode,
-          'conflict': response.statusCode == 409,
-          'message': response.statusCode == 409
-              ? 'The preferred time slot is no longer available. Please choose another slot.'
-              : 'Unauthorized to accept this referral.',
-        };
-      }
+      try {
+        final body = jsonDecode(response.body);
+        if (body is Map<String, dynamic>) {
+          return {'success': false, 'statusCode': response.statusCode, ...body};
+        }
+      } catch (_) {}
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'conflict': response.statusCode == 409,
+        'message': response.statusCode == 409
+            ? 'The preferred time slot is no longer available. Please choose another slot.'
+            : 'Failed to accept referral.',
+      };
     } catch (e) {
       debugPrint('⚠️ Express accept referral notice: $e');
+      return {'success': false, 'message': 'Unable to accept referral right now. Server unreachable.'};
     }
+  }
 
-    // 2. Direct Supabase Cloud Fallback (strictly blocked for Patient sessions)
+  /// Doctor: Reject a patient referral (Authoritative Express endpoint; direct client writes revoked under Migration 09)
+  Future<Map<String, dynamic>> rejectPatientReferral(String referralId, {String? rejectionReason}) async {
+    final override = debugRejectPatientReferralOverride;
+    if (override != null) {
+      return override(referralId, rejectionReason: rejectionReason);
+    }
+    final reason = rejectionReason ?? 'Doctor is currently unavailable';
+
     final sessionRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
     if (sessionRole == 'patient') {
       return {
@@ -9151,87 +7843,11 @@ class ApiService {
         'message': 'Patients cannot accept or reject referrals.'
       };
     }
-    final client = SupabaseService.safeClient;
-    if (client == null) {
-      return {'success': false, 'message': 'Unable to accept referral right now. Server unreachable.'};
-    }
-    final authErr = await _verifyDoctorOwnsReferralForFallback(client, referralId);
-    if (authErr != null) return authErr;
-    try {
-      try {
-        final res = await client.from('referrals').update({
-          'status': 'Accepted',
-          'rejection_reason': null,
-          'updated_at': DateTime.now().toIso8601String(),
-        }).eq('id', referralId).select().maybeSingle();
 
-        if (res != null) {
-          final referrerId = res['referrer_patient_id'] ?? res['referrer_id'];
-          if (referrerId != null) {
-            try {
-              await client.from('notifications').insert({
-                'recipient_role': 'Patient',
-                'recipient_id': referrerId,
-                'type': 'REFERRAL_ACCEPTED',
-                'title': 'Referral Accepted',
-                'message': 'Your referral for ${res['referred_patient_name'] ?? 'Patient'} has been accepted.',
-              });
-            } catch (_) {}
-          }
-
-          // Create confirmed appointment in appointments table
-          final pId = res['referred_patient_id'] ?? res['referred_user_id'];
-          final dId = res['doctor_id'] ?? res['assigned_doctor_id'];
-          if (pId != null && dId != null) {
-            try {
-              final apptRes = await client.from('appointments').insert({
-                'patient_id': pId,
-                'dentist_id': dId,
-                'appointment_date': DateTime.now().toIso8601String().split('T').first,
-                'time_slot': confirmedTimeSlot ?? '10:00 AM',
-                'treatment': res['required_specialist'] ?? 'Specialist Consultation',
-                'status': 'CONFIRMED',
-                'notes': 'Referred Patient: ${res['referred_patient_name'] ?? ''} (${res['referred_patient_mobile'] ?? ''}). Complaint: ${res['clinical_complaint'] ?? ''}',
-              }).select('id').maybeSingle();
-              if (apptRes != null && apptRes['id'] != null) {
-                await client.from('referrals').update({'appointment_id': apptRes['id']}).eq('id', referralId);
-              }
-            } catch (_) {}
-          }
-
-          return {'success': true, 'referral': res};
-        }
-      } catch (_) {}
-
-      // Fallback: Update patient_problem_requests
-      try {
-        final reqRes = await client.from('patient_problem_requests').update({
-          'status': 'CONFIRMED',
-          'updated_at': DateTime.now().toIso8601String(),
-        }).eq('id', referralId).select('id').maybeSingle();
-        if (reqRes != null) {
-          return {'success': true, 'referral': {'id': referralId, 'status': 'Accepted'}};
-        }
-      } catch (_) {}
-    } catch (supaErr) {
-      debugPrint('❌ Supabase accept referral error: $supaErr');
-    }
-
-    return {'success': false, 'message': 'Failed to accept referral'};
-  }
-
-  /// Doctor: Reject a patient referral
-  Future<Map<String, dynamic>> rejectPatientReferral(String referralId, {String? rejectionReason}) async {
-    final override = debugRejectPatientReferralOverride;
-    if (override != null) {
-      return override(referralId, rejectionReason: rejectionReason);
-    }
-    final reason = rejectionReason ?? 'Doctor is currently unavailable';
-
-    // 1. Express Backend Call
+    // 1. Authoritative Express Backend Call
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/reject');
-      final response = await http.patch(
+      final response = await _httpPatch(
         url,
         headers: _headersWithUser(),
         body: jsonEncode({'rejectionReason': reason}),
@@ -9240,72 +7856,21 @@ class ApiService {
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
       }
-      if (response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
-        try {
-          final body = jsonDecode(response.body);
-          if (body is Map<String, dynamic>) return {'success': false, 'statusCode': response.statusCode, ...body};
-        } catch (_) {}
-        return {'success': false, 'statusCode': response.statusCode, 'message': 'Unauthorized to decline this referral.'};
-      }
-    } catch (e) {
-      debugPrint('⚠️ Express reject referral notice: $e');
-    }
-
-    // 2. Direct Supabase Cloud Fallback (strictly blocked for Patient sessions)
-    final sessionRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
-    if (sessionRole == 'patient') {
+      try {
+        final body = jsonDecode(response.body);
+        if (body is Map<String, dynamic>) {
+          return {'success': false, 'statusCode': response.statusCode, ...body};
+        }
+      } catch (_) {}
       return {
         'success': false,
-        'statusCode': 403,
-        'message': 'Patients cannot accept or reject referrals.'
+        'statusCode': response.statusCode,
+        'message': 'Failed to decline referral.',
       };
-    }
-    final client = SupabaseService.safeClient;
-    if (client == null) {
+    } catch (e) {
+      debugPrint('⚠️ Express reject referral notice: $e');
       return {'success': false, 'message': 'Unable to reject referral right now. Server unreachable.'};
     }
-    final authErr = await _verifyDoctorOwnsReferralForFallback(client, referralId);
-    if (authErr != null) return authErr;
-    try {
-      try {
-        final res = await client.from('referrals').update({
-          'status': 'Rejected',
-          'rejection_reason': reason,
-          'updated_at': DateTime.now().toIso8601String(),
-        }).eq('id', referralId).select().maybeSingle();
-
-        if (res != null) {
-          final referrerId = res['referrer_patient_id'] ?? res['referrer_id'];
-          if (referrerId != null) {
-            try {
-              await client.from('notifications').insert({
-                'recipient_role': 'Patient',
-                'recipient_id': referrerId,
-                'type': 'REFERRAL_REJECTED',
-                'title': 'Referral Update',
-                'message': 'Your referral for ${res['referred_patient_name'] ?? 'Patient'} was not accepted.',
-              });
-            } catch (_) {}
-          }
-          return {'success': true, 'referral': res};
-        }
-      } catch (_) {}
-
-      // Fallback: Update patient_problem_requests
-      try {
-        final reqRes = await client.from('patient_problem_requests').update({
-          'status': 'REJECTED',
-          'updated_at': DateTime.now().toIso8601String(),
-        }).eq('id', referralId).select('id').maybeSingle();
-        if (reqRes != null) {
-          return {'success': true, 'referral': {'id': referralId, 'status': 'Rejected'}};
-        }
-      } catch (_) {}
-    } catch (supaErr) {
-      debugPrint('❌ Supabase reject referral error: $supaErr');
-    }
-
-    return {'success': false, 'message': 'Failed to reject referral'};
   }
 
   @visibleForTesting
@@ -9323,9 +7888,18 @@ class ApiService {
       return override(referralId, status: status, reason: reason);
     }
 
+    final sessionRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
+    if (sessionRole == 'patient') {
+      return {
+        'success': false,
+        'statusCode': 403,
+        'message': 'Patients cannot update referral status.'
+      };
+    }
+
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/status');
-      final response = await http.patch(
+      final response = await _httpPatch(
         url,
         headers: _headersWithUser(),
         body: jsonEncode({
@@ -9337,44 +7911,21 @@ class ApiService {
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
       }
-      if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
-        try {
-          final body = jsonDecode(response.body);
-          if (body is Map<String, dynamic>) return {'success': false, 'statusCode': response.statusCode, ...body};
-        } catch (_) {}
-        return {'success': false, 'statusCode': response.statusCode, 'message': 'Unable to update referral status.'};
-      }
-    } catch (e) {
-      debugPrint('⚠️ Express update referral status notice: $e');
-    }
-
-    final sessionRole = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
-    if (sessionRole == 'patient') {
+      try {
+        final body = jsonDecode(response.body);
+        if (body is Map<String, dynamic>) {
+          return {'success': false, 'statusCode': response.statusCode, ...body};
+        }
+      } catch (_) {}
       return {
         'success': false,
-        'statusCode': 403,
-        'message': 'Patients cannot update referral status.'
+        'statusCode': response.statusCode,
+        'message': 'Unable to update referral status.',
       };
-    }
-    final client = SupabaseService.safeClient;
-    if (client == null) {
+    } catch (e) {
+      debugPrint('⚠️ Express update referral status notice: $e');
       return {'success': false, 'message': 'Unable to update referral status right now. Server unreachable.'};
     }
-    final authErr = await _verifyDoctorOwnsReferralForFallback(client, referralId);
-    if (authErr != null) return authErr;
-    try {
-      final res = await client.from('referrals').update({
-        'status': status,
-        'rejection_reason': status == 'Rejected' ? (reason ?? 'Unavailable') : null,
-        'updated_at': DateTime.now().toIso8601String(),
-      }).eq('id', referralId).select().maybeSingle();
-      if (res != null) {
-        return {'success': true, 'referral': res};
-      }
-    } catch (e) {
-      debugPrint('❌ Supabase update referral status error: $e');
-    }
-    return {'success': false, 'message': 'Failed to update referral status.'};
   }
 
   @visibleForTesting
@@ -9390,45 +7941,37 @@ class ApiService {
     // 1. Primary Express Backend Call
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId');
-      final response = await http.delete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final client = debugHttpClient;
+      final response = await (client != null
+              ? client.delete(url, headers: _headersWithUser())
+              : http.delete(url, headers: _headersWithUser()))
+          .timeout(const Duration(seconds: 35));
       if (response.statusCode == 200 || response.statusCode == 204) {
         if (response.body.trim().isEmpty) return {'success': true, 'deleted': true};
         return jsonDecode(response.body);
       }
-      if (response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
-        try {
-          final body = jsonDecode(response.body);
-          if (body is Map<String, dynamic>) return {'success': false, 'statusCode': response.statusCode, ...body};
-        } catch (_) {}
-        return {'success': false, 'statusCode': response.statusCode, 'message': 'Unauthorized to delete this referral.'};
-      }
+      Map<String, dynamic> body = <String, dynamic>{};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) body = decoded;
+      } catch (_) {}
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        ...body,
+        if (body['message'] == null)
+          'message': (response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404)
+              ? 'Unauthorized to delete this referral.'
+              : 'Unable to delete referral right now. Please try again.',
+      };
     } catch (e) {
       debugPrint('⚠️ Express delete referral notice: $e');
-    }
-
-    // 2. Direct Supabase Cloud Fallback (only when server unreachable)
-    final client = SupabaseService.safeClient;
-    if (client == null) {
-      return {'success': false, 'message': 'Unable to delete referral right now. Server unreachable.'};
-    }
-    final authErr = await _verifyDoctorOwnsReferralForFallback(client, referralId);
-    if (authErr != null && (SessionService().currentSession?.role ?? '').trim().toLowerCase() != 'patient') {
-      return authErr;
-    }
-    try {
-      try {
-        await client.from('notifications').delete().eq('referral_id', referralId);
-      } catch (_) {}
-      try {
-        await client.from('referrals').delete().eq('id', referralId);
-      } catch (_) {}
-      try {
-        await client.from('patient_problem_requests').delete().eq('id', referralId);
-      } catch (_) {}
-      return {'success': true, 'deleted': true, 'message': 'Referral deleted permanently.'};
-    } catch (supaErr) {
-      debugPrint('❌ Supabase delete referral error: $supaErr');
-      return {'success': false, 'message': supaErr.toString()};
+      // Direct Supabase fallback & false-success return removed:
+      // Express DELETE /referrals/:id enforces ownership and cascade integrity.
+      return {
+        'success': false,
+        'message': 'Unable to delete referral right now. Server unreachable.',
+      };
     }
   }
 
@@ -9659,32 +8202,17 @@ class ApiService {
     return [];
   }
 
-  /// Mark notification as read in Supabase via Express backend + fallback
+  /// Mark notification as read via authoritative Express backend (direct client updates revoked under Migration 09)
   Future<bool> markNotificationAsRead(String notifId) async {
     if (notifId.trim().isEmpty) return false;
-    bool markedViaApi = false;
-    // 1. Primary Express call
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/notifications/$notifId/read');
-      final res = await http.put(url, headers: _headers).timeout(const Duration(seconds: 15));
-      if (res.statusCode == 200) {
-        markedViaApi = true;
-      }
-    } catch (_) {}
-
-    // 2. Direct Supabase fallback if Express unreachable
-    if (!markedViaApi) {
-      try {
-        await Supabase.instance.client
-            .from('notifications')
-            .update({'read': true})
-            .eq('id', notifId);
-        return true;
-      } catch (_) {
-        return false;
-      }
+      final res = await _httpPut(url, headers: _headers).timeout(const Duration(seconds: 15));
+      return res.statusCode == 200;
+    } catch (e) {
+      debugPrint('⚠️ Express markNotificationAsRead notice: $e');
+      return false;
     }
-    return true;
   }
 
   /// Mark all notifications as read for a given role & userId
@@ -9715,7 +8243,7 @@ class ApiService {
     return false;
   }
 
-  /// Create In-App Notification
+  /// Direct client notification INSERT is intentionally disabled (RLS-enforced server-side only).
   Future<bool> createInAppNotification({
     required String recipientRole,
     required String recipientId,
@@ -9723,22 +8251,8 @@ class ApiService {
     required String message,
     String type = 'GENERAL',
   }) async {
-    try {
-      final client = Supabase.instance.client;
-      await client.from('notifications').insert({
-        'recipient_role': recipientRole,
-        'recipient_id': recipientId,
-        'title': title,
-        'message': message,
-        'type': type,
-        'read': false,
-        'created_at': DateTime.now().toIso8601String(),
-      });
-      return true;
-    } catch (e) {
-      debugPrint('⚠️ Create in-app notification error: $e');
-      return false;
-    }
+    debugPrint('Blocked direct client notification insert ($type); notifications must be created by trusted Express endpoints.');
+    return false;
   }
 
   // ─────────────────────────────────────────────
@@ -9778,7 +8292,11 @@ class ApiService {
           'consultationType': consultationType.trim(),
       };
       final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability').replace(queryParameters: queryParams);
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final httpClient = debugHttpClient;
+      final response = await (httpClient != null
+              ? httpClient.get(uri, headers: _headers)
+              : http.get(uri, headers: _headers))
+          .timeout(const Duration(seconds: 35));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -9811,19 +8329,9 @@ class ApiService {
       final idsToMatch = <String>{dentistId, canonicalId, if (userId != null) userId};
       final idFilter = idsToMatch.map((id) => 'dentist_id.eq.$id').join(',');
 
-      Map<String, dynamic>? scheduleMap;
-      if (userId != null && userId.isNotEmpty) {
-        try {
-          final uRow = await client.from('users').select('device_token').eq('id', userId).maybeSingle();
-          final dt = uRow?['device_token']?.toString();
-          if (dt != null && dt.startsWith('{')) {
-            final parsed = jsonDecode(dt);
-            if (parsed is Map && parsed['schedule'] is Map) {
-              scheduleMap = Map<String, dynamic>.from(parsed['schedule'] as Map);
-            }
-          }
-        } catch (_) {}
-      }
+      // Scheduling metadata is served by Express /doctor-availability and doctor_scheduling_settings
+      // (never query restricted users.device_token from the client).
+      const Map<String, dynamic>? scheduleMap = null;
 
       if (cleanDate != null) {
         final record = await client
@@ -10247,11 +8755,12 @@ class ApiService {
     // 1. Primary Express Backend Call
     try {
       final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability');
-      final response = await http.post(
-        uri,
-        headers: _headers,
-        body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 35));
+      final body = jsonEncode(payload);
+      final httpClient = debugHttpClient;
+      final response = await (httpClient != null
+              ? httpClient.post(uri, headers: _headers, body: body)
+              : http.post(uri, headers: _headers, body: body))
+          .timeout(const Duration(seconds: 35));
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         return jsonDecode(response.body);
@@ -10268,32 +8777,9 @@ class ApiService {
       final client = Supabase.instance.client;
       final resolved = await _resolveCanonicalDoctorIdsSupabase(client, dentistId);
       final canonicalId = resolved['dentistId'] ?? dentistId;
-      final userId = resolved['userId'];
 
-      if (workingDays != null && workingDays.isNotEmpty && userId != null && userId.isNotEmpty) {
-        try {
-          final uRow = await client.from('users').select('device_token').eq('id', userId).maybeSingle();
-          Map<String, dynamic> meta = {};
-          final dt = uRow?['device_token']?.toString();
-          if (dt != null && dt.startsWith('{')) {
-            try {
-              meta = Map<String, dynamic>.from(jsonDecode(dt) as Map);
-            } catch (_) {}
-          }
-          meta['schedule'] = {
-            'workingDays': workingDays,
-            'startTime': startTime,
-            'endTime': endTime,
-            'slotDurationMinutes': slotDurationMinutes,
-            'hasBreak': hasBreak,
-            'breakStartTime': hasBreak ? breakStartTime : null,
-            'breakEndTime': hasBreak ? breakEndTime : null,
-            'isConfigured': true,
-            'updatedAt': DateTime.now().toIso8601String(),
-          };
-          await client.from('users').update({'device_token': jsonEncode(meta)}).eq('id', userId);
-        } catch (_) {}
-      }
+      // Scheduling preferences are persisted by Express /doctor-availability and doctor_scheduling_settings
+      // (never read or write restricted users.device_token from the client).
 
       final targetDates = (dates != null && dates.isNotEmpty) ? dates : [cleanDate];
       dynamic lastRes;
@@ -10601,114 +9087,34 @@ class ApiService {
 
     try {
       final uri = Uri.parse('${ApiConstants.baseUrl}/doctors/$doctorId/profile');
-      final response = await http.put(
-        uri,
-        headers: _headersWithUser(),
-        body: jsonEncode(updates),
-      ).timeout(const Duration(seconds: 35));
+      final body = jsonEncode(updates);
+      final httpClient = debugHttpClient;
+      final response = await (httpClient != null
+              ? httpClient.put(uri, headers: _headersWithUser(), body: body)
+              : http.put(uri, headers: _headersWithUser(), body: body))
+          .timeout(const Duration(seconds: 35));
       Map<String, dynamic> data = <String, dynamic>{};
       try {
         final parsed = jsonDecode(response.body);
         if (parsed is Map<String, dynamic>) data = parsed;
       } catch (_) {}
-      if (response.statusCode == 200) {
+      if (response.statusCode == 200 && data['success'] != false) {
         return {
           'success': true,
           ...data,
         };
       }
-      if (response.statusCode == 400 ||
-          response.statusCode == 401 ||
-          response.statusCode == 403 ||
-          response.statusCode == 404 ||
-          response.statusCode == 502) {
-        return {
-          'success': false,
-          'statusCode': response.statusCode,
-          'code': data['code'],
-          'message': data['message'] ?? 'Failed to update doctor profile.',
-        };
-      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        if (data['code'] != null) 'code': data['code'],
+        'message': data['message'] ?? 'Failed to update doctor profile. Please try again.',
+      };
     } catch (e) {
       debugPrint('Express updateDoctorProfile notice: $e');
-    }
-
-    try {
-      final client = Supabase.instance.client;
-      final dbUpdates = <String, dynamic>{
-        if (updates['specialty'] != null) 'speciality': updates['specialty'],
-        if (updates['qualification'] != null) 'qualifications': updates['qualification'],
-        if (updates['experienceYears'] != null) 'experience_years': updates['experienceYears'],
-        if (updates['licenseNumber'] != null) 'license_number': updates['licenseNumber'],
-        if (updates['status'] != null) 'availability_status': updates['status'],
-        if (updates['verificationStatus'] != null) 'verification_status': updates['verificationStatus'],
-        if (updates['city'] != null) 'city': updates['city'],
-        if (updates['pincode'] != null) 'pincode': updates['pincode'],
-        if (updates['state'] != null) 'state': updates['state'],
-        if (updates['clinicName'] != null) 'clinic_name': updates['clinicName'],
-        if (updates['clinicAddress'] != null) 'clinic_address': updates['clinicAddress'],
-        if (updates['clearLocation'] == true) ...{
-          'latitude': null,
-          'longitude': null,
-        } else ...{
-          if (updates['latitude'] != null) 'latitude': updates['latitude'],
-          if (updates['longitude'] != null) 'longitude': updates['longitude'],
-        },
-        if (updates['languages'] != null) 'languages': updates['languages'],
-        if (updates['onlineConsultationEnabled'] != null)
-          'online_consultation_enabled': updates['onlineConsultationEnabled'],
-        if (updates['inPersonConsultationEnabled'] != null)
-          'in_person_consultation_enabled': updates['inPersonConsultationEnabled'],
-      };
-      if (dbUpdates.isNotEmpty) {
-        try {
-          await client.from('dentists').update(dbUpdates).or('id.eq.$doctorId,user_id.eq.$doctorId');
-        } catch (_) {
-          final legacyUpdates = Map<String, dynamic>.from(dbUpdates)
-            ..remove('clinic_name')
-            ..remove('clinic_address')
-            ..remove('online_consultation_enabled')
-            ..remove('in_person_consultation_enabled');
-          if (legacyUpdates.isNotEmpty) {
-            await client.from('dentists').update(legacyUpdates).or('id.eq.$doctorId,user_id.eq.$doctorId');
-          }
-        }
-      }
-
-      final hasPhotoUpdate = updates.containsKey('profilePhoto') || updates['removeProfilePhoto'] == true;
-      if (updates['name'] != null || updates['phone'] != null || hasPhotoUpdate) {
-        try {
-          String targetUserId = doctorId;
-          final dentRow = await client
-              .from('dentists')
-              .select('user_id')
-              .or('id.eq.$doctorId,user_id.eq.$doctorId')
-              .maybeSingle();
-          if (dentRow != null && dentRow['user_id'] != null) {
-            targetUserId = dentRow['user_id'].toString();
-          }
-          await client.from('users').update({
-            if (updates['name'] != null) 'name': updates['name'],
-            if (updates['phone'] != null) 'phone': updates['phone'],
-            if (updates['removeProfilePhoto'] == true)
-              'biometric_token': null
-            else if (updates.containsKey('profilePhoto'))
-              'biometric_token': updates['profilePhoto'],
-          }).eq('id', targetUserId);
-        } catch (_) {}
-      }
-      return {
-        'success': true,
-        'doctor': {
-          'id': doctorId,
-          if (updates['removeProfilePhoto'] == true)
-            'profilePhoto': null
-          else if (updates.containsKey('profilePhoto'))
-            'profilePhoto': updates['profilePhoto'],
-        },
-      };
-    } catch (e) {
-      debugPrint('Supabase direct updateDoctorProfileApi notice: $e');
+      // Direct Supabase dentists.update / users.update fallback removed:
+      // Express PUT /doctors/:id/profile updates both dentists and users authoritatively
+      // and never reports success when a required user profile update fails.
       return {
         'success': false,
         'message': 'Failed to update doctor profile. Please try again.',
@@ -11915,7 +10321,7 @@ class ApiService {
       final sb = SupabaseService.safeClient;
       if (sb != null) {
         try {
-          final cRows = await sb.from('clinics').select('*, users(city, state, pincode, latitude, longitude, device_token)');
+          final cRows = await sb.from('clinics').select('*, users(city, state, pincode, latitude, longitude)');
           final dRows = await sb.from('dentists').select('id, clinic_id');
           final countByClinic = <String, int>{};
           for (final d in (dRows as List)) {
@@ -12055,7 +10461,7 @@ class ApiService {
         try {
           final rows = await sb
               .from('dentists')
-              .select('*, users(id, name, phone, email, biometric_token), clinics(clinic_name)')
+              .select('*, users(id, name, phone, email), clinics(clinic_name)')
               .eq('clinic_id', clinicId);
           final kw = (search ?? '').trim().toLowerCase();
           final specFilter = (specialty ?? '').trim().toLowerCase();

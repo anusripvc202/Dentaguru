@@ -2916,10 +2916,45 @@ exports.updateDoctorProfile = async (req, res) => {
             ...(uploadedPhotoUrl !== undefined ? { biometric_token: uploadedPhotoUrl } : {}),
             ...(hasMetaChanges ? { device_token: JSON.stringify(metaPatch) } : {})
         };
+        const hasLinkedUserId = Boolean(updatedDentist?.user_id && String(updatedDentist.user_id).trim().length > 0);
+        const hasRequiredUserFields =
+            Boolean(name) ||
+            hasEmailUpdate ||
+            (!hasContactFieldsUpdate && Boolean(phone)) ||
+            uploadedPhotoUrl !== undefined ||
+            hasContactFieldsUpdate;
+
         if (Object.keys(userUpdates).length > 0) {
-            try {
-                await User.findByIdAndUpdate(targetUserId, userUpdates);
-            } catch (_) { }
+            if (!hasLinkedUserId && !existingUserRow) {
+                // Legitimate unlinked legacy doctor record: allow dentists-only updates,
+                // but fail truthfully if caller attempted to modify users-owned account fields.
+                if (hasRequiredUserFields) {
+                    return res.status(422).json({
+                        success: false,
+                        code: 'LINKED_USER_NOT_FOUND',
+                        message: 'Doctor profile is not linked to a valid user account; required user fields could not be updated.'
+                    });
+                }
+            } else {
+                let syncedUser = null;
+                try {
+                    syncedUser = await User.findByIdAndUpdate(targetUserId, userUpdates);
+                } catch (userSyncErr) {
+                    console.error('Update Doctor Profile User Sync Error:', userSyncErr.message);
+                    return res.status(500).json({
+                        success: false,
+                        code: 'USER_PROFILE_SYNC_FAILED',
+                        message: 'Failed to synchronize doctor user profile details. Please try again.'
+                    });
+                }
+                if (!syncedUser) {
+                    return res.status(500).json({
+                        success: false,
+                        code: 'USER_PROFILE_SYNC_FAILED',
+                        message: 'Doctor user account record was not found or could not be updated.'
+                    });
+                }
+            }
         }
         if (requestedOnlineFlag !== undefined || requestedInPersonFlag !== undefined) {
             try {
@@ -4255,6 +4290,90 @@ exports.searchClinicReferralDestinations = async (req, res) => {
     } catch (err) {
         console.error('Search Clinic Referral Destinations Error:', err.message);
         return res.status(500).json({ success: false, message: 'Failed to search referral destinations.' });
+    }
+};
+
+// Trusted server-side Clinic Sponsored Banner / Advertisement Request (replaces direct client notifications INSERT)
+exports.submitClinicAdRequest = async (req, res) => {
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to submit a sponsored banner request.'
+            });
+        }
+
+        const roleLower = String(req.user.role || '').trim().toLowerCase();
+        const isClinic = roleLower === 'clinic' || roleLower === 'clinic_admin' || roleLower === 'clinic_manager';
+        const isMainAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(roleLower);
+        if (!isClinic && !isMainAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only authorized clinic accounts can submit sponsored banner requests.'
+            });
+        }
+
+        const headline = String(req.body?.headline || '').trim();
+        const targetAudience = String(req.body?.targetAudience || '').trim();
+        const notes = String(req.body?.notes || '').trim();
+
+        if (headline.length < 3 || headline.length > 180) {
+            return res.status(400).json({
+                success: false,
+                message: 'Banner headline must be between 3 and 180 characters.'
+            });
+        }
+        if (!targetAudience || targetAudience.length > 120) {
+            return res.status(400).json({
+                success: false,
+                message: 'Target audience is required (max 120 characters).'
+            });
+        }
+        if (notes.length > 500) {
+            return res.status(400).json({
+                success: false,
+                message: 'Additional notes must be 500 characters or fewer.'
+            });
+        }
+
+        // Resolve canonical clinic identity from authenticated user (never trust client-supplied clinic ownership)
+        const ownedClinic = isClinic
+            ? await Clinic.findOne({ user_id: req.user.id }).catch(() => null)
+            : null;
+        const resolvedClinicName = String(
+            ownedClinic?.clinic_name || req.body?.clinicName || req.user.name || 'Clinic'
+        ).trim();
+
+        const summaryMsg = notes
+            ? `${resolvedClinicName} requested a GS HEALTH sponsored banner for ${targetAudience}: "${headline}" (${notes}).`
+            : `${resolvedClinicName} requested a GS HEALTH sponsored banner for ${targetAudience}: "${headline}".`;
+
+        const notification = await Notification.create({
+            recipient_role: 'Admin',
+            recipient_id: 'ALL_ADMINS',
+            title: 'Sponsored Banner Request',
+            message: summaryMsg,
+            type: 'CLINIC_AD_REQUEST'
+        });
+
+        if (!notification) {
+            return res.status(500).json({
+                success: false,
+                message: 'Failed to submit sponsored banner request.'
+            });
+        }
+
+        return res.status(201).json({
+            success: true,
+            message: 'Sponsored banner request submitted.',
+            notification
+        });
+    } catch (err) {
+        console.error('Submit Clinic Ad Request Error:', err.message);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to submit sponsored banner request.'
+        });
     }
 };
 

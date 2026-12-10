@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
+import '../widgets/admin_patient_tracking_tabs.dart';
 import '../widgets/gs_health_assignment_timeline_dialog.dart';
 
 class PatientDetailsScreen extends StatefulWidget {
@@ -21,6 +23,9 @@ class PatientDetailsScreen extends StatefulWidget {
 class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
   final PatientProblemService _problemService = PatientProblemService();
   bool _isRefreshing = false;
+  bool _isLoadingTracking = true;
+  String? _trackingError;
+  Map<String, dynamic>? _trackingData;
   int _selectedDoctorFilterIndex = 0; // 0: All Dentists, 1: Location / Pincode Matches, 2: Language Matches
 
   // Expand / Collapse View Details Toggles
@@ -44,9 +49,45 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
     super.dispose();
   }
 
+  Future<void> _loadTrackingData() async {
+    if (widget.patient.id.trim().isEmpty) {
+      if (mounted) {
+        setState(() {
+          _isLoadingTracking = false;
+          _trackingError = null;
+          _trackingData = null;
+        });
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _isLoadingTracking = true;
+        _trackingError = null;
+      });
+    }
+    final res = await ApiService().fetchAdminPatientTracking(widget.patient.id);
+    if (!mounted) return;
+    if (res['success'] == true) {
+      setState(() {
+        _trackingData = res;
+        _isLoadingTracking = false;
+        _trackingError = null;
+      });
+    } else {
+      setState(() {
+        _isLoadingTracking = false;
+        _trackingError = (res['message'] ?? 'Unable to load complete patient tracking details.').toString();
+      });
+    }
+  }
+
   Future<void> _refreshData() async {
     setState(() => _isRefreshing = true);
-    await _problemService.syncAllDataFromApi();
+    await Future.wait([
+      _problemService.syncAllDataFromApi(),
+      _loadTrackingData(),
+    ]);
     if (mounted) {
       setState(() => _isRefreshing = false);
     }
@@ -186,6 +227,7 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
           notes: notesController.text.trim(),
         );
       }
+      await _loadTrackingData();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -317,80 +359,328 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
           }).toList();
         }
 
-        return Scaffold(
-          backgroundColor: const Color(0xFFF8FAFC),
-          appBar: AppBar(
-            backgroundColor: Colors.white,
-            elevation: 0.5,
-            leading: IconButton(
-              icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppTheme.textDark, size: 18),
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-            title: const Text(
-              'Patient & Doctor Directory',
-              style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold, color: AppTheme.textDark),
-            ),
-            actions: [
-              IconButton(
-                icon: _isRefreshing
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.primaryBlue))
-                    : const Icon(Icons.refresh_rounded, color: AppTheme.primaryBlue),
-                tooltip: 'Refresh Patient & Doctors',
-                onPressed: _isRefreshing ? null : _refreshData,
+        final overviewMap = _trackingData?['overview'] is Map
+            ? Map<String, dynamic>.from(_trackingData!['overview'])
+            : <String, dynamic>{};
+        final appointmentsList = _trackingData?['appointments'] is List
+            ? List<dynamic>.from(_trackingData!['appointments'])
+            : <dynamic>[];
+        final referralsMap = _trackingData?['referrals'] is Map
+            ? Map<String, dynamic>.from(_trackingData!['referrals'])
+            : <String, dynamic>{};
+        final sentReferrals = referralsMap['sent'] is List ? List<dynamic>.from(referralsMap['sent']) : <dynamic>[];
+        final receivedReferrals = referralsMap['received'] is List ? List<dynamic>.from(referralsMap['received']) : <dynamic>[];
+        final recordsList = _trackingData?['records'] is List
+            ? List<dynamic>.from(_trackingData!['records'])
+            : <dynamic>[];
+        final consultationsMap = _trackingData?['consultations'] is Map
+            ? Map<String, dynamic>.from(_trackingData!['consultations'])
+            : <String, dynamic>{};
+        final problemRequestsList = consultationsMap['problemRequests'] is List
+            ? List<dynamic>.from(consultationsMap['problemRequests'])
+            : <dynamic>[];
+        final consultationRecordsList = consultationsMap['consultationRecords'] is List
+            ? List<dynamic>.from(consultationsMap['consultationRecords'])
+            : <dynamic>[];
+        final assignmentHistoryList = _trackingData?['assignmentHistory'] is List
+            ? List<dynamic>.from(_trackingData!['assignmentHistory'])
+            : <dynamic>[];
+        final timelineList = _trackingData?['timeline'] is List
+            ? List<dynamic>.from(_trackingData!['timeline'])
+            : <dynamic>[];
+        final unavailableHistoricalInfo = _trackingData?['unavailableHistoricalInfo'] is List
+            ? List<dynamic>.from(_trackingData!['unavailableHistoricalInfo'])
+            : <dynamic>[];
+
+        final String realPatientStatus = (() {
+          final fromTracking = (overviewMap['status'] ?? '').toString().trim();
+          if (fromTracking.isNotEmpty) return fromTracking;
+          final fromProfile = widget.patient.trackingStatus.trim();
+          if (fromProfile.isNotEmpty) return fromProfile;
+          return isAssigned ? 'Assigned' : 'Registered';
+        })();
+
+        final String registrationDateDisplay = AdminPatientTrackingTabs.formatDateOnly(
+          overviewMap['registrationDate'] ?? overviewMap['created_at'] ?? widget.patient.createdAt?.toIso8601String(),
+        );
+        final Map<String, dynamic>? latestActivityMap = overviewMap['latestActivity'] is Map
+            ? Map<String, dynamic>.from(overviewMap['latestActivity'])
+            : null;
+
+        final totalReferralsCount = sentReferrals.length + receivedReferrals.length;
+        final totalConsultationsCount = problemRequestsList.length + consultationRecordsList.length;
+
+        return DefaultTabController(
+          length: 7,
+          child: Scaffold(
+            backgroundColor: const Color(0xFFF8FAFC),
+            appBar: AppBar(
+              backgroundColor: Colors.white,
+              elevation: 0.5,
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppTheme.textDark, size: 18),
+                onPressed: () => Navigator.of(context).pop(),
               ),
-              const SizedBox(width: 8),
-            ],
-          ),
-          body: SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              physics: const BouncingScrollPhysics(),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // 1. TOP PATIENT HEADER BANNER
-                _buildPatientHeaderCard(displayName, isAssigned),
-
-                const SizedBox(height: 14),
-
-                // 1B. ASSIGNMENT INFORMATION & AUDIT TRAIL CARD
-                _buildAssignmentInfoCard(assignedDoctor, latestReq),
-
-                const SizedBox(height: 14),
-
-                // 2. CURRENTLY ASSIGNED DENTIST CARD (WITH VIEW DETAILS TOGGLE)
-                _buildAssignedDentistCard(isAssigned, assignedDoctor, latestReq),
-
-                const SizedBox(height: 14),
-
-                // 3. AVAILABLE & SEARCHABLE DENTISTS (BY PHONE, LOCATION, PINCODE & LANGUAGE)
-                _buildSearchableDentistsSection(allDocs, locationOrPinMatches, languageMatches, displayedDoctors, assignedDoctor, latestReq),
-
-                const SizedBox(height: 14),
-
-                // 4. COMPLETE PATIENT PROFILE CARD (WITH VIEW DETAILS TOGGLE)
-                _buildPatientProfileDetailsCard(),
-
-                const SizedBox(height: 14),
-
-                // 5. PROBLEM & DENTAL COMPLAINT CARD (OVERFLOW SAFE)
-                _buildProblemComplaintCard(latestReq),
-
-                const SizedBox(height: 32),
+              title: Text(
+                'Patient Tracking • $displayName',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                overflow: TextOverflow.ellipsis,
+              ),
+              actions: [
+                IconButton(
+                  icon: _isRefreshing
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.primaryBlue))
+                      : const Icon(Icons.refresh_rounded, color: AppTheme.primaryBlue),
+                  tooltip: 'Refresh Patient Tracking Data',
+                  onPressed: _isRefreshing ? null : _refreshData,
+                ),
+                const SizedBox(width: 8),
               ],
+              bottom: TabBar(
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                labelColor: AppTheme.gsNavy,
+                unselectedLabelColor: AppTheme.textMuted,
+                indicatorColor: AppTheme.gsNavy,
+                indicatorWeight: 2.5,
+                labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12.5),
+                tabs: [
+                  const Tab(key: Key('patient_tracking_tab_overview'), text: 'Overview'),
+                  Tab(key: const Key('patient_tracking_tab_appointments'), text: 'Appointments (${appointmentsList.length})'),
+                  Tab(key: const Key('patient_tracking_tab_referrals'), text: 'Referrals ($totalReferralsCount)'),
+                  Tab(key: const Key('patient_tracking_tab_records'), text: 'Records & Rx (${recordsList.length})'),
+                  Tab(key: const Key('patient_tracking_tab_consultations'), text: 'Consultations ($totalConsultationsCount)'),
+                  Tab(key: const Key('patient_tracking_tab_assignments'), text: 'Assignments (${assignmentHistoryList.length})'),
+                  Tab(key: const Key('patient_tracking_tab_timeline'), text: 'Timeline (${timelineList.length})'),
+                ],
+              ),
             ),
-          ),
+            body: SafeArea(
+              top: false,
+              child: TabBarView(
+                children: [
+                  // TAB A: OVERVIEW
+                  SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_trackingError != null) ...[
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF2F2),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFFECACA)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.error_outline_rounded, color: Color(0xFFB91C1C), size: 18),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(_trackingError!, style: const TextStyle(fontSize: 12, color: Color(0xFFB91C1C))),
+                                ),
+                                TextButton(
+                                  onPressed: _loadTrackingData,
+                                  child: const Text('Retry', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        // 1. TOP PATIENT HEADER BANNER (REAL STATUS + REGISTRATION DATE)
+                        _buildPatientHeaderCard(displayName, isAssigned, realPatientStatus, registrationDateDisplay),
+
+                        const SizedBox(height: 12),
+
+                        // 1A. LATEST ACTIVITY & TRACKING SUMMARY STRIP
+                        _buildLatestActivitySummaryCard(
+                          latestActivityMap,
+                          registrationDateDisplay,
+                          appointmentsList.length,
+                          totalReferralsCount,
+                          recordsList.length,
+                          totalConsultationsCount,
+                        ),
+
+                        const SizedBox(height: 14),
+
+                        // 1B. ASSIGNMENT INFORMATION & AUDIT TRAIL CARD
+                        _buildAssignmentInfoCard(assignedDoctor, latestReq),
+
+                        const SizedBox(height: 14),
+
+                        // 2. CURRENTLY ASSIGNED DENTIST CARD (WITH VIEW DETAILS TOGGLE)
+                        _buildAssignedDentistCard(isAssigned, assignedDoctor, latestReq),
+
+                        const SizedBox(height: 14),
+
+                        // 3. AVAILABLE & SEARCHABLE DENTISTS (BY PHONE, LOCATION, PINCODE & LANGUAGE)
+                        _buildSearchableDentistsSection(allDocs, locationOrPinMatches, languageMatches, displayedDoctors, assignedDoctor, latestReq),
+
+                        const SizedBox(height: 14),
+
+                        // 4. COMPLETE PATIENT PROFILE CARD (WITH VIEW DETAILS TOGGLE)
+                        _buildPatientProfileDetailsCard(realPatientStatus, registrationDateDisplay),
+
+                        const SizedBox(height: 14),
+
+                        // 5. PROBLEM & DENTAL COMPLAINT CARD (OVERFLOW SAFE)
+                        _buildProblemComplaintCard(latestReq),
+
+                        const SizedBox(height: 32),
+                      ],
+                    ),
+                  ),
+
+                  // TAB B: APPOINTMENTS
+                  _isLoadingTracking && _trackingData == null
+                      ? const Center(child: CircularProgressIndicator(color: AppTheme.gsNavy))
+                      : AdminPatientTrackingTabs.buildAppointmentsTab(appointmentsList),
+
+                  // TAB C: REFERRALS
+                  _isLoadingTracking && _trackingData == null
+                      ? const Center(child: CircularProgressIndicator(color: AppTheme.gsNavy))
+                      : AdminPatientTrackingTabs.buildReferralsTab(sent: sentReferrals, received: receivedReferrals),
+
+                  // TAB D: PRESCRIPTIONS & MEDICAL RECORDS
+                  _isLoadingTracking && _trackingData == null
+                      ? const Center(child: CircularProgressIndicator(color: AppTheme.gsNavy))
+                      : AdminPatientTrackingTabs.buildRecordsTab(context, recordsList),
+
+                  // TAB E: CONSULTATION HISTORY
+                  _isLoadingTracking && _trackingData == null
+                      ? const Center(child: CircularProgressIndicator(color: AppTheme.gsNavy))
+                      : AdminPatientTrackingTabs.buildConsultationsTab(
+                          problemRequests: problemRequestsList,
+                          consultationRecords: consultationRecordsList,
+                        ),
+
+                  // TAB F: ASSIGNMENT HISTORY
+                  _isLoadingTracking && _trackingData == null
+                      ? const Center(child: CircularProgressIndicator(color: AppTheme.gsNavy))
+                      : AdminPatientTrackingTabs.buildAssignmentHistoryTab(
+                          assignments: assignmentHistoryList,
+                          onOpenFullDialog: widget.patient.id.isNotEmpty
+                              ? () => GsHealthAssignmentTimelineDialog.show(
+                                    context,
+                                    patientId: widget.patient.id,
+                                    patientName: displayName,
+                                  )
+                              : null,
+                        ),
+
+                  // TAB G: ACTIVITY TIMELINE
+                  _isLoadingTracking && _trackingData == null
+                      ? const Center(child: CircularProgressIndicator(color: AppTheme.gsNavy))
+                      : AdminPatientTrackingTabs.buildActivityTimelineTab(
+                          timeline: timelineList,
+                          unavailableHistoricalInfo: unavailableHistoricalInfo,
+                        ),
+                ],
+              ),
+            ),
           ),
         );
       },
     );
   }
 
+  Widget _buildLatestActivitySummaryCard(
+    Map<String, dynamic>? latestActivity,
+    String registrationDateDisplay,
+    int apptCount,
+    int refCount,
+    int recCount,
+    int consultCount,
+  ) {
+    final latestTitle = latestActivity != null ? (latestActivity['title'] ?? '').toString().trim() : '';
+    final latestTs = latestActivity != null ? AdminPatientTrackingTabs.formatDateTime(latestActivity['timestamp']) : '';
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.timeline_rounded, size: 17, color: AppTheme.gsNavy),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Tracking Snapshot & Latest Activity',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text(
+                'Registered: $registrationDateDisplay',
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.textMuted),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _summaryCountChip('Appointments', apptCount, Icons.calendar_today_outlined),
+              _summaryCountChip('Referrals', refCount, Icons.share_outlined),
+              _summaryCountChip('Records & Rx', recCount, Icons.folder_outlined),
+              _summaryCountChip('Consultations', consultCount, Icons.medical_information_outlined),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              latestTitle.isNotEmpty
+                  ? 'Latest Activity: $latestTitle ($latestTs)'
+                  : (_isLoadingTracking ? 'Loading latest patient activity...' : 'No recorded activity beyond registration.'),
+              style: const TextStyle(fontSize: 12, color: AppTheme.textDark, fontWeight: FontWeight.w500),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryCountChip(String label, int count, IconData icon) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: AppTheme.gsNavy),
+          const SizedBox(width: 5),
+          Text('$label: $count', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
+        ],
+      ),
+    );
+  }
+
   // ==========================================
   // CARD 1: PATIENT HEADER OVERVIEW
   // ==========================================
-  Widget _buildPatientHeaderCard(String displayName, bool isAssigned) {
+  Widget _buildPatientHeaderCard(String displayName, bool isAssigned, String realPatientStatus, String registrationDateDisplay) {
+    final statusBadgeColors = AdminPatientTrackingTabs.statusColors(realPatientStatus);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -436,18 +726,26 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                     ),
                     const SizedBox(width: 6),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                      key: const Key('patient_details_real_status_badge'),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: const Color(0x14012A58),
-                        borderRadius: BorderRadius.circular(6),
+                        color: statusBadgeColors.bg,
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                      child: const Text(
-                        'Active',
-                        style: TextStyle(color: Color(0xFFFE3434), fontSize: 10, fontWeight: FontWeight.bold),
+                      child: Text(
+                        realPatientStatus,
+                        style: TextStyle(color: statusBadgeColors.fg, fontSize: 10.5, fontWeight: FontWeight.bold),
                       ),
                     ),
                   ],
                 ),
+                const SizedBox(height: 3),
+                if (widget.patient.id.isNotEmpty)
+                  Text(
+                    'Patient ID: ${widget.patient.id} • Reg: $registrationDateDisplay',
+                    style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 const SizedBox(height: 3),
                 if (widget.patient.phone.isNotEmpty)
                   Row(
@@ -654,7 +952,7 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
             'District:',
             district,
             badge: isDistrictIdentified ? 'Verified' : 'PENDING_ADMIN_REVIEW',
-            badgeColor: isDistrictIdentified ? const Color(0xFFFE3434) : const Color(0xFFFE3434),
+            badgeColor: isDistrictIdentified ? const Color(0xFF15803D) : const Color(0xFFDC2626),
           ),
           _buildAssignmentRow(
             'Assigned Doctor:',
@@ -666,7 +964,7 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
             'Status:',
             status,
             badge: status,
-            badgeColor: status == 'ACTIVE' ? const Color(0xFFFE3434) : const Color(0xFFFE3434),
+            badgeColor: status == 'ACTIVE' ? const Color(0xFF15803D) : const Color(0xFFB45309),
           ),
         ],
       ),
@@ -1365,7 +1663,7 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
   // ==========================================
   // CARD 4: COMPLETE PATIENT PROFILE CARD
   // ==========================================
-  Widget _buildPatientProfileDetailsCard() {
+  Widget _buildPatientProfileDetailsCard(String realPatientStatus, String registrationDateDisplay) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -1448,11 +1746,12 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
             _buildDetailRow(
               Icons.translate_rounded,
               'Languages Preferred',
-              widget.patient.languages.isNotEmpty ? widget.patient.languages.join(', ') : 'English',
+              widget.patient.languages.isNotEmpty ? widget.patient.languages.join(', ') : PatientProfile.languageNotProvidedLabel,
             ),
+            _buildDetailRow(Icons.event_available_rounded, 'Registration Date', registrationDateDisplay),
             if (widget.patient.emergencyContact.isNotEmpty)
-              _buildDetailRow(Icons.contact_phone_outlined, 'Emergency Contact', widget.patient.emergencyContact),
-            _buildDetailRow(Icons.check_circle_outline_rounded, 'Patient Status', 'Active'),
+              _buildDetailRow(Icons.contact_phone_outlined, 'Emergency Contact', widget.patient.emergencyContact, isPhone: true),
+            _buildDetailRow(Icons.check_circle_outline_rounded, 'Patient Status', realPatientStatus),
           ],
         ],
       ),

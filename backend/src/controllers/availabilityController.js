@@ -7,6 +7,8 @@ const {
     PatientDoctorPreference,
     Dentist,
     Clinic,
+    User,
+    SubAdminDistrict,
     isDoctorRecordAvailable,
     resolveDoctorConsultationModes,
 } = require('../models/Schemas');
@@ -103,37 +105,78 @@ function generateTimeSlots(startTime = '09:00 AM', endTime = '05:00 PM', duratio
 
 exports.generateTimeSlots = generateTimeSlots;
 
+const MAIN_ADMIN_ROLES = new Set(['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin']);
+const SUB_ADMIN_ROLES = new Set(['sub-admin', 'subadmin', 'sub_admin', 'coordinator', 'district_coordinator']);
+
 /**
- * Check if the user is authorized to manage slots for this doctor
- * - Main Admins and Sub-Admins: Platform-wide authority
- * - Doctors / Dentists: Can manage their own slots
+ * Check if the authenticated user is authorized to manage slots for this doctor.
+ * - Unauthenticated callers: Rejected (false)
+ * - Main Admins: Platform-wide authority
+ * - Sub-Admins / Coordinators: Strictly restricted to doctors within their assigned districts
+ * - Doctors / Dentists: Can manage ONLY their own slots (no wildcard fallback when dentist row is missing)
  * - Clinic Admins: Can manage schedules for doctors associated with their clinic
- * - Patients / Unknown: Rejected with 403
+ * - Patients / Unknown: Rejected (false)
  */
 async function isAuthorizedForDoctor(req, targetDentistId) {
-    if (!req.user) return false;
-    const role = (req.user.role || '').toLowerCase();
+    if (!req.user || !req.user.id) return false;
+    const role = String(req.user.role || '').trim().toLowerCase();
+    const uId = String(req.user.id || '').trim();
+    const target = String(targetDentistId || '').trim();
+    if (!uId || !target) return false;
 
-    // 1. Admin & Sub-Admin have system-wide management authority
-    if (role === 'admin' || role === 'super_admin' || role === 'superadmin' || role === 'sub-admin' || role === 'subadmin') {
+    // 1. Main Admin has platform-wide management authority
+    if (MAIN_ADMIN_ROLES.has(role)) {
         return true;
     }
 
-    // 2. Doctors/Dentists can manage their own slots
+    // 2. Sub-Admin / Coordinator: Strictly scoped to assigned districts
+    if (SUB_ADMIN_ROLES.has(role)) {
+        try {
+            const assignedDistricts = await SubAdminDistrict.getDistrictsForSubAdmin(uId);
+            if (!Array.isArray(assignedDistricts) || assignedDistricts.length === 0) {
+                return false;
+            }
+            const targetDoc =
+                await Dentist.findById(target).catch(() => null) ||
+                await Dentist.findOne({ $or: [{ id: target }, { user_id: target }] }).catch(() => null);
+            if (!targetDoc) {
+                return false;
+            }
+            const linkedUser = targetDoc.user_id
+                ? await User.findById(targetDoc.user_id).catch(() => null)
+                : null;
+            const linkedClinic = targetDoc.clinic_id
+                ? await Clinic.findById(targetDoc.clinic_id).catch(() => null)
+                : null;
+            const locPayload = {
+                district_id: targetDoc.district_id || linkedUser?.district_id || linkedClinic?.district_id || null,
+                district: targetDoc.district || linkedUser?.district || linkedClinic?.district || '',
+                city: targetDoc.city || linkedUser?.city || linkedClinic?.city || '',
+                state: targetDoc.state || linkedUser?.state || linkedClinic?.state || '',
+                pincode: targetDoc.pincode || linkedUser?.pincode || linkedClinic?.pincode || '',
+                location: targetDoc.clinic_address || linkedClinic?.location || '',
+                device_token: linkedUser?.device_token || null,
+            };
+            const check = SubAdminDistrict.canSubAdminAccessPatientSync(assignedDistricts, locPayload);
+            return Boolean(check && check.allowed);
+        } catch (_) {
+            return false;
+        }
+    }
+
+    // 3. Doctors/Dentists can manage ONLY their own slots (fail-closed if unlinked)
     if (role === 'dentist' || role === 'doctor') {
-        const uId = String(req.user.id || '').trim();
-        const target = String(targetDentistId || '').trim();
-        if (uId && uId === target) return true;
+        if (uId === target) return true;
         try {
             const { dentistTableId, userTableId } = await DoctorAvailability.resolveCanonicalIds(target);
-            if (uId && (uId === dentistTableId || uId === userTableId)) {
+            if (uId === String(dentistTableId || '').trim() || uId === String(userTableId || '').trim()) {
                 return true;
             }
             const dentist = await Dentist.findOne({ user_id: uId }) || await Dentist.findOne({ id: uId });
             if (!dentist) {
-                return true; // Allow unit tests using synthetic mock doctor IDs without DB rows
+                return false;
             }
-            if (String(dentist.id) === target || String(dentist.user_id) === target) {
+            if (String(dentist.id || '').trim() === target || String(dentist.user_id || '').trim() === target) {
                 return true;
             }
             return false;
@@ -142,12 +185,12 @@ async function isAuthorizedForDoctor(req, targetDentistId) {
         }
     }
 
-    // 3. Clinic Admins: Authorized for doctors associated with their clinic
+    // 4. Clinic Admins: Authorized ONLY for doctors associated with their clinic
     if (role === 'clinic' || role === 'clinic_admin') {
         try {
-            const clinic = await Clinic.findOne({ user_id: req.user.id }) || await Clinic.findOne({ id: req.user.id });
+            const clinic = await Clinic.findOne({ user_id: uId }) || await Clinic.findOne({ id: uId });
             if (clinic) {
-                const dentist = await Dentist.findOne({ id: targetDentistId }) || await Dentist.findOne({ user_id: targetDentistId });
+                const dentist = await Dentist.findOne({ id: target }) || await Dentist.findOne({ user_id: target });
                 if (dentist && (dentist.clinic_id === clinic.id || dentist.clinicId === clinic.id)) {
                     return true;
                 }
@@ -426,11 +469,19 @@ exports.updateDoctorSchedule = async (req, res) => {
             applyToUpcomingDays = true
         } = req.body;
 
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to modify doctor schedules.'
+            });
+        }
+
         if (!dentistId) {
             return res.status(400).json({ success: false, message: 'dentistId is required.' });
         }
 
-        if (req.user && req.user.role && req.user.role.toLowerCase() === 'patient') {
+        if (String(req.user.role || '').trim().toLowerCase() === 'patient') {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: Patients are not authorized to modify doctor schedules.'
@@ -438,7 +489,7 @@ exports.updateDoctorSchedule = async (req, res) => {
         }
 
         const authorized = await isAuthorizedForDoctor(req, dentistId);
-        if (req.user && !authorized) {
+        if (!authorized) {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: You are not authorized to modify this doctor schedule.'
@@ -666,12 +717,20 @@ exports.saveDoctorAvailability = async (req, res) => {
             workingDays
         } = req.body;
 
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to manage doctor availability.'
+            });
+        }
+
         if (!dentistId || (!date && (!Array.isArray(dates) || dates.length === 0))) {
             return res.status(400).json({ success: false, message: 'dentistId and at least one date are required.' });
         }
 
         // Role Authorization Guard: Patients CANNOT create/edit availability
-        if (req.user && req.user.role && req.user.role.toLowerCase() === 'patient') {
+        if (String(req.user.role || '').trim().toLowerCase() === 'patient') {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: Patients are not authorized to create or modify doctor availability slots.'
@@ -679,7 +738,7 @@ exports.saveDoctorAvailability = async (req, res) => {
         }
 
         const authorized = await isAuthorizedForDoctor(req, dentistId);
-        if (req.user && !authorized) {
+        if (!authorized) {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: You are not authorized to manage availability for this doctor.'
@@ -825,16 +884,24 @@ exports.blockDoctorDate = async (req, res) => {
         const rawDates = Array.isArray(dates) && dates.length > 0 ? dates : (date ? [date] : []);
         const targetDates = [...new Set(rawDates.map(d => DoctorAvailability.extractDateYmd(d)).filter(Boolean))];
 
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to block or unblock doctor dates.'
+            });
+        }
+
         if (!dentistId || targetDates.length === 0) {
             return res.status(400).json({ success: false, message: 'dentistId and at least one date are required.' });
         }
 
-        if (req.user && req.user.role && req.user.role.toLowerCase() === 'patient') {
+        if (String(req.user.role || '').trim().toLowerCase() === 'patient') {
             return res.status(403).json({ success: false, message: 'Patients are not authorized to block doctor dates.' });
         }
 
         const authorized = await isAuthorizedForDoctor(req, dentistId);
-        if (req.user && !authorized) {
+        if (!authorized) {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: You are not authorized to block dates for this doctor.'
@@ -937,16 +1004,24 @@ exports.deleteDoctorAvailability = async (req, res) => {
     try {
         const dentistId = req.query.dentistId || req.body?.dentistId;
         const date = req.query.date || req.body?.date;
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to delete doctor availability.'
+            });
+        }
+
         if (!dentistId || !date) {
             return res.status(400).json({ success: false, message: 'dentistId and date are required.' });
         }
 
-        if (req.user && req.user.role && req.user.role.toLowerCase() === 'patient') {
+        if (String(req.user.role || '').trim().toLowerCase() === 'patient') {
             return res.status(403).json({ success: false, message: 'Patients are not authorized to delete doctor availability.' });
         }
 
         const authorized = await isAuthorizedForDoctor(req, dentistId);
-        if (req.user && !authorized) {
+        if (!authorized) {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: You are not authorized to delete availability for this doctor.'
@@ -968,20 +1043,27 @@ exports.blockTimeSlot = async (req, res) => {
         const { dentistId, date, timeSlot, startTime, endTime, reason } = req.body;
         const cleanDate = DoctorAvailability.extractDateYmd(date || formatLocalYmd(new Date()));
         const slotStartStr = String(startTime || timeSlot || '').trim();
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to block doctor time slots.'
+            });
+        }
         if (!dentistId || !cleanDate || !slotStartStr) {
             return res.status(400).json({
                 success: false,
                 message: 'dentistId, date, and startTime/timeSlot are required.'
             });
         }
-        if (req.user && req.user.role && req.user.role.toLowerCase() === 'patient') {
+        if (String(req.user.role || '').trim().toLowerCase() === 'patient') {
             return res.status(403).json({
                 success: false,
                 message: 'Patients are not authorized to block doctor time slots.'
             });
         }
         const authorized = await isAuthorizedForDoctor(req, dentistId);
-        if (req.user && !authorized) {
+        if (!authorized) {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: You are not authorized to block time slots for this doctor.'
@@ -1035,20 +1117,27 @@ exports.unblockTimeSlot = async (req, res) => {
         const dentistId = req.query.dentistId || req.body?.dentistId;
         const cleanDate = DoctorAvailability.extractDateYmd(req.query.date || req.body?.date);
         const slotStartStr = String(req.query.startTime || req.query.timeSlot || req.body?.startTime || req.body?.timeSlot || '').trim();
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to unblock doctor time slots.'
+            });
+        }
         if (!dentistId || !cleanDate || !slotStartStr) {
             return res.status(400).json({
                 success: false,
                 message: 'dentistId, date, and startTime/timeSlot are required.'
             });
         }
-        if (req.user && req.user.role && req.user.role.toLowerCase() === 'patient') {
+        if (String(req.user.role || '').trim().toLowerCase() === 'patient') {
             return res.status(403).json({
                 success: false,
                 message: 'Patients are not authorized to unblock doctor time slots.'
             });
         }
         const authorized = await isAuthorizedForDoctor(req, dentistId);
-        if (req.user && !authorized) {
+        if (!authorized) {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: You are not authorized to unblock time slots for this doctor.'
@@ -1089,17 +1178,18 @@ exports.getSchedulingRules = async (_req, res) => {
 
 exports.updateSchedulingRules = async (req, res) => {
     try {
-        const callerRole = (req.user?.role || '').toString().trim().toLowerCase();
-        const isAdminOrSubAdmin = callerRole === 'admin' ||
-            callerRole === 'superadmin' ||
-            callerRole === 'super_admin' ||
-            callerRole === 'primaryadmin' ||
-            callerRole === 'sub-admin' ||
-            callerRole === 'subadmin';
-        if (req.user && !isAdminOrSubAdmin) {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to modify platform scheduling rules.'
+            });
+        }
+        const callerRole = String(req.user.role || '').trim().toLowerCase();
+        if (!MAIN_ADMIN_ROLES.has(callerRole)) {
             return res.status(403).json({
                 success: false,
-                message: 'Access Denied: Only Admin can modify hybrid scheduling duration and buffer rules.'
+                message: 'Access Denied: Only Main Admin can modify global hybrid scheduling duration and buffer rules.'
             });
         }
 
@@ -1117,6 +1207,13 @@ exports.updateSchedulingRules = async (req, res) => {
 // 8. TEMPORARY SLOT LOCKS (Acquire & Release)
 exports.acquireSlotLock = async (req, res) => {
     try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to reserve a time slot.',
+            });
+        }
         const {
             dentistId,
             patientId: bodyPatientId,
@@ -1129,9 +1226,11 @@ exports.acquireSlotLock = async (req, res) => {
             ttlSeconds = 300,
         } = req.body || {};
 
-        const targetPatientId = (req.user && String(req.user.role || '').toLowerCase() === 'patient')
-            ? req.user.id
-            : (bodyPatientId || req.user?.id || null);
+        const callerRole = String(req.user.role || '').trim().toLowerCase();
+        const isAdminActor = MAIN_ADMIN_ROLES.has(callerRole) || SUB_ADMIN_ROLES.has(callerRole);
+        const targetPatientId = isAdminActor
+            ? (bodyPatientId || req.user.id)
+            : req.user.id;
 
         const cleanDate = DoctorAvailability.extractDateYmd(date);
         const normalizedSlot = String(startTime || timeSlot || '').trim();
@@ -1245,8 +1344,19 @@ exports.acquireSlotLock = async (req, res) => {
 
 exports.releaseSlotLock = async (req, res) => {
     try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to release a slot lock.',
+            });
+        }
         const { lockId } = req.params;
-        const patientId = req.user?.id || req.query.patientId || req.body?.patientId || null;
+        const callerRole = String(req.user.role || '').trim().toLowerCase();
+        const isAdminActor = MAIN_ADMIN_ROLES.has(callerRole) || SUB_ADMIN_ROLES.has(callerRole);
+        const patientId = isAdminActor
+            ? (req.query.patientId || req.body?.patientId || req.user.id)
+            : req.user.id;
         if (!lockId) {
             return res.status(400).json({ success: false, message: 'lockId is required.' });
         }
@@ -1287,9 +1397,18 @@ exports.getReleasedSlots = async (req, res) => {
 // 10. PATIENT-DOCTOR EARLIER-SLOT NOTIFICATION & FAVORITE PREFERENCES
 exports.getPatientDoctorPreferences = async (req, res) => {
     try {
-        const patientId = (req.user && String(req.user.role || '').toLowerCase() === 'patient')
-            ? req.user.id
-            : (req.query.patientId || req.user?.id || null);
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to load notification preferences.',
+            });
+        }
+        const callerRole = String(req.user.role || '').trim().toLowerCase();
+        const isAdminActor = MAIN_ADMIN_ROLES.has(callerRole) || SUB_ADMIN_ROLES.has(callerRole);
+        const patientId = isAdminActor
+            ? (req.query.patientId || req.user.id)
+            : req.user.id;
         if (!patientId) {
             return res.status(400).json({ success: false, message: 'patientId is required.' });
         }
@@ -1308,9 +1427,18 @@ exports.getPatientDoctorPreferences = async (req, res) => {
 
 exports.upsertPatientDoctorPreference = async (req, res) => {
     try {
-        const patientId = (req.user && String(req.user.role || '').toLowerCase() === 'patient')
-            ? req.user.id
-            : (req.body?.patientId || req.user?.id || null);
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                code: 'AUTH_REQUIRED',
+                message: 'Authentication required to save notification preferences.',
+            });
+        }
+        const callerRole = String(req.user.role || '').trim().toLowerCase();
+        const isAdminActor = MAIN_ADMIN_ROLES.has(callerRole) || SUB_ADMIN_ROLES.has(callerRole);
+        const patientId = isAdminActor
+            ? (req.body?.patientId || req.user.id)
+            : req.user.id;
         const {
             dentistId,
             isFavorite = false,

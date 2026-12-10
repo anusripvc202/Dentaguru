@@ -790,6 +790,17 @@ class PatientProfile {
   String? profileImageUrl;
   bool isDeleted;
   String accountStatus;
+  DateTime? createdAt;
+  DateTime? updatedAt;
+  String trackingStatus;
+  String? assignedDoctorId;
+  String? assignedDoctorName;
+  String? assignedDoctorSpecialty;
+  String? latestAppointmentStatus;
+  DateTime? latestAppointmentDate;
+  int totalAppointments;
+  DateTime? latestActivityAt;
+  String? latestActivitySummary;
 
   static const Set<String> _deletedStatuses = {
     'DELETED',
@@ -826,6 +837,17 @@ class PatientProfile {
     this.profileImageUrl,
     this.isDeleted = false,
     this.accountStatus = 'ACTIVE',
+    this.createdAt,
+    this.updatedAt,
+    this.trackingStatus = 'Registered',
+    this.assignedDoctorId,
+    this.assignedDoctorName,
+    this.assignedDoctorSpecialty,
+    this.latestAppointmentStatus,
+    this.latestAppointmentDate,
+    this.totalAppointments = 0,
+    this.latestActivityAt,
+    this.latestActivitySummary,
   });
 
   static String cleanString(dynamic value) {
@@ -4431,6 +4453,13 @@ class PatientProblemService extends ChangeNotifier {
           final rawPhotoToken = item['profilePhoto'] ?? item['biometric_token'] ?? tokenMeta['profilePhoto'];
           final parsedPhoto = PatientProfile.parseProfilePhoto(rawPhotoToken);
 
+          final rawCreatedAt = (item['created_at'] ?? item['registrationDate'] ?? '').toString().trim();
+          final rawUpdatedAt = (item['updated_at'] ?? '').toString().trim();
+          final rawLatestApptDate = (item['latestAppointmentDate'] ?? '').toString().trim();
+          final rawLatestActivityAt = (item['latestActivityAt'] ?? '').toString().trim();
+          final rawTrackingStatus = PatientProfile.cleanString(item['status']);
+          final rawAcctStatus = PatientProfile.cleanString(item['accountStatus'] ?? item['account_status']);
+
           final pProfile = PatientProfile(
             id: id,
             name: name,
@@ -4450,6 +4479,28 @@ class PatientProblemService extends ChangeNotifier {
             languages: userLangs,
             photoBytes: parsedPhoto.bytes,
             profileImageUrl: parsedPhoto.url,
+            accountStatus: rawAcctStatus.isNotEmpty ? rawAcctStatus : 'ACTIVE',
+            createdAt: rawCreatedAt.isNotEmpty ? DateTime.tryParse(rawCreatedAt) : null,
+            updatedAt: rawUpdatedAt.isNotEmpty ? DateTime.tryParse(rawUpdatedAt) : null,
+            trackingStatus: rawTrackingStatus.isNotEmpty ? rawTrackingStatus : 'Registered',
+            assignedDoctorId: PatientProfile.cleanString(item['assignedDoctorId']).isNotEmpty
+                ? PatientProfile.cleanString(item['assignedDoctorId'])
+                : null,
+            assignedDoctorName: PatientProfile.cleanString(item['assignedDoctorName']).isNotEmpty
+                ? PatientProfile.cleanString(item['assignedDoctorName'])
+                : null,
+            assignedDoctorSpecialty: PatientProfile.cleanString(item['assignedDoctorSpecialty']).isNotEmpty
+                ? PatientProfile.cleanString(item['assignedDoctorSpecialty'])
+                : null,
+            latestAppointmentStatus: PatientProfile.cleanString(item['latestAppointmentStatus']).isNotEmpty
+                ? PatientProfile.cleanString(item['latestAppointmentStatus'])
+                : null,
+            latestAppointmentDate: rawLatestApptDate.isNotEmpty ? DateTime.tryParse(rawLatestApptDate) : null,
+            totalAppointments: int.tryParse((item['totalAppointments'] ?? '0').toString()) ?? 0,
+            latestActivityAt: rawLatestActivityAt.isNotEmpty ? DateTime.tryParse(rawLatestActivityAt) : null,
+            latestActivitySummary: PatientProfile.cleanString(item['latestActivitySummary']).isNotEmpty
+                ? PatientProfile.cleanString(item['latestActivitySummary'])
+                : null,
           );
           freshPatients.add(pProfile);
 
@@ -7365,21 +7416,16 @@ class PatientProblemService extends ChangeNotifier {
 
   Future<Map<String, dynamic>> deleteCurrentPatientAccount() async {
     final pId = currentPatient.id.trim();
-    final pEmail = currentPatient.email.trim();
-    final pPhone = currentPatient.phone.trim();
 
-    // 1. Primary Express Backend permanent cascade purge (removes user, referrals, appointments, notifications, Auth)
+    // Authoritative Express Backend permanent cascade purge (must succeed before wiping local state)
     final apiRes = await ApiService().deleteMyAccount();
     if (apiRes['success'] != true) {
-      try {
-        if (pId.isNotEmpty) {
-          await Supabase.instance.client.from('users').delete().eq('id', pId);
-        } else if (pEmail.isNotEmpty) {
-          await Supabase.instance.client.from('users').delete().ilike('email', pEmail);
-        } else if (pPhone.isNotEmpty) {
-          await Supabase.instance.client.from('users').delete().eq('phone', pPhone);
-        }
-      } catch (_) {}
+      return {
+        'success': false,
+        if (apiRes['statusCode'] != null) 'statusCode': apiRes['statusCode'],
+        'message': apiRes['message']?.toString() ??
+            'Unable to delete patient account right now. Please check your connection and try again.',
+      };
     }
 
     if (pId.isNotEmpty) {
@@ -7388,35 +7434,25 @@ class PatientProblemService extends ChangeNotifier {
     await clearAllData();
     return {
       'success': true,
-      'message': 'Patient account permanently deleted.',
+      'message': apiRes['message']?.toString() ?? 'Patient account permanently deleted.',
     };
   }
 
-  /// Permanently delete currently logged-in Doctor account across Supabase & Express
+  /// Permanently delete currently logged-in Doctor account via authoritative Express Backend
   Future<Map<String, dynamic>> deleteCurrentDoctorAccount() async {
     final doc = currentDoctor;
     final dId = doc?.id.trim() ?? '';
     final uId = doc?.userId.trim() ?? '';
-    final dEmail = doc?.email.trim() ?? '';
-    final dPhone = doc?.phone.trim() ?? '';
 
-    // 1. Primary Express Backend permanent cascade purge
+    // Authoritative Express Backend permanent cascade purge (must succeed before wiping local state)
     final selfRes = await ApiService().deleteMyAccount();
     if (selfRes['success'] != true) {
-      if (dId.isNotEmpty) {
-        await ApiService().deleteDoctor(dId);
-      } else if (uId.isNotEmpty) {
-        await ApiService().deleteDoctor(uId);
-      }
-      try {
-        if (dEmail.isNotEmpty) {
-          await Supabase.instance.client.from('dentists').delete().ilike('email', dEmail);
-          await Supabase.instance.client.from('users').delete().ilike('email', dEmail);
-        } else if (dPhone.isNotEmpty) {
-          await Supabase.instance.client.from('dentists').delete().eq('phone', dPhone);
-          await Supabase.instance.client.from('users').delete().eq('phone', dPhone);
-        }
-      } catch (_) {}
+      return {
+        'success': false,
+        if (selfRes['statusCode'] != null) 'statusCode': selfRes['statusCode'],
+        'message': selfRes['message']?.toString() ??
+            'Unable to delete doctor account right now. Please check your connection and try again.',
+      };
     }
 
     _allDoctors.removeWhere((d) =>
@@ -7425,53 +7461,30 @@ class PatientProblemService extends ChangeNotifier {
     await clearAllDataAndStorage();
     return {
       'success': true,
-      'message': 'Doctor account permanently deleted.',
+      'message': selfRes['message']?.toString() ?? 'Doctor account permanently deleted.',
     };
   }
 
-  /// Permanently delete currently logged-in Clinic account across Supabase & Express
+  /// Permanently delete currently logged-in Clinic account via authoritative Express Backend
   Future<Map<String, dynamic>> deleteCurrentClinicAccount({
     String? clinicId,
     String? clinicName,
   }) async {
     final cId = (clinicId ?? _authenticatedClinicId).trim();
     final cName = (clinicName ?? _authenticatedClinicName).trim();
-    final cPhone = _authenticatedClinicPhone.trim();
-    final cEmail = _authenticatedClinicEmail.trim();
 
-    final supaUser = SupabaseService.safeCurrentUser;
-    final uId = supaUser?.id ?? SessionService().currentSession?.userId ?? '';
-
-    // 1. Primary Express Backend permanent cascade purge (removes clinic, user, referrals, appointments, Auth)
+    // Authoritative Express Backend permanent cascade purge (must succeed before wiping local state)
     final selfRes = await ApiService().deleteMyAccount();
     if (selfRes['success'] != true) {
-      try {
-        if (cId.isNotEmpty) {
-          await ApiService().deleteClinic(cId);
-        }
-      } catch (e) {
-        debugPrint('Express delete clinic error: $e');
-      }
-      try {
-        final client = Supabase.instance.client;
-        if (cId.isNotEmpty) {
-          await client.from('clinics').delete().eq('id', cId);
-        }
-        if (uId.isNotEmpty) {
-          await client.from('clinics').delete().eq('user_id', uId);
-          await client.from('users').delete().eq('id', uId);
-        }
-        if (cEmail.isNotEmpty) {
-          await client.from('users').delete().ilike('email', cEmail);
-        } else if (cPhone.isNotEmpty) {
-          await client.from('users').delete().eq('phone', cPhone);
-        }
-      } catch (e) {
-        debugPrint('Supabase direct delete clinic account notice: $e');
-      }
+      return {
+        'success': false,
+        if (selfRes['statusCode'] != null) 'statusCode': selfRes['statusCode'],
+        'message': selfRes['message']?.toString() ??
+            'Unable to delete clinic account right now. Please check your connection and try again.',
+      };
     }
 
-    // 2. Clear local state completely
+    // Clear local state ONLY after server confirms permanent deletion
     if (cId.isNotEmpty) {
       _allClinics.removeWhere((c) => c.id == cId);
     }
@@ -7485,7 +7498,7 @@ class PatientProblemService extends ChangeNotifier {
 
     return {
       'success': true,
-      'message': 'Clinic account permanently deleted.',
+      'message': selfRes['message']?.toString() ?? 'Clinic account permanently deleted.',
     };
   }
 
@@ -7667,15 +7680,6 @@ class PatientProblemService extends ChangeNotifier {
         } catch (e) {
           debugPrint('Error syncing markAdminReviewed to API: $e');
         }
-
-        try {
-          await Supabase.instance.client.from('patient_problem_requests').update({
-            'status': 'ADMIN_REVIEWED',
-            if (notes != null && notes.isNotEmpty) 'admin_notes': notes,
-          }).eq('id', requestId);
-        } catch (e) {
-          debugPrint('Supabase direct markAdminReviewed update error: $e');
-        }
       }
     }
   }
@@ -7713,7 +7717,7 @@ class PatientProblemService extends ChangeNotifier {
     _saveToStorage();
     notifyListeners();
 
-    // 🌐 Save immediately to Backend API & Supabase PostgreSQL Database
+    // 🌐 Save immediately to authoritative Express Backend API (handles patient_problem_requests + dentist_suggestions)
     try {
       await ApiService().suggestDentist(
         requestId: requestId,
@@ -7725,29 +7729,6 @@ class PatientProblemService extends ChangeNotifier {
       );
     } catch (e) {
       debugPrint('Error syncing assignDoctorToRequest to API: $e');
-    }
-
-    try {
-      // 1. Update native columns in Supabase patient_problem_requests
-      await Supabase.instance.client.from('patient_problem_requests').update({
-        'status': 'DENTIST_ASSIGNED',
-        'suggested_dentist_id': targetDentistTableId,
-        'admin_notes': adminNotes,
-      }).eq('id', requestId);
-    } catch (e) {
-      debugPrint('Supabase direct doctor assignment update notice: $e');
-    }
-
-    try {
-      // 2. Insert record into Supabase dentist_suggestions table
-      await Supabase.instance.client.from('dentist_suggestions').insert({
-        'request_id': requestId,
-        'dentist_id': targetDentistTableId,
-        'status': 'SUGGESTED',
-        'notes': adminNotes,
-      });
-    } catch (e) {
-      debugPrint('Supabase dentist_suggestions insert notice: $e');
     }
 
     await syncProblemRequestsFromApi();
@@ -7869,29 +7850,7 @@ class PatientProblemService extends ChangeNotifier {
     _saveToStorage();
     notifyListeners();
 
-    // 1. Direct Supabase PostgreSQL update
-    try {
-      await Supabase.instance.client.from('patient_problem_requests').update({
-        'status': 'DENTIST_ACCEPTED',
-      }).eq('id', requestId);
-    } catch (e) {
-      debugPrint('Supabase accept status update error: $e');
-    }
-
-    try {
-      await Supabase.instance.client.from('patient_problem_requests').update({
-        'confirmed_time_slot': slotText,
-        if (date != null && date.trim().isNotEmpty) 'confirmed_date': date.trim(),
-      }).eq('id', requestId);
-    } catch (_) {}
-
-    try {
-      await Supabase.instance.client.from('dentist_suggestions').update({
-        'status': 'ACCEPTED',
-      }).eq('request_id', requestId);
-    } catch (_) {}
-
-    // 2. Call backend API to persist acceptance to Supabase PostgreSQL and trigger notifications
+    // 1. Call authoritative Express backend API first to persist acceptance and trigger notifications
     bool acceptedAppointment = false;
     try {
       final apptRes = await ApiService().acceptAppointment(requestId);
@@ -7912,7 +7871,7 @@ class PatientProblemService extends ChangeNotifier {
       }
     }
 
-    // 3. Only create a new appointment if this was a triage problem request (not an existing appointment record)
+    // 2. Only create a new appointment if this was a triage problem request (not an existing appointment record)
     if (!acceptedAppointment && reqObj != null && requestId.startsWith('PR-')) {
       ApiService().createAppointment(
         patientId: reqObj.patientId ?? reqObj.patientName,
@@ -8045,19 +8004,33 @@ class PatientProblemService extends ChangeNotifier {
     };
   }
 
-  void declineReferralByDentist(String requestId) {
-    String oldDocName = 'Doctor';
+  Future<Map<String, dynamic>> declineReferralByDentist(
+    String requestId, {
+    String? reason,
+  }) async {
+    final res = await _api.declineProblemRequest(requestId, reason: reason);
+    if (res['success'] != true) {
+      return {
+        'success': false,
+        'statusCode': res['statusCode'],
+        'message': res['message']?.toString() ?? 'Failed to decline consultation request.',
+      };
+    }
+
+    String oldDocName = currentDoctor?.name ?? 'Doctor';
     String pName = 'Patient';
 
     final index = _requests.indexWhere((r) => r.id == requestId || r.id.contains(requestId));
     if (index != -1) {
       final req = _requests[index];
-      oldDocName = req.assignedDoctorName ?? 'Doctor';
+      oldDocName = req.assignedDoctorName ?? oldDocName;
       pName = req.patientName;
       req.status = 'Pending Admin Review';
       req.assignedDoctorId = null;
       req.assignedDoctorName = null;
-      req.adminNotes = 'Declined by $oldDocName. Returned to pending review pool.';
+      req.adminNotes = reason != null && reason.trim().isNotEmpty
+          ? 'Declined by $oldDocName: ${reason.trim()}. Returned to pending review pool.'
+          : 'Declined by $oldDocName. Returned to pending review pool.';
     }
 
     final assignedIndex = _dentistAssignedRequests.indexWhere((r) => r.id == requestId || r.id.contains(requestId));
@@ -8068,7 +8041,7 @@ class PatientProblemService extends ChangeNotifier {
       _dentistAssignedRequests.removeAt(assignedIndex);
     }
 
-    // Dispatch Notification to Admin
+    // Mirror server notification in local cache for immediate feedback
     addNotification(
       recipientRole: 'Admin',
       recipientId: 'ALL_ADMINS',
@@ -8076,20 +8049,14 @@ class PatientProblemService extends ChangeNotifier {
       message: '$oldDocName declined consultation for $pName. Returned to admin pool.',
     );
 
-    _saveToStorage();
+    await _saveToStorage();
     notifyListeners();
 
-    try {
-      Supabase.instance.client.from('patient_problem_requests').update({
-        'status': 'PENDING_ADMIN_REVIEW',
-        'assigned_doctor_id': null,
-        'assigned_doctor_name': null,
-        'assigned_doctor_specialty': null,
-        'assigned_doctor_clinic': null,
-        'suggested_dentist_id': null,
-        'admin_notes': 'Declined by $oldDocName. Returned to pending review pool.',
-      }).eq('id', requestId);
-    } catch (_) {}
+    return {
+      'success': true,
+      'message': res['message']?.toString() ?? 'Consultation request declined and returned to admin pool.',
+      'request': res['request'],
+    };
   }
 
   void updateRequestStatus(String requestId, String newStatus) {
@@ -12458,6 +12425,22 @@ class PatientProblemService extends ChangeNotifier {
     final cleanClinic = clinicName.trim().isEmpty ? 'Clinic' : clinicName.trim();
     final cleanHeadline = headline.trim();
     final cleanNotes = (notes ?? '').trim();
+
+    final apiRes = await _api.submitClinicAdRequest(
+      clinicName: cleanClinic,
+      headline: cleanHeadline,
+      targetAudience: targetAudience.trim(),
+      notes: cleanNotes,
+    );
+
+    if (apiRes['success'] != true) {
+      return {
+        'success': false,
+        'statusCode': apiRes['statusCode'],
+        'message': apiRes['message']?.toString() ?? 'Failed to submit sponsored banner request.',
+      };
+    }
+
     final summaryMsg = cleanNotes.isNotEmpty
         ? '$cleanClinic requested a GS HEALTH sponsored banner for $targetAudience: "$cleanHeadline" ($cleanNotes).'
         : '$cleanClinic requested a GS HEALTH sponsored banner for $targetAudience: "$cleanHeadline".';
@@ -12469,15 +12452,11 @@ class PatientProblemService extends ChangeNotifier {
       message: summaryMsg,
     );
 
-    await _api.createInAppNotification(
-      recipientRole: 'Admin',
-      recipientId: 'ALL_ADMINS',
-      title: 'Sponsored Banner Request',
-      message: summaryMsg,
-      type: 'CLINIC_AD_REQUEST',
-    );
-
-    return {'success': true, 'message': 'Sponsored banner request submitted.'};
+    return {
+      'success': true,
+      'message': apiRes['message']?.toString() ?? 'Sponsored banner request submitted.',
+      'notification': apiRes['notification'],
+    };
   }
 }
 

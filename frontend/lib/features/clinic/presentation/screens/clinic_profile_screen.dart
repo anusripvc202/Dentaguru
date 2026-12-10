@@ -4,13 +4,14 @@ import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
-import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
+import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
 import '../widgets/clinic_refer_patient_sheet.dart';
 import '../widgets/gs_health_clinic_views.dart';
@@ -365,38 +366,54 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                                   final updatedPhone = phoneCtrl.text.trim();
                                   final updatedLoc = locationCtrl.text.trim();
 
-                                  // 1. Update Persistent Session
-                                  await SessionService().updateSessionUser(
+                                  // 1. Authoritative Authenticated Express Backend Update (no direct Supabase users.update)
+                                  final apiRes = await ApiService().updateClinicManagerProfile(
                                     name: updatedName,
                                     phone: updatedPhone,
-                                    additionalMetadata: {
-                                      'location': updatedLoc,
-                                      'city': updatedLoc,
-                                      'managerName': updatedName,
-                                    },
+                                    location: updatedLoc,
                                   );
 
-                                  // 2. Direct Supabase Cloud Update
-                                  try {
-                                    final currentUserId = SessionService().currentSession?.userId;
-                                    if (currentUserId != null && currentUserId.isNotEmpty) {
-                                      await Supabase.instance.client
-                                          .from('users')
-                                          .update({
-                                            'name': updatedName,
-                                            'phone': updatedPhone,
-                                            'raw_user_meta_data': {
-                                              'name': updatedName,
-                                              'phone': updatedPhone,
-                                              'location': updatedLoc,
-                                              'city': updatedLoc,
-                                            },
-                                          })
-                                          .eq('id', currentUserId);
+                                  if (apiRes['success'] != true) {
+                                    if (sheetCtx.mounted) {
+                                      setSheetState(() => _isSavingProfile = false);
                                     }
-                                  } catch (e) {
-                                    debugPrint('Supabase direct profile update notice: $e');
+                                    if (mounted) {
+                                      setState(() => _isSavingProfile = false);
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            apiRes['message']?.toString() ?? 'Failed to update profile.',
+                                          ),
+                                          backgroundColor: Colors.red.shade700,
+                                        ),
+                                      );
+                                    }
+                                    return;
                                   }
+
+                                  final serverUser = apiRes['user'] is Map
+                                      ? Map<String, dynamic>.from(apiRes['user'] as Map)
+                                      : const <String, dynamic>{};
+                                  final savedName = (serverUser['name']?.toString().trim().isNotEmpty == true)
+                                      ? serverUser['name'].toString().trim()
+                                      : updatedName;
+                                  final savedPhone = (serverUser['phone']?.toString().trim().isNotEmpty == true)
+                                      ? serverUser['phone'].toString().trim()
+                                      : updatedPhone;
+                                  final savedLoc = (serverUser['location']?.toString().trim().isNotEmpty == true)
+                                      ? serverUser['location'].toString().trim()
+                                      : updatedLoc;
+
+                                  // 2. Sync Persistent Local Session with confirmed server values
+                                  await SessionService().updateSessionUser(
+                                    name: savedName,
+                                    phone: savedPhone,
+                                    additionalMetadata: {
+                                      'location': savedLoc,
+                                      'city': savedLoc,
+                                      'managerName': savedName,
+                                    },
+                                  );
 
                                   // 3. Update Clinic Cache in PatientProblemService
                                   if (clinic != null) {
@@ -1022,14 +1039,14 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                           const Icon(Icons.phone_outlined, size: 16, color: Color(0xFF64748B)),
                           const SizedBox(width: 6),
                           Flexible(
-                            child: Text(
+                            child: SingleLinePhoneText(
                               managerPhone.startsWith('+') ? managerPhone : '+$managerPhone',
+                              alignment: Alignment.center,
                               style: const TextStyle(
                                 fontSize: 14.5,
                                 fontWeight: FontWeight.w500,
                                 color: Color(0xFF475569),
                               ),
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],
@@ -1041,16 +1058,16 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           const Icon(Icons.location_on_outlined, size: 16, color: Color(0xFF64748B)),
-                              alignment: Alignment.center,
                           const SizedBox(width: 4),
                           Flexible(
-                            child: SingleLinePhoneText(
+                            child: Text(
                               managerLocation,
                               style: const TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w500,
                                 color: Color(0xFF64748B),
                               ),
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         ],

@@ -296,37 +296,53 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                                   final updatedPhone = phoneCtrl.text.trim();
                                   final updatedLoc = locationCtrl.text.trim();
 
-                                  // 1. Update Persistent Session
-                                  await SessionService().updateSessionUser(
+                                  // 1. Authoritative Authenticated Express Backend Update (no direct Supabase users.update)
+                                  final apiRes = await ApiService().updateAdminProfile(
                                     name: updatedName,
                                     phone: updatedPhone,
-                                    additionalMetadata: {
-                                      'location': updatedLoc,
-                                      'city': updatedLoc,
-                                    },
+                                    location: updatedLoc,
                                   );
 
-                                  // 2. Direct Supabase Cloud Update
-                                  try {
-                                    final currentUserId = SessionService().currentSession?.userId;
-                                    if (currentUserId != null && currentUserId.isNotEmpty) {
-                                      await Supabase.instance.client
-                                          .from('users')
-                                          .update({
-                                            'name': updatedName,
-                                            'phone': updatedPhone,
-                                            'raw_user_meta_data': {
-                                              'name': updatedName,
-                                              'phone': updatedPhone,
-                                              'location': updatedLoc,
-                                              'city': updatedLoc,
-                                            },
-                                          })
-                                          .eq('id', currentUserId);
+                                  if (apiRes['success'] != true) {
+                                    if (sheetCtx.mounted) {
+                                      setSheetState(() => _isSavingProfile = false);
                                     }
-                                  } catch (e) {
-                                    debugPrint('Supabase direct profile update notice: $e');
+                                    if (mounted) {
+                                      setState(() => _isSavingProfile = false);
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            apiRes['message']?.toString() ?? 'Failed to update profile.',
+                                          ),
+                                          backgroundColor: Colors.red.shade700,
+                                        ),
+                                      );
+                                    }
+                                    return;
                                   }
+
+                                  final serverUser = apiRes['user'] is Map
+                                      ? Map<String, dynamic>.from(apiRes['user'] as Map)
+                                      : const <String, dynamic>{};
+                                  final savedName = (serverUser['name']?.toString().trim().isNotEmpty == true)
+                                      ? serverUser['name'].toString().trim()
+                                      : updatedName;
+                                  final savedPhone = (serverUser['phone']?.toString().trim().isNotEmpty == true)
+                                      ? serverUser['phone'].toString().trim()
+                                      : updatedPhone;
+                                  final savedLoc = (serverUser['location']?.toString().trim().isNotEmpty == true)
+                                      ? serverUser['location'].toString().trim()
+                                      : updatedLoc;
+
+                                  // 2. Sync Persistent Local Session with confirmed server values
+                                  await SessionService().updateSessionUser(
+                                    name: savedName,
+                                    phone: savedPhone,
+                                    additionalMetadata: {
+                                      'location': savedLoc,
+                                      'city': savedLoc,
+                                    },
+                                  );
 
                                   if (mounted) {
                                     setState(() {

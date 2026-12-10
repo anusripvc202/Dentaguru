@@ -538,7 +538,7 @@ const requireChatAccess = async (req, res, next) => {
     }
 };
 
-// Helper: Resolve caller role & assigned districts across both authenticated and optional-auth endpoints
+// Helper: Resolve caller role & assigned districts strictly from verified authenticated identity
 const resolveCallerAccessContext = async (req) => {
     let user = req.user || null;
     if (!user) {
@@ -546,25 +546,17 @@ const resolveCallerAccessContext = async (req) => {
         if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
             const token = authHeader.split(' ')[1];
             try {
-                user = jwt.verify(token, getAccessSecret());
+                const decoded = jwt.verify(token, getJwtSecret());
+                const dbUser = decoded?.id ? await User.findById(decoded.id).catch(() => null) : null;
+                user = dbUser ? {
+                    id: dbUser.id,
+                    email: dbUser.email,
+                    name: dbUser.name,
+                    role: dbUser.role,
+                    status: dbUser.status,
+                    permissions: dbUser.permissions || decoded.permissions || []
+                } : decoded;
             } catch (_) { }
-        }
-    }
-    if (!user && !isCloudEnv() && req.headers) {
-        const headerId = req.headers['x-user-id'] ? String(req.headers['x-user-id']).trim() : '';
-        const headerRole = req.headers['x-user-role'] ? String(req.headers['x-user-role']).trim() : '';
-        if (headerId || headerRole) {
-            let dbUser = null;
-            if (headerId) {
-                try {
-                    const { User } = require('../models/Schemas');
-                    dbUser = await User.findById(headerId);
-                } catch (_) { }
-            }
-            user = dbUser || {
-                id: headerId || 'local-caller',
-                role: headerRole || 'Patient'
-            };
         }
     }
 

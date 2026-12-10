@@ -2,6 +2,7 @@ const { PatientProblemRequest, DentistSuggestion, Dentist, User, Notification, P
 const { sendPushNotification } = require('../services/notificationService');
 const { resolveCallerAccessContext } = require('../middleware/auth');
 const { extractPatientLanguageInfo } = require('../utils/patientLanguageHelper');
+const { isPatientAuthorizedForDoctor } = require('../utils/doctorPatientAccessHelper');
 
 /**
  * Resolves a consultation request's patient district strictly from the PATIENT'S registered location
@@ -80,7 +81,31 @@ function serializeCoordinatorMeta(humanNote, meta) {
 exports.createProblemRequest = async (req, res) => {
     const { problemCategory, problemDescription, symptoms, preferredLocation, attachments, patientName, patientPhone, specialty, speciality, appointmentId, escalationType } = req.body;
     try {
-        const patientId = req.user ? req.user.id : req.body.patientId;
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to submit a problem request.'
+            });
+        }
+
+        const callerRoleLower = String(req.user.role || '').trim().toLowerCase();
+        const isCallerAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin', 'sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(callerRoleLower);
+        const isCallerPatient = callerRoleLower === 'patient';
+        if (!isCallerPatient && !isCallerAdmin) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only authenticated patients or authorized administrators can create problem requests.'
+            });
+        }
+
+        if (isCallerPatient && req.body.patientId && String(req.body.patientId).trim() !== String(req.user.id).trim()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You can only submit problem requests for your own account.'
+            });
+        }
+
+        const patientId = isCallerPatient ? req.user.id : (req.body.patientId || req.user.id);
         const patientUser = patientId ? await User.findById(patientId) : null;
 
         let realName = patientName || (patientUser ? patientUser.name : '');
@@ -248,26 +273,73 @@ exports.createProblemRequest = async (req, res) => {
 // 2. PATIENT: GET MY PROBLEM REQUESTS ONLY
 exports.getPatientProblemRequests = async (req, res) => {
     try {
-        const targetId = req.query.patientId || (req.user ? req.user.id : null);
-        if (!targetId && !req.user) {
-            return res.json({ success: true, requests: [] });
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to fetch problem requests.'
+            });
         }
 
-        let query = {};
-        if (targetId) {
-            const user = await User.findById(targetId).catch(() => null);
-            const possibleIds = [targetId];
-            if (user && user.name) possibleIds.push(user.name);
-            if (user && user.email) possibleIds.push(user.email);
-            if (req.user && req.user.id && !possibleIds.includes(req.user.id)) possibleIds.push(req.user.id);
-            query.patient_id = { $in: possibleIds };
-        } else if (req.user) {
-            const user = await User.findById(req.user.id).catch(() => null);
-            const possibleIds = [req.user.id];
-            if (user && user.name) possibleIds.push(user.name);
-            if (user && user.email) possibleIds.push(user.email);
-            query.patient_id = { $in: possibleIds };
+        const callerRoleLower = String(req.user.role || '').trim().toLowerCase();
+        const callerCtx = await resolveCallerAccessContext(req);
+        const isCallerDoctor = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
+        const isCallerPatient = callerRoleLower === 'patient';
+        const isCallerAdmin = callerCtx.isMainAdmin || callerCtx.isSubAdmin;
+
+        if (!isCallerPatient && !isCallerAdmin && !isCallerDoctor) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You are not authorized to view patient problem requests.'
+            });
         }
+
+        const requestedPatientId = req.query.patientId ? String(req.query.patientId).trim() : '';
+        if (isCallerPatient && requestedPatientId && requestedPatientId !== String(req.user.id).trim()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You can only view your own problem requests.'
+            });
+        }
+
+        const targetId = isCallerPatient ? String(req.user.id).trim() : (requestedPatientId || null);
+        if (!targetId) {
+            return res.status(400).json({
+                success: false,
+                message: 'patientId is required.'
+            });
+        }
+
+        if (isCallerDoctor) {
+            const docAuth = await isPatientAuthorizedForDoctor(req.user.id, { patientId: targetId });
+            if (!docAuth.authorized) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only view requests for patients assigned or associated with your practice.'
+                });
+            }
+        }
+
+        if (callerCtx.isSubAdmin) {
+            const targetUser = await User.findById(targetId).catch(() => null);
+            if (!targetUser) {
+                return res.status(404).json({ success: false, message: 'Patient record not found.' });
+            }
+            const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, targetUser);
+            if (!check.allowed) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DISTRICT_ACCESS_DENIED',
+                    message: 'Access Denied: You cannot view problem requests for patients outside your assigned district.'
+                });
+            }
+        }
+
+        const user = await User.findById(targetId).catch(() => null);
+        const possibleIds = [targetId];
+        if (user && user.id && !possibleIds.includes(user.id)) possibleIds.push(user.id);
+        if (user && user.name) possibleIds.push(user.name);
+        if (user && user.email) possibleIds.push(user.email);
+        const query = { patient_id: { $in: possibleIds } };
 
         const rawRequests = await PatientProblemRequest.find(query);
         const patientUsers = await User.find({ role: 'Patient' });
@@ -718,7 +790,22 @@ exports.suggestDentist = async (req, res) => {
 // 5. PATIENT: GET SUGGESTED DOCTORS FOR MY REQUESTS
 exports.getSuggestedDentists = async (req, res) => {
     try {
-        const patientId = req.user ? req.user.id : req.query.patientId;
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to fetch suggested doctors.'
+            });
+        }
+        const callerRoleLower = String(req.user.role || '').trim().toLowerCase();
+        const isCallerAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin', 'sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(callerRoleLower);
+        const requestedPatientId = req.query.patientId ? String(req.query.patientId).trim() : '';
+        if (!isCallerAdmin && requestedPatientId && requestedPatientId !== String(req.user.id).trim()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You can only view suggested doctors for your own account.'
+            });
+        }
+        const patientId = isCallerAdmin ? (requestedPatientId || req.user.id) : req.user.id;
         const suggestions = await DentistSuggestion.find({ patient_id: patientId });
         res.json({ success: true, count: suggestions.length, suggestions });
     } catch (err) {
@@ -727,26 +814,55 @@ exports.getSuggestedDentists = async (req, res) => {
     }
 };
 
-// 6. ADMIN: DELETE PROBLEM REQUEST
+// 6. ADMIN OR PATIENT OWNER: DELETE PROBLEM REQUEST
 exports.deleteProblemRequest = async (req, res) => {
     const { id } = req.params;
     try {
-        const existing = await PatientProblemRequest.findById(id);
-        if (existing) {
-            const callerCtx = await resolveCallerAccessContext(req);
-            if (callerCtx.isSubAdmin) {
-                const patientUserObj = existing.patient_id ? await User.findById(existing.patient_id).catch(() => null) : null;
-                const locPayload = buildRequestPatientLocationPayload(existing, patientUserObj);
-                const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, locPayload);
-                if (!check.allowed) {
-                    return res.status(403).json({
-                        success: false,
-                        code: 'DISTRICT_ACCESS_DENIED',
-                        message: 'Access Denied: You cannot delete patient requests outside your assigned district.'
-                    });
-                }
-            }
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to delete a problem request.'
+            });
         }
+
+        const existing = await PatientProblemRequest.findById(id);
+        if (!existing) {
+            return res.status(404).json({
+                success: false,
+                message: 'Problem request not found.'
+            });
+        }
+
+        const callerCtx = await resolveCallerAccessContext(req);
+        const callerRoleLower = String(req.user.role || '').trim().toLowerCase();
+
+        if (callerCtx.isMainAdmin) {
+            // Main Admin permitted
+        } else if (callerCtx.isSubAdmin) {
+            const patientUserObj = existing.patient_id ? await User.findById(existing.patient_id).catch(() => null) : null;
+            const locPayload = buildRequestPatientLocationPayload(existing, patientUserObj);
+            const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, locPayload);
+            if (!check.allowed) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DISTRICT_ACCESS_DENIED',
+                    message: 'Access Denied: You cannot delete patient requests outside your assigned district.'
+                });
+            }
+        } else if (callerRoleLower === 'patient') {
+            if (String(existing.patient_id || '').trim() !== String(req.user.id).trim()) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only delete your own problem requests.'
+                });
+            }
+        } else {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You are not authorized to delete this problem request.'
+            });
+        }
+
         await PatientProblemRequest.findByIdAndDelete(id);
         res.json({ success: true, message: 'Problem request deleted successfully.' });
     } catch (err) {
@@ -987,7 +1103,7 @@ exports.acceptProblemRequest = async (req, res) => {
             }
             await Notification.create({
                 recipient_role: 'Admin',
-                recipient_id: 'ALL',
+                recipient_id: 'ALL_ADMINS',
                 title: '✅ Doctor Accepted Referral',
                 message: `Consultation referral was accepted by dentist. Time Slot: ${slotText}`,
                 type: 'referral_accepted'
@@ -1002,6 +1118,123 @@ exports.acceptProblemRequest = async (req, res) => {
     } catch (err) {
         console.error('Accept Problem Request Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to accept problem request.' });
+    }
+};
+
+// 8b. DENTIST: DECLINE ASSIGNED PROBLEM REQUEST & RETURN TO ADMIN POOL
+exports.declineProblemRequest = async (req, res) => {
+    const { id } = req.params;
+    const rawReason = String(req.body?.reason || req.body?.notes || '').trim();
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to decline consultation requests.'
+            });
+        }
+
+        const callerRoleLower = String(req.user.role || '').trim().toLowerCase();
+        const isCallerMainAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(callerRoleLower);
+        const isCallerDoctor = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
+        if (!isCallerMainAdmin && !isCallerDoctor) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only the assigned doctor or Main Admin can decline this consultation request.'
+            });
+        }
+
+        const problemReq = await PatientProblemRequest.findById(id).catch(() => null);
+        if (!problemReq) {
+            return res.status(404).json({
+                success: false,
+                message: 'Consultation request not found.'
+            });
+        }
+
+        const currentStatus = String(problemReq.status || '').trim().toUpperCase();
+        const blockedStatuses = new Set(['COMPLETED', 'CLOSED', 'CANCELLED', 'RESOLVED', 'DENTIST_ACCEPTED', 'CONFIRMED']);
+        if (blockedStatuses.has(currentStatus)) {
+            return res.status(409).json({
+                success: false,
+                message: `Cannot decline a consultation request that is already '${problemReq.status}'.`
+            });
+        }
+
+        const assignedDentistId = String(problemReq.suggested_dentist_id || '').trim();
+        let doctorDisplayName = String(req.user.name || 'Doctor').trim();
+
+        if (!isCallerMainAdmin) {
+            const docRec = await Dentist.findOne({
+                $or: [{ id: req.user.id }, { user_id: req.user.id }]
+            }).catch(() => null);
+            const callerDocIds = new Set(
+                [req.user.id, req.user.email, docRec?.id, docRec?.user_id].filter(Boolean).map(v => String(v).trim())
+            );
+            if (!assignedDentistId || !callerDocIds.has(assignedDentistId)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only decline consultation requests assigned to you.'
+                });
+            }
+            if (docRec?.name) doctorDisplayName = String(docRec.name).trim();
+        } else if (!assignedDentistId) {
+            return res.status(409).json({
+                success: false,
+                message: 'Consultation request does not currently have an assigned doctor to decline.'
+            });
+        }
+
+        const declineNote = rawReason
+            ? `Declined by ${doctorDisplayName}: ${rawReason}. Returned to pending review pool.`
+            : `Declined by ${doctorDisplayName}. Returned to pending review pool.`;
+
+        const updatedReq = await PatientProblemRequest.findByIdAndUpdate(id, {
+            status: 'PENDING_ADMIN_REVIEW',
+            suggested_dentist_id: null,
+            admin_notes: declineNote
+        });
+
+        if (!updatedReq) {
+            return res.status(500).json({
+                success: false,
+                message: 'Failed to persist consultation decline.'
+            });
+        }
+
+        // Best-effort update on dentist_suggestions table via service_role
+        try {
+            const { supabaseAdmin } = require('../config/supabase');
+            await supabaseAdmin
+                .from('dentist_suggestions')
+                .update({ status: 'DECLINED', notes: declineNote })
+                .eq('request_id', id);
+        } catch (_) { }
+
+        // Trusted server-side Admin notification (ALL_ADMINS)
+        try {
+            const patientName = String(problemReq.patient_name || problemReq.patientName || 'Patient').trim();
+            await Notification.create({
+                recipient_role: 'Admin',
+                recipient_id: 'ALL_ADMINS',
+                title: '⚠️ Doctor Declined Referral',
+                message: rawReason
+                    ? `${doctorDisplayName} declined consultation for ${patientName} (${rawReason}). Returned to admin pool.`
+                    : `${doctorDisplayName} declined consultation for ${patientName}. Returned to admin pool.`,
+                type: 'referral_declined'
+            });
+        } catch (_) { }
+
+        return res.json({
+            success: true,
+            message: 'Consultation request declined and returned to admin pool.',
+            request: updatedReq
+        });
+    } catch (err) {
+        console.error('Decline Problem Request Error:', err.message);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to decline consultation request.'
+        });
     }
 };
 
