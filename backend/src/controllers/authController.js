@@ -3966,6 +3966,15 @@ exports.requestOTP = async (req, res) => {
             return;
         }
 
+        const clientPortal = (req.body?.portal || req.headers['x-client-portal'] || '').toString().trim().toLowerCase();
+        if (clientPortal === 'admin_web' && !isAdmin && !isSubAdmin) {
+            return res.status(403).json({
+                success: false,
+                code: 'ADMIN_WEB_ROLE_REQUIRED',
+                message: 'Access Denied: Only authorized active GS Health Admin or Sub-Admin accounts can request an OTP on the Admin Web Portal.'
+            });
+        }
+
         const realOtp = generateRandomOtp();
 
         // Atomically enforce cooldown + rate limits and store HMAC-hashed OTP before SMS dispatch

@@ -1068,12 +1068,30 @@ class ApiService {
 
   List<Uri> _candidateEndpointUrls(String path) => candidateEndpointUrls(path);
 
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String phone,
+    String email,
+    String? stagingOtpKeyOverride,
+    String? clientPortal,
+  })? debugRequestOtpWithContextOverride;
+
   /// Request Mobile OTP Code via Real SMS or Staging On-Screen OTP
   Future<Map<String, dynamic>> requestOtp({
     required String phone,
     String email = '',
+    String? stagingOtpKeyOverride,
+    String? clientPortal,
     http.Client? client,
   }) async {
+    if (debugRequestOtpWithContextOverride != null) {
+      return debugRequestOtpWithContextOverride!(
+        phone: phone,
+        email: email,
+        stagingOtpKeyOverride: stagingOtpKeyOverride,
+        clientPortal: clientPortal,
+      );
+    }
     if (debugRequestOtpOverride != null) {
       return debugRequestOtpOverride!(phone: phone, email: email);
     }
@@ -1083,12 +1101,21 @@ class ApiService {
       try {
         debugPrint('🌐 Sending requestOtp to: $url');
 
-        final String stagingOtpKey = ApiConstants.stagingOtpAccessKey;
+        final String trimmedOverride = (stagingOtpKeyOverride ?? '').trim();
+        final String stagingOtpKey = trimmedOverride.isNotEmpty
+            ? trimmedOverride
+            : ApiConstants.stagingOtpAccessKey;
+        final String cleanPortal = (clientPortal ?? '').trim();
         final headers = <String, String>{
           'Content-Type': 'application/json',
           if (stagingOtpKey.isNotEmpty) 'x-staging-otp-key': stagingOtpKey,
+          if (cleanPortal.isNotEmpty) 'x-client-portal': cleanPortal,
         };
-        final payload = jsonEncode({'phone': phone, 'email': email});
+        final payload = jsonEncode({
+          'phone': phone,
+          'email': email,
+          if (cleanPortal.isNotEmpty) 'portal': cleanPortal,
+        });
         final response = await (client != null
                 ? client.post(url, headers: headers, body: payload)
                 : http.post(url, headers: headers, body: payload))

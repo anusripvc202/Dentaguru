@@ -17,6 +17,7 @@ import '../../admin_web_session_guard.dart';
 class AdminWebLoginScreen extends StatefulWidget {
   final bool accessDeniedNotice;
   final bool sessionExpiredNotice;
+  final bool? requireRuntimeStagingOtpKey;
   final int resendCooldownDurationSeconds;
   final void Function(String route)? onAuthenticatedNavigate;
 
@@ -24,6 +25,7 @@ class AdminWebLoginScreen extends StatefulWidget {
     super.key,
     this.accessDeniedNotice = false,
     this.sessionExpiredNotice = false,
+    this.requireRuntimeStagingOtpKey,
     this.resendCooldownDurationSeconds = 30,
     this.onAuthenticatedNavigate,
   });
@@ -36,6 +38,13 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _otpController = TextEditingController();
 
+  /// Memory-only Staging QA Access Key controller.
+  /// NEVER persisted to SharedPreferences, FlutterSecureStorage, localStorage,
+  /// sessionStorage, or logs; cleared immediately on verification, cancel, or dispose.
+  final TextEditingController _stagingQaKeyController = TextEditingController();
+  bool _obscureStagingQaKey = true;
+  bool _runtimeKeyPromptRequired = false;
+
   bool _otpSent = false;
   bool _isBusy = false;
   int _resendCooldownSeconds = 0;
@@ -43,6 +52,33 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
   String? _errorMessage;
   String? _infoMessage;
   String? _devOtpBanner;
+
+  bool get _shouldShowStagingQaKeyField {
+    if (widget.requireRuntimeStagingOtpKey != null) {
+      return widget.requireRuntimeStagingOtpKey! || _runtimeKeyPromptRequired;
+    }
+    if (_runtimeKeyPromptRequired) return true;
+    return ApiConstants.isStagingFlavorBuild &&
+        ApiConstants.allowOnScreenOtpDisplay &&
+        ApiConstants.stagingOtpAccessKey.isEmpty;
+  }
+
+  void _clearStagingQaKeyFromMemory() {
+    _stagingQaKeyController.clear();
+  }
+
+  void _handleCancelOtpFlow() {
+    _resendTimer?.cancel();
+    _otpController.clear();
+    _clearStagingQaKeyFromMemory();
+    setState(() {
+      _otpSent = false;
+      _resendCooldownSeconds = 0;
+      _devOtpBanner = null;
+      _infoMessage = null;
+      _errorMessage = null;
+    });
+  }
 
   @override
   void initState() {
@@ -63,6 +99,8 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
   @override
   void dispose() {
     _resendTimer?.cancel();
+    _clearStagingQaKeyFromMemory();
+    _stagingQaKeyController.dispose();
     _phoneController.dispose();
     _otpController.dispose();
     super.dispose();
@@ -121,6 +159,15 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       return;
     }
 
+    final runtimeQaKey = _stagingQaKeyController.text.trim();
+    if (_shouldShowStagingQaKeyField && runtimeQaKey.isEmpty) {
+      setState(() {
+        _errorMessage = 'Enter the Staging QA Access Key to request an Admin Web verification code.';
+        _infoMessage = null;
+      });
+      return;
+    }
+
     setState(() {
       _isBusy = true;
       _errorMessage = null;
@@ -129,7 +176,11 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
     });
 
     try {
-      final res = await ApiService().requestOtp(phone: cleanPhone);
+      final res = await ApiService().requestOtp(
+        phone: cleanPhone,
+        stagingOtpKeyOverride: runtimeQaKey.isNotEmpty ? runtimeQaKey : null,
+        clientPortal: 'admin_web',
+      );
       if (!mounted) return;
 
       if (res['success'] == true) {
@@ -146,9 +197,13 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
         });
         _startResendCooldown(waitSec > 0 ? waitSec : widget.resendCooldownDurationSeconds);
       } else {
+        final errCode = (res['code'] ?? '').toString().trim().toUpperCase();
         final errMsg = (res['message'] ?? 'Unable to send verification code. Please try again.').toString();
         final serverWait = _extractWaitSeconds(res, errMsg);
         setState(() {
+          if (errCode == 'STAGING_OTP_KEY_REQUIRED') {
+            _runtimeKeyPromptRequired = true;
+          }
           _errorMessage = errMsg;
         });
         if (serverWait > 0) {
@@ -216,6 +271,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
 
     // STRICT ROLE ENFORCEMENT: Reject Patient, Doctor, Clinic accounts immediately
     if (!isMainAdmin && !isSubAdmin) {
+      _clearStagingQaKeyFromMemory();
       if (SessionService().currentSession != null) {
         await SessionService().clearSession(notifyBackend: false);
       }
@@ -232,6 +288,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
         statusUpper == 'DEACTIVATED' ||
         statusUpper == 'SUSPENDED' ||
         statusUpper == 'BLOCKED') {
+      _clearStagingQaKeyFromMemory();
       if (SessionService().currentSession != null) {
         await SessionService().clearSession(notifyBackend: false);
       }
@@ -300,6 +357,8 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       },
     );
     AdminWebSessionGuard().onFreshAdminLogin(token: token);
+    _clearStagingQaKeyFromMemory();
+    _otpController.clear();
 
     final targetRoute = isSubAdmin ? '/sub-admin' : '/admin';
     if (!mounted) return;
@@ -638,6 +697,36 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
               onSubmitted: (_) => _otpSent ? _handleVerifyOtpAndSignIn() : _handleSendOtp(),
             ),
 
+            if (_shouldShowStagingQaKeyField) ...[
+              const SizedBox(height: 14),
+              TextField(
+                key: const Key('admin_web_staging_qa_key_input'),
+                controller: _stagingQaKeyController,
+                obscureText: _obscureStagingQaKey,
+                autocorrect: false,
+                enableSuggestions: false,
+                autofillHints: null,
+                decoration: InputDecoration(
+                  labelText: 'Staging QA Access Key',
+                  hintText: 'Entered in memory only (never saved)',
+                  prefixIcon: const Icon(Icons.vpn_key_outlined, size: 19),
+                  suffixIcon: IconButton(
+                    key: const Key('admin_web_staging_qa_key_toggle'),
+                    tooltip: _obscureStagingQaKey ? 'Show key' : 'Hide key',
+                    onPressed: () => setState(() => _obscureStagingQaKey = !_obscureStagingQaKey),
+                    icon: Icon(
+                      _obscureStagingQaKey ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                      size: 19,
+                    ),
+                  ),
+                  helperText: 'Staging QA only • Kept in memory & cleared automatically after sign-in',
+                  helperMaxLines: 2,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onSubmitted: (_) => _otpSent ? _handleVerifyOtpAndSignIn() : _handleSendOtp(),
+              ),
+            ],
+
             if (_otpSent) ...[
               const SizedBox(height: 14),
               TextField(
@@ -683,18 +772,37 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
 
             if (_otpSent) ...[
               const SizedBox(height: 8),
-              TextButton(
-                key: const Key('admin_web_resend_otp_btn'),
-                onPressed: canResend ? () => _handleSendOtp(isResend: true) : null,
-                child: Text(
-                  _resendCooldownSeconds > 0
-                      ? 'Resend verification code in ${_resendCooldownSeconds}s'
-                      : 'Resend verification code',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: canResend ? AppTheme.gsNavy : AppTheme.textMuted,
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  TextButton(
+                    key: const Key('admin_web_resend_otp_btn'),
+                    onPressed: canResend ? () => _handleSendOtp(isResend: true) : null,
+                    child: Text(
+                      _resendCooldownSeconds > 0
+                          ? 'Resend verification code in ${_resendCooldownSeconds}s'
+                          : 'Resend verification code',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: canResend ? AppTheme.gsNavy : AppTheme.textMuted,
+                      ),
+                    ),
                   ),
-                ),
+                  TextButton(
+                    key: const Key('admin_web_cancel_otp_btn'),
+                    onPressed: _isBusy ? null : _handleCancelOtpFlow,
+                    child: const Text(
+                      'Cancel',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textMuted,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
 
