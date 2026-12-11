@@ -90,6 +90,8 @@ const corsOptions = {
         'X-User-Id',
         'x-staging-otp-key',
         'X-Staging-Otp-Key',
+        'x-client-portal',
+        'X-Client-Portal',
         'x-device-id',
         'X-Device-Id',
         'x-device-name',
