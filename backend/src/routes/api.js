@@ -17,6 +17,8 @@ const districts = require('../controllers/districtController');
 const assignments = require('../controllers/assignmentController');
 const doctorActivityCalendar = require('../controllers/doctorActivityCalendarController');
 const requestsReferralsCalendar = require('../controllers/requestsReferralsCalendarController');
+const adminActivityCalendar = require('../controllers/adminActivityCalendarController');
+const adminDataExport = require('../controllers/adminDataExportController');
 const locations = require('../controllers/locationController');
 
 // Middlewares
@@ -372,6 +374,34 @@ router.patch('/admin/specialties/:id/status', optionalAuth, requireMainAdmin, sp
 router.delete('/specialties/:id', optionalAuth, requireMainAdmin, specialties.deleteSpecialty);
 router.delete('/admin/specialties/:id', optionalAuth, requireMainAdmin, specialties.deleteSpecialty);
 router.get('/admin/reports/specialties', optionalAuth, requireMainAdmin, specialties.getSpecialtyAnalyticsReport);
+
+// ─────────────────────────────────────────────
+// 12. ADMIN ACTIVITY CALENDAR (DAILY QUICK REVIEW) & COMPLETE DATA EXPORT
+// ─────────────────────────────────────────────
+router.get(
+    '/admin/activity-calendar',
+    authenticateJWT,
+    requirePermission('REPORT_VIEW', ['PATIENT_VIEW', 'APPOINTMENT_VIEW', 'REFERRAL_VIEW', 'ASSIGNMENT_VIEW']),
+    adminActivityCalendar.getMonthlyActivityCalendar
+);
+router.get(
+    '/admin/activity-calendar/day',
+    authenticateJWT,
+    requirePermission('REPORT_VIEW', ['PATIENT_VIEW', 'APPOINTMENT_VIEW', 'REFERRAL_VIEW', 'ASSIGNMENT_VIEW']),
+    adminActivityCalendar.getDailyActivitySummary
+);
+router.get(
+    '/admin/data-export/preview',
+    authenticateJWT,
+    requireMainAdmin,
+    adminDataExport.getExportPreview
+);
+router.get(
+    '/admin/data-export/download',
+    authenticateJWT,
+    requireMainAdmin,
+    adminDataExport.downloadExportFile
+);
 
 module.exports = router;
 

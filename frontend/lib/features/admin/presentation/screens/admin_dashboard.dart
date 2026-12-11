@@ -20,6 +20,12 @@ import 'patient_details_screen.dart';
 import '../widgets/admin_patient_directory_panel.dart';
 import '../widgets/admin_global_visits_calendar.dart';
 import '../widgets/admin_doctor_activity_calendar.dart';
+import '../widgets/admin_activity_calendar_panel.dart';
+import '../widgets/admin_data_export_panel.dart';
+import '../../../admin_web/admin_web_portal_scope.dart';
+import '../../../admin_web/presentation/widgets/admin_web_overview_panel.dart';
+import '../../../admin_web/presentation/widgets/admin_web_activity_calendar_panel.dart';
+import '../../../admin_web/presentation/widgets/admin_web_doctor_calendar_panel.dart';
 import '../widgets/admin_clinic_management_panel.dart';
 import '../widgets/admin_certificate_verification_panel.dart';
 import '../widgets/doctor_slot_management_dialog.dart';
@@ -1414,18 +1420,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     return LayoutBuilder(
       builder: (context, constraints) {
         // Use container width constraints to strictly determine Desktop side-by-side mode (requires >= 950px width!)
-        final isDesktop = constraints.maxWidth >= 950;
+        final isAdminWebPortal = AdminWebPortalScope.isActive(context);
+        final isDesktop = constraints.maxWidth >= (isAdminWebPortal ? 1024 : 950);
+        final showEnterpriseHeader = isDesktop || isAdminWebPortal;
 
         return Scaffold(
-          backgroundColor: const Color(0xFFF8FAFC),
+          backgroundColor: isAdminWebPortal ? const Color(0xFFF4F7FB) : const Color(0xFFF8FAFC),
           appBar: null,
-          drawer: isDesktop ? null : Drawer(child: _buildSidebarContent()),
+          drawer: isDesktop ? null : Drawer(width: isAdminWebPortal ? 278 : null, child: _buildSidebarContent()),
           body: Row(
             children: [
-              // Sidebar Menu with Accordion Dropdowns ONLY when container width >= 950px
+              // Sidebar Menu with Accordion Dropdowns ONLY when container width >= desktop breakpoint
               if (isDesktop)
                 Container(
-                  width: 250,
+                  width: isAdminWebPortal ? 276 : 250,
                   decoration: const BoxDecoration(
                     color: Colors.white,
                     border: Border(right: BorderSide(color: Color(0xFFE2E8F0))),
@@ -1437,13 +1445,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               Expanded(
                 child: Column(
                   children: [
-                    // Sticky GS HEALTH Header on Mobile / Sub-Desktop
-                    if (!isDesktop) _buildMobileGsHeader(context),
-                    // Desktop Header Bar
-                    if (isDesktop)
+                    // Sticky GS HEALTH Header on Mobile (untouched when !isAdminWebPortal)
+                    if (!showEnterpriseHeader) _buildMobileGsHeader(context),
+                    // Desktop / Admin Web Header Bar
+                    if (showEnterpriseHeader)
                       Container(
                         height: 64,
-                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        padding: EdgeInsets.symmetric(horizontal: isAdminWebPortal ? 24 : 20),
                         decoration: const BoxDecoration(
                           color: Colors.white,
                           border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
@@ -1451,6 +1459,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
+                            if (isAdminWebPortal && !isDesktop)
+                              Builder(
+                                builder: (drawerCtx) => Padding(
+                                  padding: const EdgeInsets.only(right: 10),
+                                  child: IconButton(
+                                    key: const Key('admin_web_tablet_menu_btn'),
+                                    icon: const Icon(Icons.menu_rounded, color: AppTheme.gsNavy),
+                                    tooltip: 'Open Navigation',
+                                    onPressed: () => Scaffold.of(drawerCtx).openDrawer(),
+                                  ),
+                                ),
+                              ),
                             Expanded(
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
@@ -1458,12 +1478,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 children: [
                                   Text(
                                     _getNavTitle(),
-                                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
                                     overflow: TextOverflow.ellipsis,
                                   ),
-                                  const Text(
-                                    'GS HEALTH Clinical Admin Portal',
-                                    style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                  Text(
+                                    isAdminWebPortal ? 'GS Health Admin Console  /  ${_getNavTitle()}' : 'GS HEALTH Clinical Admin Portal',
+                                    style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ],
@@ -1485,15 +1505,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                         ),
                                         if (unreadCount > 0)
                                           Positioned(
-                                            right: 6,
-                                            top: 6,
+                                            right: isAdminWebPortal ? 2 : 6,
+                                            top: isAdminWebPortal ? 3 : 6,
                                             child: IgnorePointer(
                                               child: Container(
                                                 key: const Key('admin_desktop_unread_notifications_badge'),
-                                                padding: const EdgeInsets.all(4),
-                                                decoration: const BoxDecoration(color: Color(0xFFFE3434), shape: BoxShape.circle),
+                                                constraints: isAdminWebPortal ? const BoxConstraints(minWidth: 18) : null,
+                                                padding: isAdminWebPortal ? const EdgeInsets.symmetric(horizontal: 5, vertical: 2) : const EdgeInsets.all(4),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFFE3434),
+                                                  borderRadius: isAdminWebPortal ? BorderRadius.circular(10) : null,
+                                                  shape: isAdminWebPortal ? BoxShape.rectangle : BoxShape.circle,
+                                                ),
                                                 child: Text(
-                                                  '$unreadCount',
+                                                  isAdminWebPortal && unreadCount > 99 ? '99+' : '$unreadCount',
+                                                  textAlign: TextAlign.center,
                                                   style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
                                                 ),
                                               ),
@@ -1515,7 +1541,36 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                     child: const Text('Admin Mode', style: TextStyle(color: Color(0xFFFE3434), fontWeight: FontWeight.bold, fontSize: 11)),
                                   ),
                                 ),
-                                const SizedBox(width: 12),
+                                const SizedBox(width: 6),
+                                IconButton(
+                                  key: const Key('admin_desktop_refresh_button'),
+                                  icon: const Icon(Icons.refresh_rounded, color: AppTheme.gsNavy, size: 20),
+                                  tooltip: 'Refresh Data',
+                                  onPressed: _refreshOverviewData,
+                                ),
+                                const SizedBox(width: 4),
+                                InkWell(
+                                  key: const Key('admin_desktop_profile_button'),
+                                  onTap: () => _openAdminProfile(context),
+                                  borderRadius: BorderRadius.circular(20),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF1F5F9),
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.account_circle_outlined, size: 17, color: AppTheme.gsNavy),
+                                        SizedBox(width: 5),
+                                        Text('Profile', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
                                 IconButton(
                                   icon: const Icon(Icons.logout_rounded, color: AppTheme.statusCancelText, size: 20),
                                   tooltip: 'Log Out',
@@ -1537,17 +1592,26 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         ),
                       ),
 
-                    // Mobile Horizontal Navigation Bar Pills when viewing secondary console sections
-                    if (!isDesktop && _selectedNavIndex != 0)
+                    // Mobile Horizontal Navigation Bar Pills when viewing secondary console sections (mobile only)
+                    if (!showEnterpriseHeader && _selectedNavIndex != 0)
                       _buildMobileSectionPillsBar(),
 
-                    // Active Panel View
+                    // Active Panel View (centered maxWidth 1380 workspace on Admin Web Portal)
                     Expanded(
                       child: AnimatedSwitcher(
                         duration: const Duration(milliseconds: 300),
                         switchInCurve: Curves.easeOutCubic,
                         switchOutCurve: Curves.easeInCubic,
-                        child: _buildSelectedPanel(),
+                        child: isAdminWebPortal
+                            ? Align(
+                                key: ValueKey<int>(_selectedNavIndex),
+                                alignment: Alignment.topCenter,
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 1380),
+                                  child: _buildSelectedPanel(),
+                                ),
+                              )
+                            : _buildSelectedPanel(),
                       ),
                     ),
                   ],
@@ -1555,7 +1619,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               ),
             ],
           ),
-          bottomNavigationBar: isDesktop
+          bottomNavigationBar: showEnterpriseHeader
               ? null
               : BottomNavigationBar(
                   type: BottomNavigationBarType.fixed,
@@ -1855,6 +1919,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     final row = Row(
       children: [
         _buildMobileNavPill(0, 'Overview', Icons.grid_view_rounded),
+        _buildMobileNavPill(18, 'Activity Calendar', Icons.event_available_rounded),
         _buildMobileNavPill(13, 'Requests', Icons.inbox_rounded),
         _buildMobileNavPill(11, 'Referrals', Icons.group_add_rounded, badgeCount: referralBadge),
         _buildMobileNavPill(3, 'Patients', Icons.people_outline_rounded),
@@ -1866,6 +1931,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         _buildMobileNavPill(4, 'Appointments', Icons.calendar_month_outlined),
         _buildMobileNavPill(10, 'Chats', Icons.forum_outlined),
         _buildMobileNavPill(6, 'Reports', Icons.bar_chart_rounded),
+        _buildMobileNavPill(19, 'Data Export', Icons.download_for_offline_outlined),
         _buildMobileNavPill(9, 'Coordinators', Icons.supervisor_account_outlined),
         _buildMobileNavPill(14, 'Districts', Icons.map_outlined),
         _buildMobileNavPill(15, 'Assignments', Icons.assignment_ind_outlined),
@@ -1942,6 +2008,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         return 'Doctor Calendar';
       case 17:
         return 'Document & Certificate Verification';
+      case 18:
+        return 'Activity Calendar — Daily Overview';
+      case 19:
+        return 'Data Export & Download Reports';
       default:
         return 'Admin Dashboard';
     }
@@ -1974,6 +2044,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 initiallyExpanded: true,
                 children: [
                   _buildSubNavItem(0, Icons.grid_view_rounded, 'Dashboard Overview'),
+                  _buildSubNavItem(18, Icons.event_available_rounded, 'Activity Calendar'),
                   _buildSubNavItem(13, Icons.mark_chat_read_rounded, 'Patient Problems', badgeCount: pendingCount),
                   _buildSubNavItem(10, Icons.forum_rounded, 'Patient-Doctor Chats'),
                 ],
@@ -2017,6 +2088,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 initiallyExpanded: false,
                 children: [
                   _buildSubNavItem(6, Icons.bar_chart_rounded, 'Reports & Analytics'),
+                  _buildSubNavItem(19, Icons.download_for_offline_rounded, 'Data Export'),
                   _buildSubNavItem(5, Icons.category_rounded, 'Specialty Reporting'),
                 ],
               ),
@@ -3614,11 +3686,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       case 15:
         return GsHealthPatientAssignmentPanel(problemService: _problemService, onRefresh: _refreshOverviewData);
       case 16:
+        if (AdminWebPortalScope.isActive(context)) {
+          return AdminWebDoctorCalendarPanel(problemService: _problemService);
+        }
         return AdminDoctorActivityCalendarSection(problemService: _problemService);
       case 17:
         return AdminCertificateVerificationPanel(
           onVerificationChanged: _refreshOverviewData,
         );
+      case 18:
+        if (AdminWebPortalScope.isActive(context)) {
+          return AdminWebActivityCalendarPanel(problemService: _problemService);
+        }
+        return AdminActivityCalendarPanel(problemService: _problemService);
+      case 19:
+        return AdminDataExportPanel(problemService: _problemService);
       default:
         return _buildAdminOverviewPanel();
     }
@@ -3650,20 +3732,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     final activeCoordinatorsCount = subAdmins.where((s) => (s['status'] ?? 'Active').toString().toLowerCase() == 'active').length;
     final isDesktop = MediaQuery.of(context).size.width >= 900;
 
-    return GsHealthAdminOverview(
-      isLoading: _isOverviewLoading,
-      errorMessage: _overviewError,
-      onRetry: _refreshOverviewData,
-      onRefresh: _refreshOverviewData,
-      waitingCount: waiting.length,
-      onAssign: () {
-        if (waiting.length == 1) {
-          _showAssignDoctorDialog(context, waiting.first);
-        } else {
-          setState(() => _selectedNavIndex = 13);
-        }
-      },
-      stats: [
+    final overviewStats = <AdminStatCardData>[
         AdminStatCardData(
           id: 'waiting',
           label: 'Requests awaiting a doctor',
@@ -3783,40 +3852,93 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           icon: Icons.assignment_ind_rounded,
           onTap: () => setState(() => _selectedNavIndex = 15),
         ),
-      ],
-      clinicsAction: AdminQuickActionData(
-        id: 'clinics_owners',
-        label: 'Clinics & owners',
-        icon: Icons.star_border_rounded,
-        onTap: () => setState(() => _selectedNavIndex = 1),
-      ),
-      referralsAction: AdminQuickActionData(
-        id: 'referrals',
-        label: 'Referrals',
-        icon: Icons.medical_information_outlined,
-        onTap: () => setState(() => _selectedNavIndex = 11),
-      ),
-      sponsoredAction: AdminQuickActionData(
-        id: 'sponsored_ads',
-        label: 'Sponsored ads',
-        icon: Icons.campaign_outlined,
-        onTap: () => showAdminSponsoredAdsSheet(context, ads),
-      ),
-      smsAction: AdminQuickActionData(
-        id: 'sms_login',
-        label: 'SMS login',
-        icon: Icons.chat_bubble_outline_rounded,
-        onTap: () => showAdminSmsLoginSheet(context),
-      ),
+      ];
+    final clinicsAct = AdminQuickActionData(
+      id: 'clinics_owners',
+      label: 'Clinics & owners',
+      icon: Icons.star_border_rounded,
+      onTap: () => setState(() => _selectedNavIndex = 1),
+    );
+    final referralsAct = AdminQuickActionData(
+      id: 'referrals',
+      label: 'Referrals',
+      icon: Icons.medical_information_outlined,
+      onTap: () => setState(() => _selectedNavIndex = 11),
+    );
+    final sponsoredAct = AdminQuickActionData(
+      id: 'sponsored_ads',
+      label: 'Sponsored ads',
+      icon: Icons.campaign_outlined,
+      onTap: () => showAdminSponsoredAdsSheet(context, ads),
+    );
+    final smsAct = AdminQuickActionData(
+      id: 'sms_login',
+      label: 'SMS login',
+      icon: Icons.chat_bubble_outline_rounded,
+      onTap: () => showAdminSmsLoginSheet(context),
+    );
+    void handleAssignTap() {
+      if (waiting.length == 1) {
+        _showAssignDoctorDialog(context, waiting.first);
+      } else {
+        setState(() => _selectedNavIndex = 13);
+      }
+    }
+    void handleApptTap(AdminAppointmentItem item) => showAdminAppointmentDetailsSheet(
+      context,
+      item,
+      canViewPhone: true,
+      onOpenSchedule: () => setState(() => _selectedNavIndex = 4),
+    );
+
+    if (AdminWebPortalScope.isActive(context)) {
+      return AdminWebOverviewPanel(
+        isLoading: _isOverviewLoading,
+        errorMessage: _overviewError,
+        onRetry: _refreshOverviewData,
+        onRefresh: _refreshOverviewData,
+        waitingCount: waiting.length,
+        onAssign: handleAssignTap,
+        onOpenActivityCalendar: () => setState(() => _selectedNavIndex = 18),
+        onOpenDataExport: () => setState(() => _selectedNavIndex = 19),
+        stats: overviewStats,
+        clinicsAction: clinicsAct,
+        referralsAction: referralsAct,
+        sponsoredAction: sponsoredAct,
+        smsAction: smsAct,
+        ads: ads,
+        appointments: appointments,
+        onAppointmentTap: handleApptTap,
+        onViewAllAppointments: () => setState(() => _selectedNavIndex = 4),
+        recentRequests: _problemService.requests,
+        onViewAllRequests: () => setState(() => _selectedNavIndex = 13),
+        recentReferrals: allReferrals,
+        onViewAllReferrals: () => setState(() => _selectedNavIndex = 11),
+        recentDoctors: doctors.reversed.toList(),
+        onViewAllDoctors: () => _selectAdminNavSection(2),
+        recentClinics: clinics.reversed.toList(),
+        onViewAllClinics: () => setState(() => _selectedNavIndex = 1),
+        recentPatients: patients.reversed.toList(),
+        onViewAllPatients: () => setState(() => _selectedNavIndex = 3),
+      );
+    }
+
+    return GsHealthAdminOverview(
+      isLoading: _isOverviewLoading,
+      errorMessage: _overviewError,
+      onRetry: _refreshOverviewData,
+      onRefresh: _refreshOverviewData,
+      waitingCount: waiting.length,
+      onAssign: handleAssignTap,
+      stats: overviewStats,
+      clinicsAction: clinicsAct,
+      referralsAction: referralsAct,
+      sponsoredAction: sponsoredAct,
+      smsAction: smsAct,
       ads: ads,
       appointments: appointments,
       canViewPhone: true,
-      onAppointmentTap: (item) => showAdminAppointmentDetailsSheet(
-        context,
-        item,
-        canViewPhone: true,
-        onOpenSchedule: () => setState(() => _selectedNavIndex = 4),
-      ),
+      onAppointmentTap: handleApptTap,
       onViewAllAppointments: () => setState(() => _selectedNavIndex = 4),
       recentRequests: _problemService.requests,
       onViewAllRequests: () => setState(() => _selectedNavIndex = 13),

@@ -302,15 +302,33 @@ Future<bool> downloadPlatformRecordFile({
 }) async {
   try {
     final safeMime = mimeType.isNotEmpty ? mimeType : 'application/octet-stream';
-    final dataUri = 'data:$safeMime;base64,${base64Encode(bytes)}';
-    final anchor = html.AnchorElement(href: dataUri)
+    final blob = html.Blob([bytes], safeMime);
+    final objectUrl = html.Url.createObjectUrlFromBlob(blob);
+    final anchor = html.AnchorElement(href: objectUrl)
       ..setAttribute('download', fileName)
       ..style.display = 'none';
     html.document.body?.append(anchor);
     anchor.click();
     anchor.remove();
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      try {
+        html.Url.revokeObjectUrl(objectUrl);
+      } catch (_) {}
+    });
     return true;
   } catch (_) {
-    return false;
+    try {
+      final safeMime = mimeType.isNotEmpty ? mimeType : 'application/octet-stream';
+      final dataUri = 'data:$safeMime;base64,${base64Encode(bytes)}';
+      final anchor = html.AnchorElement(href: dataUri)
+        ..setAttribute('download', fileName)
+        ..style.display = 'none';
+      html.document.body?.append(anchor);
+      anchor.click();
+      anchor.remove();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 }

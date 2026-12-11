@@ -11971,6 +11971,297 @@ class ApiService {
       return {'success': false, 'auditHistory': const [], 'message': e.toString()};
     }
   }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // ADMIN ACTIVITY CALENDAR (DAILY QUICK REVIEW) & COMPLETE DATA EXPORT
+  // ───────────────────────────────────────────────────────────────────────────
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String month,
+    String? date,
+    String? search,
+    String? status,
+    bool includeDay,
+  })? debugFetchAdminActivityCalendarMonthOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String date,
+    String? search,
+    String? status,
+  })? debugFetchAdminActivityCalendarDayOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String category,
+    String? fromDate,
+    String? toDate,
+    String? status,
+    String? doctorId,
+    String? clinicId,
+  })? debugFetchAdminDataExportPreviewOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String category,
+    required String format,
+    String? fromDate,
+    String? toDate,
+    String? status,
+    String? doctorId,
+    String? clinicId,
+  })? debugDownloadAdminDataExportOverride;
+
+  /// Admin: Fetch monthly Activity Calendar counts (+ optional selected day detail)
+  Future<Map<String, dynamic>> fetchAdminActivityCalendarMonth({
+    required String month,
+    String? date,
+    String? search,
+    String? status,
+    bool includeDay = true,
+  }) async {
+    final override = debugFetchAdminActivityCalendarMonthOverride;
+    if (override != null) {
+      return override(
+        month: month,
+        date: date,
+        search: search,
+        status: status,
+        includeDay: includeDay,
+      );
+    }
+    try {
+      final query = <String, String>{
+        'month': month.trim(),
+        'includeDay': includeDay ? 'true' : 'false',
+        if (date != null && date.trim().isNotEmpty) 'date': date.trim(),
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all')
+          'status': status.trim(),
+      };
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/activity-calendar')
+          .replace(queryParameters: query);
+      final response = await _httpGet(
+        uri,
+        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 40));
+
+      Map<String, dynamic> decoded = {};
+      if (response.body.isNotEmpty) {
+        final parsed = jsonDecode(response.body);
+        if (parsed is Map) decoded = Map<String, dynamic>.from(parsed);
+      }
+      if (response.statusCode == 200 && decoded['success'] == true) {
+        return decoded;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': decoded['message'] ?? 'Unable to load Activity Calendar.',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to load Activity Calendar: $e',
+      };
+    }
+  }
+
+  /// Admin: Fetch complete daily quick-review summary for a single date (YYYY-MM-DD)
+  Future<Map<String, dynamic>> fetchAdminActivityCalendarDay({
+    required String date,
+    String? search,
+    String? status,
+  }) async {
+    final override = debugFetchAdminActivityCalendarDayOverride;
+    if (override != null) {
+      return override(date: date, search: search, status: status);
+    }
+    try {
+      final query = <String, String>{
+        'date': date.trim(),
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all')
+          'status': status.trim(),
+      };
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/activity-calendar/day')
+          .replace(queryParameters: query);
+      final response = await _httpGet(
+        uri,
+        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 40));
+
+      Map<String, dynamic> decoded = {};
+      if (response.body.isNotEmpty) {
+        final parsed = jsonDecode(response.body);
+        if (parsed is Map) decoded = Map<String, dynamic>.from(parsed);
+      }
+      if (response.statusCode == 200 && decoded['success'] == true) {
+        return decoded;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': decoded['message'] ?? 'Unable to load daily activity summary.',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to load daily activity summary: $e',
+      };
+    }
+  }
+
+  /// Main Admin: Preview filtered export record count & available filter options
+  Future<Map<String, dynamic>> fetchAdminDataExportPreview({
+    required String category,
+    String? fromDate,
+    String? toDate,
+    String? status,
+    String? doctorId,
+    String? clinicId,
+  }) async {
+    final override = debugFetchAdminDataExportPreviewOverride;
+    if (override != null) {
+      return override(
+        category: category,
+        fromDate: fromDate,
+        toDate: toDate,
+        status: status,
+        doctorId: doctorId,
+        clinicId: clinicId,
+      );
+    }
+    try {
+      final query = <String, String>{
+        'category': category.trim(),
+        if (fromDate != null && fromDate.trim().isNotEmpty) 'fromDate': fromDate.trim(),
+        if (toDate != null && toDate.trim().isNotEmpty) 'toDate': toDate.trim(),
+        if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all')
+          'status': status.trim(),
+        if (doctorId != null && doctorId.trim().isNotEmpty && doctorId.trim().toLowerCase() != 'all')
+          'doctorId': doctorId.trim(),
+        if (clinicId != null && clinicId.trim().isNotEmpty && clinicId.trim().toLowerCase() != 'all')
+          'clinicId': clinicId.trim(),
+      };
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/data-export/preview')
+          .replace(queryParameters: query);
+      final response = await _httpGet(
+        uri,
+        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 45));
+
+      Map<String, dynamic> decoded = {};
+      if (response.body.isNotEmpty) {
+        final parsed = jsonDecode(response.body);
+        if (parsed is Map) decoded = Map<String, dynamic>.from(parsed);
+      }
+      if (response.statusCode == 200 && decoded['success'] == true) {
+        return decoded;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': decoded['message'] ?? 'Unable to calculate export preview.',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Unable to calculate export preview: $e',
+      };
+    }
+  }
+
+  /// Main Admin: Download filtered application data in Excel (.xlsx), CSV (.csv), or PDF (.pdf)
+  Future<Map<String, dynamic>> downloadAdminDataExport({
+    required String category,
+    required String format,
+    String? fromDate,
+    String? toDate,
+    String? status,
+    String? doctorId,
+    String? clinicId,
+  }) async {
+    final override = debugDownloadAdminDataExportOverride;
+    if (override != null) {
+      return override(
+        category: category,
+        format: format,
+        fromDate: fromDate,
+        toDate: toDate,
+        status: status,
+        doctorId: doctorId,
+        clinicId: clinicId,
+      );
+    }
+    try {
+      final cleanFormat = format.trim().toLowerCase();
+      final query = <String, String>{
+        'category': category.trim(),
+        'format': cleanFormat,
+        if (fromDate != null && fromDate.trim().isNotEmpty) 'fromDate': fromDate.trim(),
+        if (toDate != null && toDate.trim().isNotEmpty) 'toDate': toDate.trim(),
+        if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all')
+          'status': status.trim(),
+        if (doctorId != null && doctorId.trim().isNotEmpty && doctorId.trim().toLowerCase() != 'all')
+          'doctorId': doctorId.trim(),
+        if (clinicId != null && clinicId.trim().isNotEmpty && clinicId.trim().toLowerCase() != 'all')
+          'clinicId': clinicId.trim(),
+      };
+      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/data-export/download')
+          .replace(queryParameters: query);
+      final response = await _httpGet(
+        uri,
+        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 90));
+
+      if (response.statusCode == 200) {
+        final contentType = (response.headers['content-type'] ?? '').split(';').first.trim();
+        final countHeader = response.headers['x-export-record-count'];
+        final recordCount = int.tryParse((countHeader ?? '').trim());
+        String fileName = (response.headers['x-export-filename'] ?? '').trim();
+        if (fileName.isEmpty) {
+          final disp = response.headers['content-disposition'] ?? '';
+          final match = RegExp(r'filename="?([^";]+)"?').firstMatch(disp);
+          if (match != null && (match.group(1) ?? '').trim().isNotEmpty) {
+            fileName = match.group(1)!.trim();
+          } else {
+            fileName = 'gs_health_${category.trim()}.$cleanFormat';
+          }
+        }
+        return {
+          'success': true,
+          'bytes': response.bodyBytes,
+          'fileName': fileName,
+          'mimeType': contentType.isNotEmpty
+              ? contentType
+              : (cleanFormat == 'xlsx'
+                  ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                  : (cleanFormat == 'pdf' ? 'application/pdf' : 'text/csv; charset=utf-8')),
+          'recordCount': recordCount,
+        };
+      }
+
+      String errMsg = 'Failed to download export (HTTP ${response.statusCode}).';
+      try {
+        final parsed = jsonDecode(response.body);
+        if (parsed is Map && parsed['message'] != null) {
+          errMsg = parsed['message'].toString();
+        }
+      } catch (_) {}
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': errMsg,
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Export download failed: $e',
+      };
+    }
+  }
 }
 
 
