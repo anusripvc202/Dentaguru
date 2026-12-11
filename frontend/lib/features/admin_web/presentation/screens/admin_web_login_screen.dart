@@ -17,7 +17,6 @@ import '../../admin_web_session_guard.dart';
 class AdminWebLoginScreen extends StatefulWidget {
   final bool accessDeniedNotice;
   final bool sessionExpiredNotice;
-  final bool? requireRuntimeStagingOtpKey;
   final int resendCooldownDurationSeconds;
   final void Function(String route)? onAuthenticatedNavigate;
 
@@ -25,7 +24,6 @@ class AdminWebLoginScreen extends StatefulWidget {
     super.key,
     this.accessDeniedNotice = false,
     this.sessionExpiredNotice = false,
-    this.requireRuntimeStagingOtpKey,
     this.resendCooldownDurationSeconds = 30,
     this.onAuthenticatedNavigate,
   });
@@ -38,13 +36,6 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _otpController = TextEditingController();
 
-  /// Memory-only Staging QA Access Key controller.
-  /// NEVER persisted to SharedPreferences, FlutterSecureStorage, localStorage,
-  /// sessionStorage, or logs; cleared immediately on verification, cancel, or dispose.
-  final TextEditingController _stagingQaKeyController = TextEditingController();
-  bool _obscureStagingQaKey = true;
-  bool _runtimeKeyPromptRequired = false;
-
   bool _otpSent = false;
   bool _isBusy = false;
   bool _isCooldownError = false;
@@ -54,24 +45,11 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
   String? _infoMessage;
   String? _devOtpBanner;
 
-  bool get _shouldShowStagingQaKeyField {
-    if (widget.requireRuntimeStagingOtpKey != null) {
-      return widget.requireRuntimeStagingOtpKey! || _runtimeKeyPromptRequired;
-    }
-    return _runtimeKeyPromptRequired;
-  }
-
-  void _clearStagingQaKeyFromMemory() {
-    _stagingQaKeyController.clear();
-  }
-
   void _handleCancelOtpFlow() {
     _resendTimer?.cancel();
     _otpController.clear();
-    _clearStagingQaKeyFromMemory();
     setState(() {
       _otpSent = false;
-      _runtimeKeyPromptRequired = false;
       _isCooldownError = false;
       _resendCooldownSeconds = 0;
       _devOtpBanner = null;
@@ -99,8 +77,6 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
   @override
   void dispose() {
     _resendTimer?.cancel();
-    _clearStagingQaKeyFromMemory();
-    _stagingQaKeyController.dispose();
     _phoneController.dispose();
     _otpController.dispose();
     super.dispose();
@@ -172,18 +148,6 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       return;
     }
 
-    final runtimeQaKey = _stagingQaKeyController.text.trim();
-    if (_shouldShowStagingQaKeyField && runtimeQaKey.isEmpty) {
-      setState(() {
-        _isCooldownError = false;
-        _errorMessage = 'Enter the Staging QA Access Key to request an Admin Web verification code.';
-        _infoMessage = null;
-      });
-      return;
-    }
-
-    final wasQaKeyFieldVisible = _shouldShowStagingQaKeyField;
-
     setState(() {
       _isBusy = true;
       _isCooldownError = false;
@@ -195,7 +159,6 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
     try {
       final res = await ApiService().requestOtp(
         phone: cleanPhone,
-        stagingOtpKeyOverride: runtimeQaKey.isNotEmpty ? runtimeQaKey : null,
         clientPortal: 'admin_web',
       );
       if (!mounted) return;
@@ -220,14 +183,8 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
         final serverWait = _extractWaitSeconds(res, errMsg);
         setState(() {
           if (errCode == 'STAGING_OTP_KEY_REQUIRED') {
-            _runtimeKeyPromptRequired = true;
             _isCooldownError = false;
-            if (!wasQaKeyFieldVisible && runtimeQaKey.isEmpty) {
-              _infoMessage = 'Enter the Staging QA Access Key to request an Admin Web verification code.';
-              _errorMessage = null;
-            } else {
-              _errorMessage = errMsg;
-            }
+            _errorMessage = 'Admin Web OTP is restricted to authorized Staging portal origins.';
           } else {
             _isCooldownError = serverWait > 0;
             _errorMessage = errMsg;
@@ -301,13 +258,11 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
 
     // STRICT ROLE ENFORCEMENT: Reject Patient, Doctor, Clinic accounts immediately
     if (!isMainAdmin && !isSubAdmin) {
-      _clearStagingQaKeyFromMemory();
       if (SessionService().currentSession != null) {
         await SessionService().clearSession(notifyBackend: false);
       }
       if (!mounted) return;
       setState(() {
-        _runtimeKeyPromptRequired = false;
         _isCooldownError = false;
         _errorMessage =
             'Access Denied: This web dashboard is restricted to authorized GS Health Admin and Sub-Admin accounts. Patients, Doctors, and Clinics should sign in using the GS Health mobile app.';
@@ -320,13 +275,11 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
         statusUpper == 'DEACTIVATED' ||
         statusUpper == 'SUSPENDED' ||
         statusUpper == 'BLOCKED') {
-      _clearStagingQaKeyFromMemory();
       if (SessionService().currentSession != null) {
         await SessionService().clearSession(notifyBackend: false);
       }
       if (!mounted) return;
       setState(() {
-        _runtimeKeyPromptRequired = false;
         _isCooldownError = false;
         _errorMessage = 'Access Denied: Your administrator account has been deactivated.';
       });
@@ -391,8 +344,6 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       },
     );
     AdminWebSessionGuard().onFreshAdminLogin(token: token);
-    _clearStagingQaKeyFromMemory();
-    _runtimeKeyPromptRequired = false;
     _otpController.clear();
 
     final targetRoute = isSubAdmin ? '/sub-admin' : '/admin';
@@ -754,36 +705,6 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
               ),
               onSubmitted: (_) => _otpSent ? _handleVerifyOtpAndSignIn() : _handleSendOtp(),
             ),
-
-            if (_shouldShowStagingQaKeyField) ...[
-              const SizedBox(height: 14),
-              TextField(
-                key: const Key('admin_web_staging_qa_key_input'),
-                controller: _stagingQaKeyController,
-                obscureText: _obscureStagingQaKey,
-                autocorrect: false,
-                enableSuggestions: false,
-                autofillHints: null,
-                decoration: InputDecoration(
-                  labelText: 'Staging QA Access Key',
-                  hintText: 'Entered in memory only (never saved)',
-                  prefixIcon: const Icon(Icons.vpn_key_outlined, size: 19),
-                  suffixIcon: IconButton(
-                    key: const Key('admin_web_staging_qa_key_toggle'),
-                    tooltip: _obscureStagingQaKey ? 'Show key' : 'Hide key',
-                    onPressed: () => setState(() => _obscureStagingQaKey = !_obscureStagingQaKey),
-                    icon: Icon(
-                      _obscureStagingQaKey ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-                      size: 19,
-                    ),
-                  ),
-                  helperText: 'Staging QA only • Kept in memory & cleared automatically after sign-in',
-                  helperMaxLines: 2,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onSubmitted: (_) => _otpSent ? _handleVerifyOtpAndSignIn() : _handleSendOtp(),
-              ),
-            ],
 
             if (_otpSent) ...[
               const SizedBox(height: 14),

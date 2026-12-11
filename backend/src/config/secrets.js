@@ -229,10 +229,10 @@ function isAuthorizedStagingAdminWebOrigin(req, env = process.env) {
     const rawOrigins = (env.CORS_ORIGIN || env.WEB_APP_ORIGIN || '').trim();
     const allowlist = rawOrigins
         .split(',')
-        .map((o) => o.trim().replace(/\/+$/, ''))
+        .map((o) => o.trim().replace(/\/+$/, '').toLowerCase())
         .filter((o) => o.length > 0 && o !== '*');
 
-    return allowlist.includes(origin);
+    return allowlist.includes(origin.toLowerCase());
 }
 
 function validateCloudSecuritySecrets(env = process.env) {

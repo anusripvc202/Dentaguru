@@ -36,11 +36,10 @@ void main() {
     ApiService().clearAuthToken();
   });
 
-  group('GS Health Admin Web — Memory-Only Staging QA Access Key', () {
+  group('GS Health Admin Web — Server-Side Staging OTP & Clean Login UI', () {
     testWidgets(
-        '1. Masked QA key input sends runtime key via header, never persists to storage, and clears immediately on OTP verification',
+        '1. Clean login UI has NO manual Staging QA Access Key field, displays OTP on screen, and completes Admin login',
         (tester) async {
-      const runtimeQaKey = 'runtime_qa_secret_never_saved_2026';
       String? capturedKey;
       String? capturedPortal;
       String? navigatedRoute;
@@ -75,7 +74,7 @@ void main() {
             'user': {
               'id': 'admin-1',
               'name': 'Main Admin',
-              'phone': '+919063663180',
+              'phone': '+919281030535',
               'role': 'ADMIN',
               'status': 'ACTIVE',
             },
@@ -93,7 +92,6 @@ void main() {
           child: AdminWebPortalScope(
             child: MaterialApp(
               home: AdminWebLoginScreen(
-                requireRuntimeStagingOtpKey: true,
                 resendCooldownDurationSeconds: 5,
                 onAuthenticatedNavigate: (route) => navigatedRoute = route,
               ),
@@ -103,35 +101,30 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Verify input is masked and disables browser autofill/suggestions
-      final qaKeyFinder =
-          find.byKey(const Key('admin_web_staging_qa_key_input'));
-      expect(qaKeyFinder, findsOneWidget);
-      final qaField = tester.widget<TextField>(qaKeyFinder);
-      expect(qaField.obscureText, isTrue);
-      expect(qaField.autocorrect, isFalse);
-      expect(qaField.enableSuggestions, isFalse);
-      expect(qaField.autofillHints, isNull);
+      // Clean initial layout: mobile input, send button, GS Health Admin Web footer,
+      // and ZERO manual Staging QA Access Key input or error banner.
+      expect(find.byKey(const Key('admin_web_phone_input')), findsOneWidget);
+      expect(find.byKey(const Key('admin_web_send_otp_btn')), findsOneWidget);
+      expect(find.text('GS Health Admin Web'), findsOneWidget);
+      expect(find.text('Environment: Staging'), findsNothing);
+      expect(find.textContaining('Staging QA Access Key'), findsNothing);
+      expect(find.byKey(const Key('admin_web_login_error')), findsNothing);
 
-      // Submitting without QA key is blocked cleanly
+      // Enter registered Admin mobile number and click Send Verification Code
       await tester.enterText(
-          find.byKey(const Key('admin_web_phone_input')), '9063663180');
-      await tester.tap(find.byKey(const Key('admin_web_send_otp_btn')));
-      await tester.pump();
-      expect(find.textContaining('Staging QA Access Key'), findsWidgets);
-      expect(capturedKey, isNull);
-
-      // Enter runtime QA key and request OTP
-      await tester.enterText(qaKeyFinder, runtimeQaKey);
+          find.byKey(const Key('admin_web_phone_input')), '9281030535');
       await tester.tap(find.byKey(const Key('admin_web_send_otp_btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
-      expect(capturedKey, runtimeQaKey);
+      // Backend authorizes server-side: NO browser QA key sent, portal is admin_web
+      expect(capturedKey, isNull);
       expect(capturedPortal, 'admin_web');
+      expect(find.byKey(const Key('admin_web_staging_otp_banner')), findsOneWidget);
       expect(find.text('Staging Test OTP: 778899'), findsOneWidget);
+      expect(find.textContaining('Staging QA Access Key'), findsNothing);
 
-      // Verify OTP and sign in
+      // Enter OTP and complete Admin login
       await tester.enterText(
           find.byKey(const Key('admin_web_otp_input')), '778899');
       await tester.tap(find.byKey(const Key('admin_web_verify_otp_btn')));
@@ -140,26 +133,21 @@ void main() {
 
       expect(navigatedRoute, '/admin');
 
-      // QA key MUST be cleared immediately from memory controller
-      expect(qaField.controller?.text ?? '', isEmpty);
-
-      // QA key MUST NOT exist anywhere in SharedPreferences or FlutterSecureStorage
+      // Ensure no QA key or OTP secret was written to browser/persistent storage
       final prefs = await SharedPreferences.getInstance();
       for (final k in prefs.getKeys()) {
-        expect(prefs.get(k).toString(), isNot(contains(runtimeQaKey)));
+        expect(prefs.get(k).toString(), isNot(contains('STAGING_OTP_ACCESS_KEY')));
       }
       const secureStorage = FlutterSecureStorage();
       final allSecure = await secureStorage.readAll();
       for (final entry in allSecure.entries) {
-        expect(entry.value, isNot(contains(runtimeQaKey)));
+        expect(entry.value, isNot(contains('STAGING_OTP_ACCESS_KEY')));
       }
     });
 
     testWidgets(
-        '2. Cancel action clears runtime QA key and OTP from memory immediately',
+        '2. Cancel action clears OTP input and staging OTP banner cleanly',
         (tester) async {
-      const runtimeQaKey = 'runtime_qa_secret_cancel_check';
-
       ApiService.debugRequestOtpWithContextOverride = ({
         required String phone,
         String email = '',
@@ -185,7 +173,6 @@ void main() {
           child: AdminWebPortalScope(
             child: MaterialApp(
               home: AdminWebLoginScreen(
-                requireRuntimeStagingOtpKey: true,
                 resendCooldownDurationSeconds: 5,
               ),
             ),
@@ -194,11 +181,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final qaKeyFinder =
-          find.byKey(const Key('admin_web_staging_qa_key_input'));
       await tester.enterText(
-          find.byKey(const Key('admin_web_phone_input')), '9063663180');
-      await tester.enterText(qaKeyFinder, runtimeQaKey);
+          find.byKey(const Key('admin_web_phone_input')), '9281030535');
       await tester.tap(find.byKey(const Key('admin_web_send_otp_btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
@@ -207,13 +191,12 @@ void main() {
       await tester.tap(find.byKey(const Key('admin_web_cancel_otp_btn')));
       await tester.pumpAndSettle();
 
-      final qaField = tester.widget<TextField>(qaKeyFinder);
-      expect(qaField.controller?.text ?? '', isEmpty);
       expect(find.byKey(const Key('admin_web_otp_input')), findsNothing);
+      expect(find.byKey(const Key('admin_web_staging_otp_banner')), findsNothing);
     });
 
     testWidgets(
-        '3. Invalid QA key (403 STAGING_OTP_KEY_REQUIRED) and non-Admin role (403 ADMIN_WEB_ROLE_REQUIRED) are cleanly rejected',
+        '3. Unauthorized role (403 ADMIN_WEB_ROLE_REQUIRED) and untrusted origin (403 STAGING_OTP_KEY_REQUIRED) reject cleanly without showing any QA key input',
         (tester) async {
       int callNum = 0;
       ApiService.debugRequestOtpWithContextOverride = ({
@@ -252,9 +235,7 @@ void main() {
         const ProviderScope(
           child: AdminWebPortalScope(
             child: MaterialApp(
-              home: AdminWebLoginScreen(
-                requireRuntimeStagingOtpKey: true,
-              ),
+              home: AdminWebLoginScreen(),
             ),
           ),
         ),
@@ -262,15 +243,14 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.enterText(
-          find.byKey(const Key('admin_web_phone_input')), '9063663180');
-      await tester.enterText(
-          find.byKey(const Key('admin_web_staging_qa_key_input')), 'wrong_key');
+          find.byKey(const Key('admin_web_phone_input')), '9281030535');
       await tester.tap(find.byKey(const Key('admin_web_send_otp_btn')));
       await tester.pumpAndSettle();
 
       expect(
-          find.textContaining('Valid staging OTP access key is required'),
+          find.textContaining('authorized Staging portal origins'),
           findsOneWidget);
+      expect(find.textContaining('Staging QA Access Key'), findsNothing);
       expect(find.byKey(const Key('admin_web_otp_input')), findsNothing);
 
       // Second attempt: unauthorized role (Patient)
@@ -282,11 +262,12 @@ void main() {
       expect(
           find.textContaining('Only authorized active GS Health Admin'),
           findsOneWidget);
+      expect(find.textContaining('Staging QA Access Key'), findsNothing);
       expect(find.byKey(const Key('admin_web_otp_input')), findsNothing);
     });
 
     test(
-        '4. ApiService.requestOtp preserves exact mobile behavior by default and sends header/portal only when explicitly supplied',
+        '4. ApiService.requestOtp preserves exact mobile behavior by default and sends portal header cleanly for Admin Web',
         () async {
       final capturedRequests = <http.Request>[];
       final mockClient = MockClient((req) async {
@@ -303,7 +284,7 @@ void main() {
         );
       });
 
-      // A. Mobile call site (no optional overrides): uses ApiConstants.stagingOtpAccessKey, NO portal header/field
+      // A. Mobile call site (no optional overrides): preserves existing stagingOtpAccessKey, NO portal header/field
       ApiConstants.debugStagingOtpAccessKeyOverride = 'mobile_compile_key_test';
       final mobileRes = await ApiService().requestOtp(
         phone: '+919876543210',
@@ -319,18 +300,17 @@ void main() {
           jsonDecode(capturedRequests[0].body) as Map<String, dynamic>;
       expect(mobileBody.containsKey('portal'), isFalse);
 
-      // B. Admin Web call site (runtime key + clientPortal: admin_web)
+      // B. Admin Web call site (clientPortal: admin_web, zero client-side QA key)
       ApiConstants.debugStagingOtpAccessKeyOverride = '';
       final webRes = await ApiService().requestOtp(
-        phone: '+919063663180',
-        stagingOtpKeyOverride: 'runtime_web_only_key',
+        phone: '+919281030535',
         clientPortal: 'admin_web',
         client: mockClient,
       );
       expect(webRes['success'], isTrue);
       expect(capturedRequests.length, 2);
-      expect(capturedRequests[1].headers['x-staging-otp-key'],
-          'runtime_web_only_key');
+      expect(capturedRequests[1].headers.containsKey('x-staging-otp-key'),
+          isFalse);
       expect(capturedRequests[1].headers['x-client-portal'], 'admin_web');
       final webBody =
           jsonDecode(capturedRequests[1].body) as Map<String, dynamic>;
@@ -338,99 +318,7 @@ void main() {
     });
 
     testWidgets(
-        '5. Default initial screen matches clean reference UI and reveals QA key field only on STAGING_OTP_KEY_REQUIRED',
-        (tester) async {
-      const runtimeQaKey = 'runtime_qa_on_demand_secret_2026';
-      int requestCount = 0;
-      String? secondAttemptKey;
-      String? secondAttemptPortal;
-
-      ApiService.debugRequestOtpWithContextOverride = ({
-        required String phone,
-        String email = '',
-        String? stagingOtpKeyOverride,
-        String? clientPortal,
-      }) async {
-        requestCount++;
-        if (requestCount == 1) {
-          return {
-            'success': false,
-            'status': 403,
-            'code': 'STAGING_OTP_KEY_REQUIRED',
-            'message':
-                'Valid staging OTP access key is required for on-screen OTP testing.',
-          };
-        }
-        secondAttemptKey = stagingOtpKeyOverride;
-        secondAttemptPortal = clientPortal;
-        return {
-          'success': true,
-          'message': 'Verification code ready on screen.',
-          'otp': '445566',
-          'deliveryMode': 'on_screen',
-          'isAdmin': true,
-        };
-      };
-
-      tester.view.physicalSize = const Size(1440, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
-
-      await tester.pumpWidget(
-        const ProviderScope(
-          child: AdminWebPortalScope(
-            child: MaterialApp(
-              home: AdminWebLoginScreen(
-                resendCooldownDurationSeconds: 5,
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // Clean initial reference layout: mobile input, send button, GS Health Admin Web footer,
-      // and NO upfront QA key field or error banner.
-      expect(find.byKey(const Key('admin_web_phone_input')), findsOneWidget);
-      expect(find.byKey(const Key('admin_web_send_otp_btn')), findsOneWidget);
-      expect(find.text('GS Health Admin Web'), findsOneWidget);
-      expect(find.text('Environment: Staging'), findsNothing);
-      expect(find.byKey(const Key('admin_web_staging_qa_key_input')), findsNothing);
-      expect(find.byKey(const Key('admin_web_login_error')), findsNothing);
-
-      // Submit phone -> backend returns STAGING_OTP_KEY_REQUIRED -> reveals masked QA key field on demand
-      await tester.enterText(
-          find.byKey(const Key('admin_web_phone_input')), '9063663180');
-      await tester.tap(find.byKey(const Key('admin_web_send_otp_btn')));
-      await tester.pumpAndSettle();
-
-      final qaKeyFinder =
-          find.byKey(const Key('admin_web_staging_qa_key_input'));
-      expect(qaKeyFinder, findsOneWidget);
-      expect(find.byKey(const Key('admin_web_login_error')), findsNothing);
-
-      // Enter key in memory & send again -> succeeds with header & portal
-      await tester.enterText(qaKeyFinder, runtimeQaKey);
-      await tester.tap(find.byKey(const Key('admin_web_send_otp_btn')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-
-      expect(secondAttemptKey, runtimeQaKey);
-      expect(secondAttemptPortal, 'admin_web');
-      expect(find.text('Staging Test OTP: 445566'), findsOneWidget);
-
-      // Cancel clears QA key from memory AND hides the QA key field back to clean initial layout
-      await tester.tap(find.byKey(const Key('admin_web_cancel_otp_btn')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('admin_web_staging_qa_key_input')), findsNothing);
-      expect(find.byKey(const Key('admin_web_otp_input')), findsNothing);
-    });
-
-    testWidgets(
-        '6. Expired OTP cooldown error banner clears automatically and stale messages clear when phone changes',
+        '5. Expired OTP cooldown error banner clears automatically and stale messages clear when phone changes',
         (tester) async {
       ApiService.debugRequestOtpWithContextOverride = ({
         required String phone,
