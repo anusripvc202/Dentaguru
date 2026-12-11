@@ -6,7 +6,7 @@ const { resolveCallerAccessContext } = require('../middleware/auth');
 const admin = require('firebase-admin');
 const { sendOtpEmail } = require('../services/emailService');
 const { sendRealSmsOtp, normalizePhoneNumber } = require('../services/smsService');
-const { isCloudEnv, getJwtSecret, getRefreshSecret, isAuthorizedStagingOtpRequest } = require('../config/secrets');
+const { isCloudEnv, getJwtSecret, getRefreshSecret, isAuthorizedStagingOtpRequest, isAuthorizedStagingAdminWebOrigin } = require('../config/secrets');
 const deviceSessionService = require('../services/deviceSessionService');
 const { normalizeRealtimeAppRole, mintSupabaseRealtimeTokenForUser, tryMintSupabaseRealtimeTokenForUser } = require('../services/realtimeTokenService');
 const supabaseStorageService = require('../services/supabaseStorageService');
@@ -3962,17 +3962,39 @@ exports.requestOTP = async (req, res) => {
             }
         }
 
-        if (!ensureAuthorizedStagingOtp(req, res, pNum)) {
-            return;
-        }
-
         const clientPortal = (req.body?.portal || req.headers['x-client-portal'] || '').toString().trim().toLowerCase();
-        if (clientPortal === 'admin_web' && !isAdmin && !isSubAdmin) {
-            return res.status(403).json({
-                success: false,
-                code: 'ADMIN_WEB_ROLE_REQUIRED',
-                message: 'Access Denied: Only authorized active GS Health Admin or Sub-Admin accounts can request an OTP on the Admin Web Portal.'
-            });
+        const isAdminWebPortal = clientPortal === 'admin_web';
+
+        // Server-side Staging Admin Web authorization:
+        // In Staging/non-production on_screen mode, trusted Admin Web origins (configured CORS_ORIGIN
+        // or localhost/127.0.0.1 loopback) requesting OTP for an active Admin or Sub-Admin are
+        // authorized server-side while keeping STAGING_OTP_ACCESS_KEY strictly backend-only.
+        const isTrustedAdminWebOrigin = isAdminWebPortal && isOnScreenOtpTestMode() && isAuthorizedStagingAdminWebOrigin(req);
+        if (isTrustedAdminWebOrigin) {
+            if (!isAdmin && !isSubAdmin) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'ADMIN_WEB_ROLE_REQUIRED',
+                    message: 'Access Denied: Only authorized active GS Health Admin or Sub-Admin accounts can request an OTP on the Admin Web Portal.'
+                });
+            }
+            if (pNum && !isPhoneAllowedForOnScreenOtp(pNum)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'On-screen testing OTP is restricted to approved testing numbers.'
+                });
+            }
+        } else {
+            if (!ensureAuthorizedStagingOtp(req, res, pNum)) {
+                return;
+            }
+            if (isAdminWebPortal && !isAdmin && !isSubAdmin) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'ADMIN_WEB_ROLE_REQUIRED',
+                    message: 'Access Denied: Only authorized active GS Health Admin or Sub-Admin accounts can request an OTP on the Admin Web Portal.'
+                });
+            }
         }
 
         const realOtp = generateRandomOtp();

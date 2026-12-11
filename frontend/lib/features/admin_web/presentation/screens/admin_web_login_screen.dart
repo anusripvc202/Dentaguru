@@ -47,6 +47,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
 
   bool _otpSent = false;
   bool _isBusy = false;
+  bool _isCooldownError = false;
   int _resendCooldownSeconds = 0;
   Timer? _resendTimer;
   String? _errorMessage;
@@ -57,10 +58,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
     if (widget.requireRuntimeStagingOtpKey != null) {
       return widget.requireRuntimeStagingOtpKey! || _runtimeKeyPromptRequired;
     }
-    if (_runtimeKeyPromptRequired) return true;
-    return ApiConstants.isStagingFlavorBuild &&
-        ApiConstants.allowOnScreenOtpDisplay &&
-        ApiConstants.stagingOtpAccessKey.isEmpty;
+    return _runtimeKeyPromptRequired;
   }
 
   void _clearStagingQaKeyFromMemory() {
@@ -73,6 +71,8 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
     _clearStagingQaKeyFromMemory();
     setState(() {
       _otpSent = false;
+      _runtimeKeyPromptRequired = false;
+      _isCooldownError = false;
       _resendCooldownSeconds = 0;
       _devOtpBanner = null;
       _infoMessage = null;
@@ -109,7 +109,13 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
   void _startResendCooldown(int seconds) {
     _resendTimer?.cancel();
     if (seconds <= 0) {
-      setState(() => _resendCooldownSeconds = 0);
+      setState(() {
+        _resendCooldownSeconds = 0;
+        if (_isCooldownError) {
+          _errorMessage = null;
+          _isCooldownError = false;
+        }
+      });
       return;
     }
     setState(() => _resendCooldownSeconds = seconds);
@@ -120,7 +126,13 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       }
       if (_resendCooldownSeconds <= 1) {
         timer.cancel();
-        setState(() => _resendCooldownSeconds = 0);
+        setState(() {
+          _resendCooldownSeconds = 0;
+          if (_isCooldownError) {
+            _errorMessage = null;
+            _isCooldownError = false;
+          }
+        });
       } else {
         setState(() => _resendCooldownSeconds--);
       }
@@ -153,6 +165,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
     final digits = cleanPhone.replaceAll(RegExp(r'[^0-9]'), '');
     if (digits.length < 10) {
       setState(() {
+        _isCooldownError = false;
         _errorMessage = 'Enter a valid registered Admin 10-digit mobile number.';
         _infoMessage = null;
       });
@@ -162,14 +175,18 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
     final runtimeQaKey = _stagingQaKeyController.text.trim();
     if (_shouldShowStagingQaKeyField && runtimeQaKey.isEmpty) {
       setState(() {
+        _isCooldownError = false;
         _errorMessage = 'Enter the Staging QA Access Key to request an Admin Web verification code.';
         _infoMessage = null;
       });
       return;
     }
 
+    final wasQaKeyFieldVisible = _shouldShowStagingQaKeyField;
+
     setState(() {
       _isBusy = true;
+      _isCooldownError = false;
       _errorMessage = null;
       _infoMessage = null;
       if (!isResend) _devOtpBanner = null;
@@ -190,6 +207,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
         final waitSec = _extractWaitSeconds(res, '');
         setState(() {
           _otpSent = true;
+          _isCooldownError = false;
           _infoMessage = isResend
               ? 'A new verification code has been sent to $cleanPhone.'
               : 'Verification code dispatched to $cleanPhone.';
@@ -203,8 +221,17 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
         setState(() {
           if (errCode == 'STAGING_OTP_KEY_REQUIRED') {
             _runtimeKeyPromptRequired = true;
+            _isCooldownError = false;
+            if (!wasQaKeyFieldVisible && runtimeQaKey.isEmpty) {
+              _infoMessage = 'Enter the Staging QA Access Key to request an Admin Web verification code.';
+              _errorMessage = null;
+            } else {
+              _errorMessage = errMsg;
+            }
+          } else {
+            _isCooldownError = serverWait > 0;
+            _errorMessage = errMsg;
           }
-          _errorMessage = errMsg;
         });
         if (serverWait > 0) {
           _startResendCooldown(serverWait);
@@ -212,7 +239,10 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _errorMessage = 'Failed to request OTP: $e');
+      setState(() {
+        _isCooldownError = false;
+        _errorMessage = 'Failed to request OTP: $e';
+      });
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
@@ -277,6 +307,8 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       }
       if (!mounted) return;
       setState(() {
+        _runtimeKeyPromptRequired = false;
+        _isCooldownError = false;
         _errorMessage =
             'Access Denied: This web dashboard is restricted to authorized GS Health Admin and Sub-Admin accounts. Patients, Doctors, and Clinics should sign in using the GS Health mobile app.';
       });
@@ -294,6 +326,8 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       }
       if (!mounted) return;
       setState(() {
+        _runtimeKeyPromptRequired = false;
+        _isCooldownError = false;
         _errorMessage = 'Access Denied: Your administrator account has been deactivated.';
       });
       return;
@@ -358,6 +392,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
     );
     AdminWebSessionGuard().onFreshAdminLogin(token: token);
     _clearStagingQaKeyFromMemory();
+    _runtimeKeyPromptRequired = false;
     _otpController.clear();
 
     final targetRoute = isSubAdmin ? '/sub-admin' : '/admin';
@@ -670,16 +705,30 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
 
             if (_devOtpBanner != null)
               Container(
+                key: const Key('admin_web_staging_otp_banner'),
                 margin: const EdgeInsets.only(bottom: 14),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 decoration: BoxDecoration(
                   color: const Color(0xFFEFF6FF),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFBFDBFE)),
+                  border: Border.all(color: const Color(0xFF93C5FD)),
                 ),
-                child: Text(
-                  'Staging Test OTP: $_devOtpBanner',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+                child: Row(
+                  children: [
+                    const Icon(Icons.key_rounded, color: AppTheme.gsNavy, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: SelectableText(
+                        'Staging Test OTP: $_devOtpBanner',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.4,
+                          color: AppTheme.gsNavy,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
 
@@ -687,6 +736,15 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
               key: const Key('admin_web_phone_input'),
               controller: _phoneController,
               keyboardType: TextInputType.phone,
+              onChanged: (_) {
+                if (_errorMessage != null || _infoMessage != null || _isCooldownError) {
+                  setState(() {
+                    _errorMessage = null;
+                    _infoMessage = null;
+                    _isCooldownError = false;
+                  });
+                }
+              },
               decoration: InputDecoration(
                 labelText: 'Registered Admin Mobile Number',
                 hintText: '10-digit mobile number',
@@ -814,7 +872,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
               children: [
                 Flexible(
                   child: Text(
-                    ApiConstants.isStagingFlavorBuild ? 'Environment: Staging' : 'GS Health Admin Web',
+                    'GS Health Admin Web',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11.5, color: AppTheme.textMuted, fontWeight: FontWeight.w600),

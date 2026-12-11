@@ -11,6 +11,7 @@ process.env.SUPABASE_URL = 'https://ojinzcdldwugpnxrnjcq.supabase.co';
 process.env.SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9qaW56Y2RsZHd1Z3BueHJuamNxIiwicm9sZSI6ImFub24ifQ.test';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9qaW56Y2RsZHd1Z3BueHJuamNxIiwicm9sZSI6InNlcnZpY2Vfcm9sZSJ9.unit_test_dummy_sig';
 process.env.ADMIN_PHONE = '9063663180';
+process.env.CORS_ORIGIN = 'https://gshealth-admin-staging.onrender.com';
 
 const { User } = require('../src/models/Schemas');
 const { otpStoreService } = require('../src/services/otpStoreService');
@@ -208,6 +209,89 @@ async function runTests() {
             assert.strictEqual(res.body.success, true);
             assert.strictEqual(res.body.deliveryMode, 'on_screen');
             assert.ok(/^\d{6}$/.test(String(res.body.otp)));
+        });
+
+        await testCase('7. Server-side Staging Admin Web origin (gshealth-admin-staging.onrender.com) authorizes active Main Admin without browser QA key', async () => {
+            cooldownSeen.delete('9063663180');
+            const req = {
+                headers: {
+                    origin: 'https://gshealth-admin-staging.onrender.com',
+                    'x-client-portal': 'admin_web',
+                },
+                body: { phone: '+919063663180', portal: 'admin_web' },
+            };
+            const res = createMockRes();
+            await authController.requestOTP(req, res);
+            assert.strictEqual(res.statusCode, 200);
+            assert.strictEqual(res.body.success, true);
+            assert.strictEqual(res.body.deliveryMode, 'on_screen');
+            assert.strictEqual(res.body.isAdmin, true);
+            assert.ok(/^\d{6}$/.test(String(res.body.otp)), 'Expected 6-digit OTP');
+        });
+
+        await testCase('8. Server-side Staging Admin Web loopback origin (localhost:5174) authorizes active Sub-Admin without browser QA key', async () => {
+            cooldownSeen.delete('9000000002');
+            const req = {
+                headers: {
+                    origin: 'http://localhost:5174',
+                    'x-client-portal': 'admin_web',
+                },
+                body: { phone: '+919000000002', portal: 'admin_web' },
+            };
+            const res = createMockRes();
+            await authController.requestOTP(req, res);
+            assert.strictEqual(res.statusCode, 200);
+            assert.strictEqual(res.body.success, true);
+            assert.strictEqual(res.body.deliveryMode, 'on_screen');
+            assert.strictEqual(res.body.isSubAdmin, true);
+            assert.ok(/^\d{6}$/.test(String(res.body.otp)));
+        });
+
+        await testCase('9. Trusted Admin Web origin STILL rejects Patient, Doctor, and Deactivated Sub-Admin with 403 ADMIN_WEB_ROLE_REQUIRED', async () => {
+            for (const phone of ['+919000000004', '+919000000005', '+919000000003']) {
+                const req = {
+                    headers: {
+                        origin: 'https://gshealth-admin-staging.onrender.com',
+                        'x-client-portal': 'admin_web',
+                    },
+                    body: { phone, portal: 'admin_web' },
+                };
+                const res = createMockRes();
+                await authController.requestOTP(req, res);
+                assert.strictEqual(res.statusCode, 403, `Expected 403 for ${phone}`);
+                assert.strictEqual(res.body.code, 'ADMIN_WEB_ROLE_REQUIRED');
+                assert.strictEqual(res.body.otp, undefined);
+            }
+        });
+
+        await testCase('10. Untrusted origin without QA key is rejected with 403 STAGING_OTP_KEY_REQUIRED even for active Admin', async () => {
+            cooldownSeen.delete('9063663180');
+            const req = {
+                headers: {
+                    origin: 'https://evil-attacker.example',
+                    'x-client-portal': 'admin_web',
+                },
+                body: { phone: '+919063663180', portal: 'admin_web' },
+            };
+            const res = createMockRes();
+            await authController.requestOTP(req, res);
+            assert.strictEqual(res.statusCode, 403);
+            assert.strictEqual(res.body.code, 'STAGING_OTP_KEY_REQUIRED');
+            assert.strictEqual(res.body.otp, undefined);
+        });
+
+        await testCase('11. Mobile OTP request without QA key still returns 403 STAGING_OTP_KEY_REQUIRED even from allowed origin', async () => {
+            const req = {
+                headers: {
+                    origin: 'https://gshealth-admin-staging.onrender.com',
+                },
+                body: { phone: '+919000000004' },
+            };
+            const res = createMockRes();
+            await authController.requestOTP(req, res);
+            assert.strictEqual(res.statusCode, 403);
+            assert.strictEqual(res.body.code, 'STAGING_OTP_KEY_REQUIRED');
+            assert.strictEqual(res.body.otp, undefined);
         });
     } finally {
         User.findByMobile = origFindByMobile;

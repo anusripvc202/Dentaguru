@@ -180,6 +180,61 @@ function isAuthorizedStagingOtpRequest(req, env = process.env) {
     return { authorized: true, required: false };
 }
 
+const STAGING_LOOPBACK_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+function extractRequestOrigin(req) {
+    if (!req) return '';
+    if (typeof req.get === 'function') {
+        const direct = req.get('origin');
+        if (direct) return String(direct).trim().replace(/\/+$/, '');
+    }
+    const headers = req.headers || {};
+    for (const [key, val] of Object.entries(headers)) {
+        if (key.toLowerCase() === 'origin' && val !== undefined && val !== null) {
+            return String(Array.isArray(val) ? val[0] : val).trim().replace(/\/+$/, '');
+        }
+    }
+    return '';
+}
+
+/**
+ * Server-side Staging-only authorization for Admin Web Portal on-screen OTP requests.
+ * Keeps STAGING_OTP_ACCESS_KEY exclusively on the backend (never exposed to browser JS or storage):
+ * - Production (NODE_ENV=production): ALWAYS false.
+ * - Requires OTP_DELIVERY_MODE=on_screen and valid server-side STAGING_OTP_ACCESS_KEY (in staging mode).
+ * - Requires a browser Origin header matching either an explicitly configured CORS_ORIGIN entry
+ *   (e.g. https://gshealth-admin-staging.onrender.com) or a Staging loopback origin (localhost / 127.0.0.1).
+ * - Caller MUST ALSO enforce active Main Admin or Sub-Admin role verification before issuing any OTP.
+ */
+function isAuthorizedStagingAdminWebOrigin(req, env = process.env) {
+    if (isStrictProductionEnv(env)) return false;
+    const deliveryMode = (env.OTP_DELIVERY_MODE || '').trim().toLowerCase();
+    if (deliveryMode !== 'on_screen') return false;
+
+    if (isStagingOnScreenOtpEnv(env)) {
+        try {
+            if (!getStagingOtpAccessKey(env)) return false;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    const origin = extractRequestOrigin(req);
+    if (!origin) return false;
+
+    if (STAGING_LOOPBACK_ORIGIN_REGEX.test(origin)) {
+        return true;
+    }
+
+    const rawOrigins = (env.CORS_ORIGIN || env.WEB_APP_ORIGIN || '').trim();
+    const allowlist = rawOrigins
+        .split(',')
+        .map((o) => o.trim().replace(/\/+$/, ''))
+        .filter((o) => o.length > 0 && o !== '*');
+
+    return allowlist.includes(origin);
+}
+
 function validateCloudSecuritySecrets(env = process.env) {
     if (!isCloudEnv(env)) return true;
     getJwtSecret(env);
@@ -203,6 +258,7 @@ module.exports = {
     getSupabaseJwtSecret,
     getStagingOtpAccessKey,
     isAuthorizedStagingOtpRequest,
+    isAuthorizedStagingAdminWebOrigin,
     validateCloudSecuritySecrets,
     WEAK_DEFAULT_SECRETS
 };
