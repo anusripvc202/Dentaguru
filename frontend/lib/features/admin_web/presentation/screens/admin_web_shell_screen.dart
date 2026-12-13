@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import '../../../../core/constants/api_constants.dart';
 import '../../../../core/services/session_service.dart';
-import '../../../../core/theme/app_theme.dart';
 import '../../../admin/presentation/screens/admin_dashboard.dart';
 import '../../admin_web_portal_scope.dart';
 import '../../admin_web_session_guard.dart';
@@ -74,72 +72,35 @@ class _AdminWebShellScreenState extends State<AdminWebShellScreen> {
 
   @override
   Widget build(BuildContext context) {
-    const isStaging = ApiConstants.isStagingFlavorBuild;
-
     return AdminWebPortalScope(
       child: Container(
         key: const Key('admin_web_desktop_shell'),
         color: const Color(0xFFE2E8F0),
-        child: Column(
-          children: [
-            if (isStaging)
-              Container(
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
-                color: AppTheme.gsNavy,
-                child: const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.science_outlined,
-                        size: 14, color: Color(0xFF93C5FD)),
-                    SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        'GS HEALTH ADMIN WEB — STAGING ENVIRONMENT',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          letterSpacing: 0.7,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isUltraWide = constraints.maxWidth > 1600;
+            final child = AdminDashboardScreen(initialTab: widget.initialTab);
+            if (!isUltraWide) {
+              return child;
+            }
+            return Center(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 1600),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF4F7FB),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 28,
+                      offset: const Offset(0, 6),
                     ),
                   ],
                 ),
+                clipBehavior: Clip.antiAlias,
+                child: child,
               ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final isUltraWide = constraints.maxWidth > 1600;
-                  final child =
-                      AdminDashboardScreen(initialTab: widget.initialTab);
-                  if (!isUltraWide) {
-                    return child;
-                  }
-                  return Center(
-                    child: Container(
-                      constraints: const BoxConstraints(maxWidth: 1600),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF4F7FB),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.08),
-                            blurRadius: 28,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: child,
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
+            );
+          },
         ),
       ),
     );
