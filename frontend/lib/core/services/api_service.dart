@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../utils/doctor_search_helper.dart';
 import '../constants/api_constants.dart';
 import '../constants/booking_rules_config.dart';
 import '../models/medical_specialty_model.dart';
@@ -1798,19 +1799,7 @@ class ApiService {
           });
         }
         if (search != null && search.trim().isNotEmpty) {
-          final q = search.trim().toLowerCase();
-          filtered = filtered.where((d) {
-            final u = d['users'] is Map ? d['users'] as Map : const {};
-            final c = d['clinics'] is Map ? d['clinics'] as Map : const {};
-            return (u['name'] ?? d['name'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['speciality'] ?? d['specialty'] ?? '').toString().toLowerCase().contains(q) ||
-                (c['clinic_name'] ?? d['clinicName'] ?? '').toString().toLowerCase().contains(q) ||
-                (c['address'] ?? c['location'] ?? d['clinic_address'] ?? d['clinicAddress'] ?? d['location'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['city'] ?? c['city'] ?? u['city'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['district'] ?? c['district'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['state'] ?? c['state'] ?? u['state'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['pincode'] ?? c['pincode'] ?? u['pincode'] ?? '').toString().toLowerCase().contains(q);
-          });
+          filtered = filtered.where((d) => DoctorSearchHelper.matchesRawDoctorMap(d, search));
         }
         if (selectedLangs.isNotEmpty) {
           filtered = filtered.where((d) {

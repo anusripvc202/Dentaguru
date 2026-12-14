@@ -47,6 +47,7 @@ const {
     sanitizeNestedDoctorUserForViewer,
     buildStoredDoctorContactsObject,
 } = require('../utils/doctorContactPrivacyHelper');
+const { matchesDoctorSearchQuery } = require('../utils/doctorSearchHelper');
 
 function isAdminFeeViewer(req) {
     const role = (req?.user?.role || '').toString().trim().toLowerCase();
@@ -1036,6 +1037,9 @@ exports.getAllDentists = async (req, res) => {
         const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
         const isDoctorRoleCaller = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
         let pendingApprovalCount = 0;
+        // Server-side-only lookup of registered doctor mobile numbers for doctors who have NOT
+        // configured a separate public clinic_phone (never attached to serialized response objects).
+        const fallbackRegisteredPhonesByKey = new Map();
         const rawApprovedFormatted = dentists
             .filter((d) => {
                 if (isAdminCaller) return true;
@@ -1046,10 +1050,29 @@ exports.getAllDentists = async (req, res) => {
                 pendingApprovalCount++;
                 return false;
             })
-            .map((d) => formatDentistRecord(d, {
-                includeFees,
-                canViewPersonal: canViewDoctorPersonalPhone(req, d),
-            }));
+            .map((d) => {
+                const canViewPersonal = canViewDoctorPersonalPhone(req, d);
+                const formatted = formatDentistRecord(d, {
+                    includeFees,
+                    canViewPersonal,
+                });
+                if (!canViewPersonal) {
+                    const contactInfo = extractDoctorContactInfo(d);
+                    const cObj = Array.isArray(d.clinics) ? (d.clinics[0] || {}) : (d.clinics || d.clinic || {});
+                    const hasPublicClinicNumber = Boolean(contactInfo.clinicPhone || cObj?.phone);
+                    if (!hasPublicClinicNumber) {
+                        const uObj = Array.isArray(d.users) ? (d.users[0] || {}) : (d.users || d.user || {});
+                        const fallbackPhones = [contactInfo.personalPhone, uObj?.phone, d.phone]
+                            .map((v) => String(v || '').trim())
+                            .filter(Boolean);
+                        if (fallbackPhones.length > 0) {
+                            const key = String(formatted.id || formatted.user_id || '').trim();
+                            if (key) fallbackRegisteredPhonesByKey.set(key, fallbackPhones);
+                        }
+                    }
+                }
+                return formatted;
+            });
 
         // Deduplicate by canonical doctor id & user_id so no doctor is ever returned twice
         const seenDocIds = new Set();
@@ -1141,20 +1164,16 @@ exports.getAllDentists = async (req, res) => {
         }
 
         if (searchKw) {
+            const minPhoneDigits = req.user ? 3 : 4;
+            const extraPhoneMinDigits = req.user ? 4 : 6;
             formattedDentists = formattedDentists.filter(d => {
-                return (d.name || '').toLowerCase().includes(searchKw) ||
-                    (d.fullName || '').toLowerCase().includes(searchKw) ||
-                    (d.specialty || '').toLowerCase().includes(searchKw) ||
-                    (d.speciality || '').toLowerCase().includes(searchKw) ||
-                    (d.qualification || '').toLowerCase().includes(searchKw) ||
-                    (d.clinicName || '').toLowerCase().includes(searchKw) ||
-                    (d.clinicAddress || '').toLowerCase().includes(searchKw) ||
-                    (d.location || '').toLowerCase().includes(searchKw) ||
-                    (d.city || '').toLowerCase().includes(searchKw) ||
-                    (d.district || '').toLowerCase().includes(searchKw) ||
-                    (d.state || '').toLowerCase().includes(searchKw) ||
-                    (d.pincode || '').toLowerCase().includes(searchKw) ||
-                    (d.languages || []).some(l => (l || '').toLowerCase().includes(searchKw));
+                const key = String(d.id || d.user_id || '').trim();
+                const extraPhoneNumbers = key ? fallbackRegisteredPhonesByKey.get(key) : undefined;
+                return matchesDoctorSearchQuery(d, search, {
+                    minPhoneDigits,
+                    extraPhoneNumbers,
+                    extraPhoneMinDigits,
+                });
             });
         }
 

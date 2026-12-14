@@ -7,6 +7,7 @@ import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../auth/presentation/widgets/gs_health_registration_view.dart' show kGsHealthLanguages;
 import '../widgets/book_consultation_fab.dart';
 import '../widgets/book_visit_flow_dialog.dart';
@@ -671,17 +672,11 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
       if (!_matchesDateAndSlotFilter(d)) return false;
       if (useBackendFiltered) return true;
 
-      final q = _searchQuery.trim().toLowerCase();
-      final matchesSearch = q.isEmpty ||
-          d.name.toLowerCase().contains(q) ||
-          d.specialty.toLowerCase().contains(q) ||
-          d.clinicName.toLowerCase().contains(q) ||
-          d.clinicAddress.toLowerCase().contains(q) ||
-          d.city.toLowerCase().contains(q) ||
-          d.state.toLowerCase().contains(q) ||
-          d.pincode.toLowerCase().contains(q) ||
-          d.qualification.toLowerCase().contains(q) ||
-          d.languages.any((l) => l.toLowerCase().contains(q));
+      final matchesSearch = DoctorSearchHelper.matchesDoctorModel(
+        d,
+        _searchQuery,
+        includePersonalPhone: widget.isAdminView || d.canViewPersonalPhone,
+      );
       final cityQ = _cityFilter.trim().toLowerCase();
       final matchesCity = cityQ.isEmpty ||
           d.city.toLowerCase().contains(cityQ) ||
