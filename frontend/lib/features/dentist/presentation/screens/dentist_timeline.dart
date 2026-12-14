@@ -87,6 +87,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   String _referPatientGender = 'Female';
   PatientProfile? _selectedReferPatient;
   String? _selectedReferPatientChipName;
+  bool _isNewPatientReferral = false;
   final TextEditingController _referPatientSearchCtrl = TextEditingController();
   final TextEditingController _referSearchCtrl = TextEditingController();
   Timer? _referSpecialistSearchDebounce;
@@ -5901,6 +5902,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     return identical(a, b) || a.name.trim().toLowerCase() == b.name.trim().toLowerCase();
   }
 
+  void _enterNewPatientReferralMode() {
+    setState(() {
+      _isNewPatientReferral = true;
+      _selectedReferPatient = null;
+      _selectedReferPatientChipName = null;
+      _referPatientNameCtrl.clear();
+      _referPatientMobileCtrl.clear();
+      _referPatientAgeCtrl.clear();
+    });
+  }
+
   void _selectPatientForReferral(PatientProfile p) {
     _selectedReferPatient = p;
     final cleanDigits = p.phone.replaceAll(RegExp(r'\D'), '');
@@ -5909,6 +5921,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         : cleanDigits;
     final cleanAge = p.age.replaceAll(RegExp(r'\D'), '');
     setState(() {
+      _isNewPatientReferral = false;
       _selectedReferPatientChipName = p.name;
       _referPatientNameCtrl.text = p.name;
       if (tenDigits.isNotEmpty) {
@@ -6186,12 +6199,60 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     ),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
-                    'Select one of your associated patients to refer to a specialist',
-                    style: TextStyle(
+                  Text(
+                    _isNewPatientReferral
+                        ? 'Enter details for a new patient not yet in your practice'
+                        : 'Select one of your associated patients to refer to a specialist',
+                    style: const TextStyle(
                       fontSize: 13.5,
                       color: Color(0xFF64748B),
                     ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      InkWell(
+                        key: const Key('refer_new_patient_button'),
+                        onTap: _enterNewPatientReferralMode,
+                        borderRadius: BorderRadius.circular(22),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: _isNewPatientReferral ? const Color(0xFF012A58) : Colors.white,
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(
+                              color: _isNewPatientReferral ? const Color(0xFF012A58) : const Color(0xFFCBD5E1),
+                              width: _isNewPatientReferral ? 1.5 : 1.0,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.person_add_alt_1_rounded,
+                                size: 16,
+                                color: _isNewPatientReferral ? Colors.white : const Color(0xFF012A58),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Refer New Patient',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: _isNewPatientReferral ? Colors.white : const Color(0xFF0F172A),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   if (quickPatients.isNotEmpty) ...[
                     const SizedBox(height: 12),
@@ -6310,7 +6371,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         border: Border.all(color: const Color(0xFFE2E8F0)),
                       ),
                       child: const Text(
-                        'No patients are associated with your practice yet. Only your own patients can be referred to a specialist.',
+                        'No patients are associated with your practice yet. Tap "Refer New Patient" above to enter a new patient.',
                         style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
                       ),
                     ),
@@ -7515,30 +7576,32 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         ? enteredPhoneDigits.substring(enteredPhoneDigits.length - 10)
         : enteredPhoneDigits;
     PatientProfile? matchedOwnPatient;
-    for (final p in ownPatients) {
-      final pDigits = p.phone.replaceAll(RegExp(r'\D'), '');
-      final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
-      if (_selectedReferPatient != null &&
-          p.id.isNotEmpty &&
-          p.id == _selectedReferPatient!.id &&
-          (p10.isEmpty || p10 == enteredPhone10)) {
-        matchedOwnPatient = p;
-        break;
+    if (!_isNewPatientReferral) {
+      for (final p in ownPatients) {
+        final pDigits = p.phone.replaceAll(RegExp(r'\D'), '');
+        final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
+        if (_selectedReferPatient != null &&
+            p.id.isNotEmpty &&
+            p.id == _selectedReferPatient!.id &&
+            (p10.isEmpty || p10 == enteredPhone10)) {
+          matchedOwnPatient = p;
+          break;
+        }
+        if (enteredPhone10.length == 10 && p10 == enteredPhone10) {
+          matchedOwnPatient = p;
+          break;
+        }
       }
-      if (enteredPhone10.length == 10 && p10 == enteredPhone10) {
-        matchedOwnPatient = p;
-        break;
-      }
-    }
 
-    if (matchedOwnPatient == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('You can only refer patients associated with your practice. Please select one of your patients.'),
-          backgroundColor: AppTheme.gsRed,
-        ),
-      );
-      return;
+      if (matchedOwnPatient == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please select an associated patient or tap "Refer New Patient" to enter a new patient.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
     }
 
     setState(() => _isSubmittingReferral = true);
@@ -7557,7 +7620,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
       final res = await _patientService.submitPatientReferral(
         referrerPatientId: referrerUserId,
-        referredPatientId: matchedOwnPatient.id,
+        referredPatientId: matchedOwnPatient?.id,
         referredPatientName: pName,
         referredPatientMobile: pPhone,
         referredPatientAge: pAge,
@@ -7584,6 +7647,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         doctorCity: targetDoc?.city ?? '',
         doctorPincode: targetDoc?.pincode ?? '',
         doctorPhone: targetDoc?.phone ?? '',
+        autoCreateReferredPatient: !_isNewPatientReferral,
       );
 
       if (!mounted) return;
@@ -7622,11 +7686,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         setState(() {
           _referPatientNameCtrl.clear();
           _referPatientMobileCtrl.clear();
+          _referPatientAgeCtrl.clear();
           _referNotesCtrl.clear();
           _referAttachments.clear();
           _referPickedAttachments.clear();
           _selectedReferPatientChipName = null;
           _selectedReferPatient = null;
+          _isNewPatientReferral = false;
           _selectedReferDoctor = null;
           _selectedReferClinic = null;
         });

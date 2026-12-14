@@ -402,6 +402,29 @@ void main() {
       service.currentDoctor = docA;
       service.setDoctorOwnedPatientsForTesting([raghuOne, raghuTwo], ownerDoctorId: docA.id);
 
+      ApiService.debugFetchDoctorPatientsOverride = ({String? search}) async {
+        return [
+          {
+            'id': raghuOne.id,
+            'name': raghuOne.name,
+            'phone': raghuOne.phone,
+            'email': raghuOne.email,
+            'age': raghuOne.age,
+            'gender': raghuOne.gender,
+            'city': raghuOne.city,
+          },
+          {
+            'id': raghuTwo.id,
+            'name': raghuTwo.name,
+            'phone': raghuTwo.phone,
+            'email': raghuTwo.email,
+            'age': raghuTwo.age,
+            'gender': raghuTwo.gender,
+            'city': raghuTwo.city,
+          },
+        ];
+      };
+
       await tester.pumpWidget(
         const MaterialApp(
           home: DentistTimelineScreen(initialTabIndex: 3),
