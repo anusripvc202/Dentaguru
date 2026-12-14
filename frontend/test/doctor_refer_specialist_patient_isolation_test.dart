@@ -370,5 +370,58 @@ void main() {
       expect(find.text('+ Enter New Patient Details'), findsNothing);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('4. Refer to a specialist handles multiple patients with identical names without duplicate key crash', (tester) async {
+      tester.view.physicalSize = const Size(500, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final raghuOne = PatientProfile(
+        id: 'pat-raghu-1',
+        name: 'Raghu',
+        phone: '9876541111',
+        email: 'raghu1@gshealth.test',
+        age: '30',
+        gender: 'Male',
+        city: 'Hyderabad',
+      );
+      final raghuTwo = PatientProfile(
+        id: 'pat-raghu-2',
+        name: 'Raghu',
+        phone: '9876542222',
+        email: 'raghu2@gshealth.test',
+        age: '35',
+        gender: 'Male',
+        city: 'Warangal',
+      );
+
+      final service = PatientProblemService();
+      service.setDoctorsForTesting([docA, docSpec]);
+      service.setPatientsForTesting([raghuOne, raghuTwo]);
+      service.currentDoctor = docA;
+      service.setDoctorOwnedPatientsForTesting([raghuOne, raghuTwo], ownerDoctorId: docA.id);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: DentistTimelineScreen(initialTabIndex: 3),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('refer_patient_chip_Raghu')), findsOneWidget);
+      expect(find.byKey(const Key('refer_patient_chip_Raghu_1')), findsOneWidget);
+      expect(find.text('Raghu (••1111)'), findsOneWidget);
+      expect(find.text('Raghu (••2222)'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('refer_patient_chip_Raghu_1')));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('9876542222'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
   });
 }

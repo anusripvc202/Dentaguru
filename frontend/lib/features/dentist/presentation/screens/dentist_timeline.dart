@@ -5885,6 +5885,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     return list;
   }
 
+  bool _isSameReferPatient(PatientProfile a, PatientProfile b) {
+    final idA = a.id.trim();
+    final idB = b.id.trim();
+    if (idA.isNotEmpty && idB.isNotEmpty) {
+      return idA == idB;
+    }
+    final digitsA = a.phone.replaceAll(RegExp(r'\D'), '');
+    final digitsB = b.phone.replaceAll(RegExp(r'\D'), '');
+    final phoneA = digitsA.length >= 10 ? digitsA.substring(digitsA.length - 10) : digitsA;
+    final phoneB = digitsB.length >= 10 ? digitsB.substring(digitsB.length - 10) : digitsB;
+    if (phoneA.isNotEmpty && phoneB.isNotEmpty) {
+      return phoneA == phoneB;
+    }
+    return identical(a, b) || a.name.trim().toLowerCase() == b.name.trim().toLowerCase();
+  }
+
   void _selectPatientForReferral(PatientProfile p) {
     _selectedReferPatient = p;
     final cleanDigits = p.phone.replaceAll(RegExp(r'\D'), '');
@@ -6228,13 +6244,32 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             ),
                           );
                         }
+                        final nameCounts = <String, int>{};
+                        for (final patient in filteredOwnPatients) {
+                          final normName = patient.name.trim().toLowerCase();
+                          nameCounts[normName] = (nameCounts[normName] ?? 0) + 1;
+                        }
+                        final seenNameCounts = <String, int>{};
                         return Wrap(
                           spacing: 8,
                           runSpacing: 8,
                           children: filteredOwnPatients.map((p) {
-                            final isSelected = _selectedReferPatientChipName == p.name;
+                            final normName = p.name.trim().toLowerCase();
+                            final occurrence = seenNameCounts[normName] ?? 0;
+                            seenNameCounts[normName] = occurrence + 1;
+                            final chipKey = occurrence == 0
+                                ? Key('refer_patient_chip_${p.name}')
+                                : Key('refer_patient_chip_${p.name}_$occurrence');
+                            final isSelected = _selectedReferPatient != null
+                                ? _isSameReferPatient(_selectedReferPatient!, p)
+                                : _selectedReferPatientChipName == p.name;
+                            final digits = p.phone.replaceAll(RegExp(r'\D'), '');
+                            final hasDuplicateName = (nameCounts[normName] ?? 0) > 1;
+                            final chipLabel = hasDuplicateName && digits.length >= 4
+                                ? '${p.name} (••${digits.substring(digits.length - 4)})'
+                                : p.name;
                             return InkWell(
-                              key: Key('refer_patient_chip_${p.name}'),
+                              key: chipKey,
                               onTap: () => _selectPatientForReferral(p),
                               borderRadius: BorderRadius.circular(22),
                               child: Container(
@@ -6250,7 +6285,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                   ),
                                 ),
                                 child: Text(
-                                  p.name,
+                                  chipLabel,
                                   style: TextStyle(
                                     fontSize: 13.5,
                                     fontWeight: FontWeight.w700,
