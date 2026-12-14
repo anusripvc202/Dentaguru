@@ -1367,10 +1367,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           children: [
                             Row(
                               children: [
-                                Flexible(
+                                const Flexible(
                                   child: Text(
                                     'Availability',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 16.5,
                                       fontWeight: FontWeight.w800,
                                       color: Color(0xFF0F172A),

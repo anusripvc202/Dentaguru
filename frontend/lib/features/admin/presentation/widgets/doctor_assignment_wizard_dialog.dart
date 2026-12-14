@@ -731,11 +731,11 @@ class _DoctorAssignmentWizardDialogState extends State<DoctorAssignmentWizardDia
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              const Row(
                 children: [
-                  const Icon(Icons.my_location_rounded, size: 16, color: AppTheme.gsNavy),
-                  const SizedBox(width: 6),
-                  const Expanded(
+                  Icon(Icons.my_location_rounded, size: 16, color: AppTheme.gsNavy),
+                  SizedBox(width: 6),
+                  Expanded(
                     child: Text(
                       'Patient Location (Priority Ranked)',
                       style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textMuted),

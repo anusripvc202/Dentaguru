@@ -410,7 +410,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
             const SizedBox(height: 16),
             Text(_tr('appointment_booked_title', 'Appointment Booked!'),
               textAlign: TextAlign.center,
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w800,
                 color: AppTheme.textDark,
@@ -454,7 +454,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: Text(_tr('done', 'Done'),
-              style: TextStyle(
+              style: const TextStyle(
                 fontWeight: FontWeight.w800,
                 color: AppTheme.primaryBlue,
               ),
@@ -653,7 +653,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                           const SizedBox(height: 16),
                           Text(_tr('doctor_currently_unavailable', 'Doctor is currently unavailable'),
                             textAlign: TextAlign.center,
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 19,
                               fontWeight: FontWeight.w800,
                               color: Color(0xFF0F172A),
@@ -1113,11 +1113,11 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.info_outline_rounded, size: 18, color: AppTheme.primaryBlue),
-              SizedBox(width: 8),
+              const Icon(Icons.info_outline_rounded, size: 18, color: AppTheme.primaryBlue),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(_tr('about_doctor', 'About the Doctor'),
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
                     color: AppTheme.textDark,
@@ -1225,11 +1225,11 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.local_hospital_outlined, size: 18, color: AppTheme.primaryBlue),
-                  SizedBox(width: 8),
+                  const Icon(Icons.local_hospital_outlined, size: 18, color: AppTheme.primaryBlue),
+                  const SizedBox(width: 8),
                   Flexible(
                     child: Text(_tr('clinic_contact_info', 'Clinic & Contact Information'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w800,
                         color: AppTheme.textDark,
@@ -1539,8 +1539,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                   icon: const Icon(Icons.delete_outline_rounded, size: 16),
                   label: const Text('Remove Doctor', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: Color(0xFFFE3434),
-                    side: BorderSide(color: Color(0x40FE3434)),
+                    foregroundColor: const Color(0xFFFE3434),
+                    side: const BorderSide(color: Color(0x40FE3434)),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                 ),
@@ -1657,8 +1657,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                 ),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: isAvailable ? Color(0xFFFE3434) : _successGreen,
-                  side: BorderSide(color: isAvailable ? Color(0xFFFE3434) : _successGreen),
+                  foregroundColor: isAvailable ? const Color(0xFFFE3434) : _successGreen,
+                  side: BorderSide(color: isAvailable ? const Color(0xFFFE3434) : _successGreen),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
               ),
@@ -1669,8 +1669,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                   icon: const Icon(Icons.person_remove_rounded, size: 16),
                   label: const Text('Remove from Clinic', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: Color(0xFFFE3434),
-                    side: BorderSide(color: Color(0x40FE3434)),
+                    foregroundColor: const Color(0xFFFE3434),
+                    side: const BorderSide(color: Color(0x40FE3434)),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                 ),
@@ -1754,7 +1754,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(_tr('appointment_confirmed_title', 'Appointment Confirmed'),
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w800,
                     color: _successGreen,
@@ -1811,11 +1811,11 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               Expanded(
                 child: Row(
                   children: [
-                    Icon(Icons.event_available_rounded, size: 20, color: AppTheme.primaryBlue),
-                    SizedBox(width: 8),
+                    const Icon(Icons.event_available_rounded, size: 20, color: AppTheme.primaryBlue),
+                    const SizedBox(width: 8),
                     Flexible(
                       child: Text(_tr('appointment_availability', 'Appointment Availability'),
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w800,
                           color: AppTheme.textDark,
@@ -1829,7 +1829,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               OutlinedButton.icon(
                 onPressed: _pickCustomDate,
                 icon: const Icon(Icons.calendar_month_rounded, size: 16),
-                label: Text(_tr('pick_date', 'Pick Date'), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                label: Text(_tr('pick_date', 'Pick Date'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.primaryBlue,
                   side: BorderSide(color: AppTheme.primaryBlue.withValues(alpha: 0.35)),
@@ -1841,13 +1841,13 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
           ),
           const SizedBox(height: 6),
           Text(_tr('select_date_slot_sub', 'Select an available date and time slot to book your appointment.'),
-            style: TextStyle(fontSize: 12.5, color: AppTheme.textMedium),
+            style: const TextStyle(fontSize: 12.5, color: AppTheme.textMedium),
           ),
           const SizedBox(height: 16),
 
           // Step 1: Select Available Date
           Text(_tr('select_available_date', 'Select Available Date'),
-            style: TextStyle(
+            style: const TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w800,
               color: AppTheme.textDark,
@@ -1882,12 +1882,12 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                     decoration: BoxDecoration(
                       color: isSelected
                           ? AppTheme.primaryBlue
-                          : (isDateBlocked ? Color(0x14FE3434) : const Color(0xFFF8FAFC)),
+                          : (isDateBlocked ? const Color(0x14FE3434) : const Color(0xFFF8FAFC)),
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                         color: isSelected
                             ? AppTheme.primaryBlue
-                            : (isDateBlocked ? Color(0x40FE3434) : Colors.grey.shade300),
+                            : (isDateBlocked ? const Color(0x40FE3434) : Colors.grey.shade300),
                         width: isSelected ? 1.5 : 1,
                       ),
                     ),
@@ -1984,8 +1984,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 label: 'Booked',
               ),
               _buildLegendIndicator(
-                color: Color(0x14FE3434),
-                borderColor: Color(0x40FE3434),
+                color: const Color(0x14FE3434),
+                borderColor: const Color(0x40FE3434),
                 label: 'Unavailable',
               ),
             ],
@@ -2003,13 +2003,13 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
-                color: Color(0x14FE3434),
+                color: const Color(0x14FE3434),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Color(0x40FE3434)),
+                border: Border.all(color: const Color(0x40FE3434)),
               ),
               child: Row(
                 children: [
-                  Icon(Icons.event_busy_rounded, color: Color(0xFFFE3434), size: 24),
+                  const Icon(Icons.event_busy_rounded, color: Color(0xFFFE3434), size: 24),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -2017,7 +2017,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       children: [
                         Text(
                           'Unavailable on ${_formatReadableDate(_selectedDate)}',
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w800,
                             color: Color(0xFFFE3434),
@@ -2028,7 +2028,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                           avail?.blockedReason?.isNotEmpty == true
                               ? avail!.blockedReason!
                               : 'Doctor is unavailable on this date. Please select another date.',
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 12.5,
                             color: Color(0xFFFE3434),
                           ),
@@ -2044,13 +2044,13 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
-                color: Color(0x14FE3434),
+                color: const Color(0x14FE3434),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Color(0x40FE3434)),
+                border: Border.all(color: const Color(0x40FE3434)),
               ),
               child: Row(
                 children: [
-                  Icon(Icons.event_busy_rounded, color: Color(0xFFFE3434), size: 22),
+                  const Icon(Icons.event_busy_rounded, color: Color(0xFFFE3434), size: 22),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
@@ -2070,17 +2070,17 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
-                color: Color(0x14FE3434),
+                color: const Color(0x14FE3434),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Color(0x40FE3434)),
+                border: Border.all(color: const Color(0x40FE3434)),
               ),
               child: Row(
                 children: [
-                  Icon(Icons.schedule_rounded, color: Color(0xFFFE3434), size: 22),
+                  const Icon(Icons.schedule_rounded, color: Color(0xFFFE3434), size: 22),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(_tr('no_slots_available', 'No appointment slots configured for this date. Please choose another date.'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                         color: AppTheme.textDark,
@@ -2095,28 +2095,28 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
-                color: Color(0x14FE3434),
+                color: const Color(0x14FE3434),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Color(0x40FE3434)),
+                border: Border.all(color: const Color(0x40FE3434)),
               ),
               child: Row(
                 children: [
-                  Icon(Icons.event_busy_rounded, color: Color(0xFFFE3434), size: 22),
+                  const Icon(Icons.event_busy_rounded, color: Color(0xFFFE3434), size: 22),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(_tr('all_slots_fully_booked', 'All Slots Fully Booked'),
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.bold,
                             color: AppTheme.textDark,
                           ),
                         ),
-                        SizedBox(height: 2),
+                        const SizedBox(height: 2),
                         Text(_tr('all_slots_booked_sub', 'All published slots for this date have been booked. Please pick another date.'),
-                          style: TextStyle(fontSize: 11.5, color: Colors.black54),
+                          style: const TextStyle(fontSize: 11.5, color: Colors.black54),
                         ),
                       ],
                     ),
@@ -2184,7 +2184,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
 
             // Consultation Type Selector (Online vs In-Person)
             Text(_tr('consultation_mode', 'Consultation Mode'),
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w800,
                 color: AppTheme.textDark,
@@ -2300,7 +2300,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
 
             // Step 3: Consultation Reason & Notes (Patient only)
             Text(_tr('consultation_reason', 'Consultation Reason'),
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w800,
                 color: AppTheme.textDark,

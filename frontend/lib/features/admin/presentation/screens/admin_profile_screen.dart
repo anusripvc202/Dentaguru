@@ -309,6 +309,8 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                                     }
                                     if (mounted) {
                                       setState(() => _isSavingProfile = false);
+                                    }
+                                    if (context.mounted) {
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         SnackBar(
                                           content: Text(

@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/utils/record_file_helper.dart';
-import 'package:dentaguru/core/widgets/certificate_upload_card.dart';
 import 'package:dentaguru/core/widgets/verification_status_banner.dart';
 import 'package:dentaguru/features/admin/presentation/widgets/admin_certificate_verification_panel.dart';
 import 'package:dentaguru/features/auth/presentation/widgets/gs_health_registration_view.dart';

@@ -56,7 +56,7 @@ class SupabaseService {
   }) async {
     await Supabase.initialize(
       url: url,
-      anonKey: anonKey,
+      publishableKey: anonKey,
       debug: debug,
     );
   }

@@ -190,7 +190,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
             ),
             const SizedBox(height: 16),
             Text(PatientLocaleService().t('matched_connected'),
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
                 color: Color(0xFF0F172A),
@@ -244,7 +244,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   padding: const EdgeInsets.symmetric(vertical: 12),
                 ),
-                child: Text(PatientLocaleService().t('back_to_dashboard'), style: TextStyle(fontWeight: FontWeight.bold)),
+                child: Text(PatientLocaleService().t('back_to_dashboard'), style: const TextStyle(fontWeight: FontWeight.bold)),
               ),
             ),
           ],
@@ -293,7 +293,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
               child: ElevatedButton.icon(
                 key: const Key('talk_to_dentist_request_coordinator_button'),
                 icon: const Icon(Icons.support_agent_rounded, size: 17, color: Colors.white),
-                label: Text(PatientLocaleService().t('request_coordinator_assistance'), style: TextStyle(fontWeight: FontWeight.bold)),
+                label: Text(PatientLocaleService().t('request_coordinator_assistance'), style: const TextStyle(fontWeight: FontWeight.bold)),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.gsNavy,
                   foregroundColor: Colors.white,
@@ -335,7 +335,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
               child: OutlinedButton.icon(
                 key: const Key('talk_to_dentist_no_dentists_ai_button'),
                 icon: const Icon(Icons.auto_awesome_rounded, size: 16),
-                label: Text(PatientLocaleService().t('try_ai_triage_now'), style: TextStyle(fontWeight: FontWeight.bold)),
+                label: Text(PatientLocaleService().t('try_ai_triage_now'), style: const TextStyle(fontWeight: FontWeight.bold)),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.gsNavy,
                   side: const BorderSide(color: Color(0xFFCBD5E1)),
@@ -388,7 +388,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                     if (mounted) setState(() => _isSubmitting = false);
                   }
                 },
-                child: Text(PatientLocaleService().t('queue_request_later'), style: TextStyle(fontWeight: FontWeight.w600)),
+                child: Text(PatientLocaleService().t('queue_request_later'), style: const TextStyle(fontWeight: FontWeight.w600)),
               ),
             ),
           ],
@@ -540,15 +540,15 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(
+                                      const Icon(
                                         Icons.bolt_rounded,
                                         color: Colors.white,
                                         size: 22,
                                       ),
-                                      SizedBox(width: 8),
+                                      const SizedBox(width: 8),
                                       Flexible(
                                         child: Text(PatientLocaleService().t('connect_me_now'),
-                                          style: TextStyle(
+                                          style: const TextStyle(
                                             fontSize: 16,
                                             fontWeight: FontWeight.bold,
                                             color: Colors.white,

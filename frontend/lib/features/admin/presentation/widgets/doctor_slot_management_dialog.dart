@@ -1210,7 +1210,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                     Switch(
                                       key: const Key('date_blocked_toggle_switch'),
                                       value: _isBlocked,
-                                      activeColor: const Color(0xFFFE3434),
+                                      activeThumbColor: const Color(0xFFFE3434),
                                       onChanged: _isTogglingBlock ? null : _handleToggleDateBlocked,
                                     ),
                                   ],
@@ -1391,10 +1391,10 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                             const SizedBox(height: 6),
                             Row(
                               children: [
-                                Expanded(
+                                const Expanded(
                                   child: Text(
                                     'Tip: Long-press open dates or add the selected date to block multiple dates at once.',
-                                    style: const TextStyle(fontSize: 10.5, color: AppTheme.textMuted),
+                                    style: TextStyle(fontSize: 10.5, color: AppTheme.textMuted),
                                   ),
                                 ),
                                 if (!blockedDateSet.contains(dateStr))
@@ -1546,7 +1546,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         const SizedBox(height: 4),
                                         DropdownButtonFormField<String>(
                                           key: const Key('schedule_start_time_dropdown'),
-                                          value: _startTime,
+                                          initialValue: _startTime,
                                           isExpanded: true,
                                           decoration: InputDecoration(
                                             filled: true,
@@ -1574,7 +1574,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         const SizedBox(height: 4),
                                         DropdownButtonFormField<String>(
                                           key: const Key('schedule_end_time_dropdown'),
-                                          value: _endTime,
+                                          initialValue: _endTime,
                                           isExpanded: true,
                                           decoration: InputDecoration(
                                             filled: true,
@@ -1603,7 +1603,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         const SizedBox(height: 4),
                                         DropdownButtonFormField<int>(
                                           key: const Key('schedule_duration_dropdown'),
-                                          value: [15, 20, 30, 45, 60].contains(_slotDuration) ? _slotDuration : 30,
+                                          initialValue: [15, 20, 30, 45, 60].contains(_slotDuration) ? _slotDuration : 30,
                                           decoration: InputDecoration(
                                             filled: true,
                                             fillColor: const Color(0xFFF8FAFC),
@@ -1661,7 +1661,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         Switch(
                                           key: const Key('schedule_break_switch'),
                                           value: _hasBreak,
-                                          activeColor: AppTheme.primaryBlue,
+                                          activeThumbColor: AppTheme.primaryBlue,
                                           onChanged: (val) {
                                             setState(() => _hasBreak = val);
                                             _generateSlots();
@@ -1676,7 +1676,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                           Expanded(
                                             child: DropdownButtonFormField<String>(
                                               key: const Key('schedule_break_start_dropdown'),
-                                              value: _breakStartTime,
+                                              initialValue: _breakStartTime,
                                               decoration: InputDecoration(
                                                 labelText: 'Break Start',
                                                 filled: true,
@@ -1697,7 +1697,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                           Expanded(
                                             child: DropdownButtonFormField<String>(
                                               key: const Key('schedule_break_end_dropdown'),
-                                              value: _breakEndTime,
+                                              initialValue: _breakEndTime,
                                               decoration: InputDecoration(
                                                 labelText: 'Break End',
                                                 filled: true,
@@ -1728,7 +1728,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                               Expanded(
                                                 child: DropdownButtonFormField<String>(
                                                   key: Key('extra_break_start_$idx'),
-                                                  value: br['startTime'] ?? '04:00 PM',
+                                                  initialValue: br['startTime'] ?? '04:00 PM',
                                                   decoration: InputDecoration(
                                                     labelText: 'Break ${idx + 2} Start',
                                                     filled: true,
@@ -1751,7 +1751,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                               Expanded(
                                                 child: DropdownButtonFormField<String>(
                                                   key: Key('extra_break_end_$idx'),
-                                                  value: br['endTime'] ?? '04:30 PM',
+                                                  initialValue: br['endTime'] ?? '04:30 PM',
                                                   decoration: InputDecoration(
                                                     labelText: 'Break ${idx + 2} End',
                                                     filled: true,
@@ -1838,7 +1838,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                               Switch(
                                                 key: const Key('in_person_enabled_switch'),
                                                 value: _inPersonEnabled,
-                                                activeColor: AppTheme.primaryBlue,
+                                                activeThumbColor: AppTheme.primaryBlue,
                                                 onChanged: (v) => setState(() => _inPersonEnabled = v),
                                               ),
                                             ],
@@ -1858,7 +1858,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                               Switch(
                                                 key: const Key('online_enabled_switch'),
                                                 value: _onlineEnabled,
-                                                activeColor: AppTheme.primaryBlue,
+                                                activeThumbColor: AppTheme.primaryBlue,
                                                 onChanged: (v) => setState(() => _onlineEnabled = v),
                                               ),
                                             ],
@@ -1872,7 +1872,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         Expanded(
                                           child: DropdownButtonFormField<int>(
                                             key: const Key('online_duration_dropdown'),
-                                            value: [15, 20, 30, 45, 60].contains(_onlineDuration) ? _onlineDuration : 20,
+                                            initialValue: [15, 20, 30, 45, 60].contains(_onlineDuration) ? _onlineDuration : 20,
                                             decoration: InputDecoration(
                                               labelText: 'Online Duration',
                                               filled: true,
@@ -1890,7 +1890,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         Expanded(
                                           child: DropdownButtonFormField<int>(
                                             key: const Key('in_person_buffer_dropdown'),
-                                            value: [0, 5, 10, 15, 20, 30].contains(_inPersonBuffer) ? _inPersonBuffer : 10,
+                                            initialValue: [0, 5, 10, 15, 20, 30].contains(_inPersonBuffer) ? _inPersonBuffer : 10,
                                             decoration: InputDecoration(
                                               labelText: 'In-Person Buffer',
                                               filled: true,
@@ -1908,7 +1908,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         Expanded(
                                           child: DropdownButtonFormField<int>(
                                             key: const Key('online_buffer_dropdown'),
-                                            value: [0, 5, 10, 15, 20, 30].contains(_onlineBuffer) ? _onlineBuffer : 5,
+                                            initialValue: [0, 5, 10, 15, 20, 30].contains(_onlineBuffer) ? _onlineBuffer : 5,
                                             decoration: InputDecoration(
                                               labelText: 'Online Buffer',
                                               filled: true,
@@ -1958,7 +1958,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         Switch(
                                           key: const Key('separate_online_hours_switch'),
                                           value: _useSeparateOnlineHours,
-                                          activeColor: AppTheme.primaryBlue,
+                                          activeThumbColor: AppTheme.primaryBlue,
                                           onChanged: (v) {
                                             setState(() => _useSeparateOnlineHours = v);
                                             _generateSlots();
@@ -2042,7 +2042,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                                 Expanded(
                                                   child: DropdownButtonFormField<String>(
                                                     key: const Key('online_start_time_dropdown'),
-                                                    value: _onlineStartTime,
+                                                    initialValue: _onlineStartTime,
                                                     decoration: InputDecoration(
                                                       labelText: 'Online Start Time',
                                                       filled: true,
@@ -2063,7 +2063,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                                 Expanded(
                                                   child: DropdownButtonFormField<String>(
                                                     key: const Key('online_end_time_dropdown'),
-                                                    value: _onlineEndTime,
+                                                    initialValue: _onlineEndTime,
                                                     decoration: InputDecoration(
                                                       labelText: 'Online End Time',
                                                       filled: true,
@@ -2096,7 +2096,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                                 Switch(
                                                   key: const Key('online_schedule_break_switch'),
                                                   value: _onlineHasBreak,
-                                                  activeColor: AppTheme.primaryBlue,
+                                                  activeThumbColor: AppTheme.primaryBlue,
                                                   onChanged: (val) {
                                                     setState(() => _onlineHasBreak = val);
                                                     _generateSlots();
@@ -2110,7 +2110,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                                   Expanded(
                                                     child: DropdownButtonFormField<String>(
                                                       key: const Key('online_break_start_dropdown'),
-                                                      value: _onlineBreakStartTime,
+                                                      initialValue: _onlineBreakStartTime,
                                                       decoration: InputDecoration(
                                                         labelText: 'Online Break Start',
                                                         filled: true,
@@ -2132,7 +2132,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                                   Expanded(
                                                     child: DropdownButtonFormField<String>(
                                                       key: const Key('online_break_end_dropdown'),
-                                                      value: _onlineBreakEndTime,
+                                                      initialValue: _onlineBreakEndTime,
                                                       decoration: InputDecoration(
                                                         labelText: 'Online Break End',
                                                         filled: true,
@@ -2207,7 +2207,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         Switch(
                                           key: const Key('allow_simultaneous_modes_switch'),
                                           value: _allowSimultaneousOnlineAndInPerson,
-                                          activeColor: AppTheme.primaryBlue,
+                                          activeThumbColor: AppTheme.primaryBlue,
                                           onChanged: (v) => setState(() => _allowSimultaneousOnlineAndInPerson = v),
                                         ),
                                       ],
@@ -2245,7 +2245,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         Expanded(
                                           child: DropdownButtonFormField<String>(
                                             key: const Key('custom_block_start_dropdown'),
-                                            value: _customBlockStartTime,
+                                            initialValue: _customBlockStartTime,
                                             decoration: InputDecoration(
                                               labelText: 'From',
                                               filled: true,
@@ -2264,7 +2264,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                         Expanded(
                                           child: DropdownButtonFormField<String>(
                                             key: const Key('custom_block_end_dropdown'),
-                                            value: _customBlockEndTime,
+                                            initialValue: _customBlockEndTime,
                                             decoration: InputDecoration(
                                               labelText: 'To',
                                               filled: true,

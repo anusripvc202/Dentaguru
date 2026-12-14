@@ -418,10 +418,10 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     } catch (e) {
       debugPrint('Error picking registration photo: $e');
       if (!mounted) return;
-      final msg = 'Unable to select profile image. Please try again.';
+      const msg = 'Unable to select profile image. Please try again.';
       setState(() => _registrationImageError = msg);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg), backgroundColor: AppTheme.gsRed),
+        const SnackBar(content: Text(msg), backgroundColor: AppTheme.gsRed),
       );
     }
   }
@@ -753,7 +753,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
 
     try {
       final bool isPatientSignIn = !_isAdminMode && _selectedRole == UserRole.patient;
-      final String? selectedRoleForOtp = _isAdminMode
+      final String selectedRoleForOtp = _isAdminMode
           ? _selectedAdminRoleType
           : (_selectedRole == UserRole.clinic
               ? 'Clinic'

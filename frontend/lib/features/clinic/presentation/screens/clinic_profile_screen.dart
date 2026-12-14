@@ -379,6 +379,8 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                                     }
                                     if (mounted) {
                                       setState(() => _isSavingProfile = false);
+                                    }
+                                    if (context.mounted) {
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         SnackBar(
                                           content: Text(

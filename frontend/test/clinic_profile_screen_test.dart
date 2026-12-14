@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:dentaguru/core/models/medical_specialty_model.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/core/services/session_service.dart';
 import 'package:dentaguru/features/clinic/presentation/screens/clinic_dashboard.dart';

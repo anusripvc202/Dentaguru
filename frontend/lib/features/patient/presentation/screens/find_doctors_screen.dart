@@ -800,7 +800,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(_tr('verified_by_gs', 'Verified by GS HEALTH'),
-                    style: TextStyle(
+                    style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                       color: Color(0xFF64748B),
@@ -808,7 +808,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                   ),
                   const SizedBox(height: 2),
                   Text(_tr('find_a_doctor', 'Find a doctor'),
-                    style: TextStyle(
+                    style: const TextStyle(
                       fontSize: 24,
                       fontWeight: FontWeight.w800,
                       color: AppTheme.textDark,
@@ -946,7 +946,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(_tr('show_all_modes', 'Show All Modes'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         color: AppTheme.gsNavy,
@@ -1436,7 +1436,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         const SizedBox(width: 10),
         Expanded(
           child: Text(_tr('location_nearby_hint', 'Only used to find nearby doctors'),
-            style: TextStyle(
+            style: const TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w500,
               color: Color(0xFF64748B),
@@ -1714,7 +1714,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(_tr('filter_by_language', 'Filter by Language'),
-                        style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: AppTheme.textDark),
+                        style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: AppTheme.textDark),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -1725,7 +1725,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                           setModalState(() => draftSelected.clear());
                         },
                         child: Text(_tr('clear', 'Clear'),
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.gsRed),
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.gsRed),
                         ),
                       ),
                   ],
@@ -1738,9 +1738,9 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                       Align(
                         alignment: Alignment.centerLeft,
                         child: Padding(
-                          padding: EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.only(bottom: 8),
                           child: Text(_tr('select_languages_helper', 'Select one or more languages. Shows doctors speaking at least one selected language.'),
-                            style: TextStyle(fontSize: 12, color: Color(0xFF64748B), height: 1.35),
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF64748B), height: 1.35),
                           ),
                         ),
                       ),
@@ -1814,9 +1814,9 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                                   ),
                                 if (matchingLangs.isEmpty)
                                   Padding(
-                                    padding: EdgeInsets.symmetric(vertical: 12),
+                                    padding: const EdgeInsets.symmetric(vertical: 12),
                                     child: Text(_tr('no_matching_languages', 'No matching languages found.'),
-                                      style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+                                      style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
                                     ),
                                   )
                                 else
@@ -1861,7 +1861,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                       foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),
-                    child: Text(_tr('done', 'Done'), style: TextStyle(fontWeight: FontWeight.w700)),
+                    child: Text(_tr('done', 'Done'), style: const TextStyle(fontWeight: FontWeight.w700)),
                   ),
                 ],
               );
@@ -2088,9 +2088,9 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(color: const Color(0xFFFCA5A5), width: 1.1),
               ),
-              child: Row(
+              child: const Row(
                 mainAxisSize: MainAxisSize.min,
-                children: const [
+                children: [
                   Icon(Icons.filter_alt_off_rounded, size: 14, color: AppTheme.gsRed),
                   SizedBox(width: 4),
                   Text(
@@ -2250,7 +2250,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
           const Icon(Icons.error_outline_rounded, color: AppTheme.gsRed, size: 36),
           const SizedBox(height: 10),
           Text(_tr('unable_to_load_doctors', 'Unable to load doctors'),
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppTheme.textDark),
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppTheme.textDark),
           ),
           const SizedBox(height: 4),
           Text(
@@ -2603,13 +2603,13 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(Icons.directions_rounded, size: 12, color: AppTheme.gsNavy),
-                                      SizedBox(width: 4),
+                                      const Icon(Icons.directions_rounded, size: 12, color: AppTheme.gsNavy),
+                                      const SizedBox(width: 4),
                                       Flexible(
                                         child: Text(_tr('get_directions', 'Get Directions'),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
+                                          style: const TextStyle(
                                             fontSize: 10.5,
                                             fontWeight: FontWeight.w700,
                                             color: AppTheme.gsNavy,
@@ -2693,13 +2693,13 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.videocam_rounded, size: 12, color: Color(0xFF0284C7)),
-                                    SizedBox(width: 4),
+                                    const Icon(Icons.videocam_rounded, size: 12, color: Color(0xFF0284C7)),
+                                    const SizedBox(width: 4),
                                     Flexible(
                                       child: Text(_tr('online_consultation_available', 'Online Consultation Available'),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
+                                        style: const TextStyle(
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w800,
                                           color: Color(0xFF0369A1),
@@ -2721,13 +2721,13 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.local_hospital_rounded, size: 12, color: Color(0xFF059669)),
-                                    SizedBox(width: 4),
+                                    const Icon(Icons.local_hospital_rounded, size: 12, color: Color(0xFF059669)),
+                                    const SizedBox(width: 4),
                                     Flexible(
                                       child: Text(_tr('clinic_visit_available', 'Clinic Visit Available'),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
+                                        style: const TextStyle(
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w800,
                                           color: Color(0xFF047857),
@@ -2857,7 +2857,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                         },
                         icon: const Icon(Icons.calendar_month_rounded, size: 14),
                         label: Text(_tr('book_visit', 'Book Visit'),
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

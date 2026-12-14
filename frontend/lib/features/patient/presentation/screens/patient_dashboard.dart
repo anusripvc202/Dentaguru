@@ -27,7 +27,6 @@ import '../widgets/book_consultation_fab.dart';
 import '../widgets/appointment_management_dialog.dart';
 import '../widgets/gs_health_patient_sponsored_banner.dart';
 import '../../../../core/widgets/need_help_card.dart';
-import 'doctor_profile_screen.dart';
 import 'find_doctors_screen.dart';
 import 'my_favourite_clinics_screen.dart';
 import 'my_favourite_doctors_screen.dart';
@@ -464,7 +463,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       const SizedBox(height: 12),
 
                       // Pain Severity Segmented Buttons (Single Line)
-                      Text(PatientLocaleService().t('pain_severity_level'), style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: AppTheme.textMuted)),
+                      Text(PatientLocaleService().t('pain_severity_level'), style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: AppTheme.textMuted)),
                       const SizedBox(height: 8),
                       Row(
                         children: [
@@ -785,7 +784,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                               borderRadius: BorderRadius.circular(8),
                                             ),
                                             child: Text(PatientLocaleService().t('new_badge'),
-                                              style: TextStyle(fontSize: 8.5, color: Colors.white, fontWeight: FontWeight.bold),
+                                              style: const TextStyle(fontSize: 8.5, color: Colors.white, fontWeight: FontWeight.bold),
                                             ),
                                           ),
                                       ],
@@ -1635,7 +1634,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(PatientLocaleService().t('your_smile_cared_for'),
-                        style: TextStyle(
+                        style: const TextStyle(
                           color: Colors.white,
                           fontSize: 10,
                           fontWeight: FontWeight.w800,
@@ -2654,10 +2653,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.delete_outline_rounded, size: 13, color: AppTheme.gsRed),
-                              SizedBox(width: 3),
+                              const Icon(Icons.delete_outline_rounded, size: 13, color: AppTheme.gsRed),
+                              const SizedBox(width: 3),
                               Text(PatientLocaleService().t('delete'),
-                                style: TextStyle(
+                                style: const TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w700,
                                   color: AppTheme.gsRed,
@@ -2687,7 +2686,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       builder: (dialogCtx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: Text(PatientLocaleService().t('delete_referral'),
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
         ),
         content: Text(
           'Permanently delete the referral for $patientName? This cannot be undone.',
@@ -2696,7 +2695,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: Text(PatientLocaleService().t('cancel'), style: TextStyle(fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
+            child: Text(PatientLocaleService().t('cancel'), style: const TextStyle(fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
           ),
           ElevatedButton(
             key: Key('confirm_delete_patient_referral_$refId'),
@@ -2707,7 +2706,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               elevation: 0,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
-            child: Text(PatientLocaleService().t('delete'), style: TextStyle(fontWeight: FontWeight.w700)),
+            child: Text(PatientLocaleService().t('delete'), style: const TextStyle(fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -2813,7 +2812,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(PatientLocaleService().t('prescriptions'),
-                              style: TextStyle(
+                              style: const TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w700,
                                 color: AppTheme.textDark,
@@ -2884,7 +2883,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(PatientLocaleService().t('diagnostics'),
-                              style: TextStyle(
+                              style: const TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w700,
                                 color: AppTheme.textDark,
@@ -2959,7 +2958,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(PatientLocaleService().t('recent_previous_visits'),
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,
                           color: AppTheme.textDark,
@@ -3386,7 +3385,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           },
                           icon: const Icon(Icons.unfold_less_rounded, size: 18),
                           label: Text(PatientLocaleService().t('show_less'),
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
                             ),
@@ -4107,7 +4106,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
                 icon: const Icon(Icons.info_outline_rounded, size: 15),
                 label: Text(PatientLocaleService().t('details'),
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                 ),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.textDark,
@@ -4133,7 +4132,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   ),
                   icon: const Icon(Icons.edit_calendar_outlined, size: 15),
                   label: Text(PatientLocaleService().t('reschedule'),
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                   ),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AppTheme.gsNavy,
@@ -4177,7 +4176,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           ),
                           const SizedBox(width: 8),
                           Text(PatientLocaleService().t('cancelling'),
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
                               color: Color(0xFFFE3434),
@@ -4185,7 +4184,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           ),
                         ] else
                           Text(PatientLocaleService().t('cancel_visit'),
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
                               color: Color(0xFFFE3434),
@@ -4235,7 +4234,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             TextButton(
               onPressed: () => Navigator.of(dialogCtx).pop(false),
               child: Text(PatientLocaleService().t('keep_visit'),
-                style: TextStyle(
+                style: const TextStyle(
                   fontWeight: FontWeight.w700,
                   color: AppTheme.gsNavy,
                 ),
@@ -4253,7 +4252,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
               ),
               child: Text(PatientLocaleService().t('confirm_cancel_visit'),
-                style: TextStyle(fontWeight: FontWeight.w700),
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
             ),
           ],
@@ -4647,7 +4646,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
                 const SizedBox(height: 14),
                 Text(PatientLocaleService().t('no_prescriptions_yet'),
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
                     color: AppTheme.textDark,
@@ -4656,7 +4655,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
                 const SizedBox(height: 6),
                 Text(PatientLocaleService().t('no_prescriptions_sub'),
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 13.5,
                     color: Color(0xFF64748B),
                     height: 1.4,
@@ -4676,7 +4675,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   ),
                   icon: const Icon(Icons.camera_alt_rounded, size: 17),
                   label: Text(PatientLocaleService().t('capture_upload_prescription'),
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.gsNavy,
@@ -4876,7 +4875,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   Row(
                     children: [
                       Text(PatientLocaleService().t('e_prescription'),
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w800,
                           color: Color(0xFF64748B),
@@ -5189,7 +5188,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
                 const SizedBox(height: 14),
                 Text(PatientLocaleService().t('no_records_yet'),
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
                     color: AppTheme.textDark,
@@ -5198,7 +5197,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
                 const SizedBox(height: 6),
                 Text(PatientLocaleService().t('no_records_sub'),
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 13.5,
                     color: Color(0xFF64748B),
                     height: 1.4,
@@ -5218,7 +5217,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   ),
                   icon: const Icon(Icons.camera_alt_rounded, size: 17),
                   label: Text(PatientLocaleService().t('capture_upload_record'),
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.gsNavy,
@@ -5441,7 +5440,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
                 const SizedBox(height: 14),
                 Text(PatientLocaleService().t('no_xrays_reports_yet'),
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 17,
                     color: AppTheme.textDark,
@@ -5451,7 +5450,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 const SizedBox(height: 6),
                 Text(PatientLocaleService().t('no_xrays_reports_sub'),
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 13.5,
                     color: Color(0xFF64748B),
                     height: 1.4,
@@ -5532,7 +5531,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             ),
             const SizedBox(height: 14),
             Text(PatientLocaleService().t('no_diagnostics_yet'),
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
                 color: AppTheme.textDark,
@@ -5541,7 +5540,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             ),
             const SizedBox(height: 6),
             Text(PatientLocaleService().t('no_diagnostics_sub'),
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 13.5,
                 color: Color(0xFF64748B),
                 height: 1.4,
@@ -5925,15 +5924,15 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 children: [
                   Row(
                     children: [
-                      Icon(
+                      const Icon(
                         Icons.verified_user_rounded,
                         size: 14,
                         color: AppTheme.gsNavy,
                       ),
-                      SizedBox(width: 6),
+                      const SizedBox(width: 6),
                       Expanded(
                         child: Text(PatientLocaleService().t('shared_with_fav_doctors'),
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                             color: AppTheme.gsNavy,
@@ -5988,14 +5987,14 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Text(PatientLocaleService().t('revoke'),
-                                      style: TextStyle(
+                                      style: const TextStyle(
                                         fontSize: 10,
                                         fontWeight: FontWeight.bold,
                                         color: Color(0xFFFE3434),
                                       ),
                                     ),
-                                    SizedBox(width: 2),
-                                    Icon(Icons.close_rounded, size: 13, color: Color(0xFFFE3434)),
+                                    const SizedBox(width: 2),
+                                    const Icon(Icons.close_rounded, size: 13, color: Color(0xFFFE3434)),
                                   ],
                                 ),
                               ),
@@ -6011,11 +6010,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
           else
             Row(
               children: [
-                Icon(Icons.lock_outline_rounded, size: 13, color: AppTheme.textMuted),
-                SizedBox(width: 4),
+                const Icon(Icons.lock_outline_rounded, size: 13, color: AppTheme.textMuted),
+                const SizedBox(width: 4),
                 Expanded(
                   child: Text(PatientLocaleService().t('private_until_shared'),
-                    style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                    style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
@@ -6318,7 +6317,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 Text(PatientLocaleService().t('supported_formats_20mb'),
-                                  style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                  style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ],
@@ -6363,7 +6362,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
 
                       // 1. Record Name
                       Text(PatientLocaleService().t('record_name'),
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
                           color: AppTheme.textDark,
@@ -6393,7 +6392,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
 
                       // 2. Record Category
                       Text(PatientLocaleService().t('record_category'),
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
                           color: AppTheme.textDark,
@@ -6434,7 +6433,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
 
                       // 3. Description (optional)
                       Text(PatientLocaleService().t('description_optional'),
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
                           color: AppTheme.textDark,
@@ -6511,7 +6510,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                     ),
                                     const SizedBox(height: 2),
                                     Text(PatientLocaleService().t('encrypted_vault_note'),
-                                      style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                      style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
                                     ),
                                   ],
                                 )
@@ -6555,7 +6554,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                         ),
                                         TextButton(
                                           onPressed: isSubmitting ? null : handlePickFile,
-                                          child: Text(PatientLocaleService().t('change'), style: TextStyle(fontSize: 12)),
+                                          child: Text(PatientLocaleService().t('change'), style: const TextStyle(fontSize: 12)),
                                         ),
                                       ],
                                     ),
@@ -6723,7 +6722,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 builder: (dCtx) => AlertDialog(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   title: Text(PatientLocaleService().t('confirm_record_sharing'),
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   content: Text(
                     'Share ${selectedRecordIds.length} health ${selectedRecordIds.length == 1 ? 'record' : 'records'} with ${doc.name} (${doc.specialty})?\n\nYou can revoke this permission at any time from your Records tab.',
@@ -6821,14 +6820,14 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(PatientLocaleService().t('share_with_fav_doctor'),
-                                style: TextStyle(
+                                style: const TextStyle(
                                   fontSize: 17,
                                   fontWeight: FontWeight.bold,
                                   color: AppTheme.textDark,
                                 ),
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              Text(
+                              const Text(
                                 'Grant secure view & download access to your selected specialist',
                                 style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
                                 overflow: TextOverflow.ellipsis,
@@ -6886,7 +6885,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             const Icon(Icons.person_add_alt_1_rounded, size: 28, color: AppTheme.primaryBlue),
                             const SizedBox(height: 8),
                             Text(PatientLocaleService().t('no_favourite_doctors'),
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                             ),
                             const SizedBox(height: 4),
                             const Text(
@@ -7118,7 +7117,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       builder: (dCtx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(PatientLocaleService().t('revoke_doctor_access'),
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
         ),
         content: Text(
           'Remove $doctorName\'s access to "$recordTitle"? They will immediately lose permission to view or download this record.',
@@ -7174,7 +7173,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       builder: (dCtx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(PatientLocaleService().t('delete_health_record_q'),
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
         ),
         content: Text(
           'Are you sure you want to permanently delete "$title"? Any doctors this record was shared with will also lose access.',
@@ -7400,7 +7399,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(PatientLocaleService().t('clinical_patient_notes'),
-                                  style: TextStyle(
+                                  style: const TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.bold,
                                     color: AppTheme.textDark,
@@ -7437,10 +7436,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                   child: Column(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
-                                      CircularProgressIndicator(strokeWidth: 2),
-                                      SizedBox(height: 8),
+                                      const CircularProgressIndicator(strokeWidth: 2),
+                                      const SizedBox(height: 8),
                                       Text(PatientLocaleService().t('loading_secure_preview'),
-                                        style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                                        style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
                                       ),
                                     ],
                                   ),
@@ -7542,7 +7541,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           )
                         else if (type == 'prescription' && items.isNotEmpty) ...[
                           Text(PatientLocaleService().t('prescribed_medications'),
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 13,
                               color: AppTheme.textDark,
@@ -7603,7 +7602,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           );
                         },
                         icon: const Icon(Icons.share_rounded, size: 16),
-                        label: Text(PatientLocaleService().t('share'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                        label: Text(PatientLocaleService().t('share'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: const Color(0xFF012A58),
                           side: const BorderSide(color: Color(0xFF012A58)),
@@ -7622,7 +7621,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         },
                         icon: const Icon(Icons.download_rounded, size: 16),
                         label: Text(PatientLocaleService().t('download_document'),
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                           overflow: TextOverflow.ellipsis,
                         ),
                         style: ElevatedButton.styleFrom(
@@ -8353,16 +8352,16 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(PatientLocaleService().t('need_help'),
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 1.0,
                             color: Color(0xFF64748B),
                           ),
                         ),
-                        SizedBox(height: 10),
+                        const SizedBox(height: 10),
                         Text(PatientLocaleService().t('helpline_desc'),
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 15,
                             color: Color(0xFF475569),
                             height: 1.45,
@@ -8832,11 +8831,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
           children: [
-            Icon(Icons.support_agent_rounded, color: AppTheme.gsNavy, size: 24),
-            SizedBox(width: 10),
+            const Icon(Icons.support_agent_rounded, color: AppTheme.gsNavy, size: 24),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(PatientLocaleService().t('helpline_title'),
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -8847,7 +8846,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(PatientLocaleService().t('helpline_desc'),
-              style: TextStyle(fontSize: 13.5, color: Color(0xFF475569)),
+              style: const TextStyle(fontSize: 13.5, color: Color(0xFF475569)),
             ),
             const SizedBox(height: 12),
             SelectableText(
@@ -8864,7 +8863,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
           TextButton(
             onPressed: () => Navigator.of(dialogCtx).pop(),
             child: Text(PatientLocaleService().t('close'),
-              style: TextStyle(
+              style: const TextStyle(
                 color: Color(0xFF64748B),
                 fontWeight: FontWeight.w700,
               ),
@@ -8952,7 +8951,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(PatientLocaleService().t('logged_out_msg')),
-        duration: Duration(seconds: 2),
+        duration: const Duration(seconds: 2),
       ),
     );
     try {
@@ -8966,7 +8965,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Text(PatientLocaleService().t('terms_of_use'),
-          style: TextStyle(
+          style: const TextStyle(
             fontWeight: FontWeight.w800,
             color: AppTheme.gsNavy,
           ),
@@ -8989,7 +8988,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             key: const Key('close_terms_dialog_button'),
             onPressed: () => Navigator.of(ctx).pop(),
             child: Text(PatientLocaleService().t('close'),
-              style: TextStyle(
+              style: const TextStyle(
                 color: AppTheme.gsNavy,
                 fontWeight: FontWeight.w700,
               ),
@@ -9006,7 +9005,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Text(PatientLocaleService().t('privacy_policy'),
-          style: TextStyle(
+          style: const TextStyle(
             fontWeight: FontWeight.w800,
             color: AppTheme.gsNavy,
           ),
@@ -9029,7 +9028,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             key: const Key('close_privacy_dialog_button'),
             onPressed: () => Navigator.of(ctx).pop(),
             child: Text(PatientLocaleService().t('close'),
-              style: TextStyle(
+              style: const TextStyle(
                 color: AppTheme.gsNavy,
                 fontWeight: FontWeight.w700,
               ),
@@ -9046,21 +9045,21 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       builder: (dialogCtx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Text(PatientLocaleService().t('delete_account_q'),
-          style: TextStyle(
+          style: const TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
             color: AppTheme.textDark,
           ),
         ),
         content: Text(PatientLocaleService().t('delete_account_confirm_msg'),
-          style: TextStyle(fontSize: 14, color: Color(0xFF475569), height: 1.4),
+          style: const TextStyle(fontSize: 14, color: Color(0xFF475569), height: 1.4),
         ),
         actions: [
           TextButton(
             key: const Key('cancel_delete_account_button'),
             onPressed: () => Navigator.of(dialogCtx).pop(false),
             child: Text(PatientLocaleService().t('cancel'),
-              style: TextStyle(
+              style: const TextStyle(
                 fontWeight: FontWeight.w700,
                 color: AppTheme.gsNavy,
               ),
@@ -9078,7 +9077,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               ),
             ),
             child: Text(PatientLocaleService().t('delete_account_btn'),
-              style: TextStyle(fontWeight: FontWeight.w700),
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
         ],

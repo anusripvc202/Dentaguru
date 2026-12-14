@@ -34,7 +34,6 @@ class _CertificatePdfDocumentViewState
   static int _viewCounter = 0;
   late String _blobUrl;
   late String _viewType;
-  html.IFrameElement? _iframe;
 
   @override
   void initState() {
@@ -61,7 +60,6 @@ class _CertificatePdfDocumentViewState
         ..style.height = '100%'
         ..style.backgroundColor = '#F1F5F9'
         ..style.borderRadius = '10px';
-      _iframe = frame;
       return frame;
     });
   }
@@ -81,7 +79,6 @@ class _CertificatePdfDocumentViewState
 
   @override
   void dispose() {
-    _iframe = null;
     try {
       html.Url.revokeObjectUrl(_blobUrl);
     } catch (_) {}

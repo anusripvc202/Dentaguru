@@ -192,9 +192,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     ),
                   ],
                 ),
-                child: Row(
+                child: const Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: const [
+                  children: [
                     Icon(Icons.auto_awesome_rounded, color: AppTheme.brandOrange, size: 14),
                     SizedBox(width: 6),
                     Flexible(
@@ -299,8 +299,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: const [
+          const Row(
+            children: [
               Icon(Icons.apps_rounded, color: AppTheme.primaryBlue, size: 22),
               SizedBox(width: 8),
               Expanded(
@@ -578,8 +578,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: const [
+          const Row(
+            children: [
               Icon(Icons.star_rounded, color: AppTheme.brandOrange, size: 22),
               SizedBox(width: 8),
               Expanded(
@@ -673,8 +673,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: const [
+          const Row(
+            children: [
               Icon(Icons.verified_user_rounded, color: AppTheme.primaryBlue, size: 22),
               SizedBox(width: 8),
               Expanded(
@@ -841,8 +841,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: const [
+          const Row(
+            children: [
               Icon(Icons.route_rounded, color: AppTheme.primaryBlue, size: 22),
               SizedBox(width: 8),
               Expanded(
@@ -958,8 +958,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: const [
+          const Row(
+            children: [
               Icon(Icons.format_quote_rounded, color: AppTheme.brandOrange, size: 24),
               SizedBox(width: 6),
               Expanded(
@@ -1050,13 +1050,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         ),
         borderRadius: BorderRadius.circular(22),
       ),
-      child: Column(
+      child: const Column(
         children: [
-          const Center(
+          Center(
             child: DentaGuruLogo(height: 68, darkBg: true),
           ),
-          const SizedBox(height: 18),
-          const Text(
+          SizedBox(height: 18),
+          Text(
             'Ready to Experience GS HEALTH?',
             style: TextStyle(
               color: Colors.white,
@@ -1064,7 +1064,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               fontWeight: FontWeight.bold,
             ),
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: 6),
         ],
       ),
     );

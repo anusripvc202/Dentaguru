@@ -198,10 +198,10 @@ class ReferralSlotSelectorPanelState extends State<ReferralSlotSelectorPanel> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              CircleAvatar(
+              const CircleAvatar(
                 radius: 20,
                 backgroundColor: AppTheme.gsNavy,
-                child: const Icon(Icons.medical_services_rounded, color: Colors.white, size: 18),
+                child: Icon(Icons.medical_services_rounded, color: Colors.white, size: 18),
               ),
               const SizedBox(width: 10),
               Expanded(

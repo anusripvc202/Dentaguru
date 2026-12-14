@@ -82,7 +82,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
   DateTime _selectedDate = DateTime.now().add(const Duration(days: 1));
   String? _selectedTimeSlot;
   DoctorAvailabilityModel? _doctorAvailability;
-  Map<String, DoctorAvailabilityModel> _configuredDateMap = {};
+  final Map<String, DoctorAvailabilityModel> _configuredDateMap = {};
   bool _isLoadingSlots = false;
 
   // Step 3: Reason & Symptoms (dynamic per selected doctor's specialty)
@@ -837,17 +837,17 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
           child: filteredDoctors.isEmpty
               ? Center(
                   child: Padding(
-                    padding: EdgeInsets.all(24),
+                    padding: const EdgeInsets.all(24),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.person_search_rounded, size: 40, color: AppTheme.textMuted),
-                        SizedBox(height: 8),
+                        const Icon(Icons.person_search_rounded, size: 40, color: AppTheme.textMuted),
+                        const SizedBox(height: 8),
                         Text(PatientLocaleService().t('no_doctors_found'),
-                          style: TextStyle(fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                          style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.textDark),
                         ),
-                        SizedBox(height: 4),
-                        Text(
+                        const SizedBox(height: 4),
+                        const Text(
                           'Try clearing your search or selecting "All" specialties.',
                           style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
                           textAlign: TextAlign.center,
@@ -1002,7 +1002,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                 padding: const EdgeInsets.symmetric(vertical: 13),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              child: Text(PatientLocaleService().t('next_select_date_time'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+              child: Text(PatientLocaleService().t('next_select_date_time'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
             ),
           ),
         ),
@@ -1059,7 +1059,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                   ),
                   TextButton(
                     onPressed: () => setState(() => _currentStep = 1),
-                    child: Text(PatientLocaleService().t('change'), style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    child: Text(PatientLocaleService().t('change'), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
                 ],
               ),
@@ -1069,7 +1069,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
 
           // Consultation Mode Selector (In-Person vs Online) — respects doctor's supported modes
           Text(PatientLocaleService().t('consultation_type'),
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
           ),
           const SizedBox(height: 8),
           Builder(
@@ -1275,7 +1275,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
           const SizedBox(height: 16),
 
           // Date Selection Section
-          Text(PatientLocaleService().t('select_appt_date_step'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark)),
+          Text(PatientLocaleService().t('select_appt_date_step'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark)),
           const SizedBox(height: 8),
 
           // Horizontal Date Selector (Today + Next 14 Days)
@@ -1372,7 +1372,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
             children: [
               Expanded(
                 child: Text(PatientLocaleService().t('select_slot_step'),
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -1416,13 +1416,13 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
 
           if (_isLoadingSlots)
             Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
+              padding: const EdgeInsets.symmetric(vertical: 24),
               child: Center(
                 child: Column(
                   children: [
-                    SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2)),
-                    SizedBox(height: 8),
-                    Text(PatientLocaleService().t('fetching_availability'), style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+                    const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2)),
+                    const SizedBox(height: 8),
+                    Text(PatientLocaleService().t('fetching_availability'), style: const TextStyle(fontSize: 12, color: AppTheme.textMuted)),
                   ],
                 ),
               ),
@@ -1614,10 +1614,10 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(PatientLocaleService().t('notify_earlier_slot'),
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.textDark),
                         overflow: TextOverflow.ellipsis,
                       ),
-                      Text(
+                      const Text(
                         'Get instant alerts when the doctor finishes early',
                         style: TextStyle(fontSize: 10.5, color: AppTheme.textMuted),
                         overflow: TextOverflow.ellipsis,
@@ -1628,7 +1628,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                 Switch(
                   key: const Key('booking_notify_earlier_slots_switch'),
                   value: _notifyEarlierSlots,
-                  activeColor: AppTheme.primaryBlue,
+                  activeThumbColor: AppTheme.primaryBlue,
                   onChanged: _isSavingNotifPref ? null : _toggleEarlierSlotNotification,
                 ),
               ],
@@ -1649,7 +1649,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(PatientLocaleService().t('consultation_reason'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark)),
+          Text(PatientLocaleService().t('consultation_reason'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark)),
           const SizedBox(height: 8),
 
           DropdownButtonFormField<String>(
@@ -1667,7 +1667,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
           ),
           const SizedBox(height: 16),
 
-          Text(PatientLocaleService().t('symptoms_notes'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark)),
+          Text(PatientLocaleService().t('symptoms_notes'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark)),
           const SizedBox(height: 8),
 
           TextField(
@@ -1683,7 +1683,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
           ),
           const SizedBox(height: 16),
 
-          Text(PatientLocaleService().t('pain_severity_level'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark)),
+          Text(PatientLocaleService().t('pain_severity_level'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark)),
           const SizedBox(height: 8),
 
           Row(
@@ -1739,7 +1739,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                 padding: const EdgeInsets.symmetric(vertical: 13),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              child: Text(PatientLocaleService().t('next_review_booking'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+              child: Text(PatientLocaleService().t('next_review_booking'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
             ),
           ),
         ],
@@ -1759,7 +1759,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(PatientLocaleService().t('review_appointment_details'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppTheme.textDark)),
+          Text(PatientLocaleService().t('review_appointment_details'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppTheme.textDark)),
           const SizedBox(height: 12),
 
           if (_activeSlotLock != null && _lockSecondsRemaining > 0) ...[
@@ -1988,11 +1988,11 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.videocam_rounded, size: 18, color: Color(0xFF0284C7)),
-                        SizedBox(width: 6),
+                        const Icon(Icons.videocam_rounded, size: 18, color: Color(0xFF0284C7)),
+                        const SizedBox(width: 6),
                         Flexible(
                           child: Text(PatientLocaleService().t('video_consultation_enabled'),
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w800,
                               color: Color(0xFF0369A1),
@@ -2019,7 +2019,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                         },
                         icon: const Icon(Icons.video_call_rounded, size: 17),
                         label: Text(PatientLocaleService().t('access_video_room'),
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
                         ),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: const Color(0xFF0284C7),
@@ -2047,7 +2047,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                   padding: const EdgeInsets.symmetric(vertical: 13),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-                child: Text(PatientLocaleService().t('view_in_my_appointments'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                child: Text(PatientLocaleService().t('view_in_my_appointments'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
               ),
             ),
           ],

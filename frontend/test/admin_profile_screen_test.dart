@@ -6,7 +6,6 @@ import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/core/services/session_service.dart';
 import 'package:dentaguru/features/admin/presentation/screens/admin_dashboard.dart';
 import 'package:dentaguru/features/admin/presentation/screens/admin_profile_screen.dart';
-import 'package:dentaguru/features/admin/presentation/screens/admin_referrals_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
