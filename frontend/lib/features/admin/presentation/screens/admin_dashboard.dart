@@ -22,7 +22,9 @@ import '../widgets/admin_global_visits_calendar.dart';
 import '../widgets/admin_doctor_activity_calendar.dart';
 import '../widgets/admin_activity_calendar_panel.dart';
 import '../widgets/admin_data_export_panel.dart';
+import '../../../admin_web/admin_web_metrics_service.dart';
 import '../../../admin_web/admin_web_portal_scope.dart';
+import '../../../admin_web/admin_web_session_guard.dart';
 import '../../../admin_web/presentation/widgets/admin_web_overview_panel.dart';
 import '../../../admin_web/presentation/widgets/admin_web_activity_calendar_panel.dart';
 import '../../../admin_web/presentation/widgets/admin_web_doctor_calendar_panel.dart';
@@ -51,6 +53,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   late int _selectedNavIndex = widget.initialTab; // 0: Overview, 1: Clinics, 2: Dentists, 3: Patients, 4: Appointments, 5: Revenue, 6: Reports, 7: Reviews, 8: Settings, 9: Sub-Admins, 13: Requests
   final PatientProblemService _problemService = PatientProblemService();
+  final AdminWebMetricsService _adminWebMetrics = AdminWebMetricsService();
+  bool _isAdminWebPortal = false;
+  bool _adminWebMetricsBound = false;
 
   bool _isOverviewLoading = false;
   String? _overviewError;
@@ -160,6 +165,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             table: 'medical_records',
             callback: (_) => _scheduleAdminRealtimeRefresh('medical_records'),
           )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'users',
+            callback: (_) => _scheduleAdminRealtimeRefresh('users'),
+          )
           .subscribe((status, err) {
             if (status == RealtimeSubscribeStatus.channelError ||
                 status == RealtimeSubscribeStatus.timedOut ||
@@ -170,6 +181,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               _adminRealtimeDisconnected = false;
               if (mounted) {
                 _problemService.syncAllDataFromApi(forceRefresh: true);
+                if (_isAdminWebPortal) {
+                  _adminWebMetrics.scheduleDebouncedRefresh(force: true);
+                }
               }
             }
           });
@@ -208,10 +222,28 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isWebPortal = AdminWebPortalScope.isActive(context);
+    _isAdminWebPortal = isWebPortal;
+    if (isWebPortal && !_adminWebMetricsBound) {
+      _adminWebMetricsBound = true;
+      _adminWebMetrics.addListener(_onServiceUpdate);
+      unawaited(_adminWebMetrics.refreshMetrics(force: true));
+    }
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       setState(() {});
       _syncLiveAppointmentsAndScheduleQuietly();
+      if (_isAdminWebPortal) {
+        _adminWebMetrics.scheduleDebouncedRefresh(
+          delay: const Duration(milliseconds: 250),
+          force: true,
+        );
+      }
     }
   }
 
@@ -287,8 +319,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       if (tables.contains('medical_records')) {
         _problemService.syncMedicalRecordsFromApi();
       }
+      if (tables.contains('users')) {
+        _problemService.syncPatientsFromApi();
+        _problemService.syncSubAdminsFromApi();
+      }
       if (tables.contains('notifications') || tables.isNotEmpty) {
         _problemService.syncNotificationsFromApi(role: 'Admin');
+      }
+      if (_isAdminWebPortal && tables.isNotEmpty) {
+        _adminWebMetrics.scheduleDebouncedRefresh(
+          delay: const Duration(milliseconds: 450),
+          force: true,
+        );
       }
     });
   }
@@ -306,6 +348,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     }
     _entryController.dispose();
     _pulseController.dispose();
+    if (_adminWebMetricsBound) {
+      _adminWebMetrics.removeListener(_onServiceUpdate);
+      _adminWebMetricsBound = false;
+    }
     _problemService.setAdminMode(false);
     _problemService.removeListener(_onServiceUpdate);
     super.dispose();
@@ -1750,6 +1796,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       }
       _selectedNavIndex = index;
     });
+    if (index == 0 && _isAdminWebPortal) {
+      _adminWebMetrics.scheduleDebouncedRefresh(
+        delay: const Duration(milliseconds: 150),
+        force: true,
+      );
+    }
     if (index == 2) {
       _problemService.syncDoctorsFromApi(includeUnavailable: true);
     }
@@ -1906,6 +1958,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       });
     }
     try {
+      Future<AdminWebMetricsSnapshot?>? webMetricsFuture;
+      if (_isAdminWebPortal) {
+        await AdminWebSessionGuard().handleResumeRefresh();
+        webMetricsFuture = _adminWebMetrics.refreshMetrics(force: true);
+      }
       final apptFuture = ApiService().fetchAllAppointmentsForAdmin();
       final liveSchedFuture = ApiService().fetchLiveSchedulingStatus();
       final rulesFuture = ApiService().fetchSchedulingRules();
@@ -1915,6 +1972,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       final rows = await apptFuture;
       final liveSchedRes = await liveSchedFuture;
       await rulesFuture;
+      if (webMetricsFuture != null) {
+        await webMetricsFuture;
+      }
       if (mounted) {
         final earlyItems = deduplicateAdminAppointments(
           rows
@@ -3968,16 +4028,139 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     );
 
     if (AdminWebPortalScope.isActive(context)) {
+      final webMetrics = _adminWebMetrics.snapshot;
+      final webError = _adminWebMetrics.errorMessage ?? _overviewError;
+      final webLoading = _adminWebMetrics.isLoading || (_isOverviewLoading && webMetrics == null);
+      final webOverviewStats = <AdminStatCardData>[
+        AdminStatCardData(
+          id: 'waiting',
+          label: 'Requests awaiting a doctor',
+          value: webMetrics?.requestsAwaitingDoctor,
+          icon: Icons.hourglass_bottom_rounded,
+          accentRed: true,
+          onTap: () => _selectAdminNavSection(13),
+        ),
+        AdminStatCardData(
+          id: 'pending_doctors',
+          label: 'Doctors pending verification',
+          value: webMetrics?.doctorsPendingVerification,
+          icon: Icons.verified_user_outlined,
+          accentRed: (webMetrics?.doctorsPendingVerification ?? 0) > 0,
+          onTap: () => _selectAdminNavSection(2, showPendingOnly: true),
+        ),
+        AdminStatCardData(
+          id: 'patients',
+          label: 'Patients',
+          value: webMetrics?.patients,
+          icon: Icons.people_outline_rounded,
+          onTap: () => _selectAdminNavSection(3),
+        ),
+        AdminStatCardData(
+          id: 'dentists',
+          label: 'Doctors',
+          value: webMetrics?.doctors,
+          icon: Icons.medical_services_outlined,
+          onTap: () => _selectAdminNavSection(2),
+        ),
+        AdminStatCardData(
+          id: 'clinics',
+          label: 'Clinics',
+          value: webMetrics?.clinics,
+          icon: Icons.local_hospital_outlined,
+          accentRed: true,
+          onTap: () => _selectAdminNavSection(1),
+        ),
+        AdminStatCardData(
+          id: 'appointments',
+          label: 'Total Appointments',
+          value: webMetrics?.totalAppointments,
+          icon: Icons.calendar_today_outlined,
+          onTap: () {
+            setState(() => _adminApptStatusFilter = 'All');
+            _selectAdminNavSection(4);
+          },
+        ),
+        AdminStatCardData(
+          id: 'pending_appointments',
+          label: 'Pending Appointments',
+          value: webMetrics?.pendingAppointments,
+          icon: Icons.schedule_outlined,
+          accentRed: (webMetrics?.pendingAppointments ?? 0) > 0,
+          onTap: () {
+            setState(() => _adminApptStatusFilter = 'Pending');
+            _selectAdminNavSection(4);
+          },
+        ),
+        AdminStatCardData(
+          id: 'completed_appointments',
+          label: 'Completed Appointments',
+          value: webMetrics?.completedAppointments,
+          icon: Icons.task_alt_rounded,
+          onTap: () {
+            setState(() => _adminApptStatusFilter = 'Completed');
+            _selectAdminNavSection(4);
+          },
+        ),
+        AdminStatCardData(
+          id: 'cancelled_appointments',
+          label: 'Cancelled Appointments',
+          value: webMetrics?.cancelledAppointments,
+          icon: Icons.cancel_outlined,
+          accentRed: (webMetrics?.cancelledAppointments ?? 0) > 0,
+          onTap: () {
+            setState(() => _adminApptStatusFilter = 'Cancelled');
+            _selectAdminNavSection(4);
+          },
+        ),
+        AdminStatCardData(
+          id: 'total_referrals',
+          label: 'Total Referrals',
+          value: webMetrics?.totalReferrals,
+          icon: Icons.share_outlined,
+          onTap: () => _selectAdminNavSection(11),
+        ),
+        AdminStatCardData(
+          id: 'pending_referrals',
+          label: 'Pending Referrals',
+          value: webMetrics?.pendingReferrals,
+          icon: Icons.pending_actions_outlined,
+          accentRed: (webMetrics?.pendingReferrals ?? 0) > 0,
+          onTap: () => _selectAdminNavSection(11),
+        ),
+        AdminStatCardData(
+          id: 'sub_admins',
+          label: 'Active Coordinators',
+          value: webMetrics?.activeCoordinators,
+          restricted: webMetrics != null && webMetrics.activeCoordinators == null,
+          icon: Icons.supervisor_account_rounded,
+          onTap: () => _selectAdminNavSection(9),
+        ),
+        AdminStatCardData(
+          id: 'districts',
+          label: 'Districts',
+          value: webMetrics?.districts,
+          icon: Icons.map_rounded,
+          onTap: () => _selectAdminNavSection(14),
+        ),
+        AdminStatCardData(
+          id: 'assignments',
+          label: 'Assignments & Audit',
+          value: webMetrics?.assignments,
+          icon: Icons.assignment_ind_rounded,
+          onTap: () => _selectAdminNavSection(15),
+        ),
+      ];
+
       return AdminWebOverviewPanel(
-        isLoading: _isOverviewLoading,
-        errorMessage: _overviewError,
+        isLoading: webLoading,
+        errorMessage: webError,
         onRetry: _refreshOverviewData,
         onRefresh: _refreshOverviewData,
-        waitingCount: waiting.length,
+        waitingCount: webMetrics?.requestsAwaitingDoctor ?? waiting.length,
         onAssign: handleAssignTap,
-        onOpenActivityCalendar: () => setState(() => _selectedNavIndex = 18),
-        onOpenDataExport: () => setState(() => _selectedNavIndex = 19),
-        stats: overviewStats,
+        onOpenActivityCalendar: () => _selectAdminNavSection(18),
+        onOpenDataExport: () => _selectAdminNavSection(19),
+        stats: webOverviewStats,
         clinicsAction: clinicsAct,
         referralsAction: referralsAct,
         sponsoredAction: sponsoredAct,
@@ -3985,17 +4168,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         ads: ads,
         appointments: appointments,
         onAppointmentTap: handleApptTap,
-        onViewAllAppointments: () => setState(() => _selectedNavIndex = 4),
+        onViewAllAppointments: () {
+          setState(() => _adminApptStatusFilter = 'All');
+          _selectAdminNavSection(4);
+        },
         recentRequests: _problemService.requests,
-        onViewAllRequests: () => setState(() => _selectedNavIndex = 13),
+        onViewAllRequests: () => _selectAdminNavSection(13),
         recentReferrals: allReferrals,
-        onViewAllReferrals: () => setState(() => _selectedNavIndex = 11),
+        onViewAllReferrals: () => _selectAdminNavSection(11),
         recentDoctors: doctors.reversed.toList(),
         onViewAllDoctors: () => _selectAdminNavSection(2),
         recentClinics: clinics.reversed.toList(),
-        onViewAllClinics: () => setState(() => _selectedNavIndex = 1),
+        onViewAllClinics: () => _selectAdminNavSection(1),
         recentPatients: patients.reversed.toList(),
-        onViewAllPatients: () => setState(() => _selectedNavIndex = 3),
+        onViewAllPatients: () => _selectAdminNavSection(3),
       );
     }
 
