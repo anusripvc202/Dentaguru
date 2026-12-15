@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../utils/doctor_search_helper.dart';
 import '../constants/api_constants.dart';
 import '../constants/booking_rules_config.dart';
 import '../models/medical_specialty_model.dart';
@@ -281,8 +282,6 @@ class ApiService {
     final base = _headers;
     return {
       ...base,
-      if (!base.containsKey('Authorization') && effectiveUserId.isNotEmpty)
-        'Authorization': 'Bearer sb_direct_$effectiveUserId',
       if (effectiveUserId.isNotEmpty) 'x-user-id': effectiveUserId,
     };
   }
@@ -630,30 +629,6 @@ class ApiService {
       if (role != null) 'role': role,
     });
 
-    Future<Map<String, dynamic>> buildDirectLoginResult(Map<String, dynamic> u) async {
-      final result = await _buildDirectSupabaseAuthData(
-        u,
-        fallbackIdentifier: identifier,
-        requestedRole: role,
-      );
-      if (result['success'] == true && result['data'] is Map<String, dynamic>) {
-        // Non-blocking background token synchronization with Express API (35s cold-start timeout)
-        http.post(
-          Uri.parse(ApiConstants.login),
-          headers: {'Content-Type': 'application/json'},
-          body: payload,
-        ).timeout(const Duration(seconds: 35)).then((response) {
-          if (response.statusCode == 200) {
-            final data = jsonDecode(response.body);
-            if (data['accessToken'] != null) {
-              setAuthToken(data['accessToken'].toString());
-            }
-          }
-        }).catchError((_) {});
-      }
-      return result;
-    }
-
     // 1. Central Express Backend API with 35s Cold-Start Timeout & Supabase Fallback
     // (Localhost anonymous direct-users fast-path removed; always authenticate via Express first)
     try {
@@ -669,7 +644,8 @@ class ApiService {
         throw Exception('Register server unavailable (HTTP ${response.statusCode})');
       }
 
-      final data = jsonDecode(response.body);
+      final decodedBody = response.body.trim().isNotEmpty ? jsonDecode(response.body) : null;
+      final data = decodedBody is Map ? Map<String, dynamic>.from(decodedBody) : <String, dynamic>{};
       if (response.statusCode == 200 && data['success'] == true) {
         if (data['accessToken'] != null) setAuthToken(data['accessToken']);
         return {'success': true, 'data': data};
@@ -680,30 +656,49 @@ class ApiService {
           'message': data['message'] ?? 'Invalid credentials. User not registered in system.'
         };
       } else {
-        debugPrint('⚠️ Render backend response: ${response.body}. Triggering direct 24/7 Supabase Cloud PostgreSQL check...');
-        throw Exception(data['message'] ?? 'Render backend fallback trigger');
+        throw Exception(data['message'] ?? 'Backend login unavailable (HTTP ${response.statusCode})');
       }
     } catch (e) {
-      debugPrint('⚠️ Primary Backend Login Notice ($e). Attempting Direct 24/7 Supabase Cloud Authentication...');
-      try {
-        final u = await _findSupabaseUserByIdentifier(rawIdentifier, identifier, requestedRole: role);
-        if (u != null) {
-          return await buildDirectLoginResult(u);
-        } else {
-          return {
-            'success': false,
-            'code': 'ACCOUNT_NOT_FOUND',
-            'accountExists': false,
-            'message': 'Invalid credentials. User not registered in system.'
-          };
+      debugPrint('⚠️ Primary Backend Login Notice ($e). Attempting verified Supabase Cloud Auth fallback...');
+      // Only allow verified GoTrue credential sign-in when email + password were provided
+      // (Never allow unverified passwordless lookup against public.users)
+      final sbClient = SupabaseService.safeClient;
+      if (sbClient != null && identifier.contains('@') && cleanPassword.isNotEmpty) {
+        try {
+          final authRes = await sbClient.auth.signInWithPassword(
+            email: identifier,
+            password: cleanPassword,
+          );
+          final sbUser = authRes.user;
+          final sbSession = authRes.session;
+          if (sbUser != null && sbSession != null && sbSession.accessToken.isNotEmpty) {
+            setAuthToken(sbSession.accessToken);
+            final meta = sbUser.userMetadata ?? const <String, dynamic>{};
+            return {
+              'success': true,
+              'data': {
+                'success': true,
+                'accessToken': sbSession.accessToken,
+                'refreshToken': sbSession.refreshToken ?? '',
+                'user': {
+                  'id': sbUser.id,
+                  'email': sbUser.email ?? identifier,
+                  'name': (meta['name'] ?? '').toString(),
+                  'phone': (meta['phone'] ?? '').toString(),
+                  'role': (meta['role'] ?? role ?? 'Patient').toString(),
+                },
+              },
+            };
+          }
+        } catch (sbErr) {
+          debugPrint('❌ Verified Supabase Cloud Auth fallback error: $sbErr');
         }
-      } catch (sbErr) {
-        debugPrint('❌ Direct 24/7 Supabase Auth Error: $sbErr');
-        return {
-          'success': false,
-          'message': 'Login failed. Please check your network connection.'
-        };
       }
+      return {
+        'success': false,
+        'code': 'LOGIN_UNAVAILABLE',
+        'message': 'Unable to complete sign-in right now. Please verify your credentials and network connection.'
+      };
     }
   }
 
@@ -1798,19 +1793,7 @@ class ApiService {
           });
         }
         if (search != null && search.trim().isNotEmpty) {
-          final q = search.trim().toLowerCase();
-          filtered = filtered.where((d) {
-            final u = d['users'] is Map ? d['users'] as Map : const {};
-            final c = d['clinics'] is Map ? d['clinics'] as Map : const {};
-            return (u['name'] ?? d['name'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['speciality'] ?? d['specialty'] ?? '').toString().toLowerCase().contains(q) ||
-                (c['clinic_name'] ?? d['clinicName'] ?? '').toString().toLowerCase().contains(q) ||
-                (c['address'] ?? c['location'] ?? d['clinic_address'] ?? d['clinicAddress'] ?? d['location'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['city'] ?? c['city'] ?? u['city'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['district'] ?? c['district'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['state'] ?? c['state'] ?? u['state'] ?? '').toString().toLowerCase().contains(q) ||
-                (d['pincode'] ?? c['pincode'] ?? u['pincode'] ?? '').toString().toLowerCase().contains(q);
-          });
+          filtered = filtered.where((d) => DoctorSearchHelper.matchesRawDoctorMap(d, search));
         }
         if (selectedLangs.isNotEmpty) {
           filtered = filtered.where((d) {
@@ -3373,6 +3356,12 @@ class ApiService {
       copy['sharedWith'] = (copy['sharedWith'] is List)
           ? (copy['sharedWith'] as List).map((e) => e is Map ? Map<String, dynamic>.from(e) : <String, dynamic>{}).toList()
           : <Map<String, dynamic>>[];
+      copy['sharedWithClinics'] = (copy['sharedWithClinics'] is List)
+          ? (copy['sharedWithClinics'] as List).map((e) => e is Map ? Map<String, dynamic>.from(e) : <String, dynamic>{}).toList()
+          : <Map<String, dynamic>>[];
+      copy['shareAuditLog'] = (copy['shareAuditLog'] is List)
+          ? (copy['shareAuditLog'] as List).map((e) => e is Map ? Map<String, dynamic>.from(e) : <String, dynamic>{}).toList()
+          : <Map<String, dynamic>>[];
       return copy;
     }
 
@@ -3402,6 +3391,26 @@ class ApiService {
       for (final item in rawShared) {
         if (item is Map) {
           sharedWith.add(Map<String, dynamic>.from(item));
+        }
+      }
+    }
+
+    final List<Map<String, dynamic>> sharedWithClinics = [];
+    final rawClinicShares = parsedNotes['sharedWithClinics'] ?? row['sharedWithClinics'];
+    if (rawClinicShares is List) {
+      for (final item in rawClinicShares) {
+        if (item is Map) {
+          sharedWithClinics.add(Map<String, dynamic>.from(item));
+        }
+      }
+    }
+
+    final List<Map<String, dynamic>> shareAuditLog = [];
+    final rawAuditLog = parsedNotes['shareAuditLog'] ?? row['shareAuditLog'];
+    if (rawAuditLog is List) {
+      for (final item in rawAuditLog) {
+        if (item is Map) {
+          shareAuditLog.add(Map<String, dynamic>.from(item));
         }
       }
     }
@@ -3447,6 +3456,8 @@ class ApiService {
       'storageKey': storageKey,
       'storageProvider': (parsedNotes['storageProvider'] ?? 'supabase').toString(),
       'sharedWith': sharedWith,
+      'sharedWithClinics': sharedWithClinics,
+      'shareAuditLog': shareAuditLog,
       'date': uploadedAt.contains('T') ? uploadedAt.split('T').first : uploadedAt,
       'uploadedAt': uploadedAt,
       'updatedAt': updatedAt,
@@ -3485,6 +3496,108 @@ class ApiService {
       }
     }
     return false;
+  }
+
+  /// Strictly verifies Clinic authorization against `sharedWithClinics` (separate from Doctor grants)
+  static bool isClinicAuthorizedForRecordMap(
+    Map<String, dynamic> record, {
+    required String clinicId,
+    String? clinicUserId,
+    String? clinicEmail,
+  }) {
+    final targetIds = <String>{
+      if (clinicId.trim().isNotEmpty) clinicId.trim().toLowerCase(),
+      if (clinicUserId != null && clinicUserId.trim().isNotEmpty) clinicUserId.trim().toLowerCase(),
+      if (clinicEmail != null && clinicEmail.trim().isNotEmpty) clinicEmail.trim().toLowerCase(),
+    };
+    if (targetIds.isEmpty) return false;
+
+    final sharedWithClinics = record['sharedWithClinics'];
+    if (sharedWithClinics is List) {
+      for (final item in sharedWithClinics) {
+        if (item is Map) {
+          final cId = (item['clinicId'] ?? '').toString().trim().toLowerCase();
+          final cUid = (item['clinicUserId'] ?? '').toString().trim().toLowerCase();
+          final cEmail = (item['clinicEmail'] ?? '').toString().trim().toLowerCase();
+          if ((cId.isNotEmpty && targetIds.contains(cId)) ||
+              (cUid.isNotEmpty && targetIds.contains(cUid)) ||
+              (cEmail.isNotEmpty && targetIds.contains(cEmail))) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Fetch patient records explicitly shared with the currently authenticated Clinic
+  @visibleForTesting
+  static Future<List<Map<String, dynamic>>> Function({
+    String? clinicId,
+    String? clinicUserId,
+    String? clinicEmail,
+    String? patientId,
+  })? debugFetchSharedRecordsForClinicOverride;
+
+  Future<List<Map<String, dynamic>>> fetchSharedRecordsForClinic({
+    String? clinicId,
+    String? clinicUserId,
+    String? clinicEmail,
+    String? patientId,
+  }) async {
+    final override = debugFetchSharedRecordsForClinicOverride;
+    if (override != null) {
+      return override(
+        clinicId: clinicId,
+        clinicUserId: clinicUserId,
+        clinicEmail: clinicEmail,
+        patientId: patientId,
+      );
+    }
+
+    try {
+      final params = <String, String>{};
+      if (clinicId != null && clinicId.trim().isNotEmpty) params['clinicId'] = clinicId.trim();
+      if (patientId != null && patientId.trim().isNotEmpty) params['patientId'] = patientId.trim();
+      final uri = Uri.parse('${ApiConstants.records}/shared-with-clinic')
+          .replace(queryParameters: params.isNotEmpty ? params : null);
+      final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['success'] == true && decoded['records'] is List) {
+          return (decoded['records'] as List)
+              .whereType<Map>()
+              .map((e) => formatMedicalRecordRow(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        return <Map<String, dynamic>>[];
+      }
+    } catch (e) {
+      debugPrint('Express fetchSharedRecordsForClinic notice: $e');
+    }
+
+    // Offline/unit-test fallback strictly filtered by clinicId/clinicUserId/clinicEmail
+    final cId = (clinicId ?? '').trim();
+    final cUid = (clinicUserId ?? '').trim();
+    final cEmail = (clinicEmail ?? '').trim();
+    if (cId.isEmpty && cUid.isEmpty && cEmail.isEmpty) return <Map<String, dynamic>>[];
+
+    return _fallbackMedicalRecords
+        .map((r) => formatMedicalRecordRow(Map<String, dynamic>.from(r)))
+        .where((rec) {
+          if (patientId != null && patientId.trim().isNotEmpty) {
+            if ((rec['patientId'] ?? '').toString().trim() != patientId.trim()) return false;
+          }
+          return isClinicAuthorizedForRecordMap(
+            rec,
+            clinicId: cId,
+            clinicUserId: cUid.isNotEmpty ? cUid : null,
+            clinicEmail: cEmail.isNotEmpty ? cEmail : null,
+          );
+        })
+        .toList();
   }
 
   Future<String?> _resolvePatientUuid(String? rawPatientId) async {
@@ -4239,6 +4352,279 @@ class ApiService {
     return {'success': false, 'message': 'Record not found.'};
   }
 
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String patientId,
+    required String patientName,
+    required List<String> recordIds,
+    required List<Map<String, dynamic>> clinics,
+    required bool consentConfirmed,
+  })? debugShareRecordsWithClinicsOverride;
+
+  /// Patient: Share one or multiple Health Records with one or multiple Favourite Clinics
+  Future<Map<String, dynamic>> shareDentalRecordsWithClinics({
+    required String patientId,
+    required String patientName,
+    required List<String> recordIds,
+    required List<Map<String, dynamic>> clinics,
+    bool consentConfirmed = true,
+  }) async {
+    if (!consentConfirmed) {
+      return {
+        'success': false,
+        'statusCode': 400,
+        'code': 'PATIENT_CONSENT_REQUIRED',
+        'message': 'Explicit patient consent is required before sharing health records with a clinic.',
+      };
+    }
+    if (clinics.isEmpty) {
+      return {'success': false, 'message': 'Please select at least one Favourite Clinic.'};
+    }
+    if (recordIds.isEmpty) {
+      return {'success': false, 'message': 'Please select at least one record to share.'};
+    }
+
+    final override = debugShareRecordsWithClinicsOverride;
+    if (override != null) {
+      return override(
+        patientId: patientId,
+        patientName: patientName,
+        recordIds: recordIds,
+        clinics: clinics,
+        consentConfirmed: consentConfirmed,
+      );
+    }
+
+    final resolvedPatientId = (await _resolvePatientUuid(patientId)) ?? patientId.trim();
+    final sharedAt = DateTime.now().toIso8601String();
+
+    // 1. Primary: Authenticated Express Backend API
+    try {
+      final url = Uri.parse('${ApiConstants.records}/share-clinic');
+      final response = await _httpPost(
+        url,
+        headers: _headersWithUser(),
+        body: jsonEncode({
+          'patientId': resolvedPatientId,
+          'patientName': patientName.trim().isNotEmpty ? patientName.trim() : 'Patient',
+          'recordIds': recordIds,
+          'clinics': clinics,
+          'consentConfirmed': consentConfirmed,
+        }),
+      ).timeout(const Duration(seconds: 35));
+
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && decoded is Map && decoded['success'] == true) {
+        final rawRecords = decoded['records'];
+        if (rawRecords is List) {
+          for (final item in rawRecords) {
+            if (item is Map) {
+              final recMap = formatMedicalRecordRow(Map<String, dynamic>.from(item));
+              final recId = recMap['id']?.toString() ?? '';
+              final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recId);
+              if (idx != -1) _fallbackMedicalRecords[idx] = recMap;
+            }
+          }
+        }
+        return Map<String, dynamic>.from(decoded);
+      }
+      if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
+        return {
+          'success': false,
+          'statusCode': response.statusCode,
+          'message': (decoded is Map ? decoded['message']?.toString() : null) ?? 'Failed to share records with clinic.',
+        };
+      }
+    } catch (e) {
+      debugPrint('Express shareDentalRecordsWithClinics notice: $e');
+    }
+
+    // 2. Offline / unit-test in-memory fallback (strictly keeps Clinic grants separate from Doctor grants)
+    final updatedList = <Map<String, dynamic>>[];
+    for (final recId in recordIds) {
+      final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recId);
+      if (idx == -1) continue;
+      final existing = _fallbackMedicalRecords[idx];
+      final ownerId = (existing['patientId'] ?? '').toString();
+      if (ownerId.isNotEmpty && ownerId != resolvedPatientId && ownerId != patientId.trim()) {
+        return {
+          'success': false,
+          'statusCode': 403,
+          'message': 'Access Denied: You can only share your own health records.',
+        };
+      }
+      final updated = Map<String, dynamic>.from(existing);
+      final List<Map<String, dynamic>> currentClinicShares = [];
+      if (updated['sharedWithClinics'] is List) {
+        for (final s in (updated['sharedWithClinics'] as List)) {
+          if (s is Map) currentClinicShares.add(Map<String, dynamic>.from(s));
+        }
+      }
+      final List<Map<String, dynamic>> auditLog = [];
+      if (updated['shareAuditLog'] is List) {
+        for (final a in (updated['shareAuditLog'] as List)) {
+          if (a is Map) auditLog.add(Map<String, dynamic>.from(a));
+        }
+      }
+      for (final clinic in clinics) {
+        final cId = (clinic['clinicId'] ?? clinic['id'] ?? '').toString().trim();
+        final cUid = (clinic['clinicUserId'] ?? clinic['userId'] ?? '').toString().trim();
+        final cEmail = (clinic['clinicEmail'] ?? clinic['email'] ?? '').toString().trim().toLowerCase();
+        final cName = (clinic['clinicName'] ?? clinic['name'] ?? 'Clinic').toString().trim();
+        final cLoc = (clinic['clinicLocation'] ?? clinic['location'] ?? '').toString().trim();
+        if (cId.isEmpty && cUid.isEmpty) continue;
+
+        currentClinicShares.removeWhere((s) {
+          final sId = (s['clinicId'] ?? '').toString().trim().toLowerCase();
+          final sUid = (s['clinicUserId'] ?? '').toString().trim().toLowerCase();
+          return (cId.isNotEmpty && (sId == cId.toLowerCase() || sUid == cId.toLowerCase())) ||
+              (cUid.isNotEmpty && (sId == cUid.toLowerCase() || sUid == cUid.toLowerCase()));
+        });
+        currentClinicShares.add({
+          'clinicId': cId.isNotEmpty ? cId : cUid,
+          'clinicUserId': cUid,
+          'clinicEmail': cEmail,
+          'clinicName': cName.isNotEmpty ? cName : 'Clinic',
+          'clinicLocation': cLoc,
+          'sharedByPatientId': resolvedPatientId,
+          'sharedByPatientName': patientName.trim().isNotEmpty ? patientName.trim() : 'Patient',
+          'consentConfirmed': true,
+          'sharedAt': sharedAt,
+        });
+        auditLog.add({
+          'action': 'SHARE_CLINIC',
+          'recipientType': 'clinic',
+          'recipientId': cId.isNotEmpty ? cId : cUid,
+          'recipientName': cName.isNotEmpty ? cName : 'Clinic',
+          'patientId': resolvedPatientId,
+          'consentConfirmed': true,
+          'timestamp': sharedAt,
+        });
+      }
+      updated['sharedWithClinics'] = currentClinicShares;
+      updated['shareAuditLog'] = auditLog;
+      updated['updatedAt'] = sharedAt;
+      _fallbackMedicalRecords[idx] = updated;
+      updatedList.add(updated);
+    }
+
+    final clinicSummary = clinics.length == 1
+        ? (clinics.first['clinicName'] ?? clinics.first['name'] ?? 'Clinic').toString()
+        : '${clinics.length} clinics';
+    return {
+      'success': updatedList.isNotEmpty,
+      'message': updatedList.isNotEmpty
+          ? 'Shared ${updatedList.length} record(s) with $clinicSummary.'
+          : 'Could not share selected records with clinic.',
+      'records': updatedList,
+    };
+  }
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String recordId,
+    required String patientId,
+    required String clinicId,
+  })? debugRevokeClinicRecordShareOverride;
+
+  /// Patient: Revoke a Clinic's sharing permission for a Health Record (never affects Doctor grants)
+  Future<Map<String, dynamic>> revokeClinicRecordShare({
+    required String recordId,
+    required String patientId,
+    required String clinicId,
+  }) async {
+    final override = debugRevokeClinicRecordShareOverride;
+    if (override != null) {
+      return override(recordId: recordId, patientId: patientId, clinicId: clinicId);
+    }
+
+    final resolvedPatientId = (await _resolvePatientUuid(patientId)) ?? patientId.trim();
+    final cleanClinicId = clinicId.trim().toLowerCase();
+    final nowIso = DateTime.now().toIso8601String();
+
+    // 1. Primary: Authenticated Express Backend API
+    try {
+      final url = Uri.parse('${ApiConstants.records}/$recordId/revoke-clinic-share');
+      final response = await _httpPost(
+        url,
+        headers: _headersWithUser(),
+        body: jsonEncode({'clinicId': clinicId.trim()}),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && decoded is Map && decoded['success'] == true) {
+        final rec = decoded['record'] is Map
+            ? formatMedicalRecordRow(Map<String, dynamic>.from(decoded['record'] as Map))
+            : null;
+        if (rec != null) {
+          final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recordId);
+          if (idx != -1) _fallbackMedicalRecords[idx] = rec;
+        }
+        return Map<String, dynamic>.from(decoded);
+      }
+      if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
+        return {
+          'success': false,
+          'statusCode': response.statusCode,
+          'message': (decoded is Map ? decoded['message']?.toString() : null) ?? 'Failed to revoke clinic sharing permission.',
+        };
+      }
+    } catch (e) {
+      debugPrint('Express revokeClinicRecordShare notice: $e');
+    }
+
+    // 2. Offline / unit-test fallback
+    final idx = _fallbackMedicalRecords.indexWhere((r) => r['id']?.toString() == recordId);
+    if (idx != -1) {
+      final existing = _fallbackMedicalRecords[idx];
+      final ownerId = (existing['patientId'] ?? '').toString();
+      if (ownerId.isNotEmpty && ownerId != resolvedPatientId && ownerId != patientId.trim()) {
+        return {
+          'success': false,
+          'statusCode': 403,
+          'message': 'Access Denied: Only the patient owner can revoke clinic sharing permissions.',
+        };
+      }
+      final updated = Map<String, dynamic>.from(existing);
+      final List<Map<String, dynamic>> remainingShares = [];
+      if (updated['sharedWithClinics'] is List) {
+        for (final s in (updated['sharedWithClinics'] as List)) {
+          if (s is Map) {
+            final sCId = (s['clinicId'] ?? '').toString().trim().toLowerCase();
+            final sUid = (s['clinicUserId'] ?? '').toString().trim().toLowerCase();
+            final sEmail = (s['clinicEmail'] ?? '').toString().trim().toLowerCase();
+            if (sCId != cleanClinicId && sUid != cleanClinicId && sEmail != cleanClinicId) {
+              remainingShares.add(Map<String, dynamic>.from(s));
+            }
+          }
+        }
+      }
+      updated['sharedWithClinics'] = remainingShares;
+      final List<Map<String, dynamic>> auditLog = [];
+      if (updated['shareAuditLog'] is List) {
+        for (final a in (updated['shareAuditLog'] as List)) {
+          if (a is Map) auditLog.add(Map<String, dynamic>.from(a));
+        }
+      }
+      auditLog.add({
+        'action': 'REVOKE_CLINIC',
+        'recipientType': 'clinic',
+        'recipientId': clinicId.trim(),
+        'patientId': resolvedPatientId,
+        'timestamp': nowIso,
+      });
+      updated['shareAuditLog'] = auditLog;
+      updated['updatedAt'] = nowIso;
+      _fallbackMedicalRecords[idx] = updated;
+      return {
+        'success': true,
+        'message': 'Clinic sharing permission revoked.',
+        'record': updated,
+      };
+    }
+
+    return {'success': false, 'message': 'Record not found.'};
+  }
+
   /// Verify access & retrieve authorized file bytes / signed URL for View & Download
   /// Enforces Patient Ownership OR Explicit Doctor Sharing Permission
   Future<Map<String, dynamic>> getAuthorizedRecordAccess({
@@ -4330,6 +4716,13 @@ class ApiService {
                 doctorUserId: resolvedUserTableId,
                 doctorEmail: doctorEmail,
               ));
+    } else if (roleLower == 'clinic' || roleLower == 'clinic_admin' || roleLower == 'clinic_manager') {
+      isAuthorized = isClinicAuthorizedForRecordMap(
+        targetRecord,
+        clinicId: requesterId,
+        clinicUserId: doctorUserId,
+        clinicEmail: doctorEmail,
+      );
     }
 
     if (!isAuthorized) {
@@ -5134,6 +5527,30 @@ class ApiService {
   static Future<Map<String, dynamic>> Function({required String clinicId})?
       debugRemoveDoctorFavouriteClinicOverride;
 
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function()?
+      debugFetchClinicFavouriteDoctorsOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String targetDoctorId})?
+      debugAddClinicFavouriteDoctorOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String targetDoctorId})?
+      debugRemoveClinicFavouriteDoctorOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function()?
+      debugFetchClinicFavouriteClinicsOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String clinicId})?
+      debugAddClinicFavouriteClinicOverride;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({required String clinicId})?
+      debugRemoveClinicFavouriteClinicOverride;
+
   /// Doctor: Search specialist doctors (strictly search-based; returns empty list when query is empty)
   Future<Map<String, dynamic>> searchDoctorSpecialists({required String query}) async {
     final cleanQ = query.trim();
@@ -5356,6 +5773,194 @@ class ApiService {
       };
     } catch (e) {
       debugPrint('Remove doctor favourite clinic notice: $e');
+      return {'success': false, 'message': 'Unable to remove favourite clinic.'};
+    }
+  }
+
+  /// Clinic: Fetch authenticated clinic's own Favourite Doctors
+  Future<Map<String, dynamic>> fetchClinicFavouriteDoctors() async {
+    if (debugFetchClinicFavouriteDoctorsOverride != null) {
+      return debugFetchClinicFavouriteDoctorsOverride!();
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-doctors');
+      final response = await _httpGet(
+        uri,
+        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      _handlePossibleSessionRevocation(response.statusCode, data);
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'doctorIds': const <String>[],
+        'doctors': const <dynamic>[],
+        'message': (data is Map ? data['message'] : null) ?? 'Unable to load favourite doctors.',
+      };
+    } catch (e) {
+      debugPrint('Fetch clinic favourite doctors notice: $e');
+      return {
+        'success': false,
+        'doctorIds': const <String>[],
+        'doctors': const <dynamic>[],
+        'message': 'Unable to load favourite doctors.',
+      };
+    }
+  }
+
+  /// Clinic: Add a doctor to the authenticated clinic's Favourite Doctors list
+  Future<Map<String, dynamic>> addClinicFavouriteDoctor({required String targetDoctorId}) async {
+    final cleanId = targetDoctorId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Doctor ID is required.'};
+    }
+    if (debugAddClinicFavouriteDoctorOverride != null) {
+      return debugAddClinicFavouriteDoctorOverride!(targetDoctorId: cleanId);
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-doctors');
+      final response = await _httpPost(
+        uri,
+        headers: _headersWithUser(),
+        body: jsonEncode({'targetDoctorId': cleanId, 'doctorId': cleanId}),
+      ).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message'] : null) ?? 'Could not add favourite doctor.',
+      };
+    } catch (e) {
+      debugPrint('Add clinic favourite doctor notice: $e');
+      return {'success': false, 'message': 'Unable to save favourite doctor.'};
+    }
+  }
+
+  /// Clinic: Remove a doctor from the authenticated clinic's Favourite Doctors list
+  Future<Map<String, dynamic>> removeClinicFavouriteDoctor({required String targetDoctorId}) async {
+    final cleanId = targetDoctorId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Doctor ID is required.'};
+    }
+    if (debugRemoveClinicFavouriteDoctorOverride != null) {
+      return debugRemoveClinicFavouriteDoctorOverride!(targetDoctorId: cleanId);
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-doctors/${Uri.encodeComponent(cleanId)}');
+      final response = await _httpDelete(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message'] : null) ?? 'Could not remove favourite doctor.',
+      };
+    } catch (e) {
+      debugPrint('Remove clinic favourite doctor notice: $e');
+      return {'success': false, 'message': 'Unable to remove favourite doctor.'};
+    }
+  }
+
+  /// Clinic: Fetch authenticated clinic's own Favourite Clinics
+  Future<Map<String, dynamic>> fetchClinicFavouriteClinics() async {
+    if (debugFetchClinicFavouriteClinicsOverride != null) {
+      return debugFetchClinicFavouriteClinicsOverride!();
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-clinics');
+      final response = await _httpGet(
+        uri,
+        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      _handlePossibleSessionRevocation(response.statusCode, data);
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'clinicIds': const <String>[],
+        'message': (data is Map ? data['message'] : null) ?? 'Unable to load favourite clinics.',
+      };
+    } catch (e) {
+      debugPrint('Fetch clinic favourite clinics notice: $e');
+      return {
+        'success': false,
+        'clinicIds': const <String>[],
+        'message': 'Unable to load favourite clinics.',
+      };
+    }
+  }
+
+  /// Clinic: Add another clinic to the authenticated clinic's Favourite Clinics list
+  Future<Map<String, dynamic>> addClinicFavouriteClinic({required String clinicId}) async {
+    final cleanId = clinicId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Clinic ID is required.'};
+    }
+    if (debugAddClinicFavouriteClinicOverride != null) {
+      return debugAddClinicFavouriteClinicOverride!(clinicId: cleanId);
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-clinics');
+      final response = await _httpPost(
+        uri,
+        headers: _headersWithUser(),
+        body: jsonEncode({'clinicId': cleanId}),
+      ).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message'] : null) ?? 'Could not add favourite clinic.',
+      };
+    } catch (e) {
+      debugPrint('Add clinic favourite clinic notice: $e');
+      return {'success': false, 'message': 'Unable to save favourite clinic.'};
+    }
+  }
+
+  /// Clinic: Remove a clinic from the authenticated clinic's Favourite Clinics list
+  Future<Map<String, dynamic>> removeClinicFavouriteClinic({required String clinicId}) async {
+    final cleanId = clinicId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': false, 'message': 'Clinic ID is required.'};
+    }
+    if (debugRemoveClinicFavouriteClinicOverride != null) {
+      return debugRemoveClinicFavouriteClinicOverride!(clinicId: cleanId);
+    }
+
+    try {
+      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-clinics/${Uri.encodeComponent(cleanId)}');
+      final response = await _httpDelete(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
+        return data;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': (data is Map ? data['message'] : null) ?? 'Could not remove favourite clinic.',
+      };
+    } catch (e) {
+      debugPrint('Remove clinic favourite clinic notice: $e');
       return {'success': false, 'message': 'Unable to remove favourite clinic.'};
     }
   }
@@ -5898,37 +6503,26 @@ class ApiService {
           if (code != null && code.trim().isNotEmpty) 'code': code.trim().toUpperCase(),
           'is_active': isActive,
         }),
-      ).timeout(const Duration(seconds: 10));
+      ).timeout(const Duration(seconds: 35));
+      Map<String, dynamic> data = <String, dynamic>{};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map) data = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
       if (response.statusCode == 200 || response.statusCode == 201) {
-        final data = jsonDecode(response.body);
         return {'success': true, 'district': data['district'], 'message': data['message'] ?? 'District created.'};
       }
-    } catch (e) {
-      debugPrint('Create district API notice: $e');
-    }
-
-    // 2. Supabase Cloud Direct Fallback
-    try {
-      final res = await Supabase.instance.client.from('districts').insert({
-        'name': name.trim(),
-        'state': state.trim(),
-        'code': (code != null && code.trim().isNotEmpty) ? code.trim().toUpperCase() : name.trim().substring(0, 3).toUpperCase(),
-        'is_active': isActive,
-      }).select().maybeSingle();
-
       return {
-        'success': true,
-        'district': res ?? {'name': name, 'state': state, 'is_active': isActive},
-        'message': 'District created successfully.',
+        'success': false,
+        'message': (data['message'] ?? 'Failed to create district (HTTP ${response.statusCode})').toString(),
       };
     } catch (e) {
-      debugPrint('Create district Supabase error: $e');
+      debugPrint('Create district API error: $e');
+      return {'success': false, 'message': 'Failed to create district. Please check your connection.'};
     }
-
-    return {'success': false, 'message': 'Failed to create district'};
   }
 
-  /// Update District
+  /// Update District (Express-authoritative)
   Future<Map<String, dynamic>> updateDistrict({
     required String id,
     required String name,
@@ -5936,7 +6530,6 @@ class ApiService {
     String? code,
     bool? isActive,
   }) async {
-    // 1. Express API call
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/districts/$id');
       final payload = <String, dynamic>{
@@ -5945,46 +6538,37 @@ class ApiService {
         if (code != null && code.trim().isNotEmpty) 'code': code.trim().toUpperCase(),
         if (isActive != null) 'is_active': isActive,
       };
-      final response = await http.put(url, headers: _headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
+      final response = await http.put(url, headers: _headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 35));
+      Map<String, dynamic> data = <String, dynamic>{};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map) data = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
         return {'success': true, 'district': data['district'], 'message': data['message'] ?? 'District updated.'};
       }
-    } catch (e) {
-      debugPrint('Update district API notice: $e');
-    }
-
-    // 2. Supabase Direct Fallback
-    try {
-      final updateData = <String, dynamic>{
-        'name': name.trim(),
-        'state': state.trim(),
-        if (code != null && code.trim().isNotEmpty) 'code': code.trim().toUpperCase(),
-        if (isActive != null) 'is_active': isActive,
+      return {
+        'success': false,
+        'message': (data['message'] ?? 'Failed to update district (HTTP ${response.statusCode})').toString(),
       };
-      final res = await Supabase.instance.client.from('districts').update(updateData).eq('id', id).select().maybeSingle();
-      return {'success': true, 'district': res, 'message': 'District updated successfully.'};
     } catch (e) {
-      debugPrint('Update district Supabase error: $e');
+      debugPrint('Update district API error: $e');
+      return {'success': false, 'message': 'Failed to update district. Please check your connection.'};
     }
-
-    return {'success': false, 'message': 'Failed to update district'};
   }
 
-  /// Toggle District active/inactive status
+  /// Toggle District active/inactive status (Express-authoritative; never fakes success)
   Future<bool> toggleDistrictStatus(String id, bool isActive) async {
     try {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/districts/$id/status');
-      http.patch(url, headers: _headers, body: jsonEncode({'is_active': isActive})).timeout(const Duration(seconds: 5)).catchError((_) => http.Response('{}', 200));
-    } catch (_) {}
-
-    try {
-      await Supabase.instance.client.from('districts').update({'is_active': isActive}).eq('id', id);
-      return true;
+      final response = await http
+          .patch(url, headers: _headers, body: jsonEncode({'is_active': isActive}))
+          .timeout(const Duration(seconds: 35));
+      return response.statusCode >= 200 && response.statusCode < 300;
     } catch (e) {
-      debugPrint('Toggle district status Supabase error: $e');
+      debugPrint('Toggle district status API error: $e');
+      return false;
     }
-    return true;
   }
 
   /// Fetch assigned districts for a Sub-Admin (Express-only; sub_admin_districts has zero client grants under Migration 09)
@@ -9284,35 +9868,25 @@ class ApiService {
         headers: _headers,
         body: jsonEncode({...data, 'code': code}),
       ).timeout(const Duration(seconds: 35));
+      Map<String, dynamic> decoded = <String, dynamic>{};
+      try {
+        final raw = jsonDecode(response.body);
+        if (raw is Map) decoded = Map<String, dynamic>.from(raw);
+      } catch (_) {}
       if (response.statusCode == 200 || response.statusCode == 201) {
-        return jsonDecode(response.body);
+        return decoded;
       }
+      return {
+        'success': false,
+        'message': (decoded['message'] ?? 'Failed to create medical specialty (HTTP ${response.statusCode})').toString(),
+      };
     } catch (e) {
-      debugPrint('Express createMedicalSpecialty notice: $e');
-    }
-
-    try {
-      final client = Supabase.instance.client;
-      final inserted = await client.from('medical_specialties').upsert({
-        'code': code,
-        'name': name,
-        'department': data['department'] ?? '$name Department',
-        'description': data['description'] ?? 'Specialized consultations and clinical care in $name.',
-        'icon': data['icon'] ?? 'medical_services',
-        'default_qualifications': data['defaultQualifications'] ?? data['default_qualifications'] ?? 'MBBS, MD',
-        'consultation_types': data['consultationTypes'] ?? data['consultation_types'] ?? ['General Consultation', 'Follow-up Visit'],
-        'sub_specialties': data['subSpecialties'] ?? data['sub_specialties'] ?? <String>[],
-        'is_active': data['isActive'] ?? data['is_active'] ?? true,
-        'display_order': data['displayOrder'] ?? data['display_order'] ?? 50,
-      }, onConflict: 'code').select().single();
-      return {'success': true, 'specialty': inserted};
-    } catch (e) {
-      debugPrint('Supabase direct createMedicalSpecialty notice: $e');
-      return {'success': true, 'specialty': {...data, 'id': 'spec-${DateTime.now().millisecondsSinceEpoch}', 'code': code}};
+      debugPrint('Express createMedicalSpecialty error: $e');
+      return {'success': false, 'message': 'Failed to create medical specialty. Please check your connection.'};
     }
   }
 
-  /// Admin: Update an existing Medical Specialty
+  /// Admin: Update an existing Medical Specialty (Express-authoritative)
   Future<Map<String, dynamic>> updateMedicalSpecialty(String id, Map<String, dynamic> data) async {
     try {
       final uri = Uri.parse('${ApiConstants.baseUrl}/admin/specialties/$id');
@@ -9321,43 +9895,25 @@ class ApiService {
         headers: _headers,
         body: jsonEncode(data),
       ).timeout(const Duration(seconds: 35));
+      Map<String, dynamic> decoded = <String, dynamic>{};
+      try {
+        final raw = jsonDecode(response.body);
+        if (raw is Map) decoded = Map<String, dynamic>.from(raw);
+      } catch (_) {}
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        return decoded;
       }
-    } catch (e) {
-      debugPrint('Express updateMedicalSpecialty notice: $e');
-    }
-
-    try {
-      final client = Supabase.instance.client;
-      final updateMap = <String, dynamic>{
-        if (data['name'] != null) 'name': data['name'],
-        if (data['department'] != null) 'department': data['department'],
-        if (data['description'] != null) 'description': data['description'],
-        if (data['icon'] != null) 'icon': data['icon'],
-        if (data['defaultQualifications'] != null || data['default_qualifications'] != null)
-          'default_qualifications': data['defaultQualifications'] ?? data['default_qualifications'],
-        if (data['consultationTypes'] != null || data['consultation_types'] != null)
-          'consultation_types': data['consultationTypes'] ?? data['consultation_types'],
-        if (data['subSpecialties'] != null || data['sub_specialties'] != null)
-          'sub_specialties': data['subSpecialties'] ?? data['sub_specialties'],
-        if (data['isActive'] != null || data['is_active'] != null)
-          'is_active': data['isActive'] ?? data['is_active'],
-        'updated_at': DateTime.now().toIso8601String(),
+      return {
+        'success': false,
+        'message': (decoded['message'] ?? 'Failed to update medical specialty (HTTP ${response.statusCode})').toString(),
       };
-      final updated = await client
-          .from('medical_specialties')
-          .update(updateMap)
-          .or('id.eq.$id,code.eq.$id')
-          .select()
-          .maybeSingle();
-      return {'success': true, 'specialty': updated ?? {...data, 'id': id}};
     } catch (e) {
-      return {'success': true, 'specialty': {...data, 'id': id}};
+      debugPrint('Express updateMedicalSpecialty error: $e');
+      return {'success': false, 'message': 'Failed to update medical specialty. Please check your connection.'};
     }
   }
 
-  /// Admin: Toggle Medical Specialty Active Status
+  /// Admin: Toggle Medical Specialty Active Status (Express-authoritative; never fakes success)
   Future<bool> toggleMedicalSpecialtyStatus(String id, bool isActive) async {
     try {
       final uri = Uri.parse('${ApiConstants.baseUrl}/admin/specialties/$id/status');
@@ -9366,17 +9922,10 @@ class ApiService {
         headers: _headers,
         body: jsonEncode({'isActive': isActive}),
       ).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) return true;
-    } catch (_) {}
-
-    try {
-      await Supabase.instance.client
-          .from('medical_specialties')
-          .update({'is_active': isActive, 'updated_at': DateTime.now().toIso8601String()})
-          .or('id.eq.$id,code.eq.$id');
-      return true;
-    } catch (_) {
-      return true;
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (e) {
+      debugPrint('Express toggleMedicalSpecialtyStatus error: $e');
+      return false;
     }
   }
 
@@ -10980,25 +11529,31 @@ class ApiService {
   }) async {
     final cleanQuery = query.trim();
     if (cleanQuery.length < 2) return const [];
-    final baseUri = Uri.parse('${ApiConstants.baseUrl}/locations/autocomplete');
-    final uri = baseUri.replace(queryParameters: {
-      'input': cleanQuery,
-      if (sessionToken != null && sessionToken.trim().isNotEmpty) 'sessionToken': sessionToken.trim(),
-    });
-    final response = await (client != null
-            ? client.get(uri, headers: _headersWithUser())
-            : http.get(uri, headers: _headersWithUser()))
-        .timeout(const Duration(seconds: 20));
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map && decoded['predictions'] is List) {
-        return (decoded['predictions'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
+    try {
+      final baseUri = Uri.parse('${ApiConstants.baseUrl}/locations/autocomplete');
+      final uri = baseUri.replace(queryParameters: {
+        'input': cleanQuery,
+        if (sessionToken != null && sessionToken.trim().isNotEmpty) 'sessionToken': sessionToken.trim(),
+      });
+      final response = await (client != null
+              ? client.get(uri, headers: _headersWithUser())
+              : http.get(uri, headers: _headersWithUser()))
+          .timeout(const Duration(seconds: 35));
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['predictions'] is List) {
+          return (decoded['predictions'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
       }
+      debugPrint('⚠️ India location autocomplete HTTP ${response.statusCode}');
+      return const [];
+    } catch (e) {
+      debugPrint('⚠️ India location autocomplete error: $e');
+      return const [];
     }
-    throw Exception('India location autocomplete HTTP ${response.statusCode}');
   }
 
   /// Fetch full Indian place details (complete address, city, district, state, pincode, country, lat/lng, Place ID).
@@ -11009,22 +11564,27 @@ class ApiService {
   }) async {
     final cleanId = placeId.trim();
     if (cleanId.isEmpty) return null;
-    final baseUri = Uri.parse('${ApiConstants.baseUrl}/locations/place-details');
-    final uri = baseUri.replace(queryParameters: {
-      'placeId': cleanId,
-      if (sessionToken != null && sessionToken.trim().isNotEmpty) 'sessionToken': sessionToken.trim(),
-    });
-    final response = await (client != null
-            ? client.get(uri, headers: _headersWithUser())
-            : http.get(uri, headers: _headersWithUser()))
-        .timeout(const Duration(seconds: 20));
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map && decoded['place'] is Map) {
-        return Map<String, dynamic>.from(decoded['place'] as Map);
+    try {
+      final baseUri = Uri.parse('${ApiConstants.baseUrl}/locations/place-details');
+      final uri = baseUri.replace(queryParameters: {
+        'placeId': cleanId,
+        if (sessionToken != null && sessionToken.trim().isNotEmpty) 'sessionToken': sessionToken.trim(),
+      });
+      final response = await (client != null
+              ? client.get(uri, headers: _headersWithUser())
+              : http.get(uri, headers: _headersWithUser()))
+          .timeout(const Duration(seconds: 35));
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['place'] is Map) {
+          return Map<String, dynamic>.from(decoded['place'] as Map);
+        }
       }
+      return null;
+    } catch (e) {
+      debugPrint('⚠️ India place details error: $e');
+      return null;
     }
-    return null;
   }
 
   /// Reverse-geocode an adjusted map pin anywhere in India into full structured address + Place ID.
@@ -11033,22 +11593,27 @@ class ApiService {
     required double longitude,
     http.Client? client,
   }) async {
-    final baseUri = Uri.parse('${ApiConstants.baseUrl}/locations/reverse-geocode');
-    final uri = baseUri.replace(queryParameters: {
-      'lat': latitude.toStringAsFixed(6),
-      'lng': longitude.toStringAsFixed(6),
-    });
-    final response = await (client != null
-            ? client.get(uri, headers: _headersWithUser())
-            : http.get(uri, headers: _headersWithUser()))
-        .timeout(const Duration(seconds: 15));
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map && decoded['place'] is Map) {
-        return Map<String, dynamic>.from(decoded['place'] as Map);
+    try {
+      final baseUri = Uri.parse('${ApiConstants.baseUrl}/locations/reverse-geocode');
+      final uri = baseUri.replace(queryParameters: {
+        'lat': latitude.toStringAsFixed(6),
+        'lng': longitude.toStringAsFixed(6),
+      });
+      final response = await (client != null
+              ? client.get(uri, headers: _headersWithUser())
+              : http.get(uri, headers: _headersWithUser()))
+          .timeout(const Duration(seconds: 35));
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['place'] is Map) {
+          return Map<String, dynamic>.from(decoded['place'] as Map);
+        }
       }
+      return null;
+    } catch (e) {
+      debugPrint('⚠️ Reverse geocode error: $e');
+      return null;
     }
-    return null;
   }
 
   /// Update structured clinic profile details & coordinates (`PUT /clinics/:clinicId`)

@@ -2828,10 +2828,12 @@ async function resolveDentistIds(input) {
     if (!dentistTableId) {
         try {
             const clean = str.replace(/^dr\.?\s+/i, '').trim();
+            const safeStr = `"${str.replace(/[\\",()]/g, '')}"`;
+            const safeClean = `"${clean.replace(/[\\",()]/g, '')}"`;
             const { data: u } = await supabaseAdmin
                 .from('users')
                 .select('id')
-                .or(`email.eq.${str},name.eq.${str},name.ilike.${clean}`)
+                .or(`email.eq.${safeStr},name.eq.${safeStr},name.ilike.${safeClean}`)
                 .limit(1)
                 .maybeSingle();
             if (u) {
@@ -2868,9 +2870,12 @@ async function resolveUserUuid(input) {
         if (!user) user = await User.findOne({ name: str });
         if (!user) {
             // Try case-insensitive / partial match without "Dr." or "Dr "
-            const clean = str.replace(/^dr\.?\s+/i, '').trim();
-            const { data } = await supabaseAdmin.from('users').select('id, name, role').or(`name.ilike.%${clean}%,email.ilike.%${clean}%`).limit(1);
-            if (data && data.length > 0) user = data[0];
+            const clean = str.replace(/^dr\.?\s+/i, '').trim().replace(/[\\",()]/g, '');
+            if (clean) {
+                const safePat = `"%${clean}%"`;
+                const { data } = await supabaseAdmin.from('users').select('id, name, role').or(`name.ilike.${safePat},email.ilike.${safePat}`).limit(1);
+                if (data && data.length > 0) user = data[0];
+            }
         }
         if (user) return user.id;
     } catch (e) {
@@ -4287,10 +4292,11 @@ const ChatMessage = {
         } else if (query.conversationId || query.conversation_id) {
             req = req.eq('conversation_id', String(query.conversationId || query.conversation_id).trim());
         } else if (query.roomId || query.room_id) {
-            const raw = query.roomId || query.room_id;
+            const raw = String(query.roomId || query.room_id || '').trim();
             const norm = normalizeChatRoomId(raw);
             const hyph = norm.replace(/_/g, '-');
-            req = req.or(`room_id.eq.${norm},room_id.eq.${hyph},room_id.eq.${raw}`);
+            const safeVals = Array.from(new Set([norm, hyph, raw].filter(Boolean)));
+            req = req.in('room_id', safeVals);
         } else {
             return false;
         }
@@ -4920,8 +4926,10 @@ const Referral = {
         const mobileRaw = query.referred_patient_mobile || query.referredPatientMobile;
 
         const applyFilters = (req) => {
+            const safeEq = (v) => `"${String(v || '').trim().replace(/[\\",()]/g, '')}"`;
             if (refIdRaw) {
-                req = req.or(`referrer_patient_id.eq.${refIdRaw},referrer_id.eq.${refIdRaw}`);
+                const sRef = safeEq(refIdRaw);
+                req = req.or(`referrer_patient_id.eq.${sRef},referrer_id.eq.${sRef}`);
             }
             if (docIdRaw) {
                 const docIdList = Array.isArray(docIdRaw?.$in)
@@ -4929,13 +4937,14 @@ const Referral = {
                     : [String(docIdRaw).trim()].filter(Boolean);
                 if (docIdList.length > 0) {
                     const docOr = docIdList
-                        .map(dId => `doctor_id.eq.${dId},assigned_doctor_id.eq.${dId}`)
+                        .map(dId => `doctor_id.eq.${safeEq(dId)},assigned_doctor_id.eq.${safeEq(dId)}`)
                         .join(',');
                     req = req.or(docOr);
                 }
             }
             if (patIdRaw) {
-                req = req.or(`referred_patient_id.eq.${patIdRaw},referred_user_id.eq.${patIdRaw}`);
+                const sPat = safeEq(patIdRaw);
+                req = req.or(`referred_patient_id.eq.${sPat},referred_user_id.eq.${sPat}`);
             }
             if (mobileRaw) {
                 req = req.eq('referred_patient_mobile', mobileRaw);
@@ -5084,6 +5093,11 @@ const Referral = {
         const targetMobile10 = canonicalPhone10(referredPatientMobile) || String(referredPatientMobile).trim();
         const cleanDocId = doctorId ? String(doctorId).trim() : '';
         const cleanClinicId = clinicId ? String(clinicId).trim() : '';
+        const TERMINAL_STATUSES = new Set(['completed', 'rejected', 'cancelled', 'canceled', 'expired']);
+        const isActiveStatus = (rawStatus) => {
+            const st = String(rawStatus || 'Pending').trim().toLowerCase();
+            return !TERMINAL_STATUSES.has(st);
+        };
         const matchesMobile = (raw) => {
             const c = canonicalPhone10(raw) || String(raw || '').trim();
             return Boolean(c) && c === targetMobile10;
@@ -5102,20 +5116,25 @@ const Referral = {
         };
 
         try {
+            const safeRefId = `"${String(referrerPatientId || '').trim().replace(/[\\",()]/g, '')}"`;
             let q = supabaseAdmin
                 .from('referrals')
                 .select('*')
-                .or(`referrer_patient_id.eq.${referrerPatientId},referrer_id.eq.${referrerPatientId}`)
-                .eq('status', 'Pending');
+                .or(`referrer_patient_id.eq.${safeRefId},referrer_id.eq.${safeRefId}`);
             if (cleanDocId) {
-                q = q.or(`doctor_id.eq.${cleanDocId},assigned_doctor_id.eq.${cleanDocId}`);
+                const safeDocId = `"${String(cleanDocId).trim().replace(/[\\",()]/g, '')}"`;
+                q = q.or(`doctor_id.eq.${safeDocId},assigned_doctor_id.eq.${safeDocId}`);
             } else if (cleanClinicId) {
                 q = q.eq('clinic_id', cleanClinicId);
             }
-            const { data } = await q.limit(50);
-            if (Array.isArray(data)) {
-                const dup = data.find(r => matchesMobile(r.referred_patient_mobile) && matchesTarget(r));
-                if (dup) return dup;
+            const { data, error } = await q.limit(100);
+            if (!error && Array.isArray(data)) {
+                const dup = data.find(r =>
+                    matchesMobile(r.referred_patient_mobile) &&
+                    matchesTarget(r) &&
+                    isActiveStatus(r.status)
+                );
+                return dup || null;
             }
         } catch (_) { }
 
@@ -5123,11 +5142,12 @@ const Referral = {
             (r.referrer_patient_id === referrerPatientId || r.referrer_id === referrerPatientId) &&
             matchesMobile(r.referred_patient_mobile) &&
             matchesTarget(r) &&
-            String(r.status || '').trim().toLowerCase() === 'pending'
+            isActiveStatus(r.status)
         ) || null;
     },
 
     async updateStatusForReferredUser(referredUserId, newStatus, extra = {}) {
+        const TERMINAL_STATUSES = new Set(['completed', 'rejected', 'cancelled', 'canceled', 'expired']);
         const payload = {
             status: newStatus,
             updated_at: new Date().toISOString(),
@@ -5135,10 +5155,12 @@ const Referral = {
         };
 
         try {
+            const safeRefUser = `"${String(referredUserId || '').trim().replace(/[\\",()]/g, '')}"`;
             const { data, error } = await supabaseAdmin
                 .from('referrals')
                 .update(payload)
-                .or(`referred_patient_id.eq.${referredUserId},referred_user_id.eq.${referredUserId}`)
+                .or(`referred_patient_id.eq.${safeRefUser},referred_user_id.eq.${safeRefUser}`)
+                .not('status', 'in', '("Completed","Rejected","Cancelled","Canceled","Expired")')
                 .select();
             if (!error && data && data.length > 0) {
                 return data[0];
@@ -5146,7 +5168,11 @@ const Referral = {
         } catch (_) { }
 
         for (const item of _inMemoryReferrals) {
-            if (item.referred_patient_id === referredUserId || item.referred_user_id === referredUserId) {
+            const stLower = String(item.status || 'Pending').trim().toLowerCase();
+            if (
+                (item.referred_patient_id === referredUserId || item.referred_user_id === referredUserId) &&
+                !TERMINAL_STATUSES.has(stLower)
+            ) {
                 Object.assign(item, payload);
                 return item;
             }
@@ -5923,6 +5949,448 @@ const DoctorFavouriteClinic = {
             const row = _inMemoryDoctorFavouriteClinics[i];
             if (row.owner_doctor_user_id === cleanOwnerId && row.clinic_id === cleanClinicId) {
                 _inMemoryDoctorFavouriteClinics.splice(i, 1);
+            }
+        }
+        return { success: true };
+    }
+};
+
+// 11d. CLINIC FAVOURITE DOCTORS MODEL (Per-Clinic Persistent Favourite Doctors — Strictly Clinic-Scoped)
+// Uses optional `clinic_favourite_doctors` table if provisioned in future, and persists immediately in
+// Supabase `public.users.device_token` JSON (`clinicFavouriteDoctorIds` / `clinicFavouriteDoctorRecords`)
+// with ZERO schema migration required.
+const _inMemoryClinicFavouriteDoctors = []; // [{ id, owner_clinic_user_id, favourite_doctor_id, created_at }]
+const ClinicFavouriteDoctor = {
+    _normalizeRecords(rawRecords, rawIds, ownerClinicUserId) {
+        const cleanOwner = String(ownerClinicUserId || '').trim();
+        const byDoctorId = new Map();
+        if (Array.isArray(rawRecords)) {
+            for (const item of rawRecords) {
+                if (!item || typeof item !== 'object') continue;
+                const docId = String(item.favourite_doctor_id || item.doctor_id || item.doctorId || '').trim();
+                if (!docId || byDoctorId.has(docId)) continue;
+                byDoctorId.set(docId, {
+                    id: String(item.id || `cfd_${cleanOwner}_${docId}`),
+                    owner_clinic_user_id: cleanOwner,
+                    favourite_doctor_id: docId,
+                    created_at: String(item.created_at || item.createdAt || new Date().toISOString()),
+                });
+            }
+        }
+        if (Array.isArray(rawIds)) {
+            for (const rawId of rawIds) {
+                const docId = String(rawId || '').trim();
+                if (!docId || byDoctorId.has(docId)) continue;
+                byDoctorId.set(docId, {
+                    id: `cfd_${cleanOwner}_${docId}`,
+                    owner_clinic_user_id: cleanOwner,
+                    favourite_doctor_id: docId,
+                    created_at: new Date().toISOString(),
+                });
+            }
+        }
+        return Array.from(byDoctorId.values());
+    },
+
+    async _getRecordsFromUserMeta(clinicUserId) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', clinicUserId)
+                .maybeSingle();
+            if (!error && data) {
+                const meta = _parseUserMetaJson(data.device_token);
+                return this._normalizeRecords(
+                    meta.clinicFavouriteDoctorRecords,
+                    meta.clinicFavouriteDoctorIds,
+                    clinicUserId
+                );
+            }
+        } catch (_) { }
+        return null;
+    },
+
+    async _saveRecordsToUserMeta(clinicUserId, records) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', clinicUserId)
+                .maybeSingle();
+            if (error || !data) return false;
+            const meta = _parseUserMetaJson(data.device_token);
+            const normalized = this._normalizeRecords(records, [], clinicUserId);
+            const cleanIds = normalized.map(r => r.favourite_doctor_id);
+            const nextToken = JSON.stringify({
+                ...meta,
+                clinicFavouriteDoctorIds: cleanIds,
+                clinicFavouriteDoctorRecords: normalized,
+            });
+            const { error: updErr } = await supabaseAdmin
+                .from('users')
+                .update({ device_token: nextToken })
+                .eq('id', clinicUserId);
+            return !updErr;
+        } catch (_) {
+            return false;
+        }
+    },
+
+    async getFavouriteRecordsForClinic(clinicUserId) {
+        if (!clinicUserId) return [];
+        const cleanOwnerId = clinicUserId.toString().trim();
+        if (!cleanOwnerId) return [];
+
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('clinic_favourite_doctors')
+                .select('id, owner_clinic_user_id, favourite_doctor_id, created_at')
+                .eq('owner_clinic_user_id', cleanOwnerId)
+                .order('created_at', { ascending: false });
+            if (!error && Array.isArray(data)) {
+                return this._normalizeRecords(data, [], cleanOwnerId);
+            }
+        } catch (_) { }
+
+        const metaRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (metaRecords !== null) {
+            return metaRecords;
+        }
+
+        return _inMemoryClinicFavouriteDoctors
+            .filter(row => row.owner_clinic_user_id === cleanOwnerId)
+            .map(row => ({ ...row }));
+    },
+
+    async getFavouriteDoctorsForClinic(clinicUserId) {
+        const records = await this.getFavouriteRecordsForClinic(clinicUserId);
+        return records.map(r => r.favourite_doctor_id);
+    },
+
+    async addFavouriteDoctorForClinic(clinicUserId, targetDoctorId) {
+        if (!clinicUserId || !targetDoctorId) {
+            return { success: false, message: 'Missing clinicUserId or targetDoctorId' };
+        }
+        const cleanOwnerId = clinicUserId.toString().trim();
+        const cleanTargetId = targetDoctorId.toString().trim();
+        if (!cleanOwnerId || !cleanTargetId) {
+            return { success: false, message: 'Missing clinicUserId or targetDoctorId' };
+        }
+        const nowIso = new Date().toISOString();
+        const generatedId = `cfd_${cleanOwnerId}_${cleanTargetId}`;
+
+        try {
+            const { data: existingRows, error: checkErr } = await supabaseAdmin
+                .from('clinic_favourite_doctors')
+                .select('id, owner_clinic_user_id, favourite_doctor_id, created_at')
+                .eq('owner_clinic_user_id', cleanOwnerId)
+                .eq('favourite_doctor_id', cleanTargetId)
+                .limit(1);
+            if (!checkErr && Array.isArray(existingRows)) {
+                if (existingRows.length > 0) {
+                    return { success: true, data: existingRows[0] };
+                }
+                const { data: inserted, error: insErr } = await supabaseAdmin
+                    .from('clinic_favourite_doctors')
+                    .insert([{ owner_clinic_user_id: cleanOwnerId, favourite_doctor_id: cleanTargetId }])
+                    .select('id, owner_clinic_user_id, favourite_doctor_id, created_at')
+                    .single();
+                if (!insErr && inserted) {
+                    return { success: true, data: inserted };
+                }
+            }
+        } catch (_) { }
+
+        const existingRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (existingRecords !== null) {
+            const already = existingRecords.find(r => r.favourite_doctor_id === cleanTargetId);
+            if (already) {
+                return { success: true, data: already };
+            }
+            const nextRecord = {
+                id: generatedId,
+                owner_clinic_user_id: cleanOwnerId,
+                favourite_doctor_id: cleanTargetId,
+                created_at: nowIso,
+            };
+            const saved = await this._saveRecordsToUserMeta(cleanOwnerId, [nextRecord, ...existingRecords]);
+            if (saved) {
+                return { success: true, data: nextRecord };
+            }
+        }
+
+        const existing = _inMemoryClinicFavouriteDoctors.find(
+            row => row.owner_clinic_user_id === cleanOwnerId && row.favourite_doctor_id === cleanTargetId
+        );
+        if (!existing) {
+            const record = {
+                id: generatedId,
+                owner_clinic_user_id: cleanOwnerId,
+                favourite_doctor_id: cleanTargetId,
+                created_at: nowIso,
+            };
+            _inMemoryClinicFavouriteDoctors.unshift(record);
+            return { success: true, data: record };
+        }
+        return { success: true, data: existing };
+    },
+
+    async removeFavouriteDoctorForClinic(clinicUserId, targetDoctorId) {
+        if (!clinicUserId || !targetDoctorId) {
+            return { success: false, message: 'Missing clinicUserId or targetDoctorId' };
+        }
+        const cleanOwnerId = clinicUserId.toString().trim();
+        const cleanTargetId = targetDoctorId.toString().trim();
+        if (!cleanOwnerId || !cleanTargetId) {
+            return { success: false, message: 'Missing clinicUserId or targetDoctorId' };
+        }
+
+        try {
+            const { error } = await supabaseAdmin
+                .from('clinic_favourite_doctors')
+                .delete()
+                .eq('owner_clinic_user_id', cleanOwnerId)
+                .eq('favourite_doctor_id', cleanTargetId);
+            if (!error) {
+                return { success: true };
+            }
+        } catch (_) { }
+
+        const existingRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (existingRecords !== null) {
+            const nextRecords = existingRecords.filter(r => r.favourite_doctor_id !== cleanTargetId);
+            const saved = await this._saveRecordsToUserMeta(cleanOwnerId, nextRecords);
+            if (saved) {
+                return { success: true };
+            }
+        }
+
+        for (let i = _inMemoryClinicFavouriteDoctors.length - 1; i >= 0; i--) {
+            const row = _inMemoryClinicFavouriteDoctors[i];
+            if (row.owner_clinic_user_id === cleanOwnerId && row.favourite_doctor_id === cleanTargetId) {
+                _inMemoryClinicFavouriteDoctors.splice(i, 1);
+            }
+        }
+        return { success: true };
+    }
+};
+
+// 11e. CLINIC FAVOURITE CLINICS MODEL (Per-Clinic Persistent Favourite Clinics — Strictly Clinic-Scoped)
+// Uses optional `clinic_favourite_clinics` table if provisioned in future, and persists immediately in
+// Supabase `public.users.device_token` JSON (`clinicFavouriteClinicIds` / `clinicFavouriteClinicRecords`)
+// with ZERO schema migration required.
+const _inMemoryClinicFavouriteClinics = []; // [{ id, owner_clinic_user_id, clinic_id, created_at }]
+const ClinicFavouriteClinic = {
+    _normalizeRecords(rawRecords, rawIds, ownerClinicUserId) {
+        const cleanOwner = String(ownerClinicUserId || '').trim();
+        const byClinicId = new Map();
+        if (Array.isArray(rawRecords)) {
+            for (const item of rawRecords) {
+                if (!item || typeof item !== 'object') continue;
+                const clinicId = String(item.clinic_id || item.clinicId || '').trim();
+                if (!clinicId || byClinicId.has(clinicId)) continue;
+                byClinicId.set(clinicId, {
+                    id: String(item.id || `cfc_${cleanOwner}_${clinicId}`),
+                    owner_clinic_user_id: cleanOwner,
+                    clinic_id: clinicId,
+                    created_at: String(item.created_at || item.createdAt || new Date().toISOString()),
+                });
+            }
+        }
+        if (Array.isArray(rawIds)) {
+            for (const rawId of rawIds) {
+                const clinicId = String(rawId || '').trim();
+                if (!clinicId || byClinicId.has(clinicId)) continue;
+                byClinicId.set(clinicId, {
+                    id: `cfc_${cleanOwner}_${clinicId}`,
+                    owner_clinic_user_id: cleanOwner,
+                    clinic_id: clinicId,
+                    created_at: new Date().toISOString(),
+                });
+            }
+        }
+        return Array.from(byClinicId.values());
+    },
+
+    async _getRecordsFromUserMeta(clinicUserId) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', clinicUserId)
+                .maybeSingle();
+            if (!error && data) {
+                const meta = _parseUserMetaJson(data.device_token);
+                return this._normalizeRecords(
+                    meta.clinicFavouriteClinicRecords,
+                    meta.clinicFavouriteClinicIds,
+                    clinicUserId
+                );
+            }
+        } catch (_) { }
+        return null;
+    },
+
+    async _saveRecordsToUserMeta(clinicUserId, records) {
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('users')
+                .select('id, device_token')
+                .eq('id', clinicUserId)
+                .maybeSingle();
+            if (error || !data) return false;
+            const meta = _parseUserMetaJson(data.device_token);
+            const normalized = this._normalizeRecords(records, [], clinicUserId);
+            const cleanIds = normalized.map(r => r.clinic_id);
+            const nextToken = JSON.stringify({
+                ...meta,
+                clinicFavouriteClinicIds: cleanIds,
+                clinicFavouriteClinicRecords: normalized,
+            });
+            const { error: updErr } = await supabaseAdmin
+                .from('users')
+                .update({ device_token: nextToken })
+                .eq('id', clinicUserId);
+            return !updErr;
+        } catch (_) {
+            return false;
+        }
+    },
+
+    async getFavouriteRecordsForClinic(clinicUserId) {
+        if (!clinicUserId) return [];
+        const cleanOwnerId = clinicUserId.toString().trim();
+        if (!cleanOwnerId) return [];
+
+        try {
+            const { data, error } = await supabaseAdmin
+                .from('clinic_favourite_clinics')
+                .select('id, owner_clinic_user_id, clinic_id, created_at')
+                .eq('owner_clinic_user_id', cleanOwnerId)
+                .order('created_at', { ascending: false });
+            if (!error && Array.isArray(data)) {
+                return this._normalizeRecords(data, [], cleanOwnerId);
+            }
+        } catch (_) { }
+
+        const metaRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (metaRecords !== null) {
+            return metaRecords;
+        }
+
+        return _inMemoryClinicFavouriteClinics
+            .filter(row => row.owner_clinic_user_id === cleanOwnerId)
+            .map(row => ({ ...row }));
+    },
+
+    async getFavouriteClinicsForClinic(clinicUserId) {
+        const records = await this.getFavouriteRecordsForClinic(clinicUserId);
+        return records.map(r => r.clinic_id);
+    },
+
+    async addFavouriteClinicForClinic(clinicUserId, targetClinicId) {
+        if (!clinicUserId || !targetClinicId) {
+            return { success: false, message: 'Missing clinicUserId or targetClinicId' };
+        }
+        const cleanOwnerId = clinicUserId.toString().trim();
+        const cleanClinicId = targetClinicId.toString().trim();
+        if (!cleanOwnerId || !cleanClinicId) {
+            return { success: false, message: 'Missing clinicUserId or targetClinicId' };
+        }
+        const nowIso = new Date().toISOString();
+        const generatedId = `cfc_${cleanOwnerId}_${cleanClinicId}`;
+
+        try {
+            const { data: existingRows, error: checkErr } = await supabaseAdmin
+                .from('clinic_favourite_clinics')
+                .select('id, owner_clinic_user_id, clinic_id, created_at')
+                .eq('owner_clinic_user_id', cleanOwnerId)
+                .eq('clinic_id', cleanClinicId)
+                .limit(1);
+            if (!checkErr && Array.isArray(existingRows)) {
+                if (existingRows.length > 0) {
+                    return { success: true, data: existingRows[0] };
+                }
+                const { data: inserted, error: insErr } = await supabaseAdmin
+                    .from('clinic_favourite_clinics')
+                    .insert([{ owner_clinic_user_id: cleanOwnerId, clinic_id: cleanClinicId }])
+                    .select('id, owner_clinic_user_id, clinic_id, created_at')
+                    .single();
+                if (!insErr && inserted) {
+                    return { success: true, data: inserted };
+                }
+            }
+        } catch (_) { }
+
+        const existingRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (existingRecords !== null) {
+            const already = existingRecords.find(r => r.clinic_id === cleanClinicId);
+            if (already) {
+                return { success: true, data: already };
+            }
+            const nextRecord = {
+                id: generatedId,
+                owner_clinic_user_id: cleanOwnerId,
+                clinic_id: cleanClinicId,
+                created_at: nowIso,
+            };
+            const saved = await this._saveRecordsToUserMeta(cleanOwnerId, [nextRecord, ...existingRecords]);
+            if (saved) {
+                return { success: true, data: nextRecord };
+            }
+        }
+
+        const existing = _inMemoryClinicFavouriteClinics.find(
+            row => row.owner_clinic_user_id === cleanOwnerId && row.clinic_id === cleanClinicId
+        );
+        if (!existing) {
+            const record = {
+                id: generatedId,
+                owner_clinic_user_id: cleanOwnerId,
+                clinic_id: cleanClinicId,
+                created_at: nowIso,
+            };
+            _inMemoryClinicFavouriteClinics.unshift(record);
+            return { success: true, data: record };
+        }
+        return { success: true, data: existing };
+    },
+
+    async removeFavouriteClinicForClinic(clinicUserId, targetClinicId) {
+        if (!clinicUserId || !targetClinicId) {
+            return { success: false, message: 'Missing clinicUserId or targetClinicId' };
+        }
+        const cleanOwnerId = clinicUserId.toString().trim();
+        const cleanClinicId = targetClinicId.toString().trim();
+        if (!cleanOwnerId || !cleanClinicId) {
+            return { success: false, message: 'Missing clinicUserId or targetClinicId' };
+        }
+
+        try {
+            const { error } = await supabaseAdmin
+                .from('clinic_favourite_clinics')
+                .delete()
+                .eq('owner_clinic_user_id', cleanOwnerId)
+                .eq('clinic_id', cleanClinicId);
+            if (!error) {
+                return { success: true };
+            }
+        } catch (_) { }
+
+        const existingRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+        if (existingRecords !== null) {
+            const nextRecords = existingRecords.filter(r => r.clinic_id !== cleanClinicId);
+            const saved = await this._saveRecordsToUserMeta(cleanOwnerId, nextRecords);
+            if (saved) {
+                return { success: true };
+            }
+        }
+
+        for (let i = _inMemoryClinicFavouriteClinics.length - 1; i >= 0; i--) {
+            const row = _inMemoryClinicFavouriteClinics[i];
+            if (row.owner_clinic_user_id === cleanOwnerId && row.clinic_id === cleanClinicId) {
+                _inMemoryClinicFavouriteClinics.splice(i, 1);
             }
         }
         return { success: true };
@@ -7339,6 +7807,84 @@ const DEFAULT_MEDICAL_SPECIALTIES = [
         sub_specialties: ['Physiotherapy', 'Physical Therapy', 'Sports Physiotherapy', 'Neuro Rehabilitation'],
         is_active: true,
         display_order: 17
+    },
+    {
+        id: 'spec-general-surgery',
+        code: 'GEN_SURG',
+        name: 'General Surgery',
+        department: 'Department of General & Laparoscopic Surgery',
+        description: 'Surgical evaluation, laparoscopic procedures, hernia, gallbladder, appendix, and minor surgical care.',
+        icon: 'local_hospital',
+        default_qualifications: 'MBBS, MS (General Surgery)',
+        consultation_types: ['General Consultation', 'Surgical Evaluation', 'Laparoscopic Surgery Consult', 'Post-Operative Follow-up'],
+        sub_specialties: ['Laparoscopic Surgery', 'Gastrointestinal Surgery'],
+        is_active: true,
+        display_order: 18
+    },
+    {
+        id: 'spec-nephrology',
+        code: 'NEPHRO',
+        name: 'Nephrology',
+        department: 'Department of Nephrology & Kidney Care',
+        description: 'Kidney function evaluation, chronic kidney disease management, hypertension, and dialysis consultation.',
+        icon: 'water_drop',
+        default_qualifications: 'MBBS, MD, DM (Nephrology)',
+        consultation_types: ['General Consultation', 'Kidney Health Review', 'Hypertension & Renal Care', 'Dialysis Consultation'],
+        sub_specialties: ['Clinical Nephrology', 'Transplant Nephrology'],
+        is_active: true,
+        display_order: 19
+    },
+    {
+        id: 'spec-rheumatology',
+        code: 'RHEUM',
+        name: 'Rheumatology',
+        department: 'Department of Rheumatology & Clinical Immunology',
+        description: 'Autoimmune conditions, rheumatoid arthritis, lupus, gout, and chronic joint inflammation.',
+        icon: 'accessibility_new',
+        default_qualifications: 'MBBS, MD, DM (Rheumatology)',
+        consultation_types: ['General Consultation', 'Arthritis & Joint Pain Evaluation', 'Autoimmune Care Review'],
+        sub_specialties: ['Clinical Immunology', 'Arthritis Care'],
+        is_active: true,
+        display_order: 20
+    },
+    {
+        id: 'spec-hematology',
+        code: 'HEMATO',
+        name: 'Hematology',
+        department: 'Department of Hematology & Blood Disorders',
+        description: 'Anemia, clotting disorders, platelet conditions, and specialized blood diagnostics.',
+        icon: 'bloodtype',
+        default_qualifications: 'MBBS, MD, DM (Hematology)',
+        consultation_types: ['General Consultation', 'Anemia & Blood Report Review', 'Coagulation Evaluation'],
+        sub_specialties: ['Clinical Hematology', 'Hemato-Oncology'],
+        is_active: true,
+        display_order: 21
+    },
+    {
+        id: 'spec-plastic-surgery',
+        code: 'PLASTIC',
+        name: 'Plastic & Reconstructive Surgery',
+        department: 'Department of Plastic & Reconstructive Surgery',
+        description: 'Reconstructive procedures, burn and scar management, hand surgery, and aesthetic consultations.',
+        icon: 'face_retouching_natural',
+        default_qualifications: 'MBBS, MS, MCh (Plastic Surgery)',
+        consultation_types: ['General Consultation', 'Reconstructive Evaluation', 'Scar & Aesthetic Consultation'],
+        sub_specialties: ['Reconstructive Surgery', 'Cosmetic Surgery'],
+        is_active: true,
+        display_order: 22
+    },
+    {
+        id: 'spec-nutrition-dietetics',
+        code: 'NUTRITION',
+        name: 'Nutrition & Dietetics',
+        department: 'Department of Clinical Nutrition & Dietetics',
+        description: 'Therapeutic diet plans, weight management, diabetic nutrition, and lifestyle counseling.',
+        icon: 'medical_services',
+        default_qualifications: 'MSc (Clinical Nutrition & Dietetics)',
+        consultation_types: ['General Consultation', 'Clinical Diet Planning', 'Diabetes & Metabolic Nutrition'],
+        sub_specialties: ['Clinical Nutrition', 'Sports Nutrition'],
+        is_active: true,
+        display_order: 23
     }
 ].sort((a, b) => String(a.name || '').trim().toLowerCase().localeCompare(String(b.name || '').trim().toLowerCase()));
 
@@ -7512,10 +8058,11 @@ const MedicalSpecialty = {
                 const { data, error } = await supabaseAdmin.from('medical_specialties').select('*').eq('id', target).maybeSingle();
                 if (!error && data) return data;
             } else {
+                const safeTarget = `"${target.replace(/[\\",()]/g, '')}"`;
                 const { data, error } = await supabaseAdmin
                     .from('medical_specialties')
                     .select('*')
-                    .or(`code.ilike.${target},name.ilike.${target}`)
+                    .or(`code.ilike.${safeTarget},name.ilike.${safeTarget}`)
                     .maybeSingle();
                 if (!error && data) return data;
             }
@@ -7615,7 +8162,8 @@ const MedicalSpecialty = {
             if (isUUID(target)) {
                 req = req.eq('id', target);
             } else {
-                req = req.or(`code.eq.${target},name.ilike.${target}`);
+                const safeTarget = `"${target.replace(/[\\",()]/g, '')}"`;
+                req = req.or(`code.eq.${safeTarget},name.ilike.${safeTarget}`);
             }
             const { data, error } = await req.select().maybeSingle();
             if (!error && data) {
@@ -7645,7 +8193,8 @@ const MedicalSpecialty = {
             if (isUUID(target)) {
                 await supabaseAdmin.from('medical_specialties').delete().eq('id', target);
             } else {
-                await supabaseAdmin.from('medical_specialties').delete().or(`code.eq.${target},name.ilike.${target}`);
+                const safeTarget = `"${target.replace(/[\\",()]/g, '')}"`;
+                await supabaseAdmin.from('medical_specialties').delete().or(`code.eq.${safeTarget},name.ilike.${safeTarget}`);
             }
         } catch (_) { }
 
@@ -7813,6 +8362,8 @@ module.exports = {
     PatientClinic,
     DoctorFavouriteDoctor,
     DoctorFavouriteClinic,
+    ClinicFavouriteDoctor,
+    ClinicFavouriteClinic,
     DoctorAvailability,
     DoctorSchedulingSettings,
     ClinicDoctor,

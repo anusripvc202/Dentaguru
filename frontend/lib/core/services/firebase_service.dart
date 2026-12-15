@@ -233,12 +233,16 @@ class FirebaseService {
     }
   }
 
+  static bool _initialized = false;
+
   /// Call this once in main() before runApp()
   static Future<void> initialize() async {
+    if (_initialized) return;
     if (kIsWeb) {
       debugPrint('📲 Firebase Service: Skipping native FCM setup on Web');
       return;
     }
+    _initialized = true;
     // 1. Initialize Firebase & Crashlytics
     await Firebase.initializeApp();
     await CrashlyticsService.initialize();

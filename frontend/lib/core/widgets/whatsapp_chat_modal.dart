@@ -163,7 +163,7 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
       ).map((e) => e.toUpperCase()).toSet();
 
       _realtimeChannel = client
-          .channel('chat_messages_$_roomId')
+          .channel('chat_messages_${_roomId}_${DateTime.now().millisecondsSinceEpoch}')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
@@ -176,7 +176,12 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
               }
             },
           )
-          .subscribe();
+          .subscribe((status, err) {
+            if (status == RealtimeSubscribeStatus.channelError ||
+                status == RealtimeSubscribeStatus.timedOut) {
+              debugPrint('⚠️ Chat Realtime channel status: $status ($err)');
+            }
+          });
     } catch (_) {}
   }
 
@@ -202,10 +207,12 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
       }
     } catch (_) {}
     if (!mounted) return;
-    try {
-      await _realtimeChannel?.unsubscribe();
-    } catch (_) {}
-    _realtimeChannel = null;
+    if (_realtimeChannel != null) {
+      try {
+        await SupabaseService.safeClient?.removeChannel(_realtimeChannel!);
+      } catch (_) {}
+      _realtimeChannel = null;
+    }
     _subscribeRealtime();
     await _pollMessages();
   }
@@ -214,9 +221,12 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
-    try {
-      _realtimeChannel?.unsubscribe();
-    } catch (_) {}
+    if (_realtimeChannel != null) {
+      try {
+        SupabaseService.safeClient?.removeChannel(_realtimeChannel!);
+      } catch (_) {}
+      _realtimeChannel = null;
+    }
     _msgController.dispose();
     _scrollController.dispose();
     super.dispose();

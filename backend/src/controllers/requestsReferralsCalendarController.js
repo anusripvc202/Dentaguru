@@ -136,7 +136,7 @@ async function resolveAdminCalendarCaller(req) {
             role: String(req.user.role || '').trim(),
         };
     }
-    if (isCloudEnv()) return null;
+    if (isCloudEnv() || process.env.NODE_ENV !== 'test') return null;
     const headerUserId = req.headers && req.headers['x-user-id'] ? String(req.headers['x-user-id']).trim() : '';
     if (!headerUserId) return null;
     const user = await User.findById(headerUserId).catch(() => null);

@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import '../constants/gs_health_brand_assets.dart';
 import '../theme/app_theme.dart';
 
@@ -202,14 +201,10 @@ class DentaGuruLogo extends StatelessWidget {
     );
 
     return MouseRegion(
-      cursor: SystemMouseCursors.click,
+      cursor: onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
-        onTap: onTap ?? () {
-          try {
-            context.go('/auth');
-          } catch (_) {}
-        },
+        onTap: onTap,
         child: logoImage,
       ),
     );

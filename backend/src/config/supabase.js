@@ -129,7 +129,8 @@ const checkSupabaseHealth = async () => {
         }
         return { configured: true, status: 'connected' };
     } catch (err) {
-        return { configured: true, status: 'error', message: err.message };
+        console.error('Supabase health check failed:', err?.message || err);
+        return { configured: true, status: 'error', message: 'Database connectivity check failed.' };
     }
 };
 

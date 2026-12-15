@@ -80,7 +80,7 @@ function startServer() {
     // Create HTTP Server
     const server = http.createServer(app);
 
-    // Configure Socket.io
+    // Configure Socket.io with JWT Authentication & Room Authorization
     const io = new Server(server, {
         cors: {
             origin: getSocketCorsOrigin(process.env),
@@ -88,21 +88,88 @@ function startServer() {
         }
     });
 
-    // Configure Socket Connection Logic (Chat & Real-time Alerts)
-    io.on('connection', (socket) => {
-        console.log(`Socket Client Connected: ${socket.id}`);
+    const jwt = require('jsonwebtoken');
+    const { getJwtSecret } = require('./config/secrets');
+    const { User, authorizeChatParticipantAndReceiver } = require('./models/Schemas');
+    const { isSubAdminRole } = require('./middleware/auth');
 
-        // Join room for chat
-        socket.on('join_room', (roomId) => {
-            socket.join(roomId);
-            console.log(`Socket client joined room: ${roomId}`);
+    io.use(async (socket, next) => {
+        try {
+            const rawAuth = socket.handshake.auth?.token
+                || socket.handshake.headers?.authorization
+                || '';
+            const token = String(rawAuth).replace(/^Bearer\s+/i, '').trim();
+            if (!token) {
+                return next(new Error('Authentication required'));
+            }
+            const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
+            if (!decoded || !decoded.id) {
+                return next(new Error('Invalid authentication token'));
+            }
+            const dbUser = await User.findById(decoded.id).catch(() => null);
+            if (!dbUser) {
+                return next(new Error('Account not found'));
+            }
+            const statusUpper = String(dbUser.status || 'ACTIVE').trim().toUpperCase();
+            if (['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED', 'DELETED'].includes(statusUpper)) {
+                return next(new Error('Account deactivated'));
+            }
+            if (isSubAdminRole(dbUser.role)) {
+                return next(new Error('Sub-Admins are not permitted to access real-time chat'));
+            }
+            socket.user = {
+                id: String(dbUser.id),
+                role: dbUser.role,
+                name: dbUser.name || '',
+            };
+            return next();
+        } catch (err) {
+            return next(new Error('Invalid or expired token'));
+        }
+    });
+
+    // Configure Socket Connection Logic (Authenticated Chat & Real-time Alerts)
+    io.on('connection', (socket) => {
+        console.log(`Socket Client Connected: ${socket.id} (user=${socket.user?.id})`);
+
+        // Join room for chat (verified participant only)
+        socket.on('join_room', async (roomId) => {
+            const cleanRoom = String(roomId || '').trim();
+            if (!cleanRoom || cleanRoom.length > 200) return;
+            try {
+                if (typeof authorizeChatParticipantAndReceiver === 'function') {
+                    const check = await authorizeChatParticipantAndReceiver({
+                        callerUser: socket.user,
+                        roomId: cleanRoom,
+                    });
+                    if (!check || !check.ok) {
+                        socket.emit('chat_error', { code: 'FORBIDDEN_ROOM', message: 'Not authorized to join this chat room.' });
+                        return;
+                    }
+                }
+                socket.join(cleanRoom);
+            } catch (_) {
+                socket.emit('chat_error', { code: 'ROOM_JOIN_FAILED', message: 'Unable to join chat room.' });
+            }
         });
 
-        // Send and broadcast chat messages
-        socket.on('send_message', (data) => {
-            // data structure: { roomId, senderId, receiverId, message, type }
-            socket.to(data.roomId).emit('receive_message', data);
-            console.log(`Message broadcast in room: ${data.roomId}`);
+        // Send and broadcast chat messages (senderId derived strictly from verified JWT)
+        socket.on('send_message', async (data) => {
+            if (!data || typeof data !== 'object') return;
+            const cleanRoom = String(data.roomId || '').trim();
+            if (!cleanRoom || !socket.rooms.has(cleanRoom)) {
+                socket.emit('chat_error', { code: 'NOT_IN_ROOM', message: 'Join the authorized room before sending messages.' });
+                return;
+            }
+            const sanitizedPayload = {
+                roomId: cleanRoom,
+                senderId: socket.user.id,
+                receiverId: data.receiverId ? String(data.receiverId).trim() : undefined,
+                message: typeof data.message === 'string' ? data.message.slice(0, 4000) : '',
+                type: typeof data.type === 'string' ? data.type.slice(0, 32) : 'text',
+                timestamp: new Date().toISOString(),
+            };
+            socket.to(cleanRoom).emit('receive_message', sanitizedPayload);
         });
 
         socket.on('disconnect', () => {

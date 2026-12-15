@@ -72,10 +72,13 @@ async function purgeAccountCompletely(supabaseAdmin, target = {}) {
     addIf(dentistIds, rawDentistId);
     addIf(clinicIds, rawClinicId);
 
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
     if (supabaseAdmin) {
-        // 1. Resolve all linked IDs across dentists, clinics, and users
+        // 1. Resolve all linked IDs across dentists, clinics, and users (strictly UUID-validated before .or())
         const lookupCandidates = Array.from(new Set([rawUserId, rawDentistId, rawClinicId].filter(Boolean)));
         for (const cand of lookupCandidates) {
+            if (!UUID_RE.test(cand)) continue;
             try {
                 const { data: dRows } = await supabaseAdmin
                     .from('dentists')

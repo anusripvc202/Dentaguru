@@ -79,25 +79,25 @@ class _AdminWebShellScreenState extends State<AdminWebShellScreen> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final isUltraWide = constraints.maxWidth > 1600;
-            final child = AdminDashboardScreen(initialTab: widget.initialTab);
-            if (!isUltraWide) {
-              return child;
-            }
             return Center(
               child: Container(
-                constraints: const BoxConstraints(maxWidth: 1600),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF4F7FB),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 28,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
+                constraints: BoxConstraints(
+                  maxWidth: isUltraWide ? 1600 : double.infinity,
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: child,
+                decoration: isUltraWide
+                    ? BoxDecoration(
+                        color: const Color(0xFFF4F7FB),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.08),
+                            blurRadius: 28,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      )
+                    : const BoxDecoration(color: Color(0xFFF4F7FB)),
+                clipBehavior: isUltraWide ? Clip.antiAlias : Clip.none,
+                child: AdminDashboardScreen(initialTab: widget.initialTab),
               ),
             );
           },

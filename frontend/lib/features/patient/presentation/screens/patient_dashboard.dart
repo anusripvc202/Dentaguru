@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../core/services/supabase_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/l10n/patient_l10n_keys.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
@@ -56,10 +58,14 @@ class PatientDashboardScreen extends StatefulWidget {
   State<PatientDashboardScreen> createState() => _PatientDashboardScreenState();
 }
 
-class _PatientDashboardScreenState extends State<PatientDashboardScreen> with TickerProviderStateMixin {
+class _PatientDashboardScreenState extends State<PatientDashboardScreen> with TickerProviderStateMixin, WidgetsBindingObserver {
   int _currentIndex = 0;
   bool _handledBookingDeepLink = false;
   final PatientProblemService _patientService = PatientProblemService();
+  RealtimeChannel? _realtimeChannel;
+  Timer? _realtimeDebounceTimer;
+  final Set<String> _pendingRealtimeTables = <String>{};
+  bool _realtimeDisconnected = false;
 
   late AnimationController _entryController;
   late AnimationController _pulseController;
@@ -70,16 +76,12 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    SessionService().remoteRevocationMessage.addListener(_onRemoteSessionRevoked);
     _currentIndex = widget.initialTabIndex.clamp(0, 4);
     _patientService.addListener(_onServiceUpdate);
-    _patientService.syncCurrentPatientProfileFromApi();
     _patientService.syncAllDataFromApi();
-    _patientService.syncAppointmentsFromApi();
-    _patientService.syncDoctorsFromApi(includeUnavailable: true);
-    _patientService.syncMyDoctorsFromApi();
-    _patientService.syncMyFavouriteClinicsFromApi();
-    _patientService.syncReferralsFromApi();
-    _patientService.syncNotificationsFromApi(role: 'Patient');
+    _subscribePatientRealtime();
 
     // Automatically restore the logged-in patient's preferred communication language
     final sess = SessionService().currentSession;
@@ -136,8 +138,130 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     _entryController.forward();
   }
 
+  void _scheduleRealtimeRefresh(String table) {
+    if (!mounted) return;
+    _pendingRealtimeTables.add(table);
+    _realtimeDebounceTimer?.cancel();
+    _realtimeDebounceTimer = Timer(const Duration(milliseconds: 450), () {
+      if (!mounted) return;
+      final tables = Set<String>.from(_pendingRealtimeTables);
+      _pendingRealtimeTables.clear();
+      if (tables.contains('appointments')) {
+        _patientService.syncAppointmentsFromApi();
+      }
+      if (tables.contains('medical_records')) {
+        _patientService.syncMedicalRecordsFromApi();
+      }
+      if (tables.contains('referrals')) {
+        _patientService.syncReferralsFromApi();
+      }
+      if (tables.contains('patient_problem_requests')) {
+        _patientService.syncProblemRequestsFromApi();
+      }
+      if (tables.contains('dentists')) {
+        _patientService.syncDoctorsFromApi();
+      }
+      if (tables.contains('notifications') || tables.isNotEmpty) {
+        _patientService.syncNotificationsFromApi(role: 'Patient');
+      }
+    });
+  }
+
+  void _subscribePatientRealtime() {
+    final client = SupabaseService.safeClient;
+    if (client == null) return;
+    try {
+      final uid = (SessionService().currentSession?.userId ?? 'anon').trim();
+      _realtimeChannel = client
+          .channel('patient_dashboard_${uid}_${DateTime.now().millisecondsSinceEpoch}')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'appointments',
+            callback: (_) => _scheduleRealtimeRefresh('appointments'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'medical_records',
+            callback: (_) => _scheduleRealtimeRefresh('medical_records'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'referrals',
+            callback: (_) => _scheduleRealtimeRefresh('referrals'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'patient_problem_requests',
+            callback: (_) => _scheduleRealtimeRefresh('patient_problem_requests'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'notifications',
+            callback: (_) => _scheduleRealtimeRefresh('notifications'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'dentists',
+            callback: (_) => _scheduleRealtimeRefresh('dentists'),
+          )
+          .subscribe((status, err) {
+            if (status == RealtimeSubscribeStatus.channelError ||
+                status == RealtimeSubscribeStatus.timedOut ||
+                status == RealtimeSubscribeStatus.closed) {
+              _realtimeDisconnected = true;
+              debugPrint('⚠️ Patient Realtime status: $status ($err)');
+            } else if (status == RealtimeSubscribeStatus.subscribed && _realtimeDisconnected) {
+              _realtimeDisconnected = false;
+              if (mounted) {
+                _patientService.syncAllDataFromApi(forceRefresh: true);
+              }
+            }
+          });
+    } catch (e) {
+      debugPrint('Patient Realtime Channel Notice: $e');
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _patientService.syncAllDataFromApi(forceRefresh: true);
+    }
+  }
+
+  void _onRemoteSessionRevoked() {
+    final msg = SessionService().remoteRevocationMessage.value;
+    if (msg == null || !mounted) return;
+    SessionService().acknowledgeRemoteRevocation();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: const Color(0xFFB91C1C),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    context.go('/auth');
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    SessionService().remoteRevocationMessage.removeListener(_onRemoteSessionRevoked);
+    _realtimeDebounceTimer?.cancel();
+    if (_realtimeChannel != null) {
+      try {
+        SupabaseService.safeClient?.removeChannel(_realtimeChannel!);
+      } catch (_) {}
+      _realtimeChannel = null;
+    }
     _entryController.dispose();
     _pulseController.dispose();
     _patientService.removeListener(_onServiceUpdate);
@@ -242,7 +366,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   String _resolvePatientBloodGroup(PatientProfile patient) {
-    if (patient.bloodGroup.trim().isNotEmpty && patient.bloodGroup.trim() != 'null' && patient.bloodGroup != 'O Positive (O+)') {
+    if (patient.bloodGroup.trim().isNotEmpty && patient.bloodGroup.trim() != 'null') {
       return patient.bloodGroup.trim();
     }
     final match = _patientService.allPatients.firstWhere(
@@ -255,7 +379,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       patient.bloodGroup = match.bloodGroup.trim();
       return match.bloodGroup.trim();
     }
-    return patient.bloodGroup.isNotEmpty ? patient.bloodGroup : 'O Positive (O+)';
+    return '';
   }
 
   /// Ensures Patients complete required profile fields (image, pincode, age, gender)
@@ -300,9 +424,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
           onBookingSuccess: () {
             _patientService.syncAppointmentsFromApi();
             _patientService.syncNotificationsFromApi(role: 'Patient');
-            setState(() {
-              _currentIndex = 2; // Switch/stay on Visits (Appointments) tab
-            });
+            if (mounted) {
+              setState(() {
+                _currentIndex = 2; // Switch/stay on Visits (Appointments) tab
+              });
+            }
           },
         );
       },
@@ -5767,6 +5893,15 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       }
     }
 
+    final List<Map<String, dynamic>> sharedWithClinics = [];
+    if (record['sharedWithClinics'] is List) {
+      for (final item in (record['sharedWithClinics'] as List)) {
+        if (item is Map) {
+          sharedWithClinics.add(Map<String, dynamic>.from(item));
+        }
+      }
+    }
+
     final icon = _iconForCategory(category, type, fileType);
     final color = _colorForCategory(category, type);
 
@@ -6007,8 +6142,113 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   ),
                 ],
               ),
-            )
-          else
+            ),
+          if (sharedWithClinics.isNotEmpty) ...[
+            if (sharedWith.isNotEmpty) const SizedBox(height: 8),
+            Container(
+              key: Key('record_shared_clinics_section_$recId'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppTheme.gsNavy.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: AppTheme.gsNavy.withValues(alpha: 0.2),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.local_hospital_rounded,
+                        size: 14,
+                        color: AppTheme.gsNavy,
+                      ),
+                      const SizedBox(width: 6),
+                      const Expanded(
+                        child: Text(
+                          'Shared with Favourite Clinics',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.gsNavy,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: sharedWithClinics.map((s) {
+                      final clinicId = (s['clinicId'] ?? '').toString();
+                      final clinicName = (s['clinicName'] ?? 'Clinic').toString();
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: AppTheme.gsNavy.withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                clinicName,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.textDark,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              key: Key('revoke_clinic_share_${recId}_$clinicId'),
+                              onTap: () => _confirmRevokeClinicShare(
+                                context,
+                                recordId: recId,
+                                recordTitle: title,
+                                clinicId: clinicId,
+                                clinicName: clinicName,
+                              ),
+                              child: Tooltip(
+                                message: 'Revoke clinic access',
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      PatientLocaleService().t('revoke'),
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFFFE3434),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    const Icon(Icons.close_rounded, size: 13, color: Color(0xFFFE3434)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (sharedWith.isEmpty && sharedWithClinics.isEmpty)
             Row(
               children: [
                 Icon(Icons.lock_outline_rounded, size: 13, color: AppTheme.textMuted),
@@ -6673,14 +6913,16 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   // ==========================================
-  // SHARE RECORDS WITH FAVOURITE DOCTOR MODAL
+  // SHARE RECORDS WITH FAVOURITE DOCTOR / CLINIC MODAL
   // ==========================================
   void _showShareWithDoctorModal(
     BuildContext context, {
     Map<String, dynamic>? preselectedRecord,
     required List<Map<String, dynamic>> allAvailableRecords,
+    bool initialClinicMode = false,
   }) {
     final favDoctors = _patientService.myDoctors;
+    final favClinics = _patientService.myFavouriteClinics;
     final selectedRecordIds = <String>{};
     if (preselectedRecord != null) {
       final preId = (preselectedRecord['id'] ?? '').toString();
@@ -6690,7 +6932,15 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       if (onlyId.isNotEmpty) selectedRecordIds.add(onlyId);
     }
 
+    bool isClinicRecipient = initialClinicMode;
     DoctorModel? selectedDoctor = favDoctors.isNotEmpty ? favDoctors.first : null;
+    final selectedClinicIds = <String>{};
+    if (favClinics.isNotEmpty) {
+      final firstClinicKey = favClinics.first.id.trim().isNotEmpty
+          ? favClinics.first.id.trim()
+          : favClinics.first.userId.trim();
+      if (firstClinicKey.isNotEmpty) selectedClinicIds.add(firstClinicKey);
+    }
     bool isSharing = false;
     String? errorMsg;
 
@@ -6703,17 +6953,109 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         return StatefulBuilder(
           builder: (ctx, setModalState) {
             final currentFavDoctors = _patientService.myDoctors;
+            final currentFavClinics = _patientService.myFavouriteClinics;
             if (selectedDoctor == null && currentFavDoctors.isNotEmpty) {
               selectedDoctor = currentFavDoctors.first;
             }
+            if (selectedClinicIds.isEmpty && currentFavClinics.isNotEmpty) {
+              final firstKey = currentFavClinics.first.id.trim().isNotEmpty
+                  ? currentFavClinics.first.id.trim()
+                  : currentFavClinics.first.userId.trim();
+              if (firstKey.isNotEmpty) selectedClinicIds.add(firstKey);
+            }
+
+            List<ClinicModel> resolvedSelectedClinics() {
+              return currentFavClinics.where((c) {
+                final cKey = c.id.trim().isNotEmpty ? c.id.trim() : c.userId.trim();
+                return cKey.isNotEmpty && selectedClinicIds.contains(cKey);
+              }).toList();
+            }
 
             Future<void> confirmAndShare() async {
-              if (selectedDoctor == null) {
-                setModalState(() => errorMsg = 'Please select a Favourite Doctor.');
-                return;
-              }
               if (selectedRecordIds.isEmpty) {
                 setModalState(() => errorMsg = 'Please select at least one record to share.');
+                return;
+              }
+
+              if (isClinicRecipient) {
+                final chosenClinics = resolvedSelectedClinics();
+                if (chosenClinics.isEmpty) {
+                  setModalState(() => errorMsg = 'Please select at least one Favourite Clinic.');
+                  return;
+                }
+
+                final clinicNamesSummary = chosenClinics.length <= 2
+                    ? chosenClinics.map((c) => c.clinicName).join(', ')
+                    : '${chosenClinics.take(2).map((c) => c.clinicName).join(', ')} +${chosenClinics.length - 2} more';
+
+                final confirmed = await showDialog<bool>(
+                  context: ctx,
+                  builder: (dCtx) => AlertDialog(
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    title: Text(
+                      PatientLocaleService().t('confirm_record_sharing'),
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                    content: Text(
+                      'Share ${selectedRecordIds.length} health ${selectedRecordIds.length == 1 ? 'record' : 'records'} with $clinicNamesSummary?\n\nOnly the selected ${chosenClinics.length == 1 ? 'clinic' : 'clinics'} will receive secure view & download access. You can revoke clinic access at any time from your Records tab.',
+                      style: const TextStyle(fontSize: 13, color: AppTheme.textDark),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(dCtx).pop(false),
+                        child: Text(PatientLocaleService().t('cancel')),
+                      ),
+                      ElevatedButton(
+                        key: const Key('confirm_share_dialog_button'),
+                        onPressed: () => Navigator.of(dCtx).pop(true),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF012A58),
+                          foregroundColor: Colors.white,
+                        ),
+                        child: Text(PatientLocaleService().t('confirm_and_share')),
+                      ),
+                    ],
+                  ),
+                );
+
+                if (confirmed != true || !ctx.mounted) return;
+
+                setModalState(() {
+                  isSharing = true;
+                  errorMsg = null;
+                });
+
+                final res = await _patientService.shareDentalRecordsWithClinics(
+                  recordIds: selectedRecordIds.toList(),
+                  clinics: chosenClinics,
+                  consentConfirmed: true,
+                );
+
+                if (!ctx.mounted) return;
+                if (res['success'] == true) {
+                  Navigator.of(sheetCtx).pop();
+                  if (mounted) {
+                    setState(() {});
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          (res['message'] ?? 'Shared records with $clinicNamesSummary.').toString(),
+                        ),
+                        backgroundColor: const Color(0xFF012A58),
+                      ),
+                    );
+                  }
+                } else {
+                  setModalState(() {
+                    isSharing = false;
+                    errorMsg = (res['message'] ?? 'Failed to share records with clinic.').toString();
+                  });
+                }
+                return;
+              }
+
+              if (selectedDoctor == null) {
+                setModalState(() => errorMsg = 'Please select a Favourite Doctor.');
                 return;
               }
 
@@ -6723,7 +7065,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 builder: (dCtx) => AlertDialog(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   title: Text(PatientLocaleService().t('confirm_record_sharing'),
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   content: Text(
                     'Share ${selectedRecordIds.length} health ${selectedRecordIds.length == 1 ? 'record' : 'records'} with ${doc.name} (${doc.specialty})?\n\nYou can revoke this permission at any time from your Records tab.',
@@ -6781,6 +7123,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               }
             }
 
+            final bool canSubmit = !isSharing &&
+                (isClinicRecipient
+                    ? (currentFavClinics.isNotEmpty && resolvedSelectedClinics().isNotEmpty)
+                    : currentFavDoctors.isNotEmpty);
+
             return Container(
               constraints: BoxConstraints(
                 maxHeight: responsiveSheetMaxHeight(ctx, factor: 0.88),
@@ -6820,8 +7167,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(PatientLocaleService().t('share_with_fav_doctor'),
-                                style: TextStyle(
+                              Text(
+                                isClinicRecipient
+                                    ? 'Share with Favourite Clinic'
+                                    : PatientLocaleService().t('share_with_fav_doctor'),
+                                style: const TextStyle(
                                   fontSize: 17,
                                   fontWeight: FontWeight.bold,
                                   color: AppTheme.textDark,
@@ -6829,8 +7179,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                 overflow: TextOverflow.ellipsis,
                               ),
                               Text(
-                                'Grant secure view & download access to your selected specialist',
-                                style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                isClinicRecipient
+                                    ? 'Grant secure view & download access to your selected clinic'
+                                    : 'Grant secure view & download access to your selected specialist',
+                                style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ],
@@ -6843,6 +7195,106 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       ],
                     ),
                     const Divider(height: 24, color: Color(0xFFE2E8F0)),
+
+                    // Recipient Switcher: Favourite Doctors | Favourite Clinics
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              key: const Key('share_recipient_tab_doctors'),
+                              borderRadius: BorderRadius.circular(9),
+                              onTap: isSharing
+                                  ? null
+                                  : () => setModalState(() {
+                                        isClinicRecipient = false;
+                                        errorMsg = null;
+                                      }),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
+                                decoration: BoxDecoration(
+                                  color: !isClinicRecipient ? const Color(0xFF012A58) : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.medical_services_rounded,
+                                      size: 14,
+                                      color: !isClinicRecipient ? Colors.white : AppTheme.textDark,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'Favourite Doctors',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: !isClinicRecipient ? Colors.white : AppTheme.textDark,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: InkWell(
+                              key: const Key('share_recipient_tab_clinics'),
+                              borderRadius: BorderRadius.circular(9),
+                              onTap: isSharing
+                                  ? null
+                                  : () => setModalState(() {
+                                        isClinicRecipient = true;
+                                        errorMsg = null;
+                                      }),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
+                                decoration: BoxDecoration(
+                                  color: isClinicRecipient ? const Color(0xFF012A58) : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.local_hospital_rounded,
+                                      size: 14,
+                                      color: isClinicRecipient ? Colors.white : AppTheme.textDark,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'Favourite Clinics',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: isClinicRecipient ? Colors.white : AppTheme.textDark,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
 
                     if (errorMsg != null) ...[
                       Container(
@@ -6861,112 +7313,280 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       ),
                     ],
 
-                    // Step 1: Select Favourite Doctor
-                    const Text(
-                      '1. Select Favourite Doctor ("My Favourite Doctors")',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.textDark,
+                    if (!isClinicRecipient) ...[
+                      // Step 1: Select Favourite Doctor
+                      const Text(
+                        '1. Select Favourite Doctor ("My Favourite Doctors")',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: AppTheme.textDark,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
+                      const SizedBox(height: 8),
 
-                    if (currentFavDoctors.isEmpty)
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
-                        ),
-                        child: Column(
-                          children: [
-                            const Icon(Icons.person_add_alt_1_rounded, size: 28, color: AppTheme.primaryBlue),
-                            const SizedBox(height: 8),
-                            Text(PatientLocaleService().t('no_favourite_doctors'),
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                            ),
-                            const SizedBox(height: 4),
-                            const Text(
-                              'Add a doctor to "My Favourite Doctors" on the Home tab first, or quick-add from available specialists below:',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
-                            ),
-                            if (_patientService.availableDoctors.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: _patientService.availableDoctors.take(4).map((doc) {
-                                  return ActionChip(
-                                    avatar: const Icon(Icons.favorite_border_rounded, size: 14, color: AppTheme.primaryBlue),
-                                    label: Text(
-                                      '+ Add ${doc.name}',
-                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                                    ),
-                                    onPressed: () async {
-                                      await _patientService.addDoctorToMyDoctors(doc);
-                                      if (ctx.mounted) {
-                                        setModalState(() {
-                                          selectedDoctor = doc;
-                                        });
-                                      }
-                                    },
-                                  );
-                                }).toList(),
-                              ),
-                            ],
-                          ],
-                        ),
-                      )
-                    else
-                      ...currentFavDoctors.map((doc) {
-                        final isSelected = selectedDoctor?.id == doc.id &&
-                            selectedDoctor?.email == doc.email;
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
+                      if (currentFavDoctors.isEmpty)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
-                            color: isSelected
-                                ? const Color(0x14012A58)
-                                : const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: isSelected
-                                  ? const Color(0xFF012A58)
-                                  : const Color(0xFFE2E8F0),
-                              width: isSelected ? 1.5 : 1,
-                            ),
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
                           ),
-                          child: ListTile(
-                            onTap: isSharing
-                                ? null
-                                : () => setModalState(() => selectedDoctor = doc),
-                            leading: Icon(
-                              isSelected
-                                  ? Icons.radio_button_checked_rounded
-                                  : Icons.radio_button_off_rounded,
-                              color: isSelected ? const Color(0xFF012A58) : AppTheme.textMuted,
+                          child: Column(
+                            children: [
+                              const Icon(Icons.person_add_alt_1_rounded, size: 28, color: AppTheme.primaryBlue),
+                              const SizedBox(height: 8),
+                              Text(PatientLocaleService().t('no_favourite_doctors'),
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Add a doctor to "My Favourite Doctors" on the Home tab first, or quick-add from available specialists below:',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                              ),
+                              if (_patientService.availableDoctors.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: _patientService.availableDoctors.take(4).map((doc) {
+                                    return ActionChip(
+                                      avatar: const Icon(Icons.favorite_border_rounded, size: 14, color: AppTheme.primaryBlue),
+                                      label: Text(
+                                        '+ Add ${doc.name}',
+                                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                                      ),
+                                      onPressed: () async {
+                                        await _patientService.addDoctorToMyDoctors(doc);
+                                        if (ctx.mounted) {
+                                          setModalState(() {
+                                            selectedDoctor = doc;
+                                          });
+                                        }
+                                      },
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      else
+                        ...currentFavDoctors.map((doc) {
+                          final isSelected = selectedDoctor?.id == doc.id &&
+                              selectedDoctor?.email == doc.email;
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? const Color(0x14012A58)
+                                  : const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: isSelected
+                                    ? const Color(0xFF012A58)
+                                    : const Color(0xFFE2E8F0),
+                                width: isSelected ? 1.5 : 1,
+                              ),
                             ),
-                            title: Text(
-                              doc.name,
-                              style: const TextStyle(
+                            child: Material(
+                              color: Colors.transparent,
+                              child: ListTile(
+                                onTap: isSharing
+                                    ? null
+                                    : () => setModalState(() => selectedDoctor = doc),
+                                leading: Icon(
+                                  isSelected
+                                      ? Icons.radio_button_checked_rounded
+                                      : Icons.radio_button_off_rounded,
+                                  color: isSelected ? const Color(0xFF012A58) : AppTheme.textMuted,
+                                ),
+                                title: Text(
+                                  doc.name,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: AppTheme.textDark,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Text(
+                                  '${doc.specialty}${doc.clinicName.isNotEmpty ? ' • ${doc.clinicName}' : ''}',
+                                  style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                dense: true,
+                              ),
+                            ),
+                          );
+                        }),
+                    ] else ...[
+                      // Step 1: Select One or Multiple Favourite Clinics
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              '1. Select Favourite Clinic ("My Favourite Clinics")',
+                              style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.bold,
                                 color: AppTheme.textDark,
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
-                            subtitle: Text(
-                              '${doc.specialty}${doc.clinicName.isNotEmpty ? ' • ${doc.clinicName}' : ''}',
-                              style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            dense: true,
                           ),
-                        );
-                      }),
+                          if (currentFavClinics.length > 1)
+                            TextButton(
+                              onPressed: isSharing
+                                  ? null
+                                  : () {
+                                      setModalState(() {
+                                        final allKeys = currentFavClinics
+                                            .map((c) => c.id.trim().isNotEmpty ? c.id.trim() : c.userId.trim())
+                                            .where((k) => k.isNotEmpty)
+                                            .toSet();
+                                        if (selectedClinicIds.length == allKeys.length) {
+                                          selectedClinicIds.clear();
+                                        } else {
+                                          selectedClinicIds
+                                            ..clear()
+                                            ..addAll(allKeys);
+                                        }
+                                      });
+                                    },
+                              child: Text(
+                                selectedClinicIds.length == currentFavClinics.length
+                                    ? 'Deselect All'
+                                    : 'Select All (${currentFavClinics.length})',
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+
+                      if (currentFavClinics.isEmpty)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: Column(
+                            children: [
+                              const Icon(Icons.local_hospital_rounded, size: 28, color: AppTheme.primaryBlue),
+                              const SizedBox(height: 8),
+                              const Text(
+                                'No Favourite Clinics yet',
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Add a clinic to "My Favourite Clinics" on the Home tab first, or quick-add from partner clinics below:',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                              ),
+                              if (_patientService.allClinics.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: _patientService.allClinics.take(4).map((clinic) {
+                                    return ActionChip(
+                                      avatar: const Icon(Icons.favorite_border_rounded, size: 14, color: AppTheme.primaryBlue),
+                                      label: Text(
+                                        '+ Add ${clinic.clinicName}',
+                                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                                      ),
+                                      onPressed: () async {
+                                        await _patientService.addClinicToMyFavourites(clinic);
+                                        if (ctx.mounted) {
+                                          final cKey = clinic.id.trim().isNotEmpty ? clinic.id.trim() : clinic.userId.trim();
+                                          setModalState(() {
+                                            if (cKey.isNotEmpty) selectedClinicIds.add(cKey);
+                                          });
+                                        }
+                                      },
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      else
+                        ...currentFavClinics.map((clinic) {
+                          final cKey = clinic.id.trim().isNotEmpty ? clinic.id.trim() : clinic.userId.trim();
+                          final isSelected = cKey.isNotEmpty && selectedClinicIds.contains(cKey);
+                          final subtitleParts = <String>[
+                            if (clinic.city.trim().isNotEmpty) clinic.city.trim(),
+                            if (clinic.location.trim().isNotEmpty &&
+                                clinic.location.trim().toLowerCase() != clinic.city.trim().toLowerCase())
+                              clinic.location.trim(),
+                          ];
+                          final clinicSubtitle = subtitleParts.isNotEmpty
+                              ? subtitleParts.join(' • ')
+                              : (clinic.services.isNotEmpty ? clinic.services.first : 'Partner Clinic');
+
+                          return Container(
+                            key: Key('share_fav_clinic_tile_$cKey'),
+                            margin: const EdgeInsets.only(bottom: 8),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? const Color(0x14012A58)
+                                  : const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: isSelected
+                                    ? const Color(0xFF012A58)
+                                    : const Color(0xFFE2E8F0),
+                                width: isSelected ? 1.5 : 1,
+                              ),
+                            ),
+                            child: Material(
+                              color: Colors.transparent,
+                              child: ListTile(
+                                onTap: isSharing || cKey.isEmpty
+                                    ? null
+                                    : () => setModalState(() {
+                                          if (isSelected) {
+                                            selectedClinicIds.remove(cKey);
+                                          } else {
+                                            selectedClinicIds.add(cKey);
+                                          }
+                                        }),
+                                leading: Icon(
+                                  isSelected
+                                      ? Icons.check_box_rounded
+                                      : Icons.check_box_outline_blank_rounded,
+                                  color: isSelected ? const Color(0xFF012A58) : AppTheme.textMuted,
+                                ),
+                                title: Text(
+                                  clinic.clinicName,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: AppTheme.textDark,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Text(
+                                  clinicSubtitle,
+                                  style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                dense: true,
+                              ),
+                            ),
+                          );
+                        }),
+                    ],
 
                     const SizedBox(height: 14),
 
@@ -7031,34 +7651,37 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                 : const Color(0xFFE2E8F0),
                           ),
                         ),
-                        child: CheckboxListTile(
-                          value: isChecked,
-                          activeColor: AppTheme.primaryBlue,
-                          dense: true,
-                          onChanged: isSharing || id.isEmpty
-                              ? null
-                              : (val) {
-                                  setModalState(() {
-                                    if (val == true) {
-                                      selectedRecordIds.add(id);
-                                    } else {
-                                      selectedRecordIds.remove(id);
-                                    }
-                                  });
-                                },
-                          title: Text(
-                            title,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                              color: AppTheme.textDark,
+                        child: Material(
+                          color: Colors.transparent,
+                          child: CheckboxListTile(
+                            value: isChecked,
+                            activeColor: AppTheme.primaryBlue,
+                            dense: true,
+                            onChanged: isSharing || id.isEmpty
+                                ? null
+                                : (val) {
+                                    setModalState(() {
+                                      if (val == true) {
+                                        selectedRecordIds.add(id);
+                                      } else {
+                                        selectedRecordIds.remove(id);
+                                      }
+                                    });
+                                  },
+                            title: Text(
+                              title,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: AppTheme.textDark,
+                              ),
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(
-                            '$category • $date',
-                            style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
-                            overflow: TextOverflow.ellipsis,
+                            subtitle: Text(
+                              '$category • $date',
+                              style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
                       );
@@ -7069,9 +7692,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       width: double.infinity,
                       child: ElevatedButton.icon(
                         key: const Key('submit_share_records_button'),
-                        onPressed: (isSharing || currentFavDoctors.isEmpty)
-                            ? null
-                            : confirmAndShare,
+                        onPressed: canSubmit ? confirmAndShare : null,
                         icon: isSharing
                             ? const SizedBox(
                                 width: 16,
@@ -7082,7 +7703,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         label: Text(
                           isSharing
                               ? 'Sharing Records...'
-                              : 'Share Selected (${selectedRecordIds.length}) with Doctor',
+                              : (isClinicRecipient
+                                  ? 'Share Selected (${selectedRecordIds.length}) with Clinic'
+                                  : 'Share Selected (${selectedRecordIds.length}) with Doctor'),
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                         ),
                         style: ElevatedButton.styleFrom(
@@ -7102,6 +7725,63 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
           },
         );
       },
+    );
+  }
+
+  Future<void> _confirmRevokeClinicShare(
+    BuildContext context, {
+    required String recordId,
+    required String recordTitle,
+    required String clinicId,
+    required String clinicName,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text(
+          'Revoke Clinic Access',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          'Remove $clinicName\'s access to "$recordTitle"? The clinic will immediately lose permission to view or download this record.',
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(false),
+            child: Text(PatientLocaleService().t('cancel')),
+          ),
+          ElevatedButton(
+            key: const Key('confirm_revoke_clinic_share_button'),
+            onPressed: () => Navigator.of(dCtx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFE3434),
+              foregroundColor: Colors.white,
+            ),
+            child: Text(PatientLocaleService().t('revoke_access')),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final res = await _patientService.revokeClinicRecordShare(
+      recordId: recordId,
+      clinicId: clinicId,
+    );
+
+    if (!mounted) return;
+    setState(() {});
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          (res['message'] ?? 'Revoked $clinicName\'s access to "$recordTitle".').toString(),
+        ),
+        backgroundColor: res['success'] == true ? const Color(0xFF0F172A) : const Color(0xFFFE3434),
+      ),
     );
   }
 

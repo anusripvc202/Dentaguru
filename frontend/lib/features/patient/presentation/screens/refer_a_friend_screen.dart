@@ -472,7 +472,12 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       <String>[
         'All',
         ...MedicalSpecialtyModel.coreInitialSpecialties,
-        ..._patientService.specialties.map((s) => s.name),
+        ...MedicalSpecialtyModel.buildCanonicalDoctorSpecialties(
+          activeSpecialtyNames: _patientService.activeSpecialtyNames,
+          extraSpecialties: _patientService.specialties
+              .where((s) => s.isActive)
+              .map((s) => s.name),
+        ),
       ],
       pinFirst: 'All',
     );

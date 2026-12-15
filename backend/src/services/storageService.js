@@ -1,5 +1,5 @@
 const AWS = require('aws-sdk');
-const { v4: uuidv4 } = require('crypto');
+const crypto = require('crypto');
 
 // Configure AWS SDK from environment variables
 // Required env vars: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION, AWS_S3_BUCKET
@@ -20,8 +20,10 @@ const BUCKET = process.env.AWS_S3_BUCKET || 'dentaguru-secure-storage';
  * @returns {Promise<{key: string, url: string}>}
  */
 const uploadToS3 = async (fileBuffer, originalName, mimeType, folder = 'uploads') => {
-    const ext = originalName.split('.').pop();
-    const key = `${folder}/${Date.now()}-${Math.random().toString(36).substring(2)}.${ext}`;
+    const rawExt = String(originalName || '').includes('.') ? String(originalName).split('.').pop() : 'bin';
+    const ext = String(rawExt).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin';
+    const safeFolder = String(folder || 'uploads').replace(/\.\./g, '').replace(/^\/+|\/+$/g, '').replace(/[^a-zA-Z0-9/_-]/g, '') || 'uploads';
+    const key = `${safeFolder}/${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${ext}`;
 
     const params = {
         Bucket: BUCKET,

@@ -163,16 +163,34 @@ function isAuthorizedStagingOtpRequest(req, env = process.env) {
             return { authorized: false, required: true, reason: 'MISCONFIGURED' };
         }
         const providedKey = extractStagingOtpAccessHeader(req);
+        if (constantTimeSecretMatch(providedKey, expectedKey)) {
+            return { authorized: true, required: true };
+        }
+        // Strictly local-development loopback preview (http://localhost:* when server runs locally in development, never in cloud/staging/production/test)
+        const nodeEnv = (env.NODE_ENV || 'development').trim().toLowerCase();
+        const origin = extractRequestOrigin(req);
+        if (!isCloudEnv(env) && nodeEnv === 'development' && origin && STAGING_LOOPBACK_ORIGIN_REGEX.test(origin)) {
+            return { authorized: true, required: false, reason: 'LOCAL_DEV_LOOPBACK' };
+        }
         return {
-            authorized: constantTimeSecretMatch(providedKey, expectedKey),
+            authorized: false,
             required: true,
         };
     }
 
     if (expectedKey) {
         const providedKey = extractStagingOtpAccessHeader(req);
+        if (constantTimeSecretMatch(providedKey, expectedKey)) {
+            return { authorized: true, required: true };
+        }
+        // Local development loopback browser previews (http://localhost:5173 / 5174) never embed STAGING_OTP_ACCESS_KEY in JS
+        const nodeEnv = getNodeEnv(env);
+        const origin = extractRequestOrigin(req);
+        if (!isCloudEnv(env) && nodeEnv === 'development' && origin && STAGING_LOOPBACK_ORIGIN_REGEX.test(origin)) {
+            return { authorized: true, required: false, reason: 'LOCAL_DEV_LOOPBACK' };
+        }
         return {
-            authorized: constantTimeSecretMatch(providedKey, expectedKey),
+            authorized: false,
             required: true,
         };
     }

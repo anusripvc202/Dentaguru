@@ -99,7 +99,13 @@ exports.updateDistrict = async (req, res) => {
         }
 
         const updates = {};
-        if (name !== undefined) updates.name = (name || '').trim();
+        if (name !== undefined) {
+            const cleanDistrictName = String(name || '').trim();
+            if (!cleanDistrictName) {
+                return res.status(400).json({ success: false, message: 'District name cannot be empty.' });
+            }
+            updates.name = cleanDistrictName;
+        }
         if (state !== undefined) updates.state = (state || '').trim();
         if (country !== undefined) updates.country = (country || '').trim();
         if (is_active !== undefined) updates.is_active = is_active;
@@ -152,7 +158,7 @@ exports.getSubAdminDistricts = async (req, res) => {
             if (!isMainAdmin && !isOwnerSubAdmin) {
                 return res.status(403).json({ success: false, message: 'Access Denied: You can only view your own assigned districts.' });
             }
-        } else if (isCloudEnv() || (req.headers && !req.headers['x-user-id'] && !req.headers.authorization)) {
+        } else if (isCloudEnv() || process.env.NODE_ENV !== 'test' || !req.headers?.['x-user-id']) {
             return res.status(401).json({ success: false, message: 'Authentication required.' });
         }
         const districts = await SubAdminDistrict.getDistrictsForSubAdmin(id);

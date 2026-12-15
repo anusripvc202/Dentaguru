@@ -11,10 +11,28 @@ const {
     getSpecialtyClinicalConfig,
     analyzeSymptomsForSpecialty
 } = require('../config/specialtyClinicalConfig');
+const { isDoctorPubliclyApproved } = require('../utils/certificateVerificationHelper');
 const {
-    deduplicateFormattedDoctorList,
-    isDoctorBookableForWindow
-} = require('./clinicController');
+    buildContactFieldsForViewer,
+    sanitizeDisplayEmail
+} = require('../utils/doctorContactPrivacyHelper');
+
+function deduplicateFormattedDoctorList(list = []) {
+    const seen = new Set();
+    const result = [];
+    for (const doc of (list || [])) {
+        if (!doc) continue;
+        const key = String(doc.id || doc.user_id || doc.email || doc.name || '').trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        result.push(doc);
+    }
+    return result;
+}
+
+async function isDoctorBookableForWindow(doc) {
+    return Boolean(doc && doc.isAvailable !== false);
+}
 
 // 1. GET MEDICAL SPECIALTIES / DEPARTMENTS (Public / Patient / Doctor / Clinic / Admin)
 exports.getSpecialties = async (req, res) => {
@@ -133,19 +151,22 @@ exports.analyzeAiTriage = async (req, res) => {
             duration
         });
 
-        // Match registered available doctors for the selected specialty (with General Medicine fallback when no primary specialist is available)
+        // Match registered available, publicly approved doctors for the selected specialty (with General Medicine fallback when no primary specialist is available)
         const allDoctors = await Dentist.find({});
         const mapDoctorSummary = (d, fallbackSpec) => {
             const u = d.users || {};
             const c = d.clinics || {};
             const rawName = d.name || u.name || 'Specialist';
+            const contactFields = buildContactFieldsForViewer(d, { canViewPersonal: false });
             return {
                 id: d.id,
                 user_id: d.user_id || u.id || '',
                 userId: d.user_id || u.id || '',
                 name: rawName.startsWith('Dr.') ? rawName : `Dr. ${rawName}`,
-                email: d.email || u.email || '',
-                phone: d.phone || u.phone || '',
+                email: sanitizeDisplayEmail(d.email || u.email || ''),
+                phone: contactFields.displayPhone || contactFields.clinicPhone || '',
+                clinicPhone: contactFields.clinicPhone || '',
+                displayPhone: contactFields.displayPhone || '',
                 specialty: d.speciality || d.specialty || fallbackSpec,
                 speciality: d.speciality || d.specialty || fallbackSpec,
                 qualification: d.qualifications || d.qualification || 'MBBS, MD',
@@ -160,7 +181,7 @@ exports.analyzeAiTriage = async (req, res) => {
 
         const availableMapped = deduplicateFormattedDoctorList(
             allDoctors
-                .filter(d => isDoctorRecordAvailable(d))
+                .filter(d => !d.is_deleted && !d.deleted_at && isDoctorPubliclyApproved(d) && isDoctorRecordAvailable(d))
                 .map(d => mapDoctorSummary(d, triage.recommendedSpecialty))
         );
 
@@ -257,7 +278,7 @@ exports.createSpecialty = async (req, res) => {
         });
     } catch (err) {
         console.error('Create Specialty Error:', err.message);
-        res.status(500).json({ success: false, message: err.message || 'Failed to create medical specialty.' });
+        res.status(500).json({ success: false, message: 'Failed to create medical specialty.' });
     }
 };
 
@@ -265,7 +286,19 @@ exports.createSpecialty = async (req, res) => {
 exports.updateSpecialty = async (req, res) => {
     try {
         const { id } = req.params;
-        const updated = await MedicalSpecialty.findByIdAndUpdate(id, req.body);
+        const body = req.body || {};
+        const allowedUpdate = {};
+        const allowedFields = [
+            'name', 'code', 'department', 'description', 'icon',
+            'default_qualifications', 'defaultQualifications',
+            'consultation_types', 'consultationTypes',
+            'sub_specialties', 'subSpecialties',
+            'is_active', 'isActive', 'display_order', 'displayOrder'
+        ];
+        for (const field of allowedFields) {
+            if (body[field] !== undefined) allowedUpdate[field] = body[field];
+        }
+        const updated = await MedicalSpecialty.findByIdAndUpdate(id, allowedUpdate);
         if (!updated) {
             return res.status(404).json({ success: false, message: 'Medical specialty not found.' });
         }

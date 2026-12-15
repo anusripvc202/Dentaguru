@@ -188,20 +188,31 @@ class SupabaseService {
           ? totalRemaining - const Duration(minutes: 5)
           : Duration(milliseconds: (totalRemaining.inMilliseconds * 0.75).round().clamp(200, 300000));
 
-      _realtimeRefreshTimer = Timer(refreshDelay, () async {
-        try {
-          final refreshed = await onRefreshRequired();
-          if (refreshed != null && refreshed.token.trim().isNotEmpty) {
-            await authenticateRealtime(
-              realtimeToken: refreshed.token,
-              expiresAt: refreshed.expiresAt,
-              onRefreshRequired: onRefreshRequired,
-            );
+      void scheduleRenewal(Duration delay) {
+        _realtimeRefreshTimer?.cancel();
+        _realtimeRefreshTimer = Timer(delay, () async {
+          if (_activeRealtimeToken == null) return;
+          try {
+            final refreshed = await onRefreshRequired();
+            if (refreshed != null && refreshed.token.trim().isNotEmpty) {
+              await authenticateRealtime(
+                realtimeToken: refreshed.token,
+                expiresAt: refreshed.expiresAt,
+                onRefreshRequired: onRefreshRequired,
+              );
+            } else if (_activeRealtimeToken != null) {
+              scheduleRenewal(const Duration(seconds: 30));
+            }
+          } catch (e) {
+            debugPrint('⚠️ Proactive Realtime JWT refresh notice: $e');
+            if (_activeRealtimeToken != null) {
+              scheduleRenewal(const Duration(seconds: 30));
+            }
           }
-        } catch (e) {
-          debugPrint('⚠️ Proactive Realtime JWT refresh notice: $e');
-        }
-      });
+        });
+      }
+
+      scheduleRenewal(refreshDelay);
     }
 
     return true;

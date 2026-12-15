@@ -41,6 +41,22 @@ const authenticateJWT = async (req, res, next) => {
                     }
                 } catch (_) { }
 
+                const blockedSbMsg = enforceActiveSubAdminStatus(dbUser);
+                if (blockedSbMsg) {
+                    return res.status(403).json({
+                        success: false,
+                        code: 'ACCOUNT_DEACTIVATED',
+                        message: blockedSbMsg
+                    });
+                }
+                if (dbUser && (dbUser.is_deleted || dbUser.deleted_at)) {
+                    return res.status(401).json({
+                        success: false,
+                        code: 'ACCOUNT_DELETED',
+                        message: 'This account has been deleted.'
+                    });
+                }
+
                 let userPermissions = dbUser?.permissions || [];
                 if ((!userPermissions || userPermissions.length === 0) && (dbUser?.role === 'Sub-Admin' || dbUser?.role === 'SUB_ADMIN')) {
                     userPermissions = await SubAdminPermission.getPermissionsForUser(user.id);
@@ -108,7 +124,7 @@ const authenticateJWT = async (req, res, next) => {
 
         // 3. Local JWT Verification Fallback
         try {
-            const decoded = jwt.verify(token, getJwtSecret());
+            const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
 
             // Strict per-device session validation whenever JWT carries a `sid` claim.
             // Never silently bypasses if the session store is unavailable (fails closed with 503/401).
@@ -128,6 +144,13 @@ const authenticateJWT = async (req, res, next) => {
             }
 
             const dbUser = await User.findById(decoded.id);
+            if (dbUser && (dbUser.is_deleted || dbUser.deleted_at)) {
+                return res.status(401).json({
+                    success: false,
+                    code: 'ACCOUNT_DELETED',
+                    message: 'This account has been deleted.'
+                });
+            }
             const blockedMsg = enforceActiveSubAdminStatus(dbUser, decoded.iat || null);
             if (blockedMsg) {
                 return res.status(403).json({
@@ -156,7 +179,7 @@ const authenticateJWT = async (req, res, next) => {
             // Reject explicitly deactivated/suspended/blocked accounts on all routes;
             // chat routes additionally require explicit ACTIVE status via requireChatAccess.
             const upperJwtStatus = req.user.status == null ? '' : String(req.user.status).trim().toUpperCase();
-            if (['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED'].includes(upperJwtStatus)) {
+            if (['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED', 'DELETED'].includes(upperJwtStatus)) {
                 return res.status(403).json({
                     success: false,
                     code: 'ACCOUNT_DEACTIVATED',
@@ -214,6 +237,30 @@ const optionalAuth = async (req, res, next) => {
                 if (blockedMsg) {
                     return res.status(403).json({ success: false, code: 'ACCOUNT_DEACTIVATED', message: blockedMsg });
                 }
+                const optSbStatus = String(dbUser?.status || 'ACTIVE').trim().toUpperCase();
+                if (dbUser?.is_deleted || dbUser?.deleted_at || ['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED', 'DELETED'].includes(optSbStatus)) {
+                    return res.status(403).json({
+                        success: false,
+                        code: 'ACCOUNT_DEACTIVATED',
+                        message: 'Access Denied: Your account has been deactivated.'
+                    });
+                }
+
+                const blockedSbMsg = enforceActiveSubAdminStatus(dbUser);
+                if (blockedSbMsg) {
+                    return res.status(403).json({
+                        success: false,
+                        code: 'ACCOUNT_DEACTIVATED',
+                        message: blockedSbMsg
+                    });
+                }
+                if (dbUser && (dbUser.is_deleted || dbUser.deleted_at)) {
+                    return res.status(401).json({
+                        success: false,
+                        code: 'ACCOUNT_DELETED',
+                        message: 'This account has been deleted.'
+                    });
+                }
 
                 let userPermissions = dbUser?.permissions || [];
                 if ((!userPermissions || userPermissions.length === 0) && (dbUser?.role === 'Sub-Admin' || dbUser?.role === 'SUB_ADMIN')) {
@@ -260,7 +307,7 @@ const optionalAuth = async (req, res, next) => {
         }
 
         try {
-            const decoded = jwt.verify(token, getJwtSecret());
+            const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
             if (decoded && decoded.sid) {
                 const sessionCheck = await deviceSessionService.validateActiveSession({
                     sessionId: decoded.sid,
@@ -279,6 +326,14 @@ const optionalAuth = async (req, res, next) => {
             const blockedMsg = enforceActiveSubAdminStatus(dbUser, decoded.iat || null);
             if (blockedMsg) {
                 return res.status(403).json({ success: false, code: 'ACCOUNT_DEACTIVATED', message: blockedMsg });
+            }
+            const optJwtStatus = String(dbUser?.status || decoded.status || 'ACTIVE').trim().toUpperCase();
+            if (dbUser?.is_deleted || dbUser?.deleted_at || ['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED', 'DELETED'].includes(optJwtStatus)) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'ACCOUNT_DEACTIVATED',
+                    message: 'Access Denied: Your account has been deactivated.'
+                });
             }
             let userPermissions = dbUser?.permissions || decoded.permissions || [];
             if ((!userPermissions || userPermissions.length === 0) && (dbUser?.role === 'Sub-Admin' || dbUser?.role === 'SUB_ADMIN')) {
@@ -334,6 +389,15 @@ const requireMainAdmin = (req, res, next) => {
         return res.status(403).json({
             success: false,
             message: 'Access Denied: Only the Primary Main Admin is authorized to perform this operation.'
+        });
+    }
+
+    const adminStatus = String(req.user.status || 'ACTIVE').trim().toUpperCase();
+    if (['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED', 'DELETED'].includes(adminStatus)) {
+        return res.status(403).json({
+            success: false,
+            code: 'ACCOUNT_DEACTIVATED',
+            message: 'Access Denied: Your administrator account has been deactivated.'
         });
     }
 
@@ -393,7 +457,7 @@ const requirePermission = (requiredPermission, alternativePermissions = []) => {
         }
 
         // 2. Sub-Admin RBAC validation
-        const isSubAdmin = role === 'sub-admin' || role === 'subadmin' || role === 'sub_admin';
+        const isSubAdmin = role === 'sub-admin' || role === 'subadmin' || role === 'sub_admin' || role === 'coordinator' || role === 'district_coordinator';
         if (isSubAdmin) {
             // Check active status
             const status = (req.user.status || 'ACTIVE').toString().trim().toUpperCase();

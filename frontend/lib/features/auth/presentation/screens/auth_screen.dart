@@ -890,7 +890,10 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             ? userData['phone'].toString()
             : (!identifier.contains('@') && identifier.isNotEmpty ? identifier : '');
 
-        final String effectiveToken = (responseData['accessToken'] ?? res['accessToken'] ?? res['token'] ?? 'sb_direct_${userData['id'] ?? DateTime.now().millisecondsSinceEpoch}').toString();
+        final String effectiveToken = (responseData['accessToken'] ?? res['accessToken'] ?? res['token'] ?? '').toString().trim();
+        if (effectiveToken.isEmpty) {
+          throw Exception('Authentication server did not issue a valid access token.');
+        }
         final String? effectiveRefreshToken = (responseData['refreshToken'] ?? res['refreshToken'])?.toString();
         final String? effectiveRealtimeToken = (responseData['realtimeToken'] ?? res['realtimeToken'])?.toString();
         final DateTime? effectiveRealtimeExpiresAt = DateTime.tryParse(

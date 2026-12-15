@@ -21,6 +21,7 @@ import '../../../../core/widgets/accepted_referral_whatsapp_dialog.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
+import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/specialty_clinical_config.dart';
 import '../../../../core/models/doctor_availability.dart';
 import '../../../../core/models/referral_model.dart';
@@ -87,6 +88,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   String _referPatientGender = 'Female';
   PatientProfile? _selectedReferPatient;
   String? _selectedReferPatientChipName;
+  bool _isNewReferPatientMode = false;
+  String _selectedReferSpecialty = 'All';
   final TextEditingController _referPatientSearchCtrl = TextEditingController();
   final TextEditingController _referSearchCtrl = TextEditingController();
   Timer? _referSpecialistSearchDebounce;
@@ -103,6 +106,43 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
   // ── E-Prescriptions Tab State ──
   final Set<String> _expandedRxCardIds = {};
+  Timer? _realtimeDebounceTimer;
+  final Set<String> _pendingRealtimeTables = <String>{};
+  bool _realtimeDisconnected = false;
+
+  void _scheduleDentistRealtimeRefresh(String table) {
+    if (!mounted) return;
+    _pendingRealtimeTables.add(table);
+    _realtimeDebounceTimer?.cancel();
+    _realtimeDebounceTimer = Timer(const Duration(milliseconds: 450), () {
+      if (!mounted) return;
+      final tables = Set<String>.from(_pendingRealtimeTables);
+      _pendingRealtimeTables.clear();
+      if (tables.contains('patient_problem_requests')) {
+        _patientService.syncProblemRequestsFromApi();
+        _patientService.syncDentistAssignedRequestsFromApi();
+      }
+      if (tables.contains('appointments')) {
+        _patientService.syncAppointmentsFromApi();
+      }
+      if (tables.contains('referrals')) {
+        _patientService.syncDoctorReferralsFromApi();
+        _patientService.syncReferralsFromApi();
+      }
+      if (tables.contains('medical_records')) {
+        _patientService.syncMedicalRecordsFromApi();
+      }
+      if (tables.contains('dentists') && !_isUpdatingAvailability) {
+        _patientService.syncDoctorsFromApi(includeUnavailable: true);
+      }
+      if (tables.contains('clinics')) {
+        _patientService.syncClinicsFromApi();
+      }
+      if (tables.contains('notifications') || tables.isNotEmpty) {
+        _patientService.syncNotificationsFromApi(role: 'Dentist');
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -113,15 +153,6 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     _patientService.addListener(_onServiceUpdate);
     _patientService.setDentistMode(true);
     _patientService.syncAllDataFromApi();
-    _patientService.syncDoctorsFromApi();
-    _patientService.syncClinicsFromApi();
-    _patientService.syncAppointmentsFromApi();
-    _patientService.syncDoctorReferralsFromApi();
-    _patientService.syncReferralsFromApi();
-    _patientService.syncDoctorOwnedPatientsFromApi();
-    _patientService.syncDoctorFavouriteDoctorsFromApi();
-    _patientService.syncDoctorFavouriteClinicsFromApi();
-    _patientService.syncNotificationsFromApi(role: 'Dentist');
 
     if (_patientService.pendingReferralPatient != null) {
       _selectPatientForReferral(_patientService.pendingReferralPatient!);
@@ -158,70 +189,65 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       }
     });
 
-    // ⚡ Supabase Realtime Postgres Changes listener for instant dentist dashboard updates
+    // ⚡ Debounced Supabase Realtime Postgres Changes listener for instant dentist dashboard updates
     try {
       _realtimeChannel = Supabase.instance.client
-          .channel('dentist_dashboard_realtime')
+          .channel('dentist_dashboard_${DateTime.now().millisecondsSinceEpoch}')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'patient_problem_requests',
-            callback: (payload) {
-              debugPrint('⚡ Realtime update on patient_problem_requests for Dentist: ${payload.eventType}');
-              if (mounted) {
-                _patientService.syncProblemRequestsFromApi();
-                _patientService.syncDentistAssignedRequestsFromApi();
-                _patientService.syncNotificationsFromApi(role: 'Dentist');
-              }
-            },
+            callback: (_) => _scheduleDentistRealtimeRefresh('patient_problem_requests'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'appointments',
-            callback: (payload) {
-              debugPrint('⚡ Realtime update on appointments for Dentist: ${payload.eventType}');
-              if (mounted) {
-                _patientService.syncAppointmentsFromApi();
-                _patientService.syncNotificationsFromApi(role: 'Dentist');
-              }
-            },
+            callback: (_) => _scheduleDentistRealtimeRefresh('appointments'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'referrals',
-            callback: (payload) {
-              debugPrint('⚡ Realtime update on referrals for Dentist: ${payload.eventType}');
-              if (mounted) {
-                _patientService.syncDoctorReferralsFromApi();
-                _patientService.syncReferralsFromApi();
-                _patientService.syncNotificationsFromApi(role: 'Dentist');
-              }
-            },
+            callback: (_) => _scheduleDentistRealtimeRefresh('referrals'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'medical_records',
+            callback: (_) => _scheduleDentistRealtimeRefresh('medical_records'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'dentists',
-            callback: (payload) {
-              if (mounted && !_isUpdatingAvailability) {
-                _patientService.syncDoctorsFromApi(includeUnavailable: true);
-              }
-            },
+            callback: (_) => _scheduleDentistRealtimeRefresh('dentists'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'clinics',
+            callback: (_) => _scheduleDentistRealtimeRefresh('clinics'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'notifications',
-            callback: (payload) {
-              debugPrint('⚡ Realtime update on notifications for Dentist: ${payload.eventType}');
-              if (mounted) {
-                _patientService.syncNotificationsFromApi(role: 'Dentist');
-              }
-            },
+            callback: (_) => _scheduleDentistRealtimeRefresh('notifications'),
           )
-          .subscribe();
+          .subscribe((status, err) {
+            if (status == RealtimeSubscribeStatus.channelError ||
+                status == RealtimeSubscribeStatus.timedOut ||
+                status == RealtimeSubscribeStatus.closed) {
+              _realtimeDisconnected = true;
+              debugPrint('⚠️ Dentist Realtime status: $status ($err)');
+            } else if (status == RealtimeSubscribeStatus.subscribed && _realtimeDisconnected) {
+              _realtimeDisconnected = false;
+              if (mounted) {
+                _patientService.syncAllDataFromApi(forceRefresh: true);
+              }
+            }
+          });
     } catch (e) {
       debugPrint('Dentist Realtime Channel Notice: $e');
     }
@@ -365,9 +391,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       setState(() {});
-      _patientService.syncAppointmentsFromApi();
-      _patientService.syncProblemRequestsFromApi();
-      _patientService.syncDentistAssignedRequestsFromApi();
+      _patientService.syncAllDataFromApi(forceRefresh: true);
     }
   }
 
@@ -375,6 +399,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   void dispose() {
     SessionService().remoteRevocationMessage.removeListener(_onRemoteSessionRevoked);
     WidgetsBinding.instance.removeObserver(this);
+    _realtimeDebounceTimer?.cancel();
     _autoSyncTimer?.cancel();
     _idleAvailabilityTimer?.cancel();
     _patientSearchCtrl.dispose();
@@ -5885,6 +5910,33 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     return list;
   }
 
+  List<String> _availableReferSpecialties() {
+    return MedicalSpecialtyModel.sortSpecialtiesAlphabetically(
+      <String>[
+        'All',
+        ...MedicalSpecialtyModel.buildCanonicalDoctorSpecialties(
+          activeSpecialtyNames: _patientService.activeSpecialtyNames,
+          extraSpecialties: _patientService.specialties
+              .where((s) => s.isActive)
+              .map((s) => s.name),
+        ),
+      ],
+      pinFirst: 'All',
+    );
+  }
+
+  void _startNewPatientReferralEntry() {
+    setState(() {
+      _isNewReferPatientMode = true;
+      _selectedReferPatient = null;
+      _selectedReferPatientChipName = null;
+      _referPatientNameCtrl.clear();
+      _referPatientMobileCtrl.clear();
+      _referPatientAgeCtrl.clear();
+      _referPatientGender = 'Female';
+    });
+  }
+
   void _selectPatientForReferral(PatientProfile p) {
     _selectedReferPatient = p;
     final cleanDigits = p.phone.replaceAll(RegExp(r'\D'), '');
@@ -5893,6 +5945,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         : cleanDigits;
     final cleanAge = p.age.replaceAll(RegExp(r'\D'), '');
     setState(() {
+      _isNewReferPatientMode = false;
       _selectedReferPatientChipName = p.name;
       _referPatientNameCtrl.text = p.name;
       if (tenDigits.isNotEmpty) {
@@ -6160,19 +6213,66 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Patient details heading
-                  const Text(
-                    'Patient details',
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF0F172A),
-                    ),
+                  // Patient details heading + Add New Patient toggle
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Patient details',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF0F172A),
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        key: const Key('dentist_refer_add_new_patient_button'),
+                        onTap: _startNewPatientReferralEntry,
+                        borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: _isNewReferPatientMode
+                                ? const Color(0xFF012A58)
+                                : const Color(0xFFEFF6FF),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: const Color(0xFF012A58),
+                              width: 1.2,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.person_add_alt_1_rounded,
+                                size: 15,
+                                color: _isNewReferPatientMode ? Colors.white : const Color(0xFF012A58),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'Add New Patient',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: _isNewReferPatientMode ? Colors.white : const Color(0xFF012A58),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 4),
-                  const Text(
-                    'Select one of your associated patients to refer to a specialist',
-                    style: TextStyle(
+                  Text(
+                    _isNewReferPatientMode
+                        ? 'Enter the new patient\'s name and mobile number below to refer directly.'
+                        : 'Select an existing patient or tap "Add New Patient" to refer someone new.',
+                    style: const TextStyle(
                       fontSize: 13.5,
                       color: Color(0xFF64748B),
                     ),
@@ -6223,7 +6323,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               border: Border.all(color: const Color(0xFFE2E8F0)),
                             ),
                             child: const Text(
-                              'No matching patients found in your practice.',
+                              'No matching patients in your list — you can still enter their details below as a new patient.',
                               style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
                             ),
                           );
@@ -6232,7 +6332,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           spacing: 8,
                           runSpacing: 8,
                           children: filteredOwnPatients.map((p) {
-                            final isSelected = _selectedReferPatientChipName == p.name;
+                            final isSelected = !_isNewReferPatientMode && _selectedReferPatientChipName == p.name;
                             return InkWell(
                               key: Key('refer_patient_chip_${p.name}'),
                               onTap: () => _selectPatientForReferral(p),
@@ -6275,7 +6375,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         border: Border.all(color: const Color(0xFFE2E8F0)),
                       ),
                       child: const Text(
-                        'No patients are associated with your practice yet. Only your own patients can be referred to a specialist.',
+                        'No previous patients in your list yet. Enter the new patient\'s details below to refer directly.',
                         style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
                       ),
                     ),
@@ -6413,6 +6513,70 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     ],
                   ),
                   const SizedBox(height: 18),
+
+                  // SPECIALITY (Unified Master Specialities List)
+                  const Text(
+                    'SPECIALITY',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF64748B),
+                      letterSpacing: 0.7,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    key: const Key('dentist_refer_specialty_strip'),
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    child: Row(
+                      children: _availableReferSpecialties().map((spec) {
+                        final isSelected = _selectedReferSpecialty == spec;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: InkWell(
+                            key: Key('dentist_refer_specialty_chip_$spec'),
+                            onTap: () {
+                              setState(() {
+                                _selectedReferSpecialty = spec;
+                              });
+                              if (!_referToClinic) {
+                                if (spec == 'All') {
+                                  if (_referSearchCtrl.text.trim().isNotEmpty) {
+                                    _onReferSpecialistSearchChanged(_referSearchCtrl.text.trim(), immediate: true);
+                                  }
+                                } else {
+                                  _referSearchCtrl.text = spec;
+                                  _onReferSpecialistSearchChanged(spec, immediate: true);
+                                }
+                              }
+                            },
+                            borderRadius: BorderRadius.circular(20),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: isSelected ? const Color(0xFF012A58) : Colors.white,
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: isSelected ? const Color(0xFF012A58) : const Color(0xFFE2E8F0),
+                                  width: isSelected ? 1.4 : 1.0,
+                                ),
+                              ),
+                              child: Text(
+                                spec,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: isSelected ? Colors.white : const Color(0xFF0F172A),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
 
                   // REFER TO
                   const Text(
@@ -6835,6 +6999,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
                   // Referral Confirmation Summary Card (Patient + Specialist Details before Confirmation)
                   if (_selectedReferPatient != null ||
+                      _referPatientNameCtrl.text.trim().isNotEmpty ||
                       (!_referToClinic && _selectedReferDoctor != null) ||
                       (_referToClinic && _selectedReferClinic != null)) ...[
                     Container(
@@ -6859,7 +7024,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             ),
                           ),
                           const SizedBox(height: 8),
-                          if (_selectedReferPatient != null)
+                          if (_selectedReferPatient != null || _referPatientNameCtrl.text.trim().isNotEmpty)
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -6867,8 +7032,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
-                                    'Patient: ${_selectedReferPatient!.name}'
-                                    '${_selectedReferPatient!.phone.isNotEmpty ? " · ${_selectedReferPatient!.phone}" : ""}',
+                                    'Patient: ${_selectedReferPatient?.name ?? _referPatientNameCtrl.text.trim()}'
+                                    '${(_selectedReferPatient?.phone ?? _referPatientMobileCtrl.text.trim()).isNotEmpty ? " · ${_selectedReferPatient?.phone ?? _referPatientMobileCtrl.text.trim()}" : ""}'
+                                    '${_selectedReferPatient == null ? " (New Patient)" : ""}',
                                     style: const TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w700,
@@ -7480,30 +7646,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         ? enteredPhoneDigits.substring(enteredPhoneDigits.length - 10)
         : enteredPhoneDigits;
     PatientProfile? matchedOwnPatient;
-    for (final p in ownPatients) {
-      final pDigits = p.phone.replaceAll(RegExp(r'\D'), '');
-      final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
-      if (_selectedReferPatient != null &&
-          p.id.isNotEmpty &&
-          p.id == _selectedReferPatient!.id &&
-          (p10.isEmpty || p10 == enteredPhone10)) {
-        matchedOwnPatient = p;
-        break;
+    if (!_isNewReferPatientMode) {
+      for (final p in ownPatients) {
+        final pDigits = p.phone.replaceAll(RegExp(r'\D'), '');
+        final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
+        if (_selectedReferPatient != null &&
+            p.id.isNotEmpty &&
+            p.id == _selectedReferPatient!.id &&
+            (p10.isEmpty || p10 == enteredPhone10)) {
+          matchedOwnPatient = p;
+          break;
+        }
+        if (enteredPhone10.length == 10 && p10 == enteredPhone10) {
+          matchedOwnPatient = p;
+          break;
+        }
       }
-      if (enteredPhone10.length == 10 && p10 == enteredPhone10) {
-        matchedOwnPatient = p;
-        break;
-      }
-    }
-
-    if (matchedOwnPatient == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('You can only refer patients associated with your practice. Please select one of your patients.'),
-          backgroundColor: AppTheme.gsRed,
-        ),
-      );
-      return;
     }
 
     setState(() => _isSubmittingReferral = true);
@@ -7519,25 +7677,29 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       final pAge = _referPatientAgeCtrl.text.trim();
       final notes = _referNotesCtrl.text.trim();
       final gender = _referPatientGender.isNotEmpty ? _referPatientGender : '';
+      final resolvedRequiredSpecialist = _selectedReferSpecialty != 'All'
+          ? _selectedReferSpecialty
+          : (targetDoc != null && targetDoc.specialty.trim().isNotEmpty
+              ? targetDoc.specialty.trim()
+              : (targetClinic != null && targetClinic.services.isNotEmpty
+                  ? targetClinic.services.first
+                  : 'Specialist Evaluation'));
 
       final res = await _patientService.submitPatientReferral(
         referrerPatientId: referrerUserId,
-        referredPatientId: matchedOwnPatient.id,
+        referredPatientId: matchedOwnPatient?.id,
         referredPatientName: pName,
         referredPatientMobile: pPhone,
         referredPatientAge: pAge,
         referredPatientGender: gender,
         referredPatientCity: targetDoc?.city.isNotEmpty == true
             ? targetDoc!.city
-            : (_selectedReferPatient?.city ?? ''),
+            : (matchedOwnPatient?.city ?? ''),
         referredPatientPincode: targetDoc?.pincode ?? '',
         referredPatientLocation: targetDoc?.clinicAddress.isNotEmpty == true
             ? targetDoc!.clinicAddress
             : (targetClinic?.location ?? ''),
-        requiredSpecialist: targetDoc?.specialty ??
-            (targetClinic != null && targetClinic.services.isNotEmpty
-                ? targetClinic.services.first
-                : 'Specialist Evaluation'),
+        requiredSpecialist: resolvedRequiredSpecialist,
         clinicalComplaint: notes.isNotEmpty
             ? notes
             : 'Specialist referral consultation requested',
@@ -7592,6 +7754,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
           _referPickedAttachments.clear();
           _selectedReferPatientChipName = null;
           _selectedReferPatient = null;
+          _isNewReferPatientMode = false;
+          _selectedReferSpecialty = 'All';
           _selectedReferDoctor = null;
           _selectedReferClinic = null;
         });

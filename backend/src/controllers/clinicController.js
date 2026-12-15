@@ -47,6 +47,7 @@ const {
     sanitizeNestedDoctorUserForViewer,
     buildStoredDoctorContactsObject,
 } = require('../utils/doctorContactPrivacyHelper');
+const { matchesDoctorSearchQuery } = require('../utils/doctorSearchHelper');
 
 function isAdminFeeViewer(req) {
     const role = (req?.user?.role || '').toString().trim().toLowerCase();
@@ -401,7 +402,8 @@ function ensureClinicOrDoctorMutationAuth(req, res) {
         return true;
     }
 
-    if (isCloudEnv() || (req.headers && !req.headers['x-user-id'] && !req.headers.authorization)) {
+    const allowLegacyTestHeader = process.env.NODE_ENV === 'test' && !isCloudEnv() && Boolean(req.headers && req.headers['x-user-id']);
+    if (!allowLegacyTestHeader) {
         res.status(401).json({
             success: false,
             message: 'Authentication required.'
@@ -479,11 +481,21 @@ exports.registerClinicProfile = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Clinic name is required.' });
         }
 
+        const isAdminCaller = role === 'superadmin' || role === 'super_admin' || role === 'admin' || role === 'primaryadmin' || role === 'primary_admin';
         if (cleanName) {
             const byName = await Clinic.findOne({ clinic_name: cleanName }).catch(() => null);
             if (byName) {
+                const callerIdStr = String(req.user?.id || '').trim();
+                const ownerIdStr = String(byName.user_id || '').trim();
+                const isOwnClinic = Boolean(ownerIdStr && callerIdStr && ownerIdStr === callerIdStr);
+                if (!isAdminCaller && !isOwnClinic) {
+                    return res.status(409).json({
+                        success: false,
+                        code: 'CLINIC_NAME_ALREADY_REGISTERED',
+                        message: 'A clinic with this name is already registered. Only the clinic owner or Admin can update it.'
+                    });
+                }
                 const patch = {
-                    ...(!byName.user_id && req.user?.id ? { user_id: req.user.id } : {}),
                     ...(cleanAddress ? { clinic_address: cleanAddress, location: cleanAddress } : {}),
                     ...(cleanCity ? { city: cleanCity } : {}),
                     ...(cleanDistrict ? { district: cleanDistrict } : {}),
@@ -503,7 +515,6 @@ exports.registerClinicProfile = async (req, res) => {
                 });
             }
         }
-        const isAdminCaller = role === 'superadmin' || role === 'super_admin' || role === 'admin' || role === 'primaryadmin' || role === 'primary_admin';
         if (!isAdminCaller && req.user?.id) {
             const clinic = await Clinic.findOne({ user_id: req.user.id });
             if (clinic) {
@@ -954,7 +965,7 @@ exports.getAllDentists = async (req, res) => {
         const explicitIncludeUnavailable = String(includeUnavailable || '').trim().toLowerCase() === 'true';
         const explicitHideUnavailable = String(includeUnavailable || '').trim().toLowerCase() === 'false';
         const privilegedCaller = isPrivilegedDoctorViewer(req);
-        const allowUnavailable = !explicitHideUnavailable && (explicitIncludeUnavailable || (privilegedCaller && Boolean(req.user)));
+        const allowUnavailable = !explicitHideUnavailable && privilegedCaller && Boolean(req.user) && (explicitIncludeUnavailable || true);
         const selectedLangFilters = parseLanguageFilters(languages || language);
 
         // Fetch all dentist rows before applying location/specialty/language filters so:
@@ -1036,6 +1047,9 @@ exports.getAllDentists = async (req, res) => {
         const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
         const isDoctorRoleCaller = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
         let pendingApprovalCount = 0;
+        // Server-side-only lookup of registered doctor mobile numbers for doctors who have NOT
+        // configured a separate public clinic_phone (never attached to serialized response objects).
+        const fallbackRegisteredPhonesByKey = new Map();
         const rawApprovedFormatted = dentists
             .filter((d) => {
                 if (isAdminCaller) return true;
@@ -1046,10 +1060,29 @@ exports.getAllDentists = async (req, res) => {
                 pendingApprovalCount++;
                 return false;
             })
-            .map((d) => formatDentistRecord(d, {
-                includeFees,
-                canViewPersonal: canViewDoctorPersonalPhone(req, d),
-            }));
+            .map((d) => {
+                const canViewPersonal = canViewDoctorPersonalPhone(req, d);
+                const formatted = formatDentistRecord(d, {
+                    includeFees,
+                    canViewPersonal,
+                });
+                if (!canViewPersonal) {
+                    const contactInfo = extractDoctorContactInfo(d);
+                    const cObj = Array.isArray(d.clinics) ? (d.clinics[0] || {}) : (d.clinics || d.clinic || {});
+                    const hasPublicClinicNumber = Boolean(contactInfo.clinicPhone || cObj?.phone);
+                    if (!hasPublicClinicNumber) {
+                        const uObj = Array.isArray(d.users) ? (d.users[0] || {}) : (d.users || d.user || {});
+                        const fallbackPhones = [contactInfo.personalPhone, uObj?.phone, d.phone]
+                            .map((v) => String(v || '').trim())
+                            .filter(Boolean);
+                        if (fallbackPhones.length > 0) {
+                            const key = String(formatted.id || formatted.user_id || '').trim();
+                            if (key) fallbackRegisteredPhonesByKey.set(key, fallbackPhones);
+                        }
+                    }
+                }
+                return formatted;
+            });
 
         // Deduplicate by canonical doctor id & user_id so no doctor is ever returned twice
         const seenDocIds = new Set();
@@ -1141,20 +1174,16 @@ exports.getAllDentists = async (req, res) => {
         }
 
         if (searchKw) {
+            const minPhoneDigits = req.user ? 3 : 4;
+            const extraPhoneMinDigits = req.user ? 4 : 6;
             formattedDentists = formattedDentists.filter(d => {
-                return (d.name || '').toLowerCase().includes(searchKw) ||
-                    (d.fullName || '').toLowerCase().includes(searchKw) ||
-                    (d.specialty || '').toLowerCase().includes(searchKw) ||
-                    (d.speciality || '').toLowerCase().includes(searchKw) ||
-                    (d.qualification || '').toLowerCase().includes(searchKw) ||
-                    (d.clinicName || '').toLowerCase().includes(searchKw) ||
-                    (d.clinicAddress || '').toLowerCase().includes(searchKw) ||
-                    (d.location || '').toLowerCase().includes(searchKw) ||
-                    (d.city || '').toLowerCase().includes(searchKw) ||
-                    (d.district || '').toLowerCase().includes(searchKw) ||
-                    (d.state || '').toLowerCase().includes(searchKw) ||
-                    (d.pincode || '').toLowerCase().includes(searchKw) ||
-                    (d.languages || []).some(l => (l || '').toLowerCase().includes(searchKw));
+                const key = String(d.id || d.user_id || '').trim();
+                const extraPhoneNumbers = key ? fallbackRegisteredPhonesByKey.get(key) : undefined;
+                return matchesDoctorSearchQuery(d, search, {
+                    minPhoneDigits,
+                    extraPhoneNumbers,
+                    extraPhoneMinDigits,
+                });
             });
         }
 
@@ -1355,7 +1384,7 @@ exports.getAvailableDoctorLanguages = async (req, res) => {
     try {
         const includeUnavailableRequested = String(req.query.includeUnavailable || '').trim().toLowerCase() === 'true';
         const explicitHideUnavailable = String(req.query.includeUnavailable || '').trim().toLowerCase() === 'false';
-        const allowUnavailable = !explicitHideUnavailable && (includeUnavailableRequested || (isPrivilegedDoctorViewer(req) && Boolean(req.user)));
+        const allowUnavailable = !explicitHideUnavailable && isPrivilegedDoctorViewer(req) && Boolean(req.user) && (includeUnavailableRequested || true);
 
         const dentists = await Dentist.find({});
         const { User } = require('../models/Schemas');
@@ -1505,7 +1534,7 @@ exports.updateDoctorAvailability = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Doctor not found.' });
         }
 
-        // Doctors may only update their own availability
+        // Doctors may only update their own availability; Clinics may only update doctors affiliated with their clinic
         if ((callerRole === 'dentist' || callerRole === 'doctor') && req.user?.id) {
             const callerId = String(req.user.id).trim();
             const ownsRecord = callerId === String(existingDoctor.id || '').trim() ||
@@ -1514,6 +1543,22 @@ exports.updateDoctorAvailability = async (req, res) => {
                 return res.status(403).json({
                     success: false,
                     message: 'Forbidden: You can only update your own availability status.'
+                });
+            }
+        } else if ((callerRole === 'clinic' || callerRole === 'clinic_admin' || callerRole.includes('clinic')) && req.user?.id) {
+            const scope = await resolveStrictClinicScope(req.user.id);
+            const docClinicId = String(existingDoctor.clinic_id || '').trim();
+            const docIds = [String(existingDoctor.id || '').trim(), String(existingDoctor.user_id || '').trim()].filter(Boolean);
+            const isAffiliated = Boolean(
+                scope && (
+                    (docClinicId && scope.allClinicIds.has(docClinicId)) ||
+                    docIds.some((did) => scope.doctorIds.has(did))
+                )
+            );
+            if (!isAffiliated) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Forbidden: You can only update availability for doctors affiliated with your clinic.'
                 });
             }
         }
@@ -2121,7 +2166,7 @@ const buildSafeSpecialistRecords = async ({
             || (d.clinic_name && clinicByName.get(String(d.clinic_name).trim().toLowerCase()))
             || null;
         const uObj = (d.users && typeof d.users === 'object' ? d.users : null)
-            || (dUserId ? userLookup.get(dUserId) : null)
+            || (dUserId ? userLookup?.byId?.get(dUserId) : null)
             || {};
         const name = String(d.name || uObj.name || '').trim();
         if (!name) continue;
@@ -2591,6 +2636,351 @@ exports.removeDoctorFavouriteClinic = async (req, res) => {
     }
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 7m. CLINIC FAVOURITE DOCTORS & FAVOURITE CLINICS (Strictly Clinic-Scoped)
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function resolveAuthorizedClinicForFavourites(req) {
+    const authUser = req.user;
+    const authId = String(authUser?.id || '').trim();
+    if (!authId) {
+        return {
+            ok: false,
+            status: 401,
+            message: 'Authentication required to access Clinic Favourites.'
+        };
+    }
+
+    const roleLower = String(authUser?.role || '').trim().toLowerCase();
+    const isClinicRole = roleLower === 'clinic' || roleLower === 'clinic_admin' || roleLower === 'clinic_manager';
+    if (!isClinicRole) {
+        return {
+            ok: false,
+            status: 403,
+            message: 'Access Denied: Only authorized Clinic accounts can manage Clinic Favourites.'
+        };
+    }
+
+    const ownClinicIds = new Set([authId]);
+    let ownClinicRecord = null;
+    try {
+        ownClinicRecord = await Clinic.findOne({ user_id: authId }).catch(() => null);
+        if (!ownClinicRecord) {
+            ownClinicRecord = await Clinic.findById(authId).catch(() => null);
+        }
+        if (ownClinicRecord) {
+            if (ownClinicRecord.id) ownClinicIds.add(String(ownClinicRecord.id).trim());
+            if (ownClinicRecord.user_id) ownClinicIds.add(String(ownClinicRecord.user_id).trim());
+        }
+    } catch (_) { }
+
+    const requestedOwner = String(
+        req.query?.ownerClinicId || req.query?.clinicUserId || req.body?.ownerClinicId || ''
+    ).trim();
+    if (requestedOwner && !ownClinicIds.has(requestedOwner)) {
+        return {
+            ok: false,
+            status: 403,
+            message: 'Access Denied: You can only access your own clinic\'s favourites.'
+        };
+    }
+
+    return {
+        ok: true,
+        clinicUserId: authId,
+        ownClinicRecord,
+        ownClinicIds,
+    };
+}
+
+// 7m-1. CLINIC: GET OWN FAVOURITE DOCTORS (strictly scoped to authenticated clinic account)
+exports.getClinicFavouriteDoctors = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedClinicForFavourites(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const { ClinicFavouriteDoctor } = require('../models/Schemas');
+        const favRecords = typeof ClinicFavouriteDoctor.getFavouriteRecordsForClinic === 'function'
+            ? await ClinicFavouriteDoctor.getFavouriteRecordsForClinic(authCheck.clinicUserId)
+            : [];
+        const favIds = favRecords.length > 0
+            ? favRecords.map((r) => r.favourite_doctor_id)
+            : await ClinicFavouriteDoctor.getFavouriteDoctorsForClinic(authCheck.clinicUserId);
+        const favSet = new Set(favIds);
+        const favRecordByDocId = new Map(favRecords.map((r) => [r.favourite_doctor_id, r]));
+
+        const allSpecialists = await buildSafeSpecialistRecords({
+            excludeDoctorIds: new Set(),
+            favouriteIdSet: favSet,
+            favouriteRecordByDocId: favRecordByDocId,
+        });
+        const favouriteDoctors = allSpecialists.filter((d) => d.isFavourite);
+
+        return res.json({
+            success: true,
+            clinicUserId: authCheck.clinicUserId,
+            count: favouriteDoctors.length,
+            favourites: favRecords,
+            doctorIds: favouriteDoctors.map((d) => d.id),
+            doctors: favouriteDoctors,
+        });
+    } catch (err) {
+        console.error('Get Clinic Favourite Doctors Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to fetch clinic favourite doctors.' });
+    }
+};
+
+// 7m-2. CLINIC: ADD DOCTOR TO OWN FAVOURITE DOCTORS (deduplicated, permanently persisted)
+exports.addClinicFavouriteDoctor = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedClinicForFavourites(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const targetDoctorId = String(
+            req.body?.targetDoctorId || req.body?.doctorId || req.body?.dentistId || ''
+        ).trim();
+        if (!targetDoctorId) {
+            return res.status(400).json({ success: false, message: 'targetDoctorId is required.' });
+        }
+
+        let targetDoc = await Dentist.findById(targetDoctorId).catch(() => null);
+        if (!targetDoc) {
+            targetDoc = await Dentist.findOne({ user_id: targetDoctorId }).catch(() => null);
+        }
+        const userLookup = await loadUserLookupMap();
+        if (!targetDoc || isDoctorRowDeletedWithUsers(targetDoc, userLookup)) {
+            return res.status(400).json({
+                success: false,
+                code: 'DOCTOR_ACCOUNT_DELETED',
+                message: 'Selected doctor account has been deleted and cannot be added to favourites.'
+            });
+        }
+        if (!isDoctorPubliclyApproved(targetDoc)) {
+            return res.status(400).json({
+                success: false,
+                code: 'DOCTOR_NOT_APPROVED',
+                message: 'Only active, verified doctors can be added to Favourite Doctors.'
+            });
+        }
+        if (!isDoctorRecordAvailable(targetDoc)) {
+            return res.status(400).json({
+                success: false,
+                code: 'DOCTOR_INACTIVE',
+                message: 'Inactive or unavailable doctors cannot be added to Favourite Doctors.'
+            });
+        }
+        const canonicalTargetId = String(targetDoc.id || targetDoctorId).trim();
+
+        const { ClinicFavouriteDoctor } = require('../models/Schemas');
+        const result = await ClinicFavouriteDoctor.addFavouriteDoctorForClinic(
+            authCheck.clinicUserId,
+            canonicalTargetId
+        );
+        if (!result.success) {
+            return res.status(400).json({ success: false, message: result.message || 'Unable to add favourite doctor.' });
+        }
+
+        const favRecords = typeof ClinicFavouriteDoctor.getFavouriteRecordsForClinic === 'function'
+            ? await ClinicFavouriteDoctor.getFavouriteRecordsForClinic(authCheck.clinicUserId)
+            : [];
+        const favIds = favRecords.length > 0
+            ? favRecords.map((r) => r.favourite_doctor_id)
+            : await ClinicFavouriteDoctor.getFavouriteDoctorsForClinic(authCheck.clinicUserId);
+        const favSet = new Set(favIds);
+        const favRecordByDocId = new Map(favRecords.map((r) => [r.favourite_doctor_id, r]));
+        const allSpecialists = await buildSafeSpecialistRecords({
+            excludeDoctorIds: new Set(),
+            favouriteIdSet: favSet,
+            favouriteRecordByDocId: favRecordByDocId,
+        });
+        const favouriteDoctors = allSpecialists.filter((d) => d.isFavourite);
+
+        return res.json({
+            success: true,
+            clinicUserId: authCheck.clinicUserId,
+            doctorId: canonicalTargetId,
+            favouriteRecord: result.data || null,
+            favourites: favRecords,
+            count: favouriteDoctors.length,
+            doctorIds: favouriteDoctors.map((d) => d.id),
+            doctors: favouriteDoctors,
+            message: 'Doctor added to Favourite Doctors.'
+        });
+    } catch (err) {
+        console.error('Add Clinic Favourite Doctor Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to add doctor to favourites.' });
+    }
+};
+
+// 7m-3. CLINIC: REMOVE DOCTOR FROM OWN FAVOURITE DOCTORS (removes association ONLY)
+exports.removeClinicFavouriteDoctor = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedClinicForFavourites(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const targetDoctorId = String(
+            req.params?.doctorId || req.body?.targetDoctorId || req.body?.doctorId || req.query?.doctorId || ''
+        ).trim();
+        if (!targetDoctorId) {
+            return res.status(400).json({ success: false, message: 'doctorId is required.' });
+        }
+
+        const { ClinicFavouriteDoctor } = require('../models/Schemas');
+        await ClinicFavouriteDoctor.removeFavouriteDoctorForClinic(authCheck.clinicUserId, targetDoctorId);
+
+        const favIds = await ClinicFavouriteDoctor.getFavouriteDoctorsForClinic(authCheck.clinicUserId);
+        const favSet = new Set(favIds);
+        const allSpecialists = await buildSafeSpecialistRecords({
+            excludeDoctorIds: new Set(),
+            favouriteIdSet: favSet,
+        });
+        const favouriteDoctors = allSpecialists.filter((d) => d.isFavourite);
+
+        return res.json({
+            success: true,
+            clinicUserId: authCheck.clinicUserId,
+            doctorId: targetDoctorId,
+            count: favouriteDoctors.length,
+            doctorIds: favIds,
+            doctors: favouriteDoctors,
+            message: 'Doctor removed from Favourite Doctors.'
+        });
+    } catch (err) {
+        console.error('Remove Clinic Favourite Doctor Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to remove doctor from favourites.' });
+    }
+};
+
+// 7m-4. CLINIC: GET OWN FAVOURITE CLINICS (strictly scoped to authenticated clinic account)
+exports.getClinicFavouriteClinics = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedClinicForFavourites(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const requestedClinicId = String(req.query?.clinicId || '').trim();
+        if (requestedClinicId && !authCheck.ownClinicIds.has(requestedClinicId)) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You can only view your own Favourite Clinics list.'
+            });
+        }
+
+        const { ClinicFavouriteClinic } = require('../models/Schemas');
+        const rawClinicIds = await ClinicFavouriteClinic.getFavouriteClinicsForClinic(authCheck.clinicUserId);
+        const filteredIds = (await filterActiveFavouriteClinicIds(rawClinicIds))
+            .filter((id) => !authCheck.ownClinicIds.has(String(id || '').trim()));
+
+        return res.json({
+            success: true,
+            clinicUserId: authCheck.clinicUserId,
+            count: filteredIds.length,
+            clinicIds: filteredIds,
+        });
+    } catch (err) {
+        console.error('Get Clinic Favourite Clinics Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to fetch clinic favourite clinics.' });
+    }
+};
+
+// 7m-5. CLINIC: ADD ANOTHER CLINIC TO OWN FAVOURITE CLINICS (deduplicated, permanently persisted)
+exports.addClinicFavouriteClinic = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedClinicForFavourites(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const targetClinicId = String(req.body?.clinicId || req.body?.targetClinicId || '').trim();
+        if (!targetClinicId) {
+            return res.status(400).json({ success: false, message: 'clinicId is required.' });
+        }
+
+        if (authCheck.ownClinicIds.has(targetClinicId)) {
+            return res.status(400).json({
+                success: false,
+                code: 'CANNOT_FAVOURITE_OWN_CLINIC',
+                message: 'You cannot add your own clinic to Favourite Clinics.'
+            });
+        }
+
+        const activeClinicCheck = await filterActiveFavouriteClinicIds([targetClinicId]);
+        if (activeClinicCheck.length === 0) {
+            return res.status(400).json({
+                success: false,
+                code: 'CLINIC_ACCOUNT_DELETED',
+                message: 'Selected clinic account is unavailable and cannot be added to favourites.'
+            });
+        }
+
+        const { ClinicFavouriteClinic } = require('../models/Schemas');
+        const result = await ClinicFavouriteClinic.addFavouriteClinicForClinic(
+            authCheck.clinicUserId,
+            targetClinicId
+        );
+        if (!result.success) {
+            return res.status(400).json({ success: false, message: result.message || 'Unable to add favourite clinic.' });
+        }
+
+        const rawClinicIds = await ClinicFavouriteClinic.getFavouriteClinicsForClinic(authCheck.clinicUserId);
+        const clinicIds = (await filterActiveFavouriteClinicIds(rawClinicIds))
+            .filter((id) => !authCheck.ownClinicIds.has(String(id || '').trim()));
+
+        return res.json({
+            success: true,
+            clinicUserId: authCheck.clinicUserId,
+            clinicId: targetClinicId,
+            count: clinicIds.length,
+            clinicIds,
+            data: result.data,
+            message: 'Clinic added to Favourite Clinics.'
+        });
+    } catch (err) {
+        console.error('Add Clinic Favourite Clinic Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to add clinic to favourites.' });
+    }
+};
+
+// 7m-6. CLINIC: REMOVE CLINIC FROM OWN FAVOURITE CLINICS (removes association ONLY)
+exports.removeClinicFavouriteClinic = async (req, res) => {
+    try {
+        const authCheck = await resolveAuthorizedClinicForFavourites(req);
+        if (!authCheck.ok) {
+            return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+        }
+
+        const targetClinicId = String(req.params?.clinicId || req.body?.clinicId || req.query?.clinicId || '').trim();
+        if (!targetClinicId) {
+            return res.status(400).json({ success: false, message: 'clinicId is required.' });
+        }
+
+        const { ClinicFavouriteClinic } = require('../models/Schemas');
+        await ClinicFavouriteClinic.removeFavouriteClinicForClinic(authCheck.clinicUserId, targetClinicId);
+        const rawClinicIds = await ClinicFavouriteClinic.getFavouriteClinicsForClinic(authCheck.clinicUserId);
+        const clinicIds = (await filterActiveFavouriteClinicIds(rawClinicIds))
+            .filter((id) => !authCheck.ownClinicIds.has(String(id || '').trim()));
+
+        return res.json({
+            success: true,
+            clinicUserId: authCheck.clinicUserId,
+            clinicId: targetClinicId,
+            count: clinicIds.length,
+            clinicIds,
+            message: 'Clinic removed from Favourite Clinics.'
+        });
+    } catch (err) {
+        console.error('Remove Clinic Favourite Clinic Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to remove clinic from favourites.' });
+    }
+};
+
 // 8. DELETE DENTIST (PERMANENT REMOVAL)
 exports.deleteDentist = async (req, res) => {
     const { id } = req.params;
@@ -2612,14 +3002,16 @@ exports.deleteDentist = async (req, res) => {
 
         // Verify authorization: either Main Admin OR the authenticated doctor deleting their own account
         let matchedDentist = null;
-        try {
-            const { data: dData } = await supabaseAdmin
-                .from('dentists')
-                .select('id, user_id')
-                .or(`id.eq.${cleanId},user_id.eq.${cleanId}`)
-                .maybeSingle();
-            matchedDentist = dData || null;
-        } catch (_) { }
+        if (UUID_LIKE_RE.test(cleanId)) {
+            try {
+                const { data: dData } = await supabaseAdmin
+                    .from('dentists')
+                    .select('id, user_id')
+                    .or(`id.eq.${cleanId},user_id.eq.${cleanId}`)
+                    .maybeSingle();
+                matchedDentist = dData || null;
+            } catch (_) { }
+        }
 
         const isSelfDoctor = callerId === cleanId ||
             (matchedDentist && (callerId === String(matchedDentist.user_id || '').trim() || callerId === String(matchedDentist.id || '').trim()));
@@ -2713,6 +3105,58 @@ exports.updateDoctorProfile = async (req, res) => {
     try {
         if (!id) {
             return res.status(400).json({ success: false, message: 'Doctor ID is required.' });
+        }
+
+        // Strict RBAC & ownership check: prevent cross-doctor/cross-clinic profile hijacking
+        const callerIdStr = String(req.user?.id || '').trim();
+        const callerRoleStr = String(req.user?.role || '').trim().toLowerCase();
+        const isAdminProfileEditor = isAdminVerifier(req);
+        const isDoctorCaller = callerRoleStr === 'doctor' || callerRoleStr === 'dentist';
+        const isClinicCaller = callerRoleStr === 'clinic' || callerRoleStr === 'clinic_admin' || callerRoleStr.includes('clinic');
+        if (!isAdminProfileEditor && req.user) {
+            const existingTargetDoc = await Dentist.findById(id).catch(() => null)
+                || await Dentist.findOne({ user_id: id }).catch(() => null);
+            if (isDoctorCaller) {
+                const targetIds = new Set([
+                    String(id).trim(),
+                    String(existingTargetDoc?.id || '').trim(),
+                    String(existingTargetDoc?.user_id || '').trim(),
+                ].filter(Boolean));
+                if (!callerIdStr || !targetIds.has(callerIdStr)) {
+                    return res.status(403).json({
+                        success: false,
+                        code: 'FORBIDDEN_DOCTOR_PROFILE_UPDATE',
+                        message: 'Forbidden: You can only update your own doctor profile.'
+                    });
+                }
+            } else if (isClinicCaller) {
+                const scope = await resolveStrictClinicScope(callerIdStr);
+                const docClinicId = String(existingTargetDoc?.clinic_id || '').trim();
+                const docIds = [
+                    String(id).trim(),
+                    String(existingTargetDoc?.id || '').trim(),
+                    String(existingTargetDoc?.user_id || '').trim(),
+                ].filter(Boolean);
+                const affiliated = Boolean(
+                    scope && (
+                        (docClinicId && scope.allClinicIds.has(docClinicId)) ||
+                        docIds.some((did) => scope.doctorIds.has(did))
+                    )
+                );
+                if (!affiliated) {
+                    return res.status(403).json({
+                        success: false,
+                        code: 'FORBIDDEN_DOCTOR_PROFILE_UPDATE',
+                        message: 'Forbidden: You can only update profiles for doctors affiliated with your clinic.'
+                    });
+                }
+            } else {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN_DOCTOR_PROFILE_UPDATE',
+                    message: 'Forbidden: You are not authorized to update doctor profiles.'
+                });
+            }
         }
 
         const { User, DoctorAvailability } = require('../models/Schemas');
@@ -2821,10 +3265,11 @@ exports.updateDoctorProfile = async (req, res) => {
                     location: composedLoc,
                     latitude: coordValidation.hasUpdate ? coordValidation.latitude : null,
                     longitude: coordValidation.hasUpdate ? coordValidation.longitude : null,
-                    verified: true,
+                    verified: isAdminProfileEditor,
+                    verification_status: isAdminProfileEditor ? VERIFICATION_STATUS.VERIFIED : VERIFICATION_STATUS.PENDING,
                     services: [requestedSpec || 'General Medicine']
                 });
-            } else {
+            } else if (isAdminProfileEditor || (clinic.user_id && String(clinic.user_id).trim() === callerIdStr)) {
                 const clinicPatch = {};
                 if (cleanClinicAddress && cleanClinicAddress.length > 0) {
                     clinicPatch.location = cleanClinicAddress;
@@ -3500,13 +3945,22 @@ exports.updateClinicDepartments = async (req, res) => {
     const resolvedFeatured = rawIsFeatured !== undefined ? rawIsFeatured : rawIsFeaturedSnake;
     const resolvedFeaturedPlan = rawFeaturedPlan !== undefined ? rawFeaturedPlan : rawFeaturedPlanSnake;
     try {
-        // Strict ownership check when caller is a Clinic account
+        // Strict ownership check for ALL non-admin callers (blocks doctors & blocks id='default' hijack)
         const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
-        if (req.user?.id && (callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin' || callerRoleLower.includes('clinic'))) {
-            if (id && id !== 'default') {
-                const owned = await authorizeClinicProfileOwnerOrAdmin(req, res, id);
-                if (!owned) return;
+        const isMainAdminCaller = callerRoleLower === 'admin' || callerRoleLower === 'superadmin' ||
+            callerRoleLower === 'super_admin' || callerRoleLower === 'primaryadmin' || callerRoleLower === 'primary_admin';
+        const isAnyAdminCaller = isMainAdminCaller || callerRoleLower === 'sub-admin' || callerRoleLower === 'subadmin' || callerRoleLower === 'sub_admin';
+        let authorizedOwnedClinic = null;
+        if (!isAnyAdminCaller) {
+            if (!id || id === 'default') {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FORBIDDEN_CLINIC_UPDATE',
+                    message: 'Access Denied: A valid owned clinic ID is required to update clinic details.'
+                });
             }
+            authorizedOwnedClinic = await authorizeClinicProfileOwnerOrAdmin(req, res, id);
+            if (!authorizedOwnedClinic) return;
         }
 
         const cleanPincode = pincode !== undefined ? String(pincode || '').trim() : undefined;
@@ -3559,8 +4013,8 @@ exports.updateClinicDepartments = async (req, res) => {
             updatePayload.longitude = coordCheck.longitude;
         }
         if (hasCoverUpdate) updatePayload.cover_image_url = resolvedCoverInput;
-        if (resolvedFeatured !== undefined) updatePayload.is_featured = Boolean(resolvedFeatured);
-        if (resolvedFeaturedPlan !== undefined) updatePayload.featured_plan = String(resolvedFeaturedPlan || '').trim();
+        if (resolvedFeatured !== undefined && isMainAdminCaller) updatePayload.is_featured = Boolean(resolvedFeatured);
+        if (resolvedFeaturedPlan !== undefined && isMainAdminCaller) updatePayload.featured_plan = String(resolvedFeaturedPlan || '').trim();
         if (resolvedDeptSelection) {
             updatePayload.services = resolvedDeptSelection.departments;
             updatePayload.department_ids = resolvedDeptSelection.departmentIds;
@@ -3702,15 +4156,22 @@ exports.addClinicDoctor = async (req, res) => {
             });
         }
 
+        const isAdminAddingDoc = isAdminVerifier(req);
+        if (!isAdminAddingDoc) {
+            const ownedClinic = await authorizeClinicProfileOwnerOrAdmin(req, res, clinicId !== 'default' ? clinicId : '');
+            if (!ownedClinic) return;
+        }
+
         const resolvedScope = await exports.resolveClinicRecordAndDoctorIds(clinicId !== 'default' ? clinicId : (clinicName || ''));
         let targetClinic = resolvedScope.clinic;
-        if (!targetClinic && clinicName && String(clinicName).trim()) {
+        if (!targetClinic && isAdminAddingDoc && clinicName && String(clinicName).trim()) {
             targetClinic = await Clinic.findOne({ clinic_name: String(clinicName).trim() }).catch(() => null);
             if (!targetClinic) {
                 targetClinic = await Clinic.create({
                     clinic_name: String(clinicName).trim(),
                     location: [city, pincode].filter(Boolean).join(' - ') || 'GS HEALTH Medical Center',
-                    verified: true,
+                    verified: false,
+                    verification_status: VERIFICATION_STATUS.PENDING,
                     services: [specialty || speciality || 'General Medicine']
                 });
             }
@@ -3942,7 +4403,7 @@ exports.addClinicDoctor = async (req, res) => {
         });
     } catch (err) {
         console.error('Add Clinic Doctor Error:', err.message);
-        res.status(500).json({ success: false, message: err.message || 'Failed to add doctor to clinic.' });
+        res.status(500).json({ success: false, message: 'Failed to add doctor to clinic.' });
     }
 };
 
@@ -3977,6 +4438,10 @@ exports.associateClinicDoctor = async (req, res) => {
                 success: false,
                 message: 'A valid registered Clinic ID is required to associate doctors.'
             });
+        }
+        if (!isAdminVerifier(req)) {
+            const ownedClinic = await authorizeClinicProfileOwnerOrAdmin(req, res, resolvedClinicId);
+            if (!ownedClinic) return;
         }
 
         const requestedIds = Array.isArray(doctorIds)
@@ -4112,6 +4577,10 @@ exports.removeDoctorFromClinic = async (req, res) => {
         if (!doctorId) {
             return res.status(400).json({ success: false, message: 'Doctor ID is required.' });
         }
+        if (!isAdminVerifier(req)) {
+            const ownedClinic = await authorizeClinicProfileOwnerOrAdmin(req, res, clinicId);
+            if (!ownedClinic) return;
+        }
 
         const existingDoc = await Dentist.findById(doctorId).catch(() => null)
             || await Dentist.findOne({ user_id: doctorId }).catch(() => null);
@@ -4152,7 +4621,7 @@ exports.deleteClinic = async (req, res) => {
         }
 
         let matchedClinic = null;
-        if (supabaseAdmin) {
+        if (supabaseAdmin && UUID_LIKE_RE.test(cleanId)) {
             try {
                 const { data: cData } = await supabaseAdmin
                     .from('clinics')

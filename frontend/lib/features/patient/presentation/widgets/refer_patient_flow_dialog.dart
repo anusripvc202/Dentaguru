@@ -203,12 +203,22 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             : null)
         : null;
 
-    if (widget.isDentistMode && _selectedPatient == null) {
+    if (widget.isDentistMode && _selectedPatient == null && !_isManualPatientEntry) {
       setState(() {
         _isSubmitting = false;
-        _submissionErrorMessage = 'Please select one of your associated patients to refer.';
+        _submissionErrorMessage = 'Please select a patient or choose "Add New Patient" to enter details.';
       });
       return;
+    }
+    if (widget.isDentistMode && _isManualPatientEntry) {
+      final cleanDigits = _mobileController.text.replaceAll(RegExp(r'\D'), '');
+      if (_nameController.text.trim().length < 2 || cleanDigits.length != 10) {
+        setState(() {
+          _isSubmitting = false;
+          _submissionErrorMessage = 'Please enter a valid patient name and 10-digit mobile number.';
+        });
+        return;
+      }
     }
 
     final res = await _patientService.submitPatientReferral(
@@ -712,9 +722,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               children: [
-                // "+ Enter New Patient Details" Card — only for non-doctor (Patient) flows
-                if (!widget.isDentistMode)
-                  Container(
+                // "+ Add New Patient" Card — available for BOTH Doctor and Patient referral flows
+                Container(
+                  key: const Key('refer_flow_add_new_patient_card'),
                   margin: const EdgeInsets.only(bottom: 12),
                   decoration: BoxDecoration(
                     color: isDark ? const Color(0xFF1E293B) : const Color(0x14012A58),
@@ -756,7 +766,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '+ Enter New Patient Details',
+                                  '+ Add New Patient',
                                   style: TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.bold,
@@ -764,7 +774,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                   ),
                                 ),
                                 Text(
-                                  'Refer a walk-in patient or someone not in your directory',
+                                  'Refer a new or walk-in patient not in your directory',
                                   style: TextStyle(fontSize: 11, color: isDark ? Colors.white60 : Colors.black54),
                                 ),
                               ],
@@ -804,9 +814,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          widget.isDentistMode
-                              ? 'Only patients associated with your practice can be referred to a specialist.'
-                              : 'Tap "+ Enter New Patient Details" above to refer any patient directly.',
+                          'Tap "+ Add New Patient" above to refer any new patient directly.',
                           style: TextStyle(fontSize: 11, color: isDark ? Colors.white38 : Colors.black45),
                           textAlign: TextAlign.center,
                         ),
@@ -989,10 +997,17 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   backgroundColor: primaryColor,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-                child: Row(
+                child: const Row(
                   mainAxisAlignment: MainAxisAlignment.center,
-                  children: const [
-                    Text('Continue to Select Doctor', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Continue to Select Doctor',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white),
+                      ),
+                    ),
                     SizedBox(width: 8),
                     Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
                   ],
@@ -1022,11 +1037,15 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
         final authUserId = authUser?.id ?? '';
         final authEmail = authUser?.email?.toLowerCase() ?? '';
 
-        // Extract available filter values
-        final specialties = <String>[
-          'All',
-          ...allDoctors.map((d) => d.specialty).where((s) => s.isNotEmpty).toSet()
-        ];
+        // Extract available filter values (unified master specialities + live doctors)
+        final specialties = MedicalSpecialtyModel.sortSpecialtiesAlphabetically(
+          <String>[
+            'All',
+            ..._specialtyOptions,
+            ...allDoctors.map((d) => d.specialty).where((s) => s.isNotEmpty),
+          ],
+          pinFirst: 'All',
+        );
         final cities = <String>[
           'All',
           ...allDoctors.map((d) => d.city).where((c) => c.isNotEmpty).toSet()

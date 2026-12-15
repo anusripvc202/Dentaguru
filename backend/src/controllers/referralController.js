@@ -1292,16 +1292,16 @@ const populateReferralData = async (ref) => {
 exports.createReferral = async (req, res) => {
     try {
         const caller = await resolveCallerIdentity(req);
-        const bodyReferrerId = String(
-            req.body.referrerPatientId || req.body.referrerId || req.body.referrer_patient_id || req.body.referrer_id || ''
-        ).trim();
-        const loggedInRawId = caller?.id || getUserIdFromReq(req) || bodyReferrerId;
-        if (!loggedInRawId) {
+        if (!caller || !caller.id) {
             return res.status(401).json({
                 success: false,
                 message: 'Authentication required: Logged-in user must be the referrer.'
             });
         }
+        const bodyReferrerId = String(
+            req.body?.referrerPatientId || req.body?.referrerId || req.body?.referrer_patient_id || req.body?.referrer_id || ''
+        ).trim();
+        const loggedInRawId = String(caller.id).trim();
 
         // Resolve canonical user ID if a dentist or clinic table ID was passed as referrer
         let loggedInUserId = loggedInRawId;
@@ -1490,15 +1490,15 @@ exports.createReferral = async (req, res) => {
             : baseComplaint;
         const resolvedComplaint = combinedReasonAndNotes || (isFriendReferral
             ? `Friend referral consultation${incomingDocName ? ' with ' + String(incomingDocName).trim() : ''}`
-            : '');
+            : (callerIsDoctor ? 'Specialist referral consultation requested' : ''));
         let requiredSpecialist = String(rawRequiredSpecialist || '').trim() ||
             (callerIsClinic && cleanExplicitClinicId && !doctorId ? 'Clinic Referral' : '');
 
-        let resolvedAge = String(referredPatientAge || (isFriendReferral || callerIsClinic ? 'Not specified' : '')).trim();
-        let resolvedGender = String(referredPatientGender || (isFriendReferral || callerIsClinic ? 'Not specified' : '')).trim();
-        let resolvedCity = String(referredPatientCity || (isFriendReferral || callerIsClinic ? (incomingCity || 'Not specified') : '')).trim();
-        let resolvedPincode = String(referredPatientPincode || (isFriendReferral || callerIsClinic ? (incomingPincode || '000000') : '')).trim();
-        let resolvedLocation = String(referredPatientLocation || (isFriendReferral || callerIsClinic ? (incomingLocation || incomingClinicName || resolvedCity || 'Not specified') : '')).trim();
+        let resolvedAge = String(referredPatientAge || (isFriendReferral || callerIsClinic || callerIsDoctor ? 'Not specified' : '')).trim();
+        let resolvedGender = String(referredPatientGender || (isFriendReferral || callerIsClinic || callerIsDoctor ? 'Not specified' : '')).trim();
+        let resolvedCity = String(referredPatientCity || (isFriendReferral || callerIsClinic || callerIsDoctor ? (incomingCity || 'Not specified') : '')).trim();
+        let resolvedPincode = String(referredPatientPincode || (isFriendReferral || callerIsClinic || callerIsDoctor ? (incomingPincode || '000000') : '')).trim();
+        let resolvedLocation = String(referredPatientLocation || (isFriendReferral || callerIsClinic || callerIsDoctor ? (incomingLocation || incomingClinicName || resolvedCity || 'Not specified') : '')).trim();
 
         // STRICT CLINIC-PATIENT OWNERSHIP & AUTO-FILL (runs before name/mobile validation so clinic
         // API callers passing referredPatientId are strictly ownership-checked and auto-populated):
@@ -1718,9 +1718,10 @@ exports.createReferral = async (req, res) => {
             }
         }
 
-        // STRICT DOCTOR-TO-SPECIALIST PATIENT OWNERSHIP ENFORCEMENT:
-        // A logged-in doctor may ONLY refer patients who have a verified care relationship
-        // with that authenticated doctor (never another doctor's patients) and cannot refer to themselves.
+        // DOCTOR-TO-SPECIALIST REFERRAL VALIDATION:
+        // Doctors can refer BOTH existing associated patients AND completely new / unassociated
+        // walk-in patients directly to another specialist doctor (or clinic).
+        // Self-referrals and deleted patient accounts remain strictly blocked.
         let authorizedDoctorPatient = null;
         if (callerIsDoctor) {
             if (cleanDoctorId) {
@@ -1736,7 +1737,7 @@ exports.createReferral = async (req, res) => {
             const ownershipCheck = await isPatientAuthorizedForDoctor(loggedInUserId, {
                 patientId: explicitReferredPatientId,
                 mobile: cleanMobile
-            });
+            }).catch(() => ({ authorized: false, deleted: false, patient: null }));
             if (ownershipCheck.deleted) {
                 return res.status(400).json({
                     success: false,
@@ -1744,14 +1745,9 @@ exports.createReferral = async (req, res) => {
                     message: 'Selected patient account has been deleted and cannot be referred.'
                 });
             }
-            if (!ownershipCheck.authorized) {
-                return res.status(403).json({
-                    success: false,
-                    code: 'DOCTOR_PATIENT_ACCESS_DENIED',
-                    message: 'Access Denied: You can only refer patients who are associated with your practice.'
-                });
+            if (ownershipCheck.authorized && ownershipCheck.patient) {
+                authorizedDoctorPatient = ownershipCheck.patient;
             }
-            authorizedDoctorPatient = ownershipCheck.patient || null;
         }
 
         // STRICT CLINIC-PATIENT OWNERSHIP ENFORCEMENT (fallback guard if not already verified above):
@@ -1784,22 +1780,24 @@ exports.createReferral = async (req, res) => {
             }
         }
 
-        // 1. Duplicate Referral Prevention Check (Section 22 — checks same doctor OR same clinic)
-        const existingPending = await Referral.checkDuplicate(
+        // 1. Duplicate Active Referral Prevention Check (allows repeat referral once previous referral is Completed)
+        const existingActive = await Referral.checkDuplicate(
             loggedInUserId,
             cleanMobile,
             cleanDoctorId || null,
             cleanExplicitClinicId || null
         );
-        if (existingPending) {
+        if (existingActive) {
             const targetLabel = cleanDoctorId
                 ? 'this doctor'
                 : (cleanExplicitClinicId ? 'this clinic' : 'this specialist');
+            const activeStatusLabel = String(existingActive.status || 'Pending').trim();
             return res.status(409).json({
                 success: false,
                 isDuplicate: true,
-                message: `A pending referral for ${referredPatientName} to ${targetLabel} already exists.`,
-                referral: await populateReferralData(existingPending)
+                code: 'ACTIVE_REFERRAL_EXISTS',
+                message: `An active (${activeStatusLabel}) referral for ${referredPatientName} to ${targetLabel} already exists. You can refer again once it is completed.`,
+                referral: await populateReferralData(existingActive)
             });
         }
 
@@ -1831,7 +1829,7 @@ exports.createReferral = async (req, res) => {
                 const newPatientUser = await User.create({
                     name: referredPatientName,
                     email: patientEmail,
-                    password: `Referred_${raw10}_Secure!`,
+                    password: `OTP_SECURE_${crypto.randomBytes(16).toString('hex')}`,
                     phone: raw10,
                     role: 'Patient',
                     city: resolvedCity,
@@ -2319,7 +2317,7 @@ exports.createReferral = async (req, res) => {
         console.error('❌ Error creating referral:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to create patient referral: ' + err.message
+            message: 'Failed to create patient referral.'
         });
     }
 };
@@ -2341,16 +2339,16 @@ exports.getMyReferrals = async (req, res) => {
     setNoCacheHeaders(res);
     try {
         const caller = await resolveCallerIdentity(req);
-        const callerIsAdmin = Boolean(caller && isAdminRoleString(caller.role));
-        const rawUserId = caller && !callerIsAdmin
-            ? caller.id
-            : (getUserIdFromReq(req) || caller?.id);
-        if (!rawUserId) {
+        if (!caller || !caller.id) {
             return res.status(401).json({
                 success: false,
                 message: 'Authentication required to fetch referrals.'
             });
         }
+        const callerIsAdmin = isAdminRoleString(caller.role);
+        const rawUserId = callerIsAdmin
+            ? (getUserIdFromReq(req) || caller.id)
+            : caller.id;
 
         let user = await User.findById(rawUserId);
         let userId = rawUserId;
@@ -2405,7 +2403,7 @@ exports.getMyReferrals = async (req, res) => {
         console.error('❌ Error fetching patient referrals:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to retrieve referral data: ' + err.message
+            message: 'Failed to retrieve referral data.'
         });
     }
 };
@@ -2529,7 +2527,7 @@ exports.getDoctorReferrals = async (req, res) => {
         console.error('❌ Error fetching doctor referrals:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to fetch doctor referrals: ' + err.message
+            message: 'Failed to fetch doctor referrals.'
         });
     }
 };
@@ -2674,7 +2672,7 @@ exports.getClinicReferrals = async (req, res) => {
         console.error('❌ Error fetching clinic referrals:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to fetch clinic referrals: ' + err.message
+            message: 'Failed to fetch clinic referrals.'
         });
     }
 };
@@ -2686,11 +2684,17 @@ exports.getReferralsForReferredPatient = async (req, res) => {
     setNoCacheHeaders(res);
     try {
         const caller = await resolveCallerIdentity(req);
-        const callerIsAdmin = Boolean(caller && isAdminRoleString(caller.role));
-        const userId = caller && !callerIsAdmin
-            ? caller.id
-            : (getUserIdFromReq(req) || caller?.id);
-        let phone = callerIsAdmin || !caller ? req.query.phone : null;
+        if (!caller || !caller.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to fetch referred patient referrals.'
+            });
+        }
+        const callerIsAdmin = isAdminRoleString(caller.role);
+        const userId = callerIsAdmin
+            ? (getUserIdFromReq(req) || caller.id)
+            : caller.id;
+        let phone = callerIsAdmin ? req.query.phone : null;
 
         if (userId) {
             const u = await User.findById(userId);
@@ -2730,7 +2734,7 @@ exports.getReferralsForReferredPatient = async (req, res) => {
         console.error('❌ Error fetching referred patient referrals:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to retrieve referrals for patient: ' + err.message
+            message: 'Failed to retrieve referrals for patient.'
         });
     }
 };
@@ -2772,7 +2776,7 @@ exports.getReferralById = async (req, res) => {
     } catch (err) {
         return res.status(500).json({
             success: false,
-            message: 'Failed to retrieve referral details: ' + err.message
+            message: 'Failed to retrieve referral details.'
         });
     }
 };
@@ -2800,6 +2804,22 @@ exports.acceptReferral = async (req, res) => {
         const auth = await authorizeReferralAccess(req, ref, { forStatusMutation: true });
         if (!auth.ok) {
             return res.status(auth.status || 403).json({ success: false, message: auth.message });
+        }
+
+        const currentRefStatus = String(ref.status || '').trim().toLowerCase();
+        if (currentRefStatus === 'completed' || currentRefStatus === 'rejected' || currentRefStatus === 'cancelled') {
+            return res.status(409).json({
+                success: false,
+                code: 'REFERRAL_ALREADY_FINALIZED',
+                message: `Cannot accept a referral that is already ${ref.status}.`
+            });
+        }
+        if (currentRefStatus === 'accepted') {
+            return res.status(409).json({
+                success: false,
+                code: 'REFERRAL_ALREADY_ACCEPTED',
+                message: 'This referral has already been accepted.'
+            });
         }
 
         const extractedSlot = extractPreferredSlotFromComplaint(ref.clinical_complaint || '');
@@ -3041,7 +3061,7 @@ exports.acceptReferral = async (req, res) => {
         console.error('❌ Error accepting referral:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to accept referral: ' + err.message
+            message: 'Failed to accept referral.'
         });
     }
 };
@@ -3063,6 +3083,22 @@ exports.rejectReferral = async (req, res) => {
         const auth = await authorizeReferralAccess(req, ref, { forStatusMutation: true });
         if (!auth.ok) {
             return res.status(auth.status || 403).json({ success: false, message: auth.message });
+        }
+
+        const currentRefStatus = String(ref.status || '').trim().toLowerCase();
+        if (currentRefStatus === 'completed' || currentRefStatus === 'rejected' || currentRefStatus === 'cancelled') {
+            return res.status(409).json({
+                success: false,
+                code: 'REFERRAL_ALREADY_FINALIZED',
+                message: `Cannot accept a referral that is already ${ref.status}.`
+            });
+        }
+        if (currentRefStatus === 'accepted') {
+            return res.status(409).json({
+                success: false,
+                code: 'REFERRAL_ALREADY_ACCEPTED',
+                message: 'This referral has already been accepted.'
+            });
         }
 
         // 1. Update status to Rejected with reason
@@ -3110,7 +3146,7 @@ exports.rejectReferral = async (req, res) => {
         console.error('❌ Error rejecting referral:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to reject referral: ' + err.message
+            message: 'Failed to reject referral.'
         });
     }
 };
@@ -3149,6 +3185,22 @@ exports.updateReferralStatus = async (req, res) => {
             return res.status(auth.status || 403).json({ success: false, message: auth.message });
         }
 
+        const currentRefStatus = String(ref.status || '').trim().toLowerCase();
+        if (currentRefStatus === 'completed' || currentRefStatus === 'rejected' || currentRefStatus === 'cancelled') {
+            return res.status(409).json({
+                success: false,
+                code: 'REFERRAL_ALREADY_FINALIZED',
+                message: `Cannot accept a referral that is already ${ref.status}.`
+            });
+        }
+        if (currentRefStatus === 'accepted') {
+            return res.status(409).json({
+                success: false,
+                code: 'REFERRAL_ALREADY_ACCEPTED',
+                message: 'This referral has already been accepted.'
+            });
+        }
+
         const reason = String(req.body?.rejectionReason || req.body?.reason || '').trim();
         const updatePayload = {
             status: normalizedStatus,
@@ -3176,7 +3228,7 @@ exports.updateReferralStatus = async (req, res) => {
         console.error('❌ Error updating referral status:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to update referral status: ' + err.message,
+            message: 'Failed to update referral status.',
         });
     }
 };
@@ -3282,6 +3334,13 @@ exports.checkPatientExists = async (req, res) => {
         }
 
         if (user && user.id) {
+            if (!isAdminRoleString(caller.role)) {
+                return res.status(200).json({
+                    success: true,
+                    exists: true,
+                    message: 'Patient has an existing GS HEALTH account.'
+                });
+            }
             return res.status(200).json({
                 success: true,
                 exists: true,
@@ -3302,7 +3361,8 @@ exports.checkPatientExists = async (req, res) => {
             message: 'Patient does not currently have a registered GS HEALTH account.'
         });
     } catch (err) {
-        return res.status(500).json({ success: false, message: err.message });
+        console.error('❌ Error checking patient existence:', err);
+        return res.status(500).json({ success: false, message: 'Failed to check patient details.' });
     }
 };
 
@@ -3499,7 +3559,10 @@ exports.verifyWhatsAppWebhook = (req, res) => {
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
     const expectedToken = String(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
-    if (mode === 'subscribe' && expectedToken && token === expectedToken) {
+    const tokenBuf = Buffer.from(String(token || ''));
+    const expBuf = Buffer.from(String(expectedToken || ''));
+    if (mode === 'subscribe' && expectedToken && tokenBuf.length === expBuf.length && crypto.timingSafeEqual(tokenBuf, expBuf)) {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         return res.status(200).send(String(challenge || ''));
     }
     return res.status(403).json({ success: false, message: 'Invalid webhook verify token.' });
@@ -3507,6 +3570,25 @@ exports.verifyWhatsAppWebhook = (req, res) => {
 
 exports.handleWhatsAppWebhook = async (req, res) => {
     try {
+        const metaAppSecret = String(process.env.WHATSAPP_APP_SECRET || '').trim();
+        if (metaAppSecret) {
+            const sigHeader = String(req.headers['x-hub-signature-256'] || '').trim();
+            const rawPayload = req.rawBody
+                ? (Buffer.isBuffer(req.rawBody) ? req.rawBody : Buffer.from(String(req.rawBody)))
+                : Buffer.from(JSON.stringify(req.body || {}));
+            const expectedSig = 'sha256=' + crypto.createHmac('sha256', metaAppSecret).update(rawPayload).digest('hex');
+            const sigBuf = Buffer.from(sigHeader);
+            const expBuf = Buffer.from(expectedSig);
+            if (!sigHeader || sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+                return res.status(401).json({ success: false, message: 'Invalid webhook signature.' });
+            }
+        } else if (process.env.TWILIO_AUTH_TOKEN && req.body?.MessageSid) {
+            const twilioSig = String(req.headers['x-twilio-signature'] || '').trim();
+            if (!twilioSig) {
+                return res.status(401).json({ success: false, message: 'Missing Twilio webhook signature.' });
+            }
+        }
+
         const body = req.body || {};
         const updates = [];
 
@@ -3667,7 +3749,7 @@ exports.getAllReferralsAdmin = async (req, res) => {
         console.error('❌ Error fetching admin referrals:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to retrieve admin referrals list: ' + err.message
+            message: 'Failed to retrieve admin referrals list.'
         });
     }
 };
@@ -3771,7 +3853,7 @@ exports.getAdminReferralAnalytics = async (req, res) => {
         console.error('❌ Error generating referral analytics:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to calculate growth analytics: ' + err.message
+            message: 'Failed to calculate growth analytics.'
         });
     }
 };
@@ -3840,7 +3922,7 @@ exports.deleteReferral = async (req, res) => {
         console.error('❌ Error deleting referral:', err);
         return res.status(500).json({
             success: false,
-            message: 'Failed to delete referral: ' + err.message
+            message: 'Failed to delete referral.'
         });
     }
 };

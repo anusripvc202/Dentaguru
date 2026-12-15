@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../../core/services/supabase_service.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/verification_status_banner.dart';
 import '../../../../core/models/medical_specialty_model.dart';
@@ -18,7 +20,10 @@ import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
 import '../widgets/clinic_add_doctors_dialog.dart';
 import '../widgets/gs_health_clinic_views.dart';
+import 'clinic_favourite_clinics_screen.dart';
+import 'clinic_favourite_doctors_screen.dart';
 import 'clinic_profile_screen.dart';
+import 'clinic_shared_records_screen.dart';
 import '../widgets/clinic_refer_patient_sheet.dart';
 import 'package:go_router/go_router.dart';
 
@@ -31,8 +36,11 @@ class ClinicDashboardScreen extends StatefulWidget {
   State<ClinicDashboardScreen> createState() => _ClinicDashboardScreenState();
 }
 
-class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
+class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with WidgetsBindingObserver {
   int _currentIndex = 0;
+  Timer? _realtimeDebounceTimer;
+  final Set<String> _pendingRealtimeTables = <String>{};
+  bool _realtimeDisconnected = false;
   String? _selectedClinicOverride;
   String _selectedDoctorDepartmentFilter = 'All';
   String _searchDoctorQuery = '';
@@ -199,57 +207,109 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _currentIndex = widget.initialTab >= 1 ? 1 : 0;
     if (widget.clinicName != null && widget.clinicName!.trim().isNotEmpty) {
       _selectedClinicOverride = widget.clinicName!.trim();
     }
     _problemService.addListener(_onServiceUpdate);
     _loadSavedProcedurePrices();
-    _problemService.syncAppointmentsFromApi();
-    _problemService.syncClinicReferralsFromApi();
-    _problemService.syncNotificationsFromApi(role: 'Clinic');
     _problemService.syncAllDataFromApi();
-    _problemService.syncAdminReferralsFromApi();
 
-    // Supabase Realtime listener for live bookings, referrals & notifications
-    try {
-      _realtimeChannel = Supabase.instance.client
-          .channel('clinic_dashboard_realtime')
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
-            table: 'appointments',
-            callback: (_) {
-              if (mounted) {
-                _problemService.syncAppointmentsFromApi();
-                _problemService.syncNotificationsFromApi(role: 'Clinic');
+    // Debounced Supabase Realtime listener for live bookings, referrals, shared records, doctors, clinics & notifications
+    final sbClient = SupabaseService.safeClient;
+    if (sbClient != null) {
+      try {
+        _realtimeChannel = sbClient
+            .channel('clinic_dashboard_${DateTime.now().millisecondsSinceEpoch}')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'appointments',
+              callback: (_) => _scheduleClinicRealtimeRefresh('appointments'),
+            )
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'referrals',
+              callback: (_) => _scheduleClinicRealtimeRefresh('referrals'),
+            )
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'medical_records',
+              callback: (_) => _scheduleClinicRealtimeRefresh('medical_records'),
+            )
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'dentists',
+              callback: (_) => _scheduleClinicRealtimeRefresh('dentists'),
+            )
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'clinics',
+              callback: (_) => _scheduleClinicRealtimeRefresh('clinics'),
+            )
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'notifications',
+              callback: (_) => _scheduleClinicRealtimeRefresh('notifications'),
+            )
+            .subscribe((status, err) {
+              if (status == RealtimeSubscribeStatus.channelError ||
+                  status == RealtimeSubscribeStatus.timedOut ||
+                  status == RealtimeSubscribeStatus.closed) {
+                _realtimeDisconnected = true;
+                debugPrint('⚠️ Clinic Realtime status: $status ($err)');
+              } else if (status == RealtimeSubscribeStatus.subscribed && _realtimeDisconnected) {
+                _realtimeDisconnected = false;
+                if (mounted) {
+                  _problemService.syncAllDataFromApi(forceRefresh: true);
+                }
               }
-            },
-          )
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
-            table: 'referrals',
-            callback: (_) {
-              if (mounted) {
-                _problemService.syncClinicReferralsFromApi();
-                _problemService.syncNotificationsFromApi(role: 'Clinic');
-              }
-            },
-          )
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
-            table: 'notifications',
-            callback: (_) {
-              if (mounted) {
-                _problemService.syncNotificationsFromApi(role: 'Clinic');
-              }
-            },
-          )
-          .subscribe();
-    } catch (e) {
-      debugPrint('Clinic Realtime Channel Notice: $e');
+            });
+      } catch (e) {
+        debugPrint('Clinic Realtime Channel Notice: $e');
+      }
+    }
+  }
+
+  void _scheduleClinicRealtimeRefresh(String table) {
+    if (!mounted) return;
+    _pendingRealtimeTables.add(table);
+    _realtimeDebounceTimer?.cancel();
+    _realtimeDebounceTimer = Timer(const Duration(milliseconds: 450), () {
+      if (!mounted) return;
+      final tables = Set<String>.from(_pendingRealtimeTables);
+      _pendingRealtimeTables.clear();
+      if (tables.contains('appointments')) {
+        _problemService.syncAppointmentsFromApi();
+      }
+      if (tables.contains('referrals')) {
+        _problemService.syncClinicReferralsFromApi();
+      }
+      if (tables.contains('medical_records')) {
+        _problemService.syncClinicSharedRecordsFromApi();
+      }
+      if (tables.contains('dentists')) {
+        _problemService.syncDoctorsFromApi();
+      }
+      if (tables.contains('clinics')) {
+        _problemService.syncClinicsFromApi();
+      }
+      if (tables.contains('notifications') || tables.isNotEmpty) {
+        _problemService.syncNotificationsFromApi(role: 'Clinic');
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _problemService.syncAllDataFromApi(forceRefresh: true);
     }
   }
 
@@ -279,11 +339,14 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _realtimeDebounceTimer?.cancel();
     _problemService.removeListener(_onServiceUpdate);
     if (_realtimeChannel != null) {
       try {
-        Supabase.instance.client.removeChannel(_realtimeChannel!);
+        SupabaseService.safeClient?.removeChannel(_realtimeChannel!);
       } catch (_) {}
+      _realtimeChannel = null;
     }
     super.dispose();
   }
@@ -364,6 +427,9 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
         _problemService.syncAppointmentsFromApi(),
         _problemService.syncProblemRequestsFromApi(),
         _problemService.syncClinicReferralsFromApi(clinicId: clinicId, clinicName: clinicName),
+        _problemService.syncClinicFavouriteDoctorsFromApi(),
+        _problemService.syncClinicFavouriteClinicsFromApi(),
+        _problemService.syncClinicSharedRecordsFromApi(clinicId: clinicId),
         _problemService.syncAdminReferralsFromApi(),
         _problemService.syncNotificationsFromApi(role: 'Clinic'),
       ]);
@@ -705,8 +771,45 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> {
               featuredPlan: featuredPlan,
               unreadNotifications: unreadCount,
               referralsCount: referrals.length,
+              favouriteDoctorsCount: _problemService.clinicFavouriteDoctors.length,
+              favouriteClinicsCount: _problemService.clinicFavouriteClinics.length,
+              sharedRecordsCount: _problemService.clinicSharedRecords.length,
               recentReferrals: referrals,
               onReferPatient: openReferPatientSheet,
+              onOpenFavouriteDoctors: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ClinicFavouriteDoctorsScreen(
+                      onReferPatientToDoctor: (_) {
+                        Navigator.of(context).pop();
+                        openReferPatientSheet();
+                      },
+                    ),
+                  ),
+                );
+              },
+              onOpenFavouriteClinics: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ClinicFavouriteClinicsScreen(
+                      onReferPatientToClinic: (_) {
+                        Navigator.of(context).pop();
+                        openReferPatientSheet();
+                      },
+                    ),
+                  ),
+                );
+              },
+              onOpenSharedRecords: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ClinicSharedRecordsScreen(
+                      clinicName: clinicName,
+                      clinicId: clinicId,
+                    ),
+                  ),
+                );
+              },
               visitsTodayCount: visitsTodayCount,
               awaitingConfirmationCount: awaitingCount,
               completedVisitsCount: completedCount,

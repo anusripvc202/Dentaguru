@@ -577,6 +577,9 @@ exports.getVerificationAuditHistory = async (req, res) => {
     if (!requireAuthorizedAdmin(req, res)) return;
     const rawType = String(req.params?.entityType || '').trim().toLowerCase();
     const entityId = String(req.params?.id || '').trim();
+    if (rawType !== 'clinic' && rawType !== 'doctor' && rawType !== 'dentist') {
+        return res.status(400).json({ success: false, message: 'Invalid entityType. Must be doctor or clinic.' });
+    }
     const entityType = rawType === 'clinic' ? 'clinic' : 'doctor';
 
     try {

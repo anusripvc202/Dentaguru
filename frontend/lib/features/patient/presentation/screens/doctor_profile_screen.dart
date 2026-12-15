@@ -1299,9 +1299,16 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 if (effectiveClinic == null) return const SizedBox.shrink();
                 final clinicKey = effectiveClinic.id.isNotEmpty ? effectiveClinic.id : effectiveClinic.userId;
                 final useDoctorClinicFav = widget.isDoctorView || _patientService.isCurrentSessionDoctor;
+                final useClinicFav = !useDoctorClinicFav &&
+                    (widget.isClinicView || _patientService.isCurrentSessionClinic);
+                if (useClinicFav && _patientService.isOwnClinicRecord(effectiveClinic)) {
+                  return const SizedBox.shrink();
+                }
                 final isFavClinic = useDoctorClinicFav
                     ? _patientService.isDoctorFavouriteClinic(clinicKey)
-                    : _patientService.isClinicFavourite(clinicKey);
+                    : (useClinicFav
+                        ? _patientService.isClinicFavouriteClinic(clinicKey)
+                        : _patientService.isClinicFavourite(clinicKey));
                 return Padding(
                   padding: const EdgeInsets.only(top: 10),
                   child: OutlinedButton.icon(
@@ -1310,6 +1317,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       bool ok = true;
                       if (useDoctorClinicFav) {
                         ok = await _patientService.toggleDoctorFavouriteClinic(effectiveClinic);
+                      } else if (useClinicFav) {
+                        ok = await _patientService.toggleClinicFavouriteClinic(effectiveClinic);
                       } else if (isFavClinic) {
                         await _patientService.removeClinicFromMyFavourites(effectiveClinic);
                       } else {
@@ -1321,7 +1330,9 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                         SnackBar(
                           content: Text(
                             !ok
-                                ? (_patientService.lastDoctorFavouriteClinicActionError ??
+                                ? ((useClinicFav
+                                        ? _patientService.lastClinicFavouriteClinicActionError
+                                        : _patientService.lastDoctorFavouriteClinicActionError) ??
                                     'Could not update Favourite Clinics.')
                                 : (isFavClinic
                                     ? '${effectiveClinic.clinicName} removed from Favourite Clinics.'

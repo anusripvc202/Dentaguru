@@ -1,6 +1,7 @@
 const {
     User,
     Dentist,
+    Clinic,
     MedicalRecord,
     Notification,
     SubAdminDistrict,
@@ -25,6 +26,10 @@ function isSubAdminRole(roleLower) {
 
 function isDoctorRole(roleLower) {
     return roleLower === 'dentist' || roleLower === 'doctor';
+}
+
+function isClinicRole(roleLower) {
+    return roleLower === 'clinic' || roleLower === 'clinic_admin' || roleLower === 'clinic_manager';
 }
 
 const ALLOWED_CATEGORIES = [
@@ -121,6 +126,8 @@ function formatRecord(r) {
         storageKey,
         storageProvider: parsedNotes.storageProvider || 'supabase',
         sharedWith: Array.isArray(parsedNotes.sharedWith) ? parsedNotes.sharedWith : [],
+        sharedWithClinics: Array.isArray(parsedNotes.sharedWithClinics) ? parsedNotes.sharedWithClinics : [],
+        shareAuditLog: Array.isArray(parsedNotes.shareAuditLog) ? parsedNotes.shareAuditLog : [],
         date: parsedNotes.uploadedAt || r.created_at,
         uploadedAt: parsedNotes.uploadedAt || r.created_at,
         updatedAt: parsedNotes.updatedAt || r.updated_at || r.created_at,
@@ -143,6 +150,81 @@ function isDoctorAuthorizedForRecord(formattedRecord, doctorIdentifiersSet) {
         }
     }
     return false;
+}
+
+function isClinicAuthorizedForRecord(formattedRecord, clinicIdentifiersSet) {
+    if (!formattedRecord || !clinicIdentifiersSet || clinicIdentifiersSet.size === 0) return false;
+    const sharedWithClinics = Array.isArray(formattedRecord.sharedWithClinics) ? formattedRecord.sharedWithClinics : [];
+    for (const share of sharedWithClinics) {
+        if (!share) continue;
+        const cId = String(share.clinicId || '').trim().toLowerCase();
+        const cUserId = String(share.clinicUserId || '').trim().toLowerCase();
+        const cEmail = String(share.clinicEmail || '').trim().toLowerCase();
+        if ((cId && clinicIdentifiersSet.has(cId)) ||
+            (cUserId && clinicIdentifiersSet.has(cUserId)) ||
+            (cEmail && clinicIdentifiersSet.has(cEmail))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function findMatchingClinicShare(formattedRecord, clinicIdentifiersSet) {
+    const sharedWithClinics = Array.isArray(formattedRecord?.sharedWithClinics) ? formattedRecord.sharedWithClinics : [];
+    for (const share of sharedWithClinics) {
+        if (!share) continue;
+        const cId = String(share.clinicId || '').trim().toLowerCase();
+        const cUserId = String(share.clinicUserId || '').trim().toLowerCase();
+        const cEmail = String(share.clinicEmail || '').trim().toLowerCase();
+        if ((cId && clinicIdentifiersSet.has(cId)) ||
+            (cUserId && clinicIdentifiersSet.has(cUserId)) ||
+            (cEmail && clinicIdentifiersSet.has(cEmail))) {
+            return share;
+        }
+    }
+    return null;
+}
+
+function sanitizeRecordForClinicViewer(formattedRecord, clinicIdentifiersSet) {
+    const matchShare = findMatchingClinicShare(formattedRecord, clinicIdentifiersSet);
+    const { shareAuditLog, ...rest } = formattedRecord;
+    return {
+        ...rest,
+        sharedWith: [],
+        sharedWithClinics: matchShare ? [matchShare] : [],
+        sharedAt: matchShare?.sharedAt || formattedRecord.updatedAt || formattedRecord.date,
+        sharedByPatientId: matchShare?.sharedByPatientId || formattedRecord.patientId,
+        sharedByPatientName: matchShare?.sharedByPatientName || formattedRecord.patientName || 'Patient',
+        clinicShareMeta: matchShare || null,
+    };
+}
+
+async function buildClinicIdentifierSet(rawClinicId, reqUser) {
+    const ids = new Set();
+    const candidates = [
+        rawClinicId,
+        reqUser?.id,
+        reqUser?.email
+    ].filter(Boolean);
+
+    for (const c of candidates) {
+        const clean = String(c).trim();
+        if (!clean) continue;
+        ids.add(clean.toLowerCase());
+        try {
+            let clinicRow = await Clinic.findOne({ user_id: clean }).catch(() => null);
+            if (!clinicRow) {
+                clinicRow = await Clinic.findById(clean).catch(() => null);
+            }
+            if (clinicRow) {
+                if (clinicRow.id) ids.add(String(clinicRow.id).trim().toLowerCase());
+                if (clinicRow.user_id) ids.add(String(clinicRow.user_id).trim().toLowerCase());
+                if (clinicRow.email) ids.add(String(clinicRow.email).trim().toLowerCase());
+                if (clinicRow.users?.email) ids.add(String(clinicRow.users.email).trim().toLowerCase());
+            }
+        } catch (_) {}
+    }
+    return ids;
 }
 
 async function buildDoctorIdentifierSet(rawDoctorId, reqUser) {
@@ -179,7 +261,7 @@ async function buildDoctorIdentifierSet(rawDoctorId, reqUser) {
 
 // 1. GET ALL RECORDS FOR A PATIENT (OR SHARED WITH DOCTOR)
 exports.getPatientRecords = async (req, res) => {
-    const { patientId, doctorId } = req.query;
+    const { patientId, doctorId, clinicId } = req.query;
     try {
         if (!req.user || !req.user.id) {
             return res.status(401).json({
@@ -193,7 +275,35 @@ exports.getPatientRecords = async (req, res) => {
         const callerIsMainAdmin = isMainAdminRole(callerRole);
         const callerIsSubAdmin = isSubAdminRole(callerRole);
         const callerIsDoctor = isDoctorRole(callerRole);
+        const callerIsClinic = isClinicRole(callerRole);
         const callerIsPatient = callerRole === 'patient';
+
+        // Strict Clinic isolation: Clinics can ONLY view records explicitly shared with them
+        if (callerIsClinic) {
+            const clinicIdSet = await buildClinicIdentifierSet(callerId, req.user);
+            if (clinicId && !clinicIdSet.has(String(clinicId).trim().toLowerCase())) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only view medical records authorized for your own clinic account.'
+                });
+            }
+            const query = {};
+            if (patientId) {
+                const resolvedPatientId = await resolveUserUuid(patientId).catch(() => null);
+                query.patient_id = resolvedPatientId || patientId;
+            }
+            const records = await MedicalRecord.find(query);
+            const formatted = records
+                .map(formatRecord)
+                .filter(rec => isClinicAuthorizedForRecord(rec, clinicIdSet))
+                .map(rec => sanitizeRecordForClinicViewer(rec, clinicIdSet));
+
+            return res.json({
+                success: true,
+                count: formatted.length,
+                records: formatted
+            });
+        }
 
         // Strict Doctor isolation: Doctors can ONLY view records they authored or that were explicitly shared with them
         if (callerIsDoctor) {
@@ -420,6 +530,20 @@ exports.createRecord = async (req, res) => {
             });
         }
 
+        const incomingStorageKey = String(storageKey || '').trim();
+        if (incomingStorageKey && (
+            incomingStorageKey.includes('..') ||
+            incomingStorageKey.includes('\\') ||
+            incomingStorageKey.startsWith('/') ||
+            incomingStorageKey.toLowerCase().startsWith('private-verification/')
+        )) {
+            return res.status(400).json({
+                success: false,
+                code: 'INVALID_STORAGE_KEY',
+                message: 'Invalid storage key.'
+            });
+        }
+
         const callerRole = normalizeCallerRole(req.user.role);
         const callerIsPatient = callerRole === 'patient';
         const callerIsDoctor = isDoctorRole(callerRole);
@@ -537,6 +661,17 @@ exports.createRecord = async (req, res) => {
                     message: 'A secure storage reference key is required.'
                 });
             }
+            const cleanCandidateKey = String(storageKey).trim();
+            if (cleanCandidateKey.includes('..') ||
+                cleanCandidateKey.startsWith('/') ||
+                cleanCandidateKey.includes('\\') ||
+                cleanCandidateKey.toLowerCase().startsWith('private-verification/')) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_STORAGE_KEY',
+                    message: 'Invalid or restricted storage key.'
+                });
+            }
         }
 
         let resolvedPatientName = patientName || '';
@@ -607,7 +742,9 @@ exports.createRecord = async (req, res) => {
             storageProvider: storageProvider || 'supabase',
             uploadedAt: nowIso,
             updatedAt: nowIso,
-            sharedWith: []
+            sharedWith: [],
+            sharedWithClinics: [],
+            shareAuditLog: []
         };
 
         const isXray = effectiveCategory === 'Dental X-ray' || type === 'xray';
@@ -722,7 +859,9 @@ exports.deleteRecord = async (req, res) => {
             (Array.isArray(existing.xray_urls) && existing.xray_urls[0]) ||
             (Array.isArray(existing.lab_report_urls) && existing.lab_report_urls[0]);
 
-        if (storageKey) {
+        if (storageKey &&
+            !String(storageKey).includes('..') &&
+            !String(storageKey).toLowerCase().startsWith('private-verification/')) {
             try {
                 await supabaseStorageService.deleteFile(storageKey);
             } catch (_) {}
@@ -833,6 +972,19 @@ exports.shareRecordsWithDoctor = async (req, res) => {
             });
 
             parsedNotes.sharedWith = filteredShares;
+            const auditLog = Array.isArray(parsedNotes.shareAuditLog) ? [...parsedNotes.shareAuditLog] : [];
+            auditLog.push({
+                action: 'SHARE_DOCTOR',
+                recipientType: 'doctor',
+                recipientId: String(effectiveDentistId || doctorId || ''),
+                recipientUserId: String(effectiveDentistUserId || doctorUserId || ''),
+                recipientName: doctorName || 'Doctor',
+                patientId: String(resolvedCallerUuid),
+                patientName: resolvedPatientName || 'Patient',
+                consentConfirmed: true,
+                timestamp: sharedAt
+            });
+            parsedNotes.shareAuditLog = auditLog;
             parsedNotes.updatedAt = sharedAt;
 
             const updated = await MedicalRecord.findByIdAndUpdate(recId, {
@@ -904,13 +1056,30 @@ exports.revokeRecordShare = async (req, res) => {
 
         const parsedNotes = parseRecordNotes(existing);
         const currentShares = Array.isArray(parsedNotes.sharedWith) ? parsedNotes.sharedWith : [];
+        const removedDoctorEntry = currentShares.find(s => {
+            const sDocId = String(s.doctorId || '').trim().toLowerCase();
+            const sUserId = String(s.doctorUserId || '').trim().toLowerCase();
+            const sEmail = String(s.doctorEmail || '').trim().toLowerCase();
+            return targetIds.has(sDocId) || targetIds.has(sUserId) || targetIds.has(sEmail);
+        });
         parsedNotes.sharedWith = currentShares.filter(s => {
             const sDocId = String(s.doctorId || '').trim().toLowerCase();
             const sUserId = String(s.doctorUserId || '').trim().toLowerCase();
             const sEmail = String(s.doctorEmail || '').trim().toLowerCase();
             return !(targetIds.has(sDocId) || targetIds.has(sUserId) || targetIds.has(sEmail));
         });
-        parsedNotes.updatedAt = new Date().toISOString();
+        const revokedAt = new Date().toISOString();
+        const auditLog = Array.isArray(parsedNotes.shareAuditLog) ? [...parsedNotes.shareAuditLog] : [];
+        auditLog.push({
+            action: 'REVOKE_DOCTOR',
+            recipientType: 'doctor',
+            recipientId: String(removedDoctorEntry?.doctorId || doctorId || ''),
+            recipientName: String(removedDoctorEntry?.doctorName || 'Doctor'),
+            patientId: String(resolvedCallerUuid),
+            timestamp: revokedAt
+        });
+        parsedNotes.shareAuditLog = auditLog;
+        parsedNotes.updatedAt = revokedAt;
 
         const updated = await MedicalRecord.findByIdAndUpdate(id, {
             notes: JSON.stringify(parsedNotes)
@@ -968,6 +1137,15 @@ exports.getRecordFileAccess = async (req, res) => {
             }
         }
 
+        // Check 2b: Authorized Clinic (explicitly shared with this clinic only; strictly separate from doctor grants)
+        let clinicViewerIdSet = null;
+        if (!isAuthorized && isClinicRole(requesterRole)) {
+            clinicViewerIdSet = await buildClinicIdentifierSet(requesterId, req.user);
+            if (isClinicAuthorizedForRecord(formatted, clinicViewerIdSet)) {
+                isAuthorized = true;
+            }
+        }
+
         // Check 3: Main Admin (full oversight)
         if (!isAuthorized && isMainAdminRole(requesterRole)) {
             isAuthorized = true;
@@ -1001,16 +1179,407 @@ exports.getRecordFileAccess = async (req, res) => {
             } catch (_) {}
         }
 
+        const responseRecord = clinicViewerIdSet
+            ? sanitizeRecordForClinicViewer(formatted, clinicViewerIdSet)
+            : formatted;
+
         return res.json({
             success: true,
             authorized: true,
-            record: formatted,
+            record: responseRecord,
             signedUrl,
             expiresIn: 900
         });
     } catch (err) {
         console.error('Get Record File Access Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to authorize record file access.' });
+    }
+};
+
+// 9. SHARE ONE OR MULTIPLE RECORDS WITH ONE OR MULTIPLE FAVOURITE CLINICS (PATIENT OWNER ONLY)
+exports.shareRecordsWithClinics = async (req, res) => {
+    const {
+        patientName,
+        recordIds,
+        clinics,
+        clinicIds,
+        clinicId,
+        clinicUserId,
+        clinicEmail,
+        clinicName,
+        clinicLocation,
+        consentConfirmed
+    } = req.body || {};
+
+    if (consentConfirmed !== true) {
+        return res.status(400).json({
+            success: false,
+            code: 'PATIENT_CONSENT_REQUIRED',
+            message: 'Explicit patient consent is required before sharing health records with a clinic.'
+        });
+    }
+
+    const idsList = Array.isArray(recordIds) ? recordIds.map(v => String(v || '').trim()).filter(Boolean) : [];
+    if (idsList.length === 0) {
+        return res.status(400).json({
+            success: false,
+            message: 'Please select at least one record to share.'
+        });
+    }
+
+    // Normalize target clinic list (supports multi-clinic array or single clinic payload)
+    const rawTargets = [];
+    if (Array.isArray(clinics) && clinics.length > 0) {
+        for (const item of clinics) {
+            if (!item || typeof item !== 'object') continue;
+            const cId = String(item.clinicId || item.id || '').trim();
+            const cUid = String(item.clinicUserId || item.userId || item.user_id || '').trim();
+            if (!cId && !cUid) continue;
+            rawTargets.push({
+                clinicId: cId,
+                clinicUserId: cUid,
+                clinicEmail: String(item.clinicEmail || item.email || '').trim().toLowerCase(),
+                clinicName: String(item.clinicName || item.name || '').trim(),
+                clinicLocation: String(item.clinicLocation || item.location || item.city || '').trim()
+            });
+        }
+    } else if (Array.isArray(clinicIds) && clinicIds.length > 0) {
+        for (const id of clinicIds) {
+            const clean = String(id || '').trim();
+            if (clean) rawTargets.push({ clinicId: clean, clinicUserId: '', clinicEmail: '', clinicName: '', clinicLocation: '' });
+        }
+    } else if (clinicId || clinicUserId) {
+        rawTargets.push({
+            clinicId: String(clinicId || '').trim(),
+            clinicUserId: String(clinicUserId || '').trim(),
+            clinicEmail: String(clinicEmail || '').trim().toLowerCase(),
+            clinicName: String(clinicName || '').trim(),
+            clinicLocation: String(clinicLocation || '').trim()
+        });
+    }
+
+    if (rawTargets.length === 0) {
+        return res.status(400).json({
+            success: false,
+            message: 'Please select at least one Favourite Clinic to share records.'
+        });
+    }
+
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to share health records.'
+            });
+        }
+
+        const resolvedCallerUuid = await resolveUserUuid(req.user.id);
+        if (!resolvedCallerUuid) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to share health records.'
+            });
+        }
+
+        let resolvedPatientName = String(patientName || '').trim();
+        if (!resolvedPatientName) {
+            const pUser = await User.findById(resolvedCallerUuid).catch(() => null);
+            if (pUser && (pUser.name || pUser.full_name)) {
+                resolvedPatientName = String(pUser.name || pUser.full_name).trim();
+            }
+        }
+
+        // Resolve and deduplicate canonical Clinic rows
+        const resolvedClinics = [];
+        const seenClinicKeys = new Set();
+        for (const target of rawTargets) {
+            let clinicRow = null;
+            try {
+                if (target.clinicId) {
+                    clinicRow = await Clinic.findById(target.clinicId).catch(() => null);
+                }
+                if (!clinicRow && target.clinicUserId) {
+                    clinicRow = await Clinic.findOne({ user_id: target.clinicUserId }).catch(() => null);
+                }
+                if (!clinicRow && target.clinicId) {
+                    clinicRow = await Clinic.findOne({ user_id: target.clinicId }).catch(() => null);
+                }
+            } catch (_) {}
+
+            const effectiveClinicId = String(clinicRow?.id || target.clinicId || target.clinicUserId || '').trim();
+            const effectiveClinicUserId = String(clinicRow?.user_id || target.clinicUserId || '').trim();
+            const dedupeKey = (effectiveClinicId || effectiveClinicUserId).toLowerCase();
+            if (!dedupeKey || seenClinicKeys.has(dedupeKey)) continue;
+            seenClinicKeys.add(dedupeKey);
+
+            resolvedClinics.push({
+                clinicId: effectiveClinicId,
+                clinicUserId: effectiveClinicUserId,
+                clinicEmail: String(clinicRow?.email || clinicRow?.users?.email || target.clinicEmail || '').trim().toLowerCase(),
+                clinicName: String(clinicRow?.clinic_name || clinicRow?.name || target.clinicName || 'Clinic').trim(),
+                clinicLocation: String(clinicRow?.location || clinicRow?.address || clinicRow?.city || target.clinicLocation || '').trim(),
+            });
+        }
+
+        if (resolvedClinics.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'No valid target clinics could be resolved.'
+            });
+        }
+
+        const sharedAt = new Date().toISOString();
+        const updatedRecords = [];
+
+        for (const recId of idsList) {
+            const existing = await MedicalRecord.findById(recId);
+            if (!existing) continue;
+
+            if (String(existing.patient_id) !== String(resolvedCallerUuid)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only share your own health records.'
+                });
+            }
+
+            const parsedNotes = parseRecordNotes(existing);
+            let currentClinicShares = Array.isArray(parsedNotes.sharedWithClinics)
+                ? [...parsedNotes.sharedWithClinics]
+                : [];
+            const auditLog = Array.isArray(parsedNotes.shareAuditLog)
+                ? [...parsedNotes.shareAuditLog]
+                : [];
+
+            for (const targetClinic of resolvedClinics) {
+                const cIdLower = targetClinic.clinicId.toLowerCase();
+                const cUserLower = targetClinic.clinicUserId.toLowerCase();
+                const cEmailLower = targetClinic.clinicEmail.toLowerCase();
+
+                currentClinicShares = currentClinicShares.filter(s => {
+                    const sId = String(s.clinicId || '').trim().toLowerCase();
+                    const sUser = String(s.clinicUserId || '').trim().toLowerCase();
+                    const sEmail = String(s.clinicEmail || '').trim().toLowerCase();
+                    return !(
+                        (cIdLower && (sId === cIdLower || sUser === cIdLower)) ||
+                        (cUserLower && (sId === cUserLower || sUser === cUserLower)) ||
+                        (cEmailLower && sEmail === cEmailLower)
+                    );
+                });
+
+                currentClinicShares.push({
+                    clinicId: targetClinic.clinicId,
+                    clinicUserId: targetClinic.clinicUserId,
+                    clinicEmail: targetClinic.clinicEmail,
+                    clinicName: targetClinic.clinicName,
+                    clinicLocation: targetClinic.clinicLocation,
+                    sharedByPatientId: String(resolvedCallerUuid),
+                    sharedByPatientName: resolvedPatientName || 'Patient',
+                    consentConfirmed: true,
+                    sharedAt
+                });
+
+                auditLog.push({
+                    action: 'SHARE_CLINIC',
+                    recipientType: 'clinic',
+                    recipientId: targetClinic.clinicId,
+                    recipientUserId: targetClinic.clinicUserId,
+                    recipientName: targetClinic.clinicName,
+                    patientId: String(resolvedCallerUuid),
+                    patientName: resolvedPatientName || 'Patient',
+                    consentConfirmed: true,
+                    timestamp: sharedAt
+                });
+            }
+
+            parsedNotes.sharedWithClinics = currentClinicShares;
+            parsedNotes.shareAuditLog = auditLog;
+            parsedNotes.updatedAt = sharedAt;
+
+            const updated = await MedicalRecord.findByIdAndUpdate(recId, {
+                notes: JSON.stringify(parsedNotes)
+            });
+            if (updated) {
+                updatedRecords.push(formatRecord(updated));
+            }
+        }
+
+        // Notify each explicitly selected clinic
+        if (updatedRecords.length > 0) {
+            for (const targetClinic of resolvedClinics) {
+                const targetNotifId = targetClinic.clinicId || targetClinic.clinicUserId;
+                if (!targetNotifId) continue;
+                try {
+                    await Notification.create({
+                        recipient_role: 'Clinic',
+                        recipient_id: String(targetNotifId),
+                        title: 'New Health Records Shared',
+                        message: `${resolvedPatientName || 'A patient'} shared ${updatedRecords.length} health record(s) with ${targetClinic.clinicName}.`,
+                        type: 'RECORD_SHARED'
+                    });
+                } catch (_) {}
+            }
+        }
+
+        const recipientSummary = resolvedClinics.length === 1
+            ? resolvedClinics[0].clinicName
+            : `${resolvedClinics.length} clinics`;
+
+        return res.json({
+            success: true,
+            message: `Successfully shared ${updatedRecords.length} record(s) with ${recipientSummary}.`,
+            records: updatedRecords,
+            sharedClinics: resolvedClinics
+        });
+    } catch (err) {
+        console.error('Share Medical Records With Clinics Error:', err.message);
+        res.status(500).json({ success: false, message: 'Failed to share health records with clinic.' });
+    }
+};
+
+// 10. GET RECORDS EXPLICITLY SHARED WITH A CLINIC (STRICTLY CLINIC-SCOPED)
+exports.getSharedRecordsForClinic = async (req, res) => {
+    if (!req.user || !req.user.id) {
+        return res.status(401).json({
+            success: false,
+            message: 'Authentication required to fetch shared patient records.'
+        });
+    }
+
+    const callerRole = normalizeCallerRole(req.user.role);
+    const callerIsClinic = isClinicRole(callerRole);
+    const callerIsMainAdmin = isMainAdminRole(callerRole);
+    if (!callerIsClinic && !callerIsMainAdmin) {
+        return res.status(403).json({
+            success: false,
+            message: 'Access Denied: Only authorized clinic accounts or Main Admin can fetch shared clinic records.'
+        });
+    }
+
+    const requestedClinicId = req.query.clinicId ? String(req.query.clinicId).trim() : '';
+    const { patientId } = req.query;
+
+    try {
+        const effectiveClinicId = callerIsMainAdmin && requestedClinicId ? requestedClinicId : req.user.id;
+        const clinicIdSet = await buildClinicIdentifierSet(effectiveClinicId, callerIsClinic ? req.user : null);
+        if (clinicIdSet.size === 0) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Unable to verify clinic identity.'
+            });
+        }
+        if (callerIsClinic && requestedClinicId && !clinicIdSet.has(requestedClinicId.toLowerCase())) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You cannot view records shared with another clinic.'
+            });
+        }
+
+        const query = {};
+        if (patientId) {
+            const resolvedPatientUuid = await resolveUserUuid(patientId).catch(() => null);
+            query.patient_id = resolvedPatientUuid || patientId;
+        }
+
+        const allRecords = await MedicalRecord.find(query);
+        const authorized = allRecords
+            .map(formatRecord)
+            .filter(rec => isClinicAuthorizedForRecord(rec, clinicIdSet));
+
+        // Enrich patientName from User if missing
+        const enriched = [];
+        for (const rec of authorized) {
+            const sanitized = sanitizeRecordForClinicViewer(rec, clinicIdSet);
+            if ((!sanitized.patientName || sanitized.patientName === 'Patient') && sanitized.patientId) {
+                const pUser = await User.findById(sanitized.patientId).catch(() => null);
+                if (pUser && (pUser.name || pUser.full_name)) {
+                    sanitized.patientName = String(pUser.name || pUser.full_name).trim();
+                }
+            }
+            enriched.push(sanitized);
+        }
+
+        return res.json({
+            success: true,
+            count: enriched.length,
+            records: enriched
+        });
+    } catch (err) {
+        console.error('Get Shared Records For Clinic Error:', err.message);
+        res.status(500).json({ success: false, message: 'Failed to fetch shared records for clinic.' });
+    }
+};
+
+// 11. REVOKE CLINIC SHARING PERMISSION (PATIENT OWNER ONLY — DOES NOT AFFECT DOCTOR ACCESS)
+exports.revokeClinicRecordShare = async (req, res) => {
+    const { id } = req.params;
+    const clinicId = req.params.clinicId || req.body?.clinicId || req.query?.clinicId;
+
+    if (!req.user || !req.user.id) {
+        return res.status(401).json({ success: false, message: 'Authentication required to revoke clinic sharing permission.' });
+    }
+
+    if (!clinicId || !String(clinicId).trim()) {
+        return res.status(400).json({ success: false, message: 'clinicId is required to revoke clinic sharing permission.' });
+    }
+
+    try {
+        const existing = await MedicalRecord.findById(id);
+        if (!existing) {
+            return res.status(404).json({ success: false, message: 'Health record not found.' });
+        }
+
+        const resolvedCallerUuid = await resolveUserUuid(req.user.id);
+        if (!resolvedCallerUuid || String(existing.patient_id) !== String(resolvedCallerUuid)) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Only the patient owner can revoke clinic sharing permissions.'
+            });
+        }
+
+        const targetIds = await buildClinicIdentifierSet(clinicId, null);
+        targetIds.add(String(clinicId).trim().toLowerCase());
+
+        const parsedNotes = parseRecordNotes(existing);
+        const currentShares = Array.isArray(parsedNotes.sharedWithClinics) ? parsedNotes.sharedWithClinics : [];
+        const removedClinicEntry = currentShares.find(s => {
+            const sCId = String(s.clinicId || '').trim().toLowerCase();
+            const sUserId = String(s.clinicUserId || '').trim().toLowerCase();
+            const sEmail = String(s.clinicEmail || '').trim().toLowerCase();
+            return targetIds.has(sCId) || targetIds.has(sUserId) || targetIds.has(sEmail);
+        });
+
+        parsedNotes.sharedWithClinics = currentShares.filter(s => {
+            const sCId = String(s.clinicId || '').trim().toLowerCase();
+            const sUserId = String(s.clinicUserId || '').trim().toLowerCase();
+            const sEmail = String(s.clinicEmail || '').trim().toLowerCase();
+            return !(targetIds.has(sCId) || targetIds.has(sUserId) || targetIds.has(sEmail));
+        });
+
+        const revokedAt = new Date().toISOString();
+        const auditLog = Array.isArray(parsedNotes.shareAuditLog) ? [...parsedNotes.shareAuditLog] : [];
+        auditLog.push({
+            action: 'REVOKE_CLINIC',
+            recipientType: 'clinic',
+            recipientId: String(removedClinicEntry?.clinicId || clinicId || ''),
+            recipientName: String(removedClinicEntry?.clinicName || 'Clinic'),
+            patientId: String(resolvedCallerUuid),
+            timestamp: revokedAt
+        });
+        parsedNotes.shareAuditLog = auditLog;
+        parsedNotes.updatedAt = revokedAt;
+
+        const updated = await MedicalRecord.findByIdAndUpdate(id, {
+            notes: JSON.stringify(parsedNotes)
+        });
+
+        return res.json({
+            success: true,
+            message: 'Clinic sharing permission revoked successfully.',
+            record: formatRecord(updated)
+        });
+    } catch (err) {
+        console.error('Revoke Clinic Share Error:', err.message);
+        res.status(500).json({ success: false, message: 'Failed to revoke clinic sharing permission.' });
     }
 };
 

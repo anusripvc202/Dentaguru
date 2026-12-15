@@ -1,6 +1,141 @@
+const crypto = require('crypto');
 const multer = require('multer');
 const { uploadToS3, getSignedUrl } = require('../services/storageService');
 const supabaseStorageService = require('../services/supabaseStorageService');
+const { MedicalRecord, User, Dentist, Clinic, SubAdminDistrict, resolveUserUuid, resolveDentistIds } = require('../models/Schemas');
+const { resolveCallerAccessContext } = require('../middleware/auth');
+
+const ALLOWED_FOLDERS = ['xrays', 'documents', 'avatars', 'uploads'];
+const PRIVATE_PHI_FOLDERS = new Set(['xrays', 'documents']);
+
+function detectMagicFileType(buffer) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+    // JPEG: FF D8 FF
+    if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
+        return { ext: 'jpg', mime: 'image/jpeg' };
+    }
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
+        return { ext: 'png', mime: 'image/png' };
+    }
+    // PDF: %PDF-
+    if (buffer[0] === 0x25 && buffer[1] === 0x50 && buffer[2] === 0x44 && buffer[3] === 0x46) {
+        return { ext: 'pdf', mime: 'application/pdf' };
+    }
+    // WebP: RIFF....WEBP
+    if (buffer.length >= 12 &&
+        buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46 &&
+        buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50) {
+        return { ext: 'webp', mime: 'image/webp' };
+    }
+    // DICOM: 'DICM' at byte offset 128
+    if (buffer.length >= 132 &&
+        buffer[128] === 0x44 && buffer[129] === 0x49 && buffer[130] === 0x43 && buffer[131] === 0x4D) {
+        return { ext: 'dcm', mime: 'application/dicom' };
+    }
+    return null;
+}
+
+function isSafeStorageKey(rawKey) {
+    const clean = String(rawKey || '').trim();
+    if (!clean || clean.length > 512) return false;
+    if (clean.startsWith('/') || clean.startsWith('\\') || clean.includes('..') || clean.includes('\\') || clean.includes('\0')) {
+        return false;
+    }
+    // Private verification certificates MUST ONLY be served via verificationController RBAC endpoint
+    if (clean.toLowerCase().startsWith('private-verification/')) {
+        return false;
+    }
+    return true;
+}
+
+function parseNotesSafe(notes) {
+    if (!notes) return {};
+    if (typeof notes === 'object') return notes;
+    try { return JSON.parse(notes); } catch (_) { return {}; }
+}
+
+async function isCallerAuthorizedForStorageKey(req, cleanKey) {
+    if (!req.user || !req.user.id) return false;
+    const roleLower = String(req.user.role || '').trim().toLowerCase();
+    const callerId = String(req.user.id).trim();
+
+    // 1. Main Admin has full oversight
+    if (['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(roleLower)) {
+        return true;
+    }
+
+    // 2. User-scoped prefix: `<folder>/<callerId>/...`
+    const segments = cleanKey.split('/');
+    if (segments.length >= 3 && ALLOWED_FOLDERS.includes(segments[0]) && segments[1] === callerId) {
+        return true;
+    }
+
+    // 3. Public non-PHI avatar folder
+    if (segments[0] === 'avatars') {
+        return true;
+    }
+
+    // 4. Verify authorization against MedicalRecord owning this storageKey
+    const allRecords = await MedicalRecord.find({}).catch(() => []);
+    const matchingRec = allRecords.find((r) => {
+        const meta = parseNotesSafe(r.notes);
+        if (String(meta.storageKey || '').trim() === cleanKey) return true;
+        if (Array.isArray(r.xray_urls) && r.xray_urls.includes(cleanKey)) return true;
+        if (Array.isArray(r.lab_report_urls) && r.lab_report_urls.includes(cleanKey)) return true;
+        return false;
+    });
+    if (!matchingRec) return false;
+
+    const meta = parseNotesSafe(matchingRec.notes);
+
+    if (roleLower === 'patient') {
+        const resolvedUuid = await resolveUserUuid(callerId).catch(() => callerId);
+        return String(matchingRec.patient_id) === String(resolvedUuid || callerId);
+    }
+
+    if (roleLower === 'dentist' || roleLower === 'doctor') {
+        const ids = new Set([callerId.toLowerCase(), String(req.user.email || '').trim().toLowerCase()].filter(Boolean));
+        const resolved = await resolveDentistIds(callerId).catch(() => ({}));
+        if (resolved.dentistTableId) ids.add(String(resolved.dentistTableId).toLowerCase());
+        if (resolved.userTableId) ids.add(String(resolved.userTableId).toLowerCase());
+        const dRow = await Dentist.findById(callerId).catch(() => null);
+        if (dRow?.id) ids.add(String(dRow.id).toLowerCase());
+        if (dRow?.user_id) ids.add(String(dRow.user_id).toLowerCase());
+        if (matchingRec.dentist_id && ids.has(String(matchingRec.dentist_id).toLowerCase())) return true;
+        const sharedWith = Array.isArray(meta.sharedWith) ? meta.sharedWith : [];
+        return sharedWith.some((s) =>
+            ids.has(String(s?.doctorId || '').trim().toLowerCase()) ||
+            ids.has(String(s?.doctorUserId || '').trim().toLowerCase()) ||
+            ids.has(String(s?.doctorEmail || '').trim().toLowerCase())
+        );
+    }
+
+    if (roleLower === 'clinic' || roleLower === 'clinic_admin' || roleLower === 'clinic_manager') {
+        const ids = new Set([callerId.toLowerCase(), String(req.user.email || '').trim().toLowerCase()].filter(Boolean));
+        const cRow = await Clinic.findOne({ user_id: callerId }).catch(() => null)
+            || await Clinic.findById(callerId).catch(() => null);
+        if (cRow?.id) ids.add(String(cRow.id).toLowerCase());
+        if (cRow?.user_id) ids.add(String(cRow.user_id).toLowerCase());
+        const sharedClinics = Array.isArray(meta.sharedWithClinics) ? meta.sharedWithClinics : [];
+        return sharedClinics.some((s) =>
+            ids.has(String(s?.clinicId || '').trim().toLowerCase()) ||
+            ids.has(String(s?.clinicUserId || '').trim().toLowerCase()) ||
+            ids.has(String(s?.clinicEmail || '').trim().toLowerCase())
+        );
+    }
+
+    if (['sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(roleLower)) {
+        const callerCtx = await resolveCallerAccessContext(req);
+        const targetPatient = await User.findById(matchingRec.patient_id).catch(() => null);
+        if (targetPatient) {
+            const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, targetPatient);
+            return Boolean(check.allowed);
+        }
+    }
+
+    return false;
+}
 
 // Use memory storage — we stream the buffer directly to cloud storage
 const upload = multer({
@@ -15,7 +150,9 @@ const upload = multer({
         if (allowed.includes((file.mimetype || '').toLowerCase())) {
             cb(null, true);
         } else {
-            cb(new Error(`Unsupported file type: ${file.mimetype}. Allowed: JPG, JPEG, PNG, PDF.`), false);
+            const err = new Error(`Unsupported file type: ${file.mimetype}. Allowed: JPG, JPEG, PNG, WEBP, PDF, DICOM.`);
+            err.statusCode = 400;
+            cb(err, false);
         }
     },
 });
@@ -23,55 +160,79 @@ const upload = multer({
 /**
  * POST /api/v1/upload
  * Upload a single file (X-ray, document, avatar) to Supabase Storage / S3.
- * Requires: multipart/form-data with field "file" and optional field "folder", "storageProvider" ('supabase'|'s3')
  * Auth: JWT required
  */
 exports.uploadFile = [
     upload.single('file'),
     async (req, res) => {
         try {
-            if (!req.file) {
-                return res.status(400).json({ success: false, message: 'No file provided.' });
+            if (!req.user || !req.user.id) {
+                return res.status(401).json({ success: false, message: 'Authentication required to upload files.' });
+            }
+            if (!req.file || !Buffer.isBuffer(req.file.buffer) || req.file.buffer.length === 0) {
+                return res.status(400).json({ success: false, message: 'No valid file provided.' });
             }
 
-            const folder = req.body.folder || 'uploads';
+            const folder = String(req.body.folder || 'uploads').trim().toLowerCase();
             const provider = req.body.storageProvider || (process.env.SUPABASE_URL && !process.env.SUPABASE_URL.includes('placeholder') ? 'supabase' : 's3');
-            const allowedFolders = ['xrays', 'documents', 'avatars', 'uploads'];
-            if (!allowedFolders.includes(folder)) {
-                return res.status(400).json({ success: false, message: `Invalid folder. Allowed: ${allowedFolders.join(', ')}` });
+            if (!ALLOWED_FOLDERS.includes(folder)) {
+                return res.status(400).json({ success: false, message: `Invalid folder. Allowed: ${ALLOWED_FOLDERS.join(', ')}` });
             }
 
-            const filename = `${folder}/${Date.now()}_${req.file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+            // Magic-byte verification prevents MIME spoofing (e.g., HTML/JS uploaded as image/png)
+            const detected = detectMagicFileType(req.file.buffer);
+            if (!detected) {
+                return res.status(400).json({
+                    success: false,
+                    code: 'INVALID_FILE_SIGNATURE',
+                    message: 'Uploaded file content does not match an allowed format (JPG, PNG, WEBP, PDF, or DICOM).'
+                });
+            }
+
+            const ownerSegment = String(req.user.id).replace(/[^a-zA-Z0-9_-]/g, '');
+            const safeBase = String(req.file.originalname || 'file')
+                .replace(/\.[^.]+$/, '')
+                .replace(/\.\./g, '')
+                .replace(/[^a-zA-Z0-9_-]/g, '_')
+                .slice(0, 60) || 'file';
+            const filename = `${folder}/${ownerSegment}/${Date.now()}_${crypto.randomBytes(6).toString('hex')}_${safeBase}.${detected.ext}`;
 
             if (provider === 'supabase' && process.env.SUPABASE_URL && !process.env.SUPABASE_URL.includes('placeholder')) {
                 const result = await supabaseStorageService.uploadFile(
                     req.file.buffer,
                     filename,
-                    req.file.mimetype
+                    detected.mime
                 );
+                const isPrivatePhi = PRIVATE_PHI_FOLDERS.has(folder);
+                let signedUrl = null;
+                if (isPrivatePhi) {
+                    const signedRes = await supabaseStorageService.getSignedUrl(result.path, 900).catch(() => null);
+                    signedUrl = signedRes?.signedUrl || null;
+                }
                 return res.status(201).json({
                     success: true,
                     provider: 'supabase',
                     message: 'File uploaded securely to Supabase Storage.',
                     key: result.path,
-                    url: result.publicUrl
+                    ...(isPrivatePhi ? { signedUrl, expiresIn: 900 } : { url: result.publicUrl })
                 });
             }
 
-            // Fallback to S3 or mock return
+            // Fallback to S3
             try {
                 const { key, url } = await uploadToS3(
                     req.file.buffer,
-                    req.file.originalname,
-                    req.file.mimetype,
-                    folder
+                    `${safeBase}.${detected.ext}`,
+                    detected.mime,
+                    `${folder}/${ownerSegment}`
                 );
+                const isPrivatePhi = PRIVATE_PHI_FOLDERS.has(folder);
                 return res.status(201).json({
                     success: true,
                     provider: 's3',
                     message: 'File uploaded securely to AWS S3.',
                     key,
-                    url
+                    ...(isPrivatePhi ? {} : { url })
                 });
             } catch (s3Err) {
                 return res.status(503).json({
@@ -81,7 +242,7 @@ exports.uploadFile = [
             }
         } catch (err) {
             console.error('Upload Error:', err.message);
-            res.status(500).json({ success: false, message: err.message || 'Upload failed.' });
+            res.status(500).json({ success: false, message: 'Failed to upload file.' });
         }
     },
 ];
@@ -89,17 +250,38 @@ exports.uploadFile = [
 /**
  * GET /api/v1/upload/signed-url?key=<file-key>&provider=<supabase|s3>
  * Generate a 15-minute pre-signed URL for secure private file access.
- * Auth: JWT required
+ * Auth: JWT required + strict ownership/RBAC verification.
  */
 exports.getSignedFileUrl = async (req, res) => {
-    const { key, provider } = req.query;
-    if (!key) {
+    const rawKey = String(req.query.key || '').trim();
+    const provider = req.query.provider;
+
+    if (!req.user || !req.user.id) {
+        return res.status(401).json({ success: false, message: 'Authentication required.' });
+    }
+    if (!rawKey) {
         return res.status(400).json({ success: false, message: 'File key is required.' });
+    }
+    if (!isSafeStorageKey(rawKey)) {
+        return res.status(403).json({
+            success: false,
+            code: 'INVALID_OR_FORBIDDEN_STORAGE_KEY',
+            message: 'Access Denied: Requested file key is invalid or restricted.'
+        });
     }
 
     try {
+        const authorized = await isCallerAuthorizedForStorageKey(req, rawKey);
+        if (!authorized) {
+            return res.status(403).json({
+                success: false,
+                code: 'STORAGE_ACCESS_DENIED',
+                message: 'Access Denied: You do not have permission to access this file.'
+            });
+        }
+
         if (provider === 'supabase' || (process.env.SUPABASE_URL && !process.env.SUPABASE_URL.includes('placeholder'))) {
-            const supabaseResult = await supabaseStorageService.getSignedUrl(key, 900);
+            const supabaseResult = await supabaseStorageService.getSignedUrl(rawKey, 900);
             return res.json({
                 success: true,
                 provider: 'supabase',
@@ -108,7 +290,7 @@ exports.getSignedFileUrl = async (req, res) => {
             });
         }
 
-        const signedUrl = await getSignedUrl(key, 900); // 15 minutes
+        const signedUrl = await getSignedUrl(rawKey, 900); // 15 minutes
         res.json({
             success: true,
             provider: 's3',
@@ -124,3 +306,5 @@ exports.getSignedFileUrl = async (req, res) => {
     }
 };
 
+exports._detectMagicFileType = detectMagicFileType;
+exports._isSafeStorageKey = isSafeStorageKey;

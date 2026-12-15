@@ -107,33 +107,60 @@ const corsOptions = {
     optionsSuccessStatus: 204,
     maxAge: 600
 };
-app.use(cors(corsOptions));
-app.options('*', cors(corsOptions));
-app.use(express.json({ limit: '20mb' }));
-app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+const crypto = require('crypto');
 
-// Safe structured request logger (never logs bodies, OTP codes, passwords, or auth tokens)
+// Safe structured request logger with correlation ID (runs before body parsers so even 400/413 carry X-Request-Id)
 app.use((req, res, next) => {
     const startedAt = Date.now();
+    req.id = req.headers['x-request-id']
+        ? String(req.headers['x-request-id']).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+        : (typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `req_${Date.now()}`);
+    res.setHeader('X-Request-Id', req.id);
     res.on('finish', () => {
         if (process.env.NODE_ENV === 'test') return;
         const durationMs = Date.now() - startedAt;
         const cleanPath = (req.originalUrl || req.url || '').split('?')[0];
-        console.log(`[HTTP] ${req.method} ${cleanPath} -> ${res.statusCode} (${durationMs}ms)`);
+        console.log(`[HTTP] [${req.id}] ${req.method} ${cleanPath} -> ${res.statusCode} (${durationMs}ms)`);
     });
     next();
 });
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+app.use(express.json({
+    limit: '20mb',
+    verify: (req, _res, buf) => {
+        if (req.originalUrl && req.originalUrl.includes('/webhooks/whatsapp')) {
+            req.rawBody = buf;
+        }
+    }
+}));
+app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
 // ─────────────────────────────────────────────
 // 2. SECURITY HEADERS — Helmet.js
 // ─────────────────────────────────────────────
 app.use(helmet({ crossOriginResourcePolicy: false }));
 
-// Force HTTPS behind cloud reverse proxy in staging/production
+const SAFE_HOST_PATTERN = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+function escapeHtmlAttr(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+// Force HTTPS behind cloud reverse proxy in staging/production (validates Host header to prevent open redirects)
 if (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging') {
     app.use((req, res, next) => {
         if (req.headers['x-forwarded-proto'] && req.headers['x-forwarded-proto'] !== 'https') {
-            return res.redirect(301, `https://${req.headers.host}${req.url}`);
+            const rawHost = String(req.headers.host || '').trim();
+            const safeHost = SAFE_HOST_PATTERN.test(rawHost) ? rawHost : '';
+            if (safeHost) {
+                return res.redirect(301, `https://${safeHost}${req.url}`);
+            }
         }
         next();
     });
@@ -211,7 +238,18 @@ const authLimiter = rateLimit({
     message: { success: false, message: 'Too many authentication attempts. Please wait 15 minutes.' },
 });
 
+// Dedicated location proxy limiter (prevents paid Google Places/Geocoding quota abuse)
+const locationLimiter = rateLimit({
+    windowMs: rateLimitConfig.windowMs,
+    max: rateLimitConfig.isStrictProduction ? 60 : 180,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => rateLimitConfig.skipLoopback && isLoopbackIp(req.ip),
+    message: { success: false, message: 'Too many location lookup requests. Please wait a moment.' },
+});
+
 app.use('/api/v1/auth', authLimiter);
+app.use('/api/v1/locations', locationLimiter);
 app.use('/api/', generalLimiter);
 
 // ─────────────────────────────────────────────
@@ -231,10 +269,12 @@ app.get('/assets/gs-health-logo.png', (req, res) => {
 // Open Graph landing page so WhatsApp rich link previews display the official GS Health logo
 app.get('/gs-health', (req, res) => {
     const configuredOrigin = String(process.env.PUBLIC_APP_BASE_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
-    const reqProto = req.get('x-forwarded-proto') || req.protocol || 'https';
-    const reqHost = req.get('host') || 'localhost:5000';
+    const rawProto = String(req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+    const reqProto = (rawProto === 'http' || rawProto === 'https') ? rawProto : 'https';
+    const rawHost = String(req.get('host') || 'localhost:5000').trim();
+    const reqHost = SAFE_HOST_PATTERN.test(rawHost) ? rawHost : 'localhost:5000';
     const baseOrigin = configuredOrigin || `${reqProto}://${reqHost}`;
-    const logoUrl = `${baseOrigin}/assets/gs-health-logo.png`;
+    const logoUrl = escapeHtmlAttr(`${baseOrigin}/assets/gs-health-logo.png`);
     const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -315,14 +355,37 @@ app.use((req, res, next) => {
 });
 
 app.use((err, req, res, next) => {
-    if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+    if (res.headersSent) {
+        return next(err);
+    }
+    if (err && (err.type === 'entity.too.large' || err.status === 413 || (err.name === 'MulterError' && err.code === 'LIMIT_FILE_SIZE'))) {
         return res.status(413).json({
             success: false,
             code: 'PAYLOAD_TOO_LARGE',
-            message: 'Uploaded file is too large. Please keep files under 10 MB.'
+            message: 'Uploaded file or payload is too large. Please keep files within the size limit.'
         });
     }
-    console.error(err.stack);
+    if (err && err.name === 'MulterError') {
+        return res.status(400).json({
+            success: false,
+            code: 'INVALID_UPLOAD',
+            message: 'Invalid file upload request.'
+        });
+    }
+    if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400))) {
+        return res.status(400).json({
+            success: false,
+            code: 'INVALID_JSON',
+            message: 'Malformed JSON request body.'
+        });
+    }
+    if (err && typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) {
+        return res.status(err.statusCode).json({
+            success: false,
+            message: err.message || 'Bad request.'
+        });
+    }
+    console.error(`[ERROR] [${req.id || 'no-id'}]`, err?.stack || err);
     res.status(500).json({ success: false, message: 'Internal server error occurred.' });
 });
 

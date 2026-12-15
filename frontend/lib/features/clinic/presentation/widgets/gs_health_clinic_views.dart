@@ -236,6 +236,9 @@ class GsHealthClinicOverview extends StatefulWidget {
   final String featuredPlan;
   final int unreadNotifications;
   final int referralsCount;
+  final int favouriteDoctorsCount;
+  final int favouriteClinicsCount;
+  final int sharedRecordsCount;
   final int visitsTodayCount;
   final int awaitingConfirmationCount;
   final int completedVisitsCount;
@@ -247,6 +250,9 @@ class GsHealthClinicOverview extends StatefulWidget {
   final VoidCallback onEditDetails;
   final VoidCallback onOpenFeaturedPlan;
   final VoidCallback onOpenReferrals;
+  final VoidCallback? onOpenFavouriteDoctors;
+  final VoidCallback? onOpenFavouriteClinics;
+  final VoidCallback? onOpenSharedRecords;
   final VoidCallback? onReferPatient;
   final VoidCallback onOpenAdvertise;
   final void Function(String bookingFilter) onTapBookingsStat;
@@ -272,6 +278,9 @@ class GsHealthClinicOverview extends StatefulWidget {
     required this.featuredPlan,
     required this.unreadNotifications,
     required this.referralsCount,
+    this.favouriteDoctorsCount = 0,
+    this.favouriteClinicsCount = 0,
+    this.sharedRecordsCount = 0,
     required this.visitsTodayCount,
     required this.awaitingConfirmationCount,
     required this.completedVisitsCount,
@@ -283,6 +292,9 @@ class GsHealthClinicOverview extends StatefulWidget {
     required this.onEditDetails,
     required this.onOpenFeaturedPlan,
     required this.onOpenReferrals,
+    this.onOpenFavouriteDoctors,
+    this.onOpenFavouriteClinics,
+    this.onOpenSharedRecords,
     this.onReferPatient,
     required this.onOpenAdvertise,
     required this.onTapBookingsStat,
@@ -442,6 +454,50 @@ class _GsHealthClinicOverviewState extends State<GsHealthClinicOverview> {
                       onReferPatient: widget.onReferPatient,
                     ),
                     const SizedBox(height: 12),
+
+                    // 5b. My Favourite Doctors & My Favourite Clinics (matching Patient Dashboard UI pattern)
+                    if (widget.onOpenFavouriteDoctors != null) ...[
+                      _ClinicFavouriteSummaryCard(
+                        key: const Key('clinic_open_favourite_doctors_card'),
+                        badgeKey: const Key('clinic_fav_doctors_count_badge'),
+                        icon: Icons.medical_services_rounded,
+                        title: 'My Favourite Doctors',
+                        subtitle: widget.favouriteDoctorsCount > 0
+                            ? '${widget.favouriteDoctorsCount} • Favourite ${widget.favouriteDoctorsCount == 1 ? 'Doctor' : 'Doctors'}'
+                            : 'No Favourite Doctors Yet',
+                        count: widget.favouriteDoctorsCount,
+                        onTap: widget.onOpenFavouriteDoctors!,
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    if (widget.onOpenFavouriteClinics != null) ...[
+                      _ClinicFavouriteSummaryCard(
+                        key: const Key('clinic_open_favourite_clinics_card'),
+                        badgeKey: const Key('clinic_fav_clinics_count_badge'),
+                        icon: Icons.local_hospital_rounded,
+                        title: 'My Favourite Clinics',
+                        subtitle: widget.favouriteClinicsCount > 0
+                            ? '${widget.favouriteClinicsCount} • Favourite ${widget.favouriteClinicsCount == 1 ? 'Clinic' : 'Clinics'}'
+                            : 'No Favourite Clinics Yet',
+                        count: widget.favouriteClinicsCount,
+                        onTap: widget.onOpenFavouriteClinics!,
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    if (widget.onOpenSharedRecords != null) ...[
+                      _ClinicFavouriteSummaryCard(
+                        key: const Key('clinic_open_shared_records_card'),
+                        badgeKey: const Key('clinic_shared_records_count_badge'),
+                        icon: Icons.folder_shared_rounded,
+                        title: 'Shared Patient Records',
+                        subtitle: widget.sharedRecordsCount > 0
+                            ? '${widget.sharedRecordsCount} • Authorized ${widget.sharedRecordsCount == 1 ? 'Record' : 'Records'}'
+                            : 'No Shared Records Yet',
+                        count: widget.sharedRecordsCount,
+                        onTap: widget.onOpenSharedRecords!,
+                      ),
+                      const SizedBox(height: 12),
+                    ],
 
                     // 6. Advertise on GS HEALTH Card
                     _ClinicActionListCard(
@@ -1063,6 +1119,122 @@ class _ClinicFeaturedCard extends StatelessWidget {
                 Icons.chevron_right_rounded,
                 color: AppTheme.gsNavy,
                 size: 22,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ClinicFavouriteSummaryCard extends StatelessWidget {
+  final Key badgeKey;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final int count;
+  final VoidCallback onTap;
+
+  const _ClinicFavouriteSummaryCard({
+    super.key,
+    required this.badgeKey,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.count,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: _kBorder),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.02),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  icon,
+                  color: AppTheme.gsNavy,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.textDark,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: Color(0xFF64748B),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                key: badgeKey,
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: count > 0
+                      ? AppTheme.gsRed.withValues(alpha: 0.1)
+                      : AppTheme.gsNavy.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: count > 0 ? AppTheme.gsRed : AppTheme.gsNavy,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: Color(0xFF64748B),
+                size: 24,
               ),
             ],
           ),

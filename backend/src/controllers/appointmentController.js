@@ -2400,10 +2400,34 @@ exports.getLiveSchedulingStatus = async (req, res) => {
             : nowParts.ymd;
         const isTargetToday = targetDateYmd === nowParts.ymd;
 
-        const [allDoctors, rawAppts] = await Promise.all([
+        const [rawAllDoctors, rawAllAppts] = await Promise.all([
             Dentist.find({}).catch(() => []),
             Appointment.find({}).catch(() => []),
         ]);
+        // Scope live scheduling data by caller role: Doctors see only themselves, Clinics see only affiliated doctors
+        let allDoctors = rawAllDoctors || [];
+        let rawAppts = rawAllAppts || [];
+        if (liveRoleLower === 'doctor' || liveRoleLower === 'dentist') {
+            const own = await resolveDentistIds(req.user.id);
+            const ownSet = new Set([String(req.user.id), ...(own.allIds || []).map(String)]);
+            allDoctors = allDoctors.filter(d => ownSet.has(String(d.id || '')) || ownSet.has(String(d.user_id || '')));
+            rawAppts = rawAppts.filter(a => ownSet.has(String(a.dentist_id || a.doctor_id || '')));
+        } else if (liveRoleLower === 'clinic' || liveRoleLower === 'clinic_admin' || liveRoleLower.includes('clinic')) {
+            const { resolveStrictClinicScope } = require('../utils/clinicPatientAccessHelper');
+            const scope = typeof resolveStrictClinicScope === 'function' ? await resolveStrictClinicScope(req.user.id) : null;
+            if (scope) {
+                allDoctors = allDoctors.filter(d =>
+                    scope.doctorIds.has(String(d.id || '')) ||
+                    scope.doctorIds.has(String(d.user_id || '')) ||
+                    scope.allClinicIds.has(String(d.clinic_id || ''))
+                );
+                const allowedDocIds = new Set([...scope.doctorIds, ...allDoctors.map(d => String(d.id || '')), ...allDoctors.map(d => String(d.user_id || ''))]);
+                rawAppts = rawAppts.filter(a => allowedDocIds.has(String(a.dentist_id || a.doctor_id || '')) || scope.allClinicIds.has(String(a.clinic_id || '')));
+            } else {
+                allDoctors = [];
+                rawAppts = [];
+            }
+        }
         const enrichedAppts = (rawAppts || []).map(enrichAppointmentRecord);
 
         const pendingRescheduleRequests = enrichedAppts
@@ -2958,6 +2982,9 @@ async function _resolveCalendarCaller(req) {
             fromJwt: true,
         };
     }
+    if (process.env.NODE_ENV !== 'test' || isCloudEnv()) {
+        return null;
+    }
     const headerUserId = (req.headers && req.headers['x-user-id'])
         ? String(req.headers['x-user-id']).trim()
         : '';
@@ -3093,6 +3120,7 @@ exports.getDoctorVisitsCalendar = async (req, res) => {
         const requestedDoctorId = String(req.query.doctorId || req.query.dentistId || '').trim();
         let targetDoctorId = requestedDoctorId;
 
+        const isCallerClinic = callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin' || callerRoleLower.includes('clinic');
         if (isCallerDoctor) {
             const ownResolved = await resolveDentistIds(caller.id);
             const ownIdSet = new Set([
@@ -3106,6 +3134,23 @@ exports.getDoctorVisitsCalendar = async (req, res) => {
                 });
             }
             targetDoctorId = ownResolved.dentistId || caller.id;
+        } else if (isCallerClinic) {
+            const { resolveStrictClinicScope } = require('../utils/clinicPatientAccessHelper');
+            const scope = typeof resolveStrictClinicScope === 'function' ? await resolveStrictClinicScope(caller.id) : null;
+            if (!scope || !targetDoctorId) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only view visit calendars for doctors affiliated with your clinic.',
+                });
+            }
+            const reqDocResolved = await resolveDentistIds(targetDoctorId);
+            const reqDocIds = [targetDoctorId, ...(reqDocResolved.allIds || []).map(String)];
+            if (!reqDocIds.some((id) => scope.doctorIds.has(id))) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only view visit calendars for doctors affiliated with your clinic.',
+                });
+            }
         } else if (!targetDoctorId && caller?.id) {
             targetDoctorId = caller.id;
         }

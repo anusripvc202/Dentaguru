@@ -502,14 +502,15 @@ exports.register = async (req, res) => {
             });
         }
 
-        const isSubAdmin = normalizedRole.toLowerCase() === 'sub-admin' || normalizedRole.toLowerCase() === 'subadmin' || normalizedRole.toLowerCase() === 'sub_admin';
-        const isAdminReg = normalizedRole.toLowerCase() === 'admin' || normalizedRole.toLowerCase() === 'primaryadmin' || normalizedRole.toLowerCase() === 'primary_admin';
+        const roleLowerReg = normalizedRole.toLowerCase();
+        const PUBLIC_ALLOWED_REGISTER_ROLES = new Set(['patient', 'dentist', 'doctor', 'clinic', 'clinic_admin']);
 
-        // Public self-registration as Admin or Sub-Admin is strictly disabled
-        if (isAdminReg || isSubAdmin) {
+        // Public self-registration is strictly allowlisted (Admin, SuperAdmin, Sub-Admin, Coordinator rejected)
+        if (!PUBLIC_ALLOWED_REGISTER_ROLES.has(roleLowerReg)) {
             return res.status(403).json({
                 success: false,
-                message: 'Public registration as Admin is disabled. Unauthorized role registration rejected.'
+                code: 'UNAUTHORIZED_ROLE_REGISTRATION',
+                message: 'Public registration as Admin or privileged role is disabled. Unauthorized role registration rejected.'
             });
         }
 
@@ -540,25 +541,9 @@ exports.register = async (req, res) => {
             if (canUpgradeStub) {
                 upgradablePatientStub = existingPhone;
             } else {
-                const existingDentist = await Dentist.findOne({ user_id: existingPhone.id }).catch(() => null);
                 return res.status(400).json({
                     success: false,
                     code: 'MOBILE_ALREADY_REGISTERED',
-                    existingRole: existingPhone.role || 'Patient',
-                    ...(existingDentist || ['doctor', 'dentist'].includes(String(existingPhone.role || '').trim().toLowerCase()) ? {
-                        existingDoctor: {
-                            id: existingDentist?.id || existingPhone.id,
-                            userId: existingPhone.id,
-                            name: existingPhone.name || existingDentist?.name || 'Doctor',
-                            phone: existingPhone.phone || normalizedPhone,
-                            email: existingPhone.email || '',
-                            specialty: existingDentist?.speciality || existingDentist?.specialty || 'General Medicine',
-                            qualification: existingDentist?.qualifications || '',
-                            experienceYears: existingDentist?.experience_years || 5,
-                            clinicId: existingDentist?.clinic_id || null,
-                            clinicName: existingDentist?.clinic_name || ''
-                        }
-                    } : {}),
                     message: 'Phone number already registered. Please sign in with OTP.'
                 });
             }
@@ -928,7 +913,7 @@ exports.register = async (req, res) => {
         }
 
         // Assign default RBAC permissions for Sub-Admin
-        if (effectiveAssignedRole === 'Sub-Admin' || isSubAdmin) {
+        if (effectiveAssignedRole === 'Sub-Admin') {
             try {
                 const { SubAdminPermission } = require('../models/Schemas');
                 await SubAdminPermission.setPermissionsForUser(user.id, [
@@ -1925,7 +1910,25 @@ exports.refreshToken = async (req, res) => {
             });
         }
 
+        // Validate and rotate legacy non-session refresh tokens against persisted user.refresh_tokens
+        if (Array.isArray(user.refresh_tokens) && !user.refresh_tokens.includes(token)) {
+            return res.status(403).json({
+                success: false,
+                code: 'REFRESH_TOKEN_REVOKED',
+                message: 'Refresh token has been revoked. Please sign in again.'
+            });
+        }
+
         const { accessToken, refreshToken: newRefreshToken } = generateTokens(user);
+        try {
+            const existingList = Array.isArray(user.refresh_tokens) ? user.refresh_tokens : [];
+            const rotatedList = existingList.filter(t => t && t !== token);
+            rotatedList.push(newRefreshToken);
+            // Keep most recent 10 refresh tokens per user
+            await User.findByIdAndUpdate(user.id, {
+                refresh_tokens: rotatedList.slice(-10)
+            });
+        } catch (_) { }
         const rtBundle = isSubAdmin
             ? null
             : await tryMintSupabaseRealtimeTokenForUser(user).catch(() => null);
@@ -3242,9 +3245,10 @@ exports.createSubAdmin = async (req, res) => {
         let uploadedPhotoUrl = null;
         if (profilePhoto && String(profilePhoto).trim().length > 0) {
             try {
-                uploadedPhotoUrl = await resolveAndUploadProfilePhoto(profilePhoto, { roleFolder: 'subadmins' });
+                const photoRes = await resolveAndUploadProfilePhoto(profilePhoto, { roleFolder: 'subadmins' });
+                uploadedPhotoUrl = typeof photoRes === 'string' ? photoRes : (photoRes?.photoUrl || null);
             } catch (_) {
-                uploadedPhotoUrl = String(profilePhoto).trim();
+                uploadedPhotoUrl = null;
             }
         }
 
@@ -3484,10 +3488,12 @@ exports.updateSubAdmin = async (req, res) => {
         }
         if (profilePhoto !== undefined && profilePhoto !== null && String(profilePhoto).trim().length > 0) {
             try {
-                updatePayload.biometric_token = await resolveAndUploadProfilePhoto(profilePhoto, { roleFolder: 'subadmins' });
-            } catch (_) {
-                updatePayload.biometric_token = String(profilePhoto).trim();
-            }
+                const photoRes = await resolveAndUploadProfilePhoto(profilePhoto, { roleFolder: 'subadmins' });
+                const resolvedPhotoUrl = typeof photoRes === 'string' ? photoRes : (photoRes?.photoUrl || null);
+                if (resolvedPhotoUrl) {
+                    updatePayload.biometric_token = resolvedPhotoUrl;
+                }
+            } catch (_) { }
         }
         if (status !== undefined) updatePayload.status = status.toString().trim().toUpperCase();
         if (password && password.trim().length > 0) {
@@ -4952,15 +4958,19 @@ exports.forgotPassword = async (req, res) => {
 exports.resetPassword = async (req, res) => {
     const { email, phone, code, newPassword } = req.body;
     try {
-        const identifier = (email || phone || '').trim();
-        if (!identifier) {
+        const cleanEmail = String(email || '').trim().toLowerCase();
+        const cleanPhone = String(phone || '').trim();
+        // Use ONE canonical target identifier for both OTP verification and user lookup
+        // to prevent identifier-precedence mismatch account takeover (supplying victim email + attacker phone).
+        const primaryIdentifier = cleanPhone || cleanEmail;
+        if (!primaryIdentifier) {
             return res.status(400).json({ success: false, message: 'Email address or phone number is required.' });
         }
         if (!newPassword || newPassword.trim().length < 6) {
             return res.status(400).json({ success: false, message: 'New password must be at least 6 characters.' });
         }
 
-        const otpTargetKey = normalizeKey(phone || email);
+        const otpTargetKey = normalizeKey(primaryIdentifier);
         const otpVerification = await verifyStoredOtp(otpTargetKey, code);
         if (!otpVerification.valid) {
             return res.status(400).json({
@@ -4969,20 +4979,43 @@ exports.resetPassword = async (req, res) => {
             });
         }
 
-        let user = await User.findOne({ email: identifier });
-        if (!user) {
-            user = await User.findOne({ phone: identifier });
+        let user = null;
+        if (cleanPhone) {
+            user = await User.findOne({ phone: cleanPhone });
+            // If email was also supplied, require it to belong to the SAME verified phone user
+            if (user && cleanEmail && String(user.email || '').trim().toLowerCase() !== cleanEmail) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Provided email does not match the verified phone account.'
+                });
+            }
+        } else {
+            user = await User.findOne({ email: cleanEmail });
         }
 
         if (!user) {
             return res.status(404).json({ success: false, message: 'User account not found.' });
         }
 
-        // Update password in Supabase PostgreSQL and revoke prior refresh tokens
+        // Assert that the resolved user's phone or email matches the OTP-verified key
+        const userPhoneKey = user.phone ? normalizeKey(user.phone) : '';
+        const userEmailKey = user.email ? normalizeKey(user.email) : '';
+        if (otpTargetKey !== userPhoneKey && otpTargetKey !== userEmailKey) {
+            return res.status(403).json({
+                success: false,
+                message: 'OTP verification target does not match the requested account.'
+            });
+        }
+
+        // Update password in Supabase PostgreSQL and revoke all prior refresh tokens & device sessions
         await User.findByIdAndUpdate(user.id, {
             password: newPassword.trim(),
             refresh_tokens: []
         });
+        await deviceSessionService.revokeAllSessionsForUser({
+            userId: user.id,
+            reason: 'PASSWORD_RESET',
+        }).catch(() => { });
 
         console.log(`✅ Password reset successfully in Supabase DB for user: ${user.email}`);
 
@@ -5181,20 +5214,39 @@ exports.supabaseAuthSync = async (req, res) => {
         if (!dbUser) {
             const rawSyncRole = String(role || sbUser.user_metadata?.role || 'Patient').trim();
             const lowerSyncRole = rawSyncRole.toLowerCase();
-            const canonicalSyncRole = (lowerSyncRole === 'dentist' || lowerSyncRole === 'doctor') ? 'DOCTOR' : rawSyncRole;
+            const ALLOWED_SYNC_ROLES = new Set(['patient', 'dentist', 'doctor', 'clinic', 'clinic_admin']);
+            if (!ALLOWED_SYNC_ROLES.has(lowerSyncRole)) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'UNAUTHORIZED_ROLE_SYNC',
+                    message: 'Privileged roles cannot be created via public Supabase identity sync.'
+                });
+            }
+            const canonicalSyncRole = (lowerSyncRole === 'dentist' || lowerSyncRole === 'doctor')
+                ? 'DOCTOR'
+                : (lowerSyncRole.startsWith('clinic') ? 'Clinic' : 'Patient');
             dbUser = await User.create({
                 name: name || sbUser.user_metadata?.full_name || sbUser.email.split('@')[0],
                 email: sbUser.email,
-                password: `sb_${sbUser.id.substring(0, 12)}`,
-                phone: phone || sbUser.phone || `+1000${Math.floor(1000000 + Math.random() * 9000000)}`,
+                password: `sb_${crypto.randomBytes(16).toString('hex')}`,
+                phone: phone || sbUser.phone || `+1000${crypto.randomInt(1000000, 9999999)}`,
                 role: canonicalSyncRole
             });
         }
 
+        const syncStatus = String(dbUser.status || 'ACTIVE').trim().toUpperCase();
+        if (['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED'].includes(syncStatus)) {
+            return res.status(403).json({
+                success: false,
+                code: 'ACCOUNT_DEACTIVATED',
+                message: 'Access Denied: Your account has been deactivated.'
+            });
+        }
+
         const { accessToken, refreshToken } = generateTokens(dbUser);
-        const existingTokens = dbUser.refresh_tokens || [];
+        const existingTokens = Array.isArray(dbUser.refresh_tokens) ? [...dbUser.refresh_tokens] : [];
         existingTokens.push(refreshToken);
-        await User.findByIdAndUpdate(dbUser.id, { refresh_tokens: existingTokens });
+        await User.findByIdAndUpdate(dbUser.id, { refresh_tokens: existingTokens.slice(-10) });
 
         res.json({
             success: true,

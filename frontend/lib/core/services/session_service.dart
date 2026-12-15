@@ -219,6 +219,7 @@ class SessionService {
     if (switchingUserOrRole) {
       try {
         PatientProblemService().clearDoctorSessionCache();
+        PatientProblemService().clearClinicSessionCache();
       } catch (_) {}
     }
 
@@ -719,8 +720,30 @@ class SessionService {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('dentaguru_sub_admin_session');
-      await prefs.remove('dentaguru_last_active_role');
+      const staticKeysToScrub = <String>[
+        'dentaguru_sub_admin_session',
+        'dentaguru_last_active_role',
+        'dentaguru_last_active_email',
+        'dentaguru_last_active_phone',
+        'dentaguru_medical_records',
+        'dentaguru_all_patients',
+        'dentaguru_requests',
+        'dentaguru_dentist_assigned_requests',
+        'dentaguru_app_notifications',
+        'dentaguru_clinic_session',
+        'dentaguru_patient_profile',
+        'dentaguru_current_doctor',
+      ];
+      for (final key in staticKeysToScrub) {
+        await prefs.remove(key);
+      }
+      // Also scrub per-user cached profile keys to prevent cross-account PII leakage on shared devices
+      for (final key in prefs.getKeys().toList()) {
+        if (key.startsWith('dentaguru_patient_profile_') ||
+            key.startsWith('dentaguru_current_doctor_')) {
+          await prefs.remove(key);
+        }
+      }
     } catch (_) {}
 
     ApiService().clearAuthToken();
@@ -730,6 +753,7 @@ class SessionService {
     try {
       PatientProblemService().clearSubAdminSession();
       PatientProblemService().clearDoctorSessionCache();
+      PatientProblemService().clearClinicSessionCache();
       await PatientProblemService().clearPatientSessionCache();
     } catch (_) {}
     try {

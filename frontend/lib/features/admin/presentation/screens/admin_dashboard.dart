@@ -117,35 +117,62 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     // ⚡ Supabase Realtime Postgres Changes listener for instant multi-device sync
     try {
       _realtimeChannel = Supabase.instance.client
-          .channel('admin_problem_requests_realtime')
+          .channel('admin_dashboard_${DateTime.now().millisecondsSinceEpoch}')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'patient_problem_requests',
-            callback: (payload) {
-              debugPrint('⚡ Realtime update on patient_problem_requests: ${payload.eventType}');
-              if (mounted) _problemService.syncProblemRequestsFromApi();
-            },
+            callback: (_) => _scheduleAdminRealtimeRefresh('patient_problem_requests'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'appointments',
-            callback: (payload) {
-              debugPrint('⚡ Realtime update on appointments: ${payload.eventType}');
-              if (mounted) _syncLiveAppointmentsAndScheduleQuietly();
-            },
+            callback: (_) => _scheduleAdminRealtimeRefresh('appointments'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'referrals',
-            callback: (payload) {
-              debugPrint('⚡ Realtime update on referrals: ${payload.eventType}');
-              if (mounted) _problemService.syncAdminReferralsFromApi();
-            },
+            callback: (_) => _scheduleAdminRealtimeRefresh('referrals'),
           )
-          .subscribe();
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'notifications',
+            callback: (_) => _scheduleAdminRealtimeRefresh('notifications'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'dentists',
+            callback: (_) => _scheduleAdminRealtimeRefresh('dentists'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'clinics',
+            callback: (_) => _scheduleAdminRealtimeRefresh('clinics'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'medical_records',
+            callback: (_) => _scheduleAdminRealtimeRefresh('medical_records'),
+          )
+          .subscribe((status, err) {
+            if (status == RealtimeSubscribeStatus.channelError ||
+                status == RealtimeSubscribeStatus.timedOut ||
+                status == RealtimeSubscribeStatus.closed) {
+              _adminRealtimeDisconnected = true;
+              debugPrint('⚠️ Admin Realtime status: $status ($err)');
+            } else if (status == RealtimeSubscribeStatus.subscribed && _adminRealtimeDisconnected) {
+              _adminRealtimeDisconnected = false;
+              if (mounted) {
+                _problemService.syncAllDataFromApi(forceRefresh: true);
+              }
+            }
+          });
     } catch (e) {
       debugPrint('Admin Realtime Channel Subscription Notice: $e');
     }
@@ -230,9 +257,46 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     } catch (_) {}
   }
 
+  Timer? _adminRealtimeDebounceTimer;
+  final Set<String> _adminPendingRealtimeTables = <String>{};
+  bool _adminRealtimeDisconnected = false;
+
+  void _scheduleAdminRealtimeRefresh(String table) {
+    if (!mounted) return;
+    _adminPendingRealtimeTables.add(table);
+    _adminRealtimeDebounceTimer?.cancel();
+    _adminRealtimeDebounceTimer = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted) return;
+      final tables = Set<String>.from(_adminPendingRealtimeTables);
+      _adminPendingRealtimeTables.clear();
+      if (tables.contains('patient_problem_requests')) {
+        _problemService.syncProblemRequestsFromApi();
+      }
+      if (tables.contains('appointments')) {
+        _syncLiveAppointmentsAndScheduleQuietly();
+      }
+      if (tables.contains('referrals')) {
+        _problemService.syncAdminReferralsFromApi();
+      }
+      if (tables.contains('dentists')) {
+        _problemService.syncDoctorsFromApi(adminView: true);
+      }
+      if (tables.contains('clinics')) {
+        _problemService.syncClinicsFromApi();
+      }
+      if (tables.contains('medical_records')) {
+        _problemService.syncMedicalRecordsFromApi();
+      }
+      if (tables.contains('notifications') || tables.isNotEmpty) {
+        _problemService.syncNotificationsFromApi(role: 'Admin');
+      }
+    });
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _adminRealtimeDebounceTimer?.cancel();
     _autoSyncTimer?.cancel();
     _liveCalendarClockTimer?.cancel();
     if (_realtimeChannel != null) {

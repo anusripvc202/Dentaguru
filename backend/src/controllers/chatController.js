@@ -246,6 +246,12 @@ exports.sendMessage = async (req, res) => {
                 message: 'Message text cannot be empty.'
             });
         }
+        if (trimmedMsg.length > 4000) {
+            return res.status(400).json({
+                success: false,
+                message: 'Message text cannot exceed 4000 characters.'
+            });
+        }
 
         const targetRoomInput = roomId || room_id || null;
         const targetConvInput = conversationId || conversation_id || null;
@@ -504,7 +510,10 @@ exports.getAuditLogs = async (req, res) => {
         const query = {};
         if (action) query.action = action;
         if (targetResource) query.target_resource = targetResource;
-        if (limit) query.limit = parseInt(limit, 10);
+        if (limit) {
+            const parsedLimit = parseInt(limit, 10);
+            query.limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 100;
+        }
 
         const logs = await AuditLog.find(query);
         res.json({
