@@ -330,13 +330,6 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     } catch (_) {}
   }
 
-  Future<void> _saveProcedurePrices() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('dentaguru_clinic_procedure_prices', jsonEncode(_procedurePrices));
-    } catch (_) {}
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -361,7 +354,6 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
   }
 
   Widget _buildGsHealthClinicScaffold(BuildContext context) {
-    final theme = Theme.of(context);
     final clinic = _resolvedClinic;
     final clinicName = _displayClinicName;
     final clinicId = clinic?.id ?? _problemService.authenticatedClinicId;
@@ -1101,13 +1093,13 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: const Color(0xFFE2E8F0)),
               ),
-              child: Column(
+              child: const Column(
                 children: [
-                  const Icon(Icons.medical_services_outlined, size: 42, color: AppTheme.textMuted),
-                  const SizedBox(height: 10),
-                  const Text('No Doctors Associated Yet', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                  const SizedBox(height: 4),
-                  const Text(
+                  Icon(Icons.medical_services_outlined, size: 42, color: AppTheme.textMuted),
+                  SizedBox(height: 10),
+                  Text('No Doctors Associated Yet', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                  SizedBox(height: 4),
+                  Text(
                     'Tap "Add Doctors" to search and associate existing registered doctors with your clinic.',
                     style: TextStyle(fontSize: 12.5, color: AppTheme.textMuted),
                     textAlign: TextAlign.center,
@@ -1654,56 +1646,6 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     }
   }
 
-  void _openDepartmentsSheet(BuildContext context, ThemeData theme) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetCtx) {
-        final mq = MediaQuery.of(sheetCtx);
-        return Padding(
-          padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
-          child: SafeArea(
-            top: false,
-            child: SizedBox(
-              height: (mq.size.height - mq.viewInsets.bottom).clamp(320.0, mq.size.height * 0.78),
-              child: _buildDepartmentsTab(theme),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  void _openProcedureRatesSheet(BuildContext context, ThemeData theme) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetCtx) {
-        final mq = MediaQuery.of(sheetCtx);
-        return Padding(
-          padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
-          child: SafeArea(
-            top: false,
-            child: SizedBox(
-              height: (mq.size.height - mq.viewInsets.bottom).clamp(320.0, mq.size.height * 0.78),
-              child: _buildServicesTab(theme),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
   // ignore: unused_element
   Widget _legacyUnusedClinicScaffold(BuildContext context) {
     final theme = Theme.of(context);
@@ -1790,7 +1732,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
             tooltip: 'Log Out',
             onPressed: () async {
               await SessionService().clearSession();
-              if (!mounted) return;
+              if (!context.mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
                   content: Text('Logged out of Clinic workspace.'),
@@ -1851,15 +1793,15 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
           Row(
             children: [
               Expanded(
-                child: _buildMetricCard('${doctors.length}', 'Attached Doctors', Color(0xFF012A58), theme),
+                child: _buildMetricCard('${doctors.length}', 'Attached Doctors', const Color(0xFF012A58), theme),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: _buildMetricCard('${_problemService.clinicDepartments.length}', 'Active Departments', Color(0xFF012A58), theme),
+                child: _buildMetricCard('${_problemService.clinicDepartments.length}', 'Active Departments', const Color(0xFF012A58), theme),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: _buildMetricCard('${requests.length}', 'Total Bookings', Color(0xFF012A58), theme),
+                child: _buildMetricCard('${requests.length}', 'Total Bookings', const Color(0xFF012A58), theme),
               ),
             ],
           ),
@@ -1937,9 +1879,9 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
   Widget _buildMetricCard(String val, String label, Color color, ThemeData theme) {
     return Card(
       elevation: 0,
-      color: color.withOpacity(0.05),
+      color: color.withValues(alpha: 0.05),
       shape: RoundedRectangleBorder(
-        side: BorderSide(color: color.withOpacity(0.15)),
+        side: BorderSide(color: color.withValues(alpha: 0.15)),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Padding(
@@ -2105,7 +2047,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
 
   Widget _buildDoctorListRow(DoctorModel doc) {
     final isAvailable = doc.status.toLowerCase() == 'available';
-    final statusColor = isAvailable ? Color(0xFF012A58) : Color(0xFFFE3434);
+    final statusColor = isAvailable ? const Color(0xFF012A58) : const Color(0xFFFE3434);
     final statusText = isAvailable ? 'Active' : (doc.status.isNotEmpty ? doc.status : 'Inactive');
 
     final rawInitial = doc.name.replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '').trim();
@@ -2435,7 +2377,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('Clinic Appointments (${allClinicAppointments.length})', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-                  Text('Doctor-wise consultation schedules & booking management', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                  const Text('Doctor-wise consultation schedules & booking management', style: TextStyle(fontSize: 11, color: Colors.grey)),
                 ],
               ),
             ),
@@ -2537,7 +2479,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14),
                 side: BorderSide(
-                  color: isConflicted ? Color(0x40FE3434) : const Color(0xFFE2E8F0),
+                  color: isConflicted ? const Color(0x40FE3434) : const Color(0xFFE2E8F0),
                   width: isConflicted ? 1.5 : 1,
                 ),
               ),
@@ -2552,16 +2494,16 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                       children: [
                         CircleAvatar(
                           backgroundColor: (isConflicted
-                                  ? Color(0xFFFE3434)
-                                  : (isConfirmed ? Color(0xFF012A58) : Color(0xFF012A58)))
+                                  ? const Color(0xFFFE3434)
+                                  : (isConfirmed ? const Color(0xFF012A58) : const Color(0xFF012A58)))
                               .withValues(alpha: 0.12),
                           child: Icon(
                             isConflicted
                                 ? Icons.warning_rounded
                                 : (isConfirmed ? Icons.event_available_rounded : Icons.schedule_rounded),
                             color: isConflicted
-                                ? Color(0xFFFE3434)
-                                : (isConfirmed ? Color(0xFF012A58) : Color(0xFF012A58)),
+                                ? const Color(0xFFFE3434)
+                                : (isConfirmed ? const Color(0xFF012A58) : const Color(0xFF012A58)),
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -2591,7 +2533,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                           decoration: BoxDecoration(
                             color: (isCancelled
                                     ? Colors.grey
-                                    : (isConfirmed ? Color(0xFF012A58) : Color(0xFFFE3434)))
+                                    : (isConfirmed ? const Color(0xFF012A58) : const Color(0xFFFE3434)))
                                 .withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(8),
                           ),
@@ -2602,7 +2544,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                               fontWeight: FontWeight.bold,
                               color: isCancelled
                                   ? Colors.grey.shade700
-                                  : (isConfirmed ? Color(0xFF012A58) : Color(0xFFFE3434)),
+                                  : (isConfirmed ? const Color(0xFF012A58) : const Color(0xFFFE3434)),
                             ),
                           ),
                         ),
@@ -2613,15 +2555,15 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
-                          color: Color(0x14FE3434),
+                          color: const Color(0x14FE3434),
                           borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: Color(0x40FE3434)),
+                          border: Border.all(color: const Color(0x40FE3434)),
                         ),
-                        child: Row(
+                        child: const Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(Icons.error_outline_rounded, size: 14, color: Color(0xFFFE3434)),
-                            const SizedBox(width: 5),
+                            SizedBox(width: 5),
                             Text(
                               'Overlapping Slot Conflict with another patient',
                               style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFFFE3434)),
@@ -2647,109 +2589,6 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     'Root Canal Therapy (RCT)': '\$180',
     'Orthodontic Consultation & Braces': '\$200',
   };
-
-  void _showEditPriceDialog(String service, String currentPrice) {
-    final priceCtrl = TextEditingController(text: currentPrice);
-    showDialog(
-      context: context,
-      builder: (dialogCtx) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Text('Edit Rate for $service', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          content: TextField(
-            controller: priceCtrl,
-            style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w500),
-            cursorColor: const Color(0xFF012A58),
-            decoration: InputDecoration(
-              labelText: 'New Procedure Rate',
-              filled: true,
-              fillColor: const Color(0xFFF8FAFC),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(dialogCtx).pop(), child: const Text('Cancel')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF012A58)),
-              onPressed: () {
-                setState(() {
-                  _procedurePrices[service] = priceCtrl.text.trim();
-                });
-                _saveProcedurePrices();
-                Navigator.of(dialogCtx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('💰 Rate for $service updated to ${priceCtrl.text.trim()}!')),
-                );
-              },
-              child: const Text('Save Rate', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  void _showAddProcedureDialog(BuildContext context) {
-    final nameCtrl = TextEditingController();
-    final priceCtrl = TextEditingController(text: '\$75');
-    showDialog(
-      context: context,
-      builder: (dialogCtx) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: const Text('Add Procedure Rate', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w500),
-                cursorColor: const Color(0xFF012A58),
-                decoration: InputDecoration(
-                  labelText: 'Procedure Name *',
-                  filled: true,
-                  fillColor: const Color(0xFFF8FAFC),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: priceCtrl,
-                style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w500),
-                cursorColor: const Color(0xFF012A58),
-                decoration: InputDecoration(
-                  labelText: 'Rate *',
-                  filled: true,
-                  fillColor: const Color(0xFFF8FAFC),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(dialogCtx).pop(), child: const Text('Cancel')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF012A58)),
-              onPressed: () {
-                final name = nameCtrl.text.trim();
-                final rate = priceCtrl.text.trim();
-                if (name.isEmpty || rate.isEmpty) return;
-                setState(() {
-                  _procedurePrices[name] = rate;
-                });
-                _saveProcedurePrices();
-                Navigator.of(dialogCtx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('✅ Added procedure "$name" ($rate)')),
-                );
-              },
-              child: const Text('Add Procedure', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-            ),
-          ],
-        );
-      },
-    );
-  }
 
   void _showAddDoctorDialog(BuildContext context) {
     final nameCtrl = TextEditingController();
@@ -3230,7 +3069,8 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                                       );
                                       if (!dialogCtx.mounted) return;
                                       Navigator.of(dialogCtx).pop();
-                                      if (mounted) setState(() {});
+                                      if (!mounted) return;
+                                      setState(() {});
                                       ScaffoldMessenger.of(this.context).showSnackBar(
                                         SnackBar(
                                           content: Text('Doctor ${detectedExistingDoctor!.name} associated with $_currentClinicName.'),
@@ -3298,7 +3138,8 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                                       if (res['success'] == true) {
                                         if (!dialogCtx.mounted) return;
                                         Navigator.of(dialogCtx).pop();
-                                        if (mounted) setState(() {});
+                                        if (!mounted) return;
+                                        setState(() {});
                                         ScaffoldMessenger.of(this.context).showSnackBar(
                                           SnackBar(
                                             content: Text('Doctor $name added and associated with ${targetClinic.isNotEmpty ? targetClinic : "Clinic"}.'),
@@ -3469,9 +3310,10 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                       bio: bioCtrl.text.trim().isNotEmpty ? bioCtrl.text.trim() : doc.bio,
                       status: selectedStatus,
                     );
-                    Navigator.of(dialogCtx).pop();
+                    if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+                    if (!mounted) return;
                     setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
+                    ScaffoldMessenger.of(this.context).showSnackBar(
                       SnackBar(content: Text('✅ Doctor ${doc.name} details updated!')),
                     );
                   },
@@ -3490,11 +3332,11 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
       context: context,
       builder: (dialogCtx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
+        title: const Row(
           children: [
-            const Icon(Icons.person_remove_rounded, color: Color(0xFFFE3434), size: 22),
-            const SizedBox(width: 8),
-            const Expanded(
+            Icon(Icons.person_remove_rounded, color: Color(0xFFFE3434), size: 22),
+            SizedBox(width: 8),
+            Expanded(
               child: Text(
                 'Remove Doctor from Clinic',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
@@ -3523,12 +3365,13 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                 doctorId: doc.id,
                 clinicName: _currentClinicName,
               );
-              Navigator.of(dialogCtx).pop();
+              if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+              if (!mounted) return;
               setState(() {});
-              ScaffoldMessenger.of(context).showSnackBar(
+              ScaffoldMessenger.of(this.context).showSnackBar(
                 SnackBar(
                   content: Text('${doc.displayFullName} was removed from $_currentClinicName. Global account preserved.'),
-                  backgroundColor: Color(0xFFFE3434),
+                  backgroundColor: const Color(0xFFFE3434),
                 ),
               );
             },

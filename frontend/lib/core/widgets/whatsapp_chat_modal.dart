@@ -533,9 +533,9 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                           title: Row(
                             children: [
-                              Icon(Icons.delete_forever_rounded, color: Color(0xFFFE3434)),
-                              SizedBox(width: 8),
-                              Text(_tr('clear_chat_history', 'Clear Chat History?'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                              const Icon(Icons.delete_forever_rounded, color: Color(0xFFFE3434)),
+                              const SizedBox(width: 8),
+                              Text(_tr('clear_chat_history', 'Clear Chat History?'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                             ],
                           ),
                           content: Text(_tr('clear_chat_confirm', 'This will permanently delete all messages in this conversation. Are you sure?')),
@@ -544,16 +544,17 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                             ElevatedButton(
                               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
                               onPressed: () async {
+                                final messenger = ScaffoldMessenger.of(context);
                                 Navigator.pop(confirmCtx);
                                 final ok = await _apiService.clearChatMessages(roomId: _roomId);
                                 if (ok && mounted) {
                                   setState(() => _messages = []);
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text(_tr('chat_cleared_msg', '🗑️ Chat history cleared!')), backgroundColor: Color(0xFF012A58)),
+                                  messenger.showSnackBar(
+                                    SnackBar(content: Text(_tr('chat_cleared_msg', '🗑️ Chat history cleared!')), backgroundColor: const Color(0xFF012A58)),
                                   );
                                 }
                               },
-                              child: Text(_tr('clear_chat', 'Clear Chat'), style: TextStyle(fontWeight: FontWeight.bold)),
+                              child: Text(_tr('clear_chat', 'Clear Chat'), style: const TextStyle(fontWeight: FontWeight.bold)),
                             ),
                           ],
                         ),
@@ -609,11 +610,11 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.lock_rounded, size: 14, color: Color(0xFFFE3434)),
-                              SizedBox(width: 6),
+                              const Icon(Icons.lock_rounded, size: 14, color: Color(0xFFFE3434)),
+                              const SizedBox(width: 6),
                               Flexible(
                                 child: Text(_tr('messages_encrypted', 'Messages are end-to-end encrypted.'),
-                                  style: TextStyle(fontSize: 11, color: Color(0xFFFE3434), fontWeight: FontWeight.w500),
+                                  style: const TextStyle(fontSize: 11, color: Color(0xFFFE3434), fontWeight: FontWeight.w500),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
@@ -783,9 +784,9 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                         onSubmitted: (_) => _handleSend(),
                         decoration: InputDecoration(
                           hintText: _tr('message_hint', 'Message'),
-                          hintStyle: TextStyle(fontSize: 14, color: Color(0xFF94A3B8)),
+                          hintStyle: const TextStyle(fontSize: 14, color: Color(0xFF94A3B8)),
                           border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                         ),
                       ),
                     ),

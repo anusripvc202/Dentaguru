@@ -5293,11 +5293,11 @@ class ApiService {
         } catch (_) {}
       }
 
-      final idsToMatch = <String>[
+      final idsToMatch = <String>{
         if (currentUserId.isNotEmpty && isUuid(currentUserId)) currentUserId,
         if (altDentistTableId != null && altDentistTableId.isNotEmpty && isUuid(altDentistTableId)) altDentistTableId,
         if (altUserId != null && altUserId.isNotEmpty && isUuid(altUserId)) altUserId,
-      ].toSet().toList();
+      }.toList();
 
       final Map<String, dynamic> mergedRequests = {};
 
@@ -7570,7 +7570,6 @@ class ApiService {
     if (override != null) return override();
 
     // 1. Primary Express Backend Call
-    bool expressResponded = false;
     try {
       final url = Uri.parse(ApiConstants.allReferralsAdmin);
       final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
@@ -7596,9 +7595,7 @@ class ApiService {
     // 2. Direct Supabase Cloud Dual-Mode Fallback
     final client = SupabaseService.safeClient;
     if (client == null) {
-      return expressResponded
-          ? {'success': true, 'referrals': const <dynamic>[]}
-          : {'success': false, 'message': 'Unable to fetch referrals.'};
+      return {'success': false, 'message': 'Unable to fetch referrals.'};
     }
     try {
       final referralsList = <Map<String, dynamic>>[];
@@ -9847,7 +9844,7 @@ class ApiService {
       debugPrint('Express fetchMedicalSpecialties notice: $e');
     }
 
-    final defaults = MedicalSpecialtyModel.defaultSpecialties;
+    const defaults = MedicalSpecialtyModel.defaultSpecialties;
     return (activeOnly ? defaults.where((s) => s.isActive) : defaults)
         .map((s) => s.toJson())
         .toList();

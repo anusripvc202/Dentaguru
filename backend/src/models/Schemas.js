@@ -4926,25 +4926,25 @@ const Referral = {
         const mobileRaw = query.referred_patient_mobile || query.referredPatientMobile;
 
         const applyFilters = (req) => {
-            const safeEq = (v) => `"${String(v || '').trim().replace(/[\\",()]/g, '')}"`;
+            const safeEq = (v) => String(v || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
             if (refIdRaw) {
                 const sRef = safeEq(refIdRaw);
-                req = req.or(`referrer_patient_id.eq.${sRef},referrer_id.eq.${sRef}`);
+                if (sRef) req = req.or(`referrer_patient_id.eq.${sRef},referrer_id.eq.${sRef}`);
             }
             if (docIdRaw) {
                 const docIdList = Array.isArray(docIdRaw?.$in)
-                    ? docIdRaw.$in.map(v => String(v || '').trim()).filter(Boolean)
-                    : [String(docIdRaw).trim()].filter(Boolean);
+                    ? docIdRaw.$in.map(v => safeEq(v)).filter(Boolean)
+                    : [safeEq(docIdRaw)].filter(Boolean);
                 if (docIdList.length > 0) {
                     const docOr = docIdList
-                        .map(dId => `doctor_id.eq.${safeEq(dId)},assigned_doctor_id.eq.${safeEq(dId)}`)
+                        .map(dId => `doctor_id.eq.${dId},assigned_doctor_id.eq.${dId}`)
                         .join(',');
                     req = req.or(docOr);
                 }
             }
             if (patIdRaw) {
                 const sPat = safeEq(patIdRaw);
-                req = req.or(`referred_patient_id.eq.${sPat},referred_user_id.eq.${sPat}`);
+                if (sPat) req = req.or(`referred_patient_id.eq.${sPat},referred_user_id.eq.${sPat}`);
             }
             if (mobileRaw) {
                 req = req.eq('referred_patient_mobile', mobileRaw);
@@ -5116,13 +5116,13 @@ const Referral = {
         };
 
         try {
-            const safeRefId = `"${String(referrerPatientId || '').trim().replace(/[\\",()]/g, '')}"`;
+            const safeRefId = String(referrerPatientId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
             let q = supabaseAdmin
                 .from('referrals')
                 .select('*')
                 .or(`referrer_patient_id.eq.${safeRefId},referrer_id.eq.${safeRefId}`);
             if (cleanDocId) {
-                const safeDocId = `"${String(cleanDocId).trim().replace(/[\\",()]/g, '')}"`;
+                const safeDocId = String(cleanDocId).trim().replace(/[^a-zA-Z0-9_-]/g, '');
                 q = q.or(`doctor_id.eq.${safeDocId},assigned_doctor_id.eq.${safeDocId}`);
             } else if (cleanClinicId) {
                 q = q.eq('clinic_id', cleanClinicId);
@@ -5155,7 +5155,7 @@ const Referral = {
         };
 
         try {
-            const safeRefUser = `"${String(referredUserId || '').trim().replace(/[\\",()]/g, '')}"`;
+            const safeRefUser = String(referredUserId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
             const { data, error } = await supabaseAdmin
                 .from('referrals')
                 .update(payload)

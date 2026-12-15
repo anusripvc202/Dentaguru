@@ -86,7 +86,7 @@ class ShareAppSection extends StatefulWidget {
                   children: [
                     Expanded(
                       child: Text((PatientLocaleScope.maybeOf(context)?.t('share_gs_health_app') ?? 'Share GS Health App'),
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
                           color: AppTheme.textDark,
@@ -196,7 +196,7 @@ class ShareAppSection extends StatefulWidget {
                   children: [
                     Expanded(
                       child: Text((PatientLocaleScope.maybeOf(context)?.t('share_gs_health_app') ?? 'Share GS Health App'),
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
                           color: AppTheme.textDark,

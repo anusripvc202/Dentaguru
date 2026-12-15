@@ -247,10 +247,10 @@ void main() {
       });
 
       await tester.pumpWidget(
-        ProviderScope(
+        const ProviderScope(
           child: MaterialApp(
             debugShowCheckedModeBanner: false,
-            home: const DoctorProfileScreen(),
+            home: DoctorProfileScreen(),
           ),
         ),
       );
@@ -357,10 +357,10 @@ void main() {
       });
 
       await tester.pumpWidget(
-        ProviderScope(
+        const ProviderScope(
           child: MaterialApp(
             debugShowCheckedModeBanner: false,
-            home: const DentistTimelineScreen(initialTabIndex: 0),
+            home: DentistTimelineScreen(initialTabIndex: 0),
           ),
         ),
       );
@@ -421,10 +421,10 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
 
         await tester.pumpWidget(
-          ProviderScope(
+          const ProviderScope(
             child: MaterialApp(
               debugShowCheckedModeBanner: false,
-              home: const Scaffold(
+              home: Scaffold(
                 backgroundColor: Color(0xFFF8FAFC),
                 body: DoctorProfileScreen(),
               ),

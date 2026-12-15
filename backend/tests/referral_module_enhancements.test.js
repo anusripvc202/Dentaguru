@@ -115,7 +115,14 @@ async function runTests() {
     Schemas.Clinic.findById = async () => null;
     Schemas.Clinic.findOne = async () => null;
     Schemas.Notification.create = async (p) => ({ id: crypto.randomUUID(), ...p });
-    Schemas.Appointment.find = async () => [];
+    Schemas.Appointment.find = async () => ([
+        {
+            id: 'appt-existing-1',
+            patient_id: PAT_EXISTING_UID,
+            dentist_id: DOC_REFERRER_ID,
+            status: 'COMPLETED',
+        },
+    ]);
     Schemas.PatientProblemRequest.find = async () => [];
     Schemas.MedicalRecord.find = async () => [];
 

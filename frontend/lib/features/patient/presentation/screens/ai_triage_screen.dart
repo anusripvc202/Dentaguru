@@ -359,7 +359,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
               ),
               const SizedBox(height: 16),
               Text(PatientLocaleService().t('triage_submitted_title'),
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 8),
@@ -383,7 +383,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     padding: const EdgeInsets.symmetric(vertical: 12),
                   ),
-                  child: Text(PatientLocaleService().t('back_to_dashboard'), style: TextStyle(fontWeight: FontWeight.bold)),
+                  child: Text(PatientLocaleService().t('back_to_dashboard'), style: const TextStyle(fontWeight: FontWeight.bold)),
                 ),
               ),
             ],
@@ -489,7 +489,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
 
                     // 1. Dynamic Medical Specialty Selector
                     Text(PatientLocaleService().t('medical_specialty'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: Color(0xFF64748B),
@@ -583,15 +583,15 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
                         ),
                         child: Row(
                           children: [
-                            SizedBox(
+                            const SizedBox(
                               width: 16,
                               height: 16,
                               child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.gsNavy),
                             ),
-                            SizedBox(width: 10),
+                            const SizedBox(width: 10),
                             Flexible(
                               child: Text(PatientLocaleService().t('loading_available_doctors'),
-                                style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                                style: const TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -685,7 +685,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
 
                     // 2. Specialty-Contextual Symptom Description
                     Text(PatientLocaleService().t('describe_symptoms'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: Color(0xFF64748B),
@@ -725,7 +725,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
 
                     // 3. Dynamic Specialty-Based Issue Category
                     Text(PatientLocaleService().t('issue_category'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: Color(0xFF64748B),
@@ -766,7 +766,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
 
                     // 4. Symptom Severity Level
                     Text(PatientLocaleService().t('symptom_severity_level'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: Color(0xFF64748B),
@@ -815,7 +815,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
 
                     // 5. Duration
                     Text(PatientLocaleService().t('how_long_symptom'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: Color(0xFF64748B),
@@ -941,7 +941,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
                             ),
                             const SizedBox(height: 14),
                             Text(PatientLocaleService().t('preliminary_triage_guidance'),
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
                             ),
                             const SizedBox(height: 4),
                             Text(
@@ -950,7 +950,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
                             ),
                             const SizedBox(height: 14),
                             Text(PatientLocaleService().t('recommended_department'),
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
                             ),
                             const SizedBox(height: 4),
                             Text(
@@ -959,7 +959,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
                             ),
                             const SizedBox(height: 14),
                             Text(PatientLocaleService().t('safe_preconsultation_guidance'),
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
                             ),
                             const SizedBox(height: 4),
                             Text(
@@ -1044,7 +1044,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
                                         );
                                       },
                                       child: Text(PatientLocaleService().t('view'),
-                                        style: TextStyle(fontWeight: FontWeight.w700, color: AppTheme.gsNavy, fontSize: 12),
+                                        style: const TextStyle(fontWeight: FontWeight.w700, color: AppTheme.gsNavy, fontSize: 12),
                                       ),
                                     ),
                                   ),

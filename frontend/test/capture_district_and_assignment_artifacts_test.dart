@@ -1,15 +1,11 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:dentaguru/core/constants/permissions.dart';
-import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
-import 'package:dentaguru/features/admin/presentation/screens/admin_dashboard.dart';
 import 'package:dentaguru/features/admin/presentation/screens/patient_details_screen.dart';
 import 'package:dentaguru/features/admin/presentation/screens/sub_admin_dashboard.dart';
 import 'package:dentaguru/features/admin/presentation/widgets/gs_health_assignment_timeline_dialog.dart';
 import 'package:dentaguru/features/admin/presentation/widgets/gs_health_district_management_panel.dart';
-import 'package:dentaguru/features/admin/presentation/widgets/gs_health_district_reports_panel.dart';
 import 'package:dentaguru/features/admin/presentation/widgets/gs_health_patient_assignment_panel.dart';
 import 'package:dentaguru/features/admin/presentation/widgets/gs_health_sub_admin_district_dialog.dart';
 import 'package:flutter/material.dart';
@@ -327,7 +323,7 @@ void main() {
             body: Center(
               child: RepaintBoundary(
                 key: key4,
-                child: GsHealthAssignmentTimelineDialog(
+                child: const GsHealthAssignmentTimelineDialog(
                   patientId: 'pat-101',
                   patientName: 'Riya Sharma',
                 ),

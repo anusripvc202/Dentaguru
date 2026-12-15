@@ -180,9 +180,9 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
-            Icon(Icons.delete_forever_rounded, color: Color(0xFFFE3434), size: 22),
-            SizedBox(width: 8),
-            Text(_tr('delete_referral', 'Delete Referral'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const Icon(Icons.delete_forever_rounded, color: Color(0xFFFE3434), size: 22),
+            const SizedBox(width: 8),
+            Text(_tr('delete_referral', 'Delete Referral'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           ],
         ),
         content: Text(
@@ -201,13 +201,13 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
             onPressed: () => Navigator.pop(dialogCtx, true),
-            child: Text(_tr('delete', 'Delete'), style: TextStyle(fontWeight: FontWeight.bold)),
+            child: Text(_tr('delete', 'Delete'), style: const TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
     );
 
-    if (confirmed == true && mounted) {
+    if (confirmed == true && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('🗑️ Referral for ${ref.referredPatientName} deleted'),
@@ -524,7 +524,7 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                     ElevatedButton.icon(
                       icon: const Icon(Icons.add_rounded, size: 16, color: Colors.white),
                       label: Text(_tr('refer_new', 'Refer New'),
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
                       ),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF012A58),
@@ -973,7 +973,7 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                           border: Border.all(color: const Color(0x40FE3434)),
                         ),
                         child: Text(_tr('account_deleted_badge', 'Account Deleted'),
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 9.5,
                             fontWeight: FontWeight.w700,
                             color: Color(0xFFFE3434),
@@ -1034,10 +1034,10 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.call_rounded, size: 12, color: Color(0xFFFE3434)),
-                              SizedBox(width: 3),
+                              const Icon(Icons.call_rounded, size: 12, color: Color(0xFFFE3434)),
+                              const SizedBox(width: 3),
                               Text(_tr('call', 'Call'),
-                                style: TextStyle(
+                                style: const TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w700,
                                   color: Color(0xFFFE3434),
@@ -1083,7 +1083,7 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                           border: Border.all(color: const Color(0x40FE3434)),
                         ),
                         child: Text(_tr('account_deleted_badge', 'Account Deleted'),
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 9.5,
                             fontWeight: FontWeight.w700,
                             color: Color(0xFFFE3434),
@@ -1350,10 +1350,10 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.delete_outline_rounded, size: 13, color: Color(0xFFFE3434)),
-                            SizedBox(width: 3),
+                            const Icon(Icons.delete_outline_rounded, size: 13, color: Color(0xFFFE3434)),
+                            const SizedBox(width: 3),
                             Text(_tr('delete', 'Delete'),
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFFE3434)),
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFFE3434)),
                             ),
                           ],
                         ),

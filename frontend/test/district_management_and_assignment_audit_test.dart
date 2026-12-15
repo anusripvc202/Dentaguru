@@ -1,11 +1,9 @@
 import 'package:dentaguru/core/constants/permissions.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/features/admin/presentation/screens/patient_details_screen.dart';
-import 'package:dentaguru/features/admin/presentation/widgets/gs_health_assignment_timeline_dialog.dart';
 import 'package:dentaguru/features/admin/presentation/widgets/gs_health_district_management_panel.dart';
 import 'package:dentaguru/features/admin/presentation/widgets/gs_health_district_reports_panel.dart';
 import 'package:dentaguru/features/admin/presentation/widgets/gs_health_patient_assignment_panel.dart';
-import 'package:dentaguru/features/admin/presentation/widgets/gs_health_sub_admin_district_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';

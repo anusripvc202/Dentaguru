@@ -1213,8 +1213,8 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: const Color(0xFFE2E8F0)),
               ),
-              child: Column(
-                children: const [
+              child: const Column(
+                children: [
                   Icon(Icons.person_off_outlined, size: 30, color: Color(0xFF94A3B8)),
                   SizedBox(height: 6),
                   Text(
@@ -1457,9 +1457,9 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(color: const Color(0x40012A58)),
                               ),
-                              child: Row(
+                              child: const Row(
                                 mainAxisSize: MainAxisSize.min,
-                                children: const [
+                                children: [
                                   Icon(Icons.check_circle_rounded, size: 12, color: Color(0xFF012A58)),
                                   SizedBox(width: 3),
                                   Text('Assigned', style: TextStyle(color: Color(0xFF012A58), fontSize: 10.5, fontWeight: FontWeight.bold)),
@@ -1823,8 +1823,8 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                 color: const Color(0xFFF8FAFC),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Row(
-                children: const [
+              child: const Row(
+                children: [
                   Icon(Icons.info_outline_rounded, size: 16, color: AppTheme.textMuted),
                   SizedBox(width: 8),
                   Expanded(

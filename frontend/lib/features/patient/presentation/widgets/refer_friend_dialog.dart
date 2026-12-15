@@ -151,11 +151,11 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(PatientLocaleService().t('refer_friend_grow'),
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppTheme.textDark),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppTheme.textDark),
                         overflow: TextOverflow.ellipsis,
                       ),
                       Text(PatientLocaleService().t('refer_friend_subtitle'),
-                        style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                        style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],
@@ -205,7 +205,7 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
                                 Text(PatientLocaleService().t('your_referral_code'),
-                                  style: TextStyle(
+                                  style: const TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.bold,
                                     letterSpacing: 1.1,
@@ -371,13 +371,13 @@ class _ReferFriendDialogState extends State<ReferFriendDialog> {
                               ),
                               child: Column(
                                 children: [
-                                  Icon(Icons.diversity_3_rounded, color: AppTheme.textMuted, size: 36),
-                                  SizedBox(height: 8),
+                                  const Icon(Icons.diversity_3_rounded, color: AppTheme.textMuted, size: 36),
+                                  const SizedBox(height: 8),
                                   Text(PatientLocaleService().t('no_referrals_yet'),
-                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark),
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.textDark),
                                   ),
-                                  SizedBox(height: 2),
-                                  Text(
+                                  const SizedBox(height: 2),
+                                  const Text(
                                     'Share your unique link via WhatsApp or SMS to invite family and friends to GS HEALTH.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(fontSize: 11, color: AppTheme.textMuted),

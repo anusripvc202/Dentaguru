@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 
 import 'package:dentaguru/core/models/medical_specialty_model.dart';
 import 'package:dentaguru/core/services/api_service.dart';
@@ -7,7 +6,6 @@ import 'package:dentaguru/core/services/session_service.dart';
 import 'package:dentaguru/features/auth/presentation/widgets/gs_health_registration_view.dart';
 import 'package:dentaguru/features/clinic/presentation/screens/clinic_profile_screen.dart';
 import 'package:dentaguru/features/clinic/presentation/widgets/clinic_department_selector.dart';
-import 'package:dentaguru/features/clinic/presentation/widgets/gs_health_clinic_views.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';

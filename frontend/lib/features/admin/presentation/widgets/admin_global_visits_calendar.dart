@@ -836,7 +836,7 @@ class _AdminGlobalVisitsCalendarSectionState extends State<AdminGlobalVisitsCale
                 constraints: const BoxConstraints(maxWidth: 185),
                 child: DropdownButtonFormField<String>(
                   key: const Key('admin_calendar_hospital_filter'),
-                  value: safeHospital,
+                  initialValue: safeHospital,
                   isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'Hospital / Clinic',
@@ -869,7 +869,7 @@ class _AdminGlobalVisitsCalendarSectionState extends State<AdminGlobalVisitsCale
                 constraints: const BoxConstraints(maxWidth: 185),
                 child: DropdownButtonFormField<String>(
                   key: const Key('admin_calendar_doctor_filter'),
-                  value: safeDoctor,
+                  initialValue: safeDoctor,
                   isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'Doctor',
@@ -899,7 +899,7 @@ class _AdminGlobalVisitsCalendarSectionState extends State<AdminGlobalVisitsCale
                 constraints: const BoxConstraints(maxWidth: 170),
                 child: DropdownButtonFormField<String>(
                   key: const Key('admin_calendar_specialty_filter'),
-                  value: safeSpecialty,
+                  initialValue: safeSpecialty,
                   isExpanded: true,
                   decoration: InputDecoration(
                     labelText: 'Specialty',

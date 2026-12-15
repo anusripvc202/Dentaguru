@@ -1490,9 +1490,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                   disabledBackgroundColor: primaryColor.withValues(alpha: 0.4),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                 ),
-                                child: Row(
+                                child: const Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
-                                  children: const [
+                                  children: [
                                     Text('Continue to Referral Details', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
                                     SizedBox(width: 8),
                                     Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
@@ -1517,9 +1517,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                             disabledBackgroundColor: primaryColor.withValues(alpha: 0.4),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           ),
-                          child: Row(
+                          child: const Row(
                             mainAxisAlignment: MainAxisAlignment.center,
-                            children: const [
+                            children: [
                               Text('Continue to Patient Details', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
                               SizedBox(width: 8),
                               Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
@@ -1575,7 +1575,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             ElevatedButton.icon(
               icon: const Icon(Icons.delete_forever_rounded, size: 16),
               label: const Text('Delete Doctor', style: TextStyle(fontWeight: FontWeight.bold)),
-              style: ElevatedButton.styleFrom(backgroundColor: Color(0xFFFE3434), foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
               onPressed: () async {
                 Navigator.of(dialogCtx).pop();
                 if (_selectedDoctor?.id == doc.id) {
@@ -1587,7 +1587,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text('🗑️ ${doc.name} deleted successfully.'),
-                      backgroundColor: Color(0xFFFE3434),
+                      backgroundColor: const Color(0xFFFE3434),
                     ),
                   );
                 }
@@ -1859,9 +1859,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Text(_tr('review_and_confirm', 'Review & Confirm'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
-                          SizedBox(width: 8),
-                          Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
+                          Text(_tr('review_and_confirm', 'Review & Confirm'), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                          const SizedBox(width: 8),
+                          const Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
                         ],
                       ),
                     ),
@@ -1964,9 +1964,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: Color(0xFFFE3434).withValues(alpha: 0.1),
+              color: const Color(0xFFFE3434).withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Color(0xFFFE3434).withValues(alpha: 0.3)),
+              border: Border.all(color: const Color(0xFFFE3434).withValues(alpha: 0.3)),
             ),
             child: Row(
               children: [
@@ -2078,9 +2078,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                           : Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Icon(Icons.check_circle_outline_rounded, size: 18, color: Colors.white),
-                                SizedBox(width: 8),
-                                Text(_tr('submit_referral', 'Submit Referral'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                                const Icon(Icons.check_circle_outline_rounded, size: 18, color: Colors.white),
+                                const SizedBox(width: 8),
+                                Text(_tr('submit_referral', 'Submit Referral'), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
                               ],
                             ),
                     ),
@@ -2143,9 +2143,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: Color(0xFFFE3434).withValues(alpha: 0.1),
+              color: const Color(0xFFFE3434).withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Color(0xFFFE3434).withValues(alpha: 0.3)),
+              border: Border.all(color: const Color(0xFFFE3434).withValues(alpha: 0.3)),
             ),
             child: Row(
               children: [
@@ -2211,8 +2211,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: const [
+                      const Row(
+                        children: [
                           Icon(Icons.assignment_rounded, size: 18, color: Color(0xFF012A58)),
                           SizedBox(width: 8),
                           Text(
@@ -2314,9 +2314,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                           : Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Icon(Icons.check_circle_outline_rounded, size: 18, color: Colors.white),
-                                SizedBox(width: 8),
-                                Text(_tr('send_referral', 'Send Referral'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                                const Icon(Icons.check_circle_outline_rounded, size: 18, color: Colors.white),
+                                const SizedBox(width: 8),
+                                Text(_tr('send_referral', 'Send Referral'), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
                               ],
                             ),
                     ),
@@ -2642,7 +2642,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 backgroundColor: primaryColor,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              child: Text(_tr('my_referrals', 'View My Referrals'), style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
+              child: Text(_tr('my_referrals', 'View My Referrals'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
             ),
           ),
           const SizedBox(height: 8),

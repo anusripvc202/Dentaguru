@@ -52,7 +52,7 @@ void main() {
     rating: 4.9,
   );
 
-  final testAvailability = DoctorAvailabilityModel(
+  const testAvailability = DoctorAvailabilityModel(
     dentistId: 'doc-kavya-1',
     date: '2026-12-08',
     dayOfWeek: 'Tuesday',
@@ -62,10 +62,10 @@ void main() {
     consultationType: 'In-Person',
     consultationDurationMinutes: 30,
     bufferMinutes: 10,
-    allSlots: const ['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM'],
-    bookedSlots: const ['09:00 AM'],
-    lockedSlots: const [],
-    availableSlots: const ['10:00 AM', '11:00 AM', '02:00 PM'],
+    allSlots: ['09:00 AM', '10:00 AM', '11:00 AM', '02:00 PM'],
+    bookedSlots: ['09:00 AM'],
+    lockedSlots: [],
+    availableSlots: ['10:00 AM', '11:00 AM', '02:00 PM'],
     isWorkingDay: true,
     modeEnabled: true,
     isBlocked: false,

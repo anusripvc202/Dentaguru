@@ -1420,6 +1420,8 @@ exports.createReferral = async (req, res) => {
             additionalNotes: rawAdditionalNotes,
             referralMessage,
             isFriendReferral: isFriendFlag,
+            isNewPatientReferral: isNewPatientFlag,
+            is_new_patient_referral: isNewPatientSnake,
             autoCreateReferredPatient,
             source: referralSource,
             doctorId: rawDoctorId,
@@ -1718,10 +1720,14 @@ exports.createReferral = async (req, res) => {
             }
         }
 
+        const explicitNewPatientRequested = req.body?.isNewPatient === true || req.body?.is_new_patient === true;
         // DOCTOR-TO-SPECIALIST REFERRAL VALIDATION:
-        // Doctors can refer BOTH existing associated patients AND completely new / unassociated
-        // walk-in patients directly to another specialist doctor (or clinic).
-        // Self-referrals and deleted patient accounts remain strictly blocked.
+        // - A logged-in doctor cannot refer to themselves.
+        // - When an explicit referredPatientId is supplied, it must belong to a verified patient of this doctor
+        //   (blocks cross-doctor patient ID hijacking).
+        // - When referring a new or unlisted patient (no explicit referredPatientId, or Add New Patient flow),
+        //   deleted accounts are still blocked, while non-associated / unregistered persons are allowed without
+        //   creating duplicate patient accounts.
         let authorizedDoctorPatient = null;
         if (callerIsDoctor) {
             if (cleanDoctorId) {
@@ -1745,9 +1751,15 @@ exports.createReferral = async (req, res) => {
                     message: 'Selected patient account has been deleted and cannot be referred.'
                 });
             }
-            if (ownershipCheck.authorized && ownershipCheck.patient) {
-                authorizedDoctorPatient = ownershipCheck.patient;
+            const allowUnlistedNewPatient = !explicitReferredPatientId || explicitNewPatientRequested;
+            if (!ownershipCheck.authorized && !allowUnlistedNewPatient) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'DOCTOR_PATIENT_ACCESS_DENIED',
+                    message: 'Access Denied: You can only refer patients who are associated with your practice.'
+                });
             }
+            authorizedDoctorPatient = ownershipCheck.authorized ? (ownershipCheck.patient || null) : null;
         }
 
         // STRICT CLINIC-PATIENT OWNERSHIP ENFORCEMENT (fallback guard if not already verified above):

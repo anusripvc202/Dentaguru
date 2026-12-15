@@ -951,7 +951,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                            ),
                                          ],
                                          Expanded(
-                                           child: ListView.builder(
+                                           child: RadioGroup<String>(
+                                             groupValue: selectedDoctor?.id,
+                                             onChanged: (val) {
+                                               if (val == null) return;
+                                               final match = filteredDoctors
+                                                   .where((d) => d.id == val)
+                                                   .firstOrNull;
+                                               if (match != null) {
+                                                 setModalState(() => selectedDoctor = match);
+                                               }
+                                             },
+                                             child: ListView.builder(
                                              itemCount: filteredDoctors.length,
                                              itemBuilder: (context, idx) {
                                                final doc = filteredDoctors[idx];
@@ -993,9 +1004,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                      children: [
                                                        Radio<String>(
                                                          value: doc.id,
-                                                         groupValue: selectedDoctor?.id,
                                                          activeColor: AppTheme.primaryBlue,
-                                                         onChanged: (val) => setModalState(() => selectedDoctor = doc),
                                                        ),
                                                        Expanded(
                                                           child: Column(
@@ -1085,6 +1094,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                  ),
                                                );
                                              },
+                                           ),
                                            ),
                                          ),
                                        ],
@@ -1639,15 +1649,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   icon: const Icon(Icons.logout_rounded, color: AppTheme.statusCancelText, size: 20),
                                   tooltip: 'Log Out',
                                   onPressed: () async {
+                                    final messenger = ScaffoldMessenger.of(context);
+                                    final router = GoRouter.of(context);
                                     await SessionService().clearSession();
                                     if (!mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
+                                    messenger.showSnackBar(
                                       const SnackBar(
                                         content: Text('Logged out of Admin Dashboard.'),
                                         duration: Duration(seconds: 2),
                                       ),
                                     );
-                                    context.go('/login');
+                                    router.go('/login');
                                   },
                                 ),
                               ],
@@ -4476,7 +4488,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           leading: Container(
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFFE3434).withOpacity(0.1),
+                              color: const Color(0xFFFE3434).withValues(alpha: 0.1),
                               shape: BoxShape.circle,
                             ),
                             child: const Icon(Icons.security_rounded, size: 18, color: Color(0xFFFE3434)),
@@ -4544,7 +4556,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   ),
                   borderRadius: BorderRadius.circular(16),
                   boxShadow: [
-                    BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 10, offset: const Offset(0, 4)),
+                    BoxShadow(color: Colors.black.withValues(alpha: 0.08), blurRadius: 10, offset: const Offset(0, 4)),
                   ],
                 ),
                 child: LayoutBuilder(
@@ -4767,13 +4779,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: unreadMsgs > 0 ? const Color(0xFFFE3434).withValues(alpha: 0.45) : const Color(0xFFE2E8F0)),
                         boxShadow: [
-                          BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 6, offset: const Offset(0, 2)),
+                          BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 6, offset: const Offset(0, 2)),
                         ],
                       ),
                       child: ListTile(
                         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                         leading: CircleAvatar(
-                          backgroundColor: AppTheme.primaryBlue.withOpacity(0.12),
+                          backgroundColor: AppTheme.primaryBlue.withValues(alpha: 0.12),
                           child: const Icon(Icons.forum_rounded, color: AppTheme.primaryBlue, size: 20),
                         ),
                         title: Column(
@@ -5330,6 +5342,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                 ),
                                 onPressed: () async {
+                                  final messenger = ScaffoldMessenger.of(context);
                                   final ok = await GsHealthSubAdminDistrictDialog.show(
                                     context,
                                     subAdmin: sa,
@@ -5337,7 +5350,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   );
                                   if (ok == true && mounted) {
                                     setState(() {});
-                                    ScaffoldMessenger.of(context).showSnackBar(
+                                    messenger.showSnackBar(
                                       SnackBar(
                                         content: Text('✓ Districts updated for "$name".'),
                                         backgroundColor: const Color(0xFF012A58),
@@ -5374,7 +5387,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 child: Container(
                                   padding: const EdgeInsets.all(7),
                                   decoration: BoxDecoration(
-                                    color: Color(0xFFFE3434).withValues(alpha: 0.08),
+                                    color: const Color(0xFFFE3434).withValues(alpha: 0.08),
                                     borderRadius: BorderRadius.circular(8),
                                   ),
                                   child: const Icon(Icons.delete_outline_rounded, color: Color(0xFFFE3434), size: 16),
@@ -5535,7 +5548,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           ElevatedButton.icon(
             icon: const Icon(Icons.delete_forever_rounded, size: 16),
             label: const Text('Delete Coordinator', style: TextStyle(fontWeight: FontWeight.bold)),
-            style: ElevatedButton.styleFrom(backgroundColor: Color(0xFFFE3434), foregroundColor: Colors.white),
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
             onPressed: () async {
               Navigator.of(ctx).pop();
               _problemService.removeSubAdminLocally(subAdminId);
@@ -5547,7 +5560,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text('🗑️ Coordinator "$name" removed successfully.'),
-                    backgroundColor: Color(0xFFFE3434),
+                    backgroundColor: const Color(0xFFFE3434),
                     duration: const Duration(seconds: 2),
                   ),
                 );
@@ -8802,6 +8815,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                     foregroundColor: Colors.white,
                   ),
                   onPressed: () async {
+                    final messenger = ScaffoldMessenger.of(context);
                     await _problemService.updateDoctorProfessionalProfile(
                       doctorId: doc.id,
                       specialty: selectedSpecialty,
@@ -8817,9 +8831,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                     );
                     if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
                     if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
+                      messenger.showSnackBar(
                         SnackBar(
-                          content: Text('⚡ Updated ${doc.name} (${selectedSpecialty}) profile, verification & slots!'),
+                          content: Text('⚡ Updated ${doc.name} ($selectedSpecialty) profile, verification & slots!'),
                           backgroundColor: const Color(0xFF012A58),
                         ),
                       );
@@ -8853,14 +8867,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             ElevatedButton.icon(
               icon: const Icon(Icons.delete_forever_rounded, size: 16),
               label: const Text('Remove Doctor', style: TextStyle(fontWeight: FontWeight.bold)),
-              style: ElevatedButton.styleFrom(backgroundColor: Color(0xFFFE3434), foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
               onPressed: () {
                 _problemService.removeDoctor(doc.id);
                 Navigator.of(dialogCtx).pop();
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text('🗑️ ${doc.name} removed from platform directory.'),
-                    backgroundColor: Color(0xFFFE3434),
+                    backgroundColor: const Color(0xFFFE3434),
                   ),
                 );
               },
@@ -9001,7 +9015,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
                       ),
                       SizedBox(height: 3),
-                      const Text(
+                      Text(
                         'All multi-specialty medical specialists registered on GS HEALTH • Tap any doctor to view profile & availability',
                         style: TextStyle(color: Colors.white70, fontSize: 11),
                       ),
@@ -9495,7 +9509,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               icon: const Icon(Icons.delete_outline_rounded, size: 16),
               label: const Text('Delete Permanently'),
               style: ElevatedButton.styleFrom(
-                backgroundColor: Color(0xFFFE3434),
+                backgroundColor: const Color(0xFFFE3434),
                 foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
@@ -9507,7 +9521,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   messenger.showSnackBar(
                     SnackBar(
                       content: Text('🗑️ Consultation request for "${req.patientName}" removed successfully.'),
-                      backgroundColor: Color(0xFFFE3434),
+                      backgroundColor: const Color(0xFFFE3434),
                       duration: const Duration(seconds: 3),
                     ),
                   );
@@ -12197,65 +12211,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     );
   }
 
-  Widget _buildDetailCard({
-    required String title,
-    required IconData icon,
-    required Color color,
-    required List<Map<String, String>> items,
-  }) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon, size: 16, color: color),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: color),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ...items.map((it) {
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 130,
-                    child: Text(
-                      it['label'] ?? '',
-                      style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      it['value'] ?? '—',
-                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.textDark),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }),
-        ],
-      ),
-    );
-  }
-
   // ==========================================
   // PANEL 2: PATIENTS MANAGEMENT DATA TABLE
   // ==========================================
@@ -12297,7 +12252,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             ElevatedButton.icon(
               icon: const Icon(Icons.delete_forever_rounded, size: 16),
               label: const Text('Remove Patient', style: TextStyle(fontWeight: FontWeight.bold)),
-              style: ElevatedButton.styleFrom(backgroundColor: Color(0xFFFE3434), foregroundColor: Colors.white),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
               onPressed: () {
                 setState(() {
                   _adminPatientsList.removeWhere((p) => p['email'] == email || p['name'] == name);
@@ -12307,7 +12262,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text('🗑️ Patient $name removed from directory.'),
-                    backgroundColor: Color(0xFFFE3434),
+                    backgroundColor: const Color(0xFFFE3434),
                   ),
                 );
               },
@@ -12599,9 +12554,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                               value: spec.isActive,
                               activeTrackColor: const Color(0xFF012A58),
                               onChanged: (val) async {
+                                final messenger = ScaffoldMessenger.of(context);
                                 await _problemService.toggleMedicalSpecialtyStatus(spec.id, val);
                                 if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
+                                  messenger.showSnackBar(
                                     SnackBar(
                                       content: Text(
                                         val
@@ -12760,6 +12716,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                     foregroundColor: Colors.white,
                   ),
                   onPressed: () async {
+                    final messenger = ScaffoldMessenger.of(context);
                     final name = nameCtrl.text.trim();
                     if (name.isEmpty) return;
                     final quals = qualCtrl.text.trim();
@@ -12790,7 +12747,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                     }
                     if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
                     if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
+                      messenger.showSnackBar(
                         SnackBar(
                           content: Text(existing == null ? '✅ Added $name specialty!' : '✅ Updated $name specialty!'),
                           backgroundColor: const Color(0xFF012A58),

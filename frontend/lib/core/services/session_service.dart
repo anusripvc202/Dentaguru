@@ -475,9 +475,7 @@ class SessionService {
   /// and role flags are synchronized BEFORE dashboard API calls run.
   Future<UserSession?> ensureAuthenticatedSession({bool forceRefresh = false}) async {
     UserSession? session = _cachedSession;
-    if (session == null) {
-      session = await restoreAppSession();
-    }
+    session ??= await restoreAppSession();
     if (session == null || session.isExpired) return null;
     if (forceRefresh || session.isAccessTokenExpiringSoon()) {
       session = await refreshAccessTokenIfNeeded(force: forceRefresh) ?? session;

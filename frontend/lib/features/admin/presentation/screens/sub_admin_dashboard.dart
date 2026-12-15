@@ -1941,7 +1941,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
   void _handleLogout(BuildContext context) async {
     await SessionService().clearSession();
     _service.clearSubAdminSession();
-    if (!mounted) return;
+    if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Logged out of Coordinator workspace.'),

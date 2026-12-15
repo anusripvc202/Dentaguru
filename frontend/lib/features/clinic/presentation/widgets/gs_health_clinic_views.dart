@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -6,7 +5,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/referral_model.dart';
-import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
@@ -1251,7 +1249,6 @@ class _ClinicActionListCard extends StatelessWidget {
   final Color borderColor;
   final String title;
   final String subtitle;
-  final int badgeCount;
   final VoidCallback onTap;
 
   const _ClinicActionListCard({
@@ -1262,7 +1259,6 @@ class _ClinicActionListCard extends StatelessWidget {
     required this.borderColor,
     required this.title,
     required this.subtitle,
-    this.badgeCount = 0,
     required this.onTap,
   });
 
@@ -1311,27 +1307,6 @@ class _ClinicActionListCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (badgeCount > 0) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.gsRed,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '$badgeCount',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                     const SizedBox(height: 2),
@@ -3680,9 +3655,9 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
   }
 
   Widget _buildCoverEmptyPlaceholder() {
-    return Column(
+    return const Column(
       mainAxisAlignment: MainAxisAlignment.center,
-      children: const [
+      children: [
         Icon(Icons.add_a_photo_outlined, size: 30, color: AppTheme.gsNavy),
         SizedBox(height: 6),
         Text(

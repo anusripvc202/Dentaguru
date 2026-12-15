@@ -332,7 +332,7 @@ class _GsHealthPatientSponsoredBannerState
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(PatientLocaleService().t('sponsored'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         color: Colors.white,
                         fontSize: 9.5,
                         fontWeight: FontWeight.w800,

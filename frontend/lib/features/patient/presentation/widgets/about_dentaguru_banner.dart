@@ -169,7 +169,7 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(PatientLocaleService().t('about_gs_health'),
-                                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
                                 ),
                                 const SizedBox(height: 3),
                                 Text(
@@ -193,7 +193,7 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
 
                     // Section: 3-Step Process
                     Text(PatientLocaleService().t('how_it_works_3_steps'),
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
                     ),
                     const SizedBox(height: 12),
 
@@ -227,7 +227,7 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
 
                     // Section: Key Patient Benefits
                     Text(PatientLocaleService().t('why_trust_gs_health'),
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.textDark),
                     ),
                     const SizedBox(height: 12),
 
@@ -256,7 +256,7 @@ class _AboutDentaGuruBannerState extends State<AboutDentaGuruBanner> {
                     // CTA Button
                     ElevatedButton.icon(
                       icon: const Icon(Icons.calendar_month_rounded, size: 18),
-                      label: Text(PatientLocaleService().t('book_medical_consultation_now'), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                      label: Text(PatientLocaleService().t('book_medical_consultation_now'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppTheme.primaryBlue,
                         foregroundColor: Colors.white,
