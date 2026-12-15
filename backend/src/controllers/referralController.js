@@ -3689,16 +3689,26 @@ exports.getAllReferralsAdmin = async (req, res) => {
         const rawReferrals = await Referral.find();
         let populatedList = [];
 
-        for (const ref of rawReferrals) {
-            if (isCallerSubAdmin) {
-                const patientLoc = await resolveReferralPatientLocationStrict(ref);
-                const check = SubAdminDistrict.canSubAdminAccessPatientSync(subAdminAssignedDistricts, patientLoc);
-                if (!check.allowed) {
-                    continue;
-                }
+        const BATCH_SIZE = 8;
+        for (let i = 0; i < rawReferrals.length; i += BATCH_SIZE) {
+            const batch = rawReferrals.slice(i, i + BATCH_SIZE);
+            const batchResults = await Promise.all(
+                batch.map(async (ref) => {
+                    if (isCallerSubAdmin) {
+                        const patientLoc = await resolveReferralPatientLocationStrict(ref);
+                        const check = SubAdminDistrict.canSubAdminAccessPatientSync(subAdminAssignedDistricts, patientLoc);
+                        if (!check.allowed) {
+                            return null;
+                        }
+                    }
+                    const item = await populateReferralData(ref);
+                    if (item && !isReferralForDeletedAccount(item)) return item;
+                    return null;
+                })
+            );
+            for (const item of batchResults) {
+                if (item) populatedList.push(item);
             }
-            const item = await populateReferralData(ref);
-            if (item && !isReferralForDeletedAccount(item)) populatedList.push(item);
         }
 
         // Optional State, District, Status, and Search Filters

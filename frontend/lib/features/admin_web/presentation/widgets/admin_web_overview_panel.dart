@@ -882,6 +882,7 @@ class _EnterpriseKpiCard extends StatelessWidget {
                   Expanded(
                     child: isLoading && data.value == null
                         ? Container(
+                            key: Key('admin_web_stat_loading_${data.id}'),
                             width: 44,
                             height: 24,
                             decoration: BoxDecoration(
@@ -890,7 +891,8 @@ class _EnterpriseKpiCard extends StatelessWidget {
                             ),
                           )
                         : Text(
-                            data.restricted ? '—' : '${data.value ?? 0}',
+                            (data.restricted || data.value == null) ? '—' : '${data.value}',
+                            key: Key('admin_web_stat_value_${data.id}'),
                             style: TextStyle(
                               fontSize: 25,
                               height: 1.05,

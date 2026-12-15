@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../../core/models/user_session.dart';
 import '../../core/services/api_service.dart';
 import '../../core/services/session_service.dart';
+import 'admin_web_metrics_service.dart';
 import 'admin_web_router.dart';
 
 /// GS HEALTH — Dedicated Admin Web Session & Token Recovery Guard
@@ -230,6 +231,7 @@ class AdminWebSessionGuard {
         : 'Your administrator session has expired. Please sign in again with your registered mobile number and OTP.';
     final future = () async {
       ApiService().clearAuthToken();
+      AdminWebMetricsService().reset(notify: false);
       try {
         await SessionService()
             .clearSession(notifyBackend: false)

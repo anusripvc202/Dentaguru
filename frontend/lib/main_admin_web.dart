@@ -5,6 +5,7 @@ import 'core/services/patient_problem_service.dart';
 import 'core/services/session_service.dart';
 import 'core/services/supabase_service.dart';
 import 'core/theme/app_theme.dart';
+import 'features/admin_web/admin_web_metrics_service.dart';
 import 'features/admin_web/admin_web_portal_scope.dart';
 import 'features/admin_web/admin_web_router.dart';
 import 'features/admin_web/admin_web_session_guard.dart';
@@ -66,6 +67,10 @@ class _AdminWebAppState extends State<AdminWebApp> with WidgetsBindingObserver {
           if (isMainAdminRole(session.role)) {
             unawaited(SessionService().bindRealtimeSession(session));
           }
+          AdminWebMetricsService().scheduleDebouncedRefresh(
+            delay: const Duration(milliseconds: 250),
+            force: true,
+          );
           unawaited(PatientProblemService().syncNotificationsFromApi());
         }
       }));

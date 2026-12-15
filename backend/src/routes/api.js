@@ -19,6 +19,7 @@ const doctorActivityCalendar = require('../controllers/doctorActivityCalendarCon
 const requestsReferralsCalendar = require('../controllers/requestsReferralsCalendarController');
 const adminActivityCalendar = require('../controllers/adminActivityCalendarController');
 const adminDataExport = require('../controllers/adminDataExportController');
+const adminDashboardMetrics = require('../controllers/adminDashboardMetricsController');
 const locations = require('../controllers/locationController');
 
 // Middlewares
@@ -401,6 +402,11 @@ router.get('/admin/reports/specialties', authenticateJWT, requireMainAdmin, spec
 // ─────────────────────────────────────────────
 // 12. ADMIN ACTIVITY CALENDAR (DAILY QUICK REVIEW) & COMPLETE DATA EXPORT
 // ─────────────────────────────────────────────
+router.get(
+    '/admin/dashboard-metrics',
+    authenticateJWT,
+    adminDashboardMetrics.getAdminDashboardMetrics
+);
 router.get(
     '/admin/activity-calendar',
     authenticateJWT,

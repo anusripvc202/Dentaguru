@@ -7,6 +7,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
+import '../../admin_web_metrics_service.dart';
 import '../../admin_web_router.dart';
 import '../../admin_web_session_guard.dart';
 
@@ -304,6 +305,29 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
     final realtimeExpRaw = (res['realtimeTokenExpiresAt'] ?? '').toString().trim();
     final realtimeExp = realtimeExpRaw.isNotEmpty ? DateTime.tryParse(realtimeExpRaw) : null;
 
+    // Save authenticated session & hydrate Bearer token BEFORE triggering any Admin API syncs
+    // so initial requests never execute unauthenticated or cache a 401/403 failure.
+    await SessionService().saveSession(
+      token: token,
+      refreshToken: refreshToken.isNotEmpty ? refreshToken : null,
+      sessionId: sessionId.isNotEmpty ? sessionId : null,
+      role: isSubAdmin ? 'Sub-Admin' : 'ADMIN',
+      userId: userId,
+      email: userEmail,
+      phone: userPhone,
+      name: userName,
+      realtimeToken: realtimeToken.isNotEmpty ? realtimeToken : null,
+      realtimeTokenExpiresAt: realtimeExp,
+      metadata: {
+        ...rawUser,
+        'accountUserId': userId,
+        'isSubAdmin': isSubAdmin,
+        'portal': 'admin_web',
+      },
+    );
+    AdminWebSessionGuard().onFreshAdminLogin(token: token);
+    AdminWebMetricsService().reset(notify: false);
+
     if (isSubAdmin) {
       final perms = rawUser['permissions'] is List
           ? List<String>.from((rawUser['permissions'] as List).map((e) => e.toString()))
@@ -325,25 +349,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       PatientProblemService().setAdminMode(true);
     }
 
-    await SessionService().saveSession(
-      token: token,
-      refreshToken: refreshToken.isNotEmpty ? refreshToken : null,
-      sessionId: sessionId.isNotEmpty ? sessionId : null,
-      role: isSubAdmin ? 'Sub-Admin' : 'ADMIN',
-      userId: userId,
-      email: userEmail,
-      phone: userPhone,
-      name: userName,
-      realtimeToken: realtimeToken.isNotEmpty ? realtimeToken : null,
-      realtimeTokenExpiresAt: realtimeExp,
-      metadata: {
-        ...rawUser,
-        'accountUserId': userId,
-        'isSubAdmin': isSubAdmin,
-        'portal': 'admin_web',
-      },
-    );
-    AdminWebSessionGuard().onFreshAdminLogin(token: token);
+    unawaited(AdminWebMetricsService().refreshMetrics(force: true));
     _otpController.clear();
 
     final targetRoute = isSubAdmin ? '/sub-admin' : '/admin';
