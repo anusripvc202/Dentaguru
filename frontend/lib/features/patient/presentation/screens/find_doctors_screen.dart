@@ -75,8 +75,11 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
   final Set<String> _selectedLanguages = <String>{};
   List<String> _backendDoctorLanguages = [];
   List<DoctorModel>? _backendFilteredDoctors;
+  String _lastBackendQueryKey = '';
   int _filterRequestSeq = 0;
   Timer? _filterDebounce;
+  bool _isSearchingBackend = false;
+  String? _filterError;
   bool _isUsingMyLocation = false;
   bool _onlineOnlyFilter = false;
   String _selectedConsultationMode = 'All'; // 'All', 'Online', 'Offline'
@@ -238,6 +241,22 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
   }
 
+  String get _currentBackendQueryKey {
+    final sortedLangs = _selectedLanguages.toList()..sort();
+    return [
+      _searchQuery.trim().toLowerCase(),
+      _cityFilter.trim().toLowerCase(),
+      _pincodeFilter.trim().toLowerCase(),
+      _selectedSpecialty.trim().toLowerCase(),
+      _onlineOnlyFilter ? '1' : '0',
+      _selectedConsultationMode,
+      _formattedSelectedDateYmd ?? '',
+      _selectedSlotFilter,
+      _isUsingMyLocation ? '1' : '0',
+      sortedLangs.join(','),
+    ].join('|');
+  }
+
   void _resetAllFilters() {
     _filterDebounce?.cancel();
     _searchController.clear();
@@ -255,6 +274,9 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
       _onlineOnlyFilter = false;
       _selectedConsultationMode = 'All';
       _backendFilteredDoctors = null;
+      _lastBackendQueryKey = '';
+      _isSearchingBackend = false;
+      _filterError = null;
       _visibleCount = _pageSize;
       _filterRequestSeq++;
     });
@@ -296,33 +318,48 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
 
   void _triggerBackendFilterFetch({bool debounce = false}) {
     _filterDebounce?.cancel();
-    // Always discard previous backend filter snapshot so changing filters never shows stale results.
-    if (_backendFilteredDoctors != null) {
+    final int scheduledSeq = ++_filterRequestSeq;
+    if (!_hasActiveBackendFilters || (!widget.isAdminView && _doctorTabFilter == 1)) {
       if (mounted) {
         setState(() {
           _backendFilteredDoctors = null;
+          _lastBackendQueryKey = '';
+          _isSearchingBackend = false;
+          _filterError = null;
         });
       } else {
         _backendFilteredDoctors = null;
+        _lastBackendQueryKey = '';
+        _isSearchingBackend = false;
+        _filterError = null;
       }
-    }
-    if (!_hasActiveBackendFilters || (!widget.isAdminView && _doctorTabFilter == 1)) {
-      _filterRequestSeq++;
       return;
     }
+
+    if (mounted) {
+      setState(() {
+        _isSearchingBackend = true;
+        _filterError = null;
+      });
+    } else {
+      _isSearchingBackend = true;
+      _filterError = null;
+    }
+
     if (debounce) {
       _filterDebounce = Timer(const Duration(milliseconds: 220), () {
-        if (mounted) {
-          _fetchFilteredDoctorsFromBackend();
+        if (mounted && scheduledSeq == _filterRequestSeq) {
+          _fetchFilteredDoctorsFromBackend(expectedSeq: scheduledSeq);
         }
       });
     } else {
-      _fetchFilteredDoctorsFromBackend();
+      _fetchFilteredDoctorsFromBackend(expectedSeq: scheduledSeq);
     }
   }
 
-  Future<void> _fetchFilteredDoctorsFromBackend() async {
-    final seq = ++_filterRequestSeq;
+  Future<void> _fetchFilteredDoctorsFromBackend({int? expectedSeq}) async {
+    final seq = expectedSeq ?? ++_filterRequestSeq;
+    final queryKeySnapshot = _currentBackendQueryKey;
     final specClean = _selectedSpecialty.trim();
     final effectiveSpec = (specClean.isEmpty ||
             specClean.toLowerCase() == 'all' ||
@@ -335,8 +372,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         patient.longitude != null;
 
     try {
-      final api = ApiService();
-      final remoteDocs = await _patientService.fetchDoctorsFiltered(
+      final result = await _patientService.fetchDoctorsFilteredWithResult(
         city: _cityFilter.trim().isNotEmpty ? _cityFilter.trim() : null,
         pincode: _pincodeFilter.trim().isNotEmpty ? _pincodeFilter.trim() : null,
         specialty: effectiveSpec,
@@ -351,16 +387,63 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         includeUnavailable: !_onlineOnlyFilter,
       );
       if (!mounted || seq != _filterRequestSeq) return;
-      if (api.lastFetchDentistsSucceeded) {
+      if (!_hasActiveBackendFilters || (!widget.isAdminView && _doctorTabFilter == 1)) {
+        setState(() {
+          _backendFilteredDoctors = null;
+          _lastBackendQueryKey = '';
+          _isSearchingBackend = false;
+          _filterError = null;
+        });
+        return;
+      }
+
+      final remoteDocs = List<DoctorModel>.from((result['doctors'] as List?) ?? const <DoctorModel>[]);
+      final availLangs = List<String>.from((result['availableLanguages'] as List?) ?? const <String>[]);
+      final isSuccess = result['success'] == true;
+      final isAuthoritative = result['isAuthoritative'] == true;
+
+      if (isSuccess && (isAuthoritative || remoteDocs.isNotEmpty)) {
         setState(() {
           _backendFilteredDoctors = remoteDocs;
-          if (api.lastAvailableDoctorLanguages.isNotEmpty) {
-            _backendDoctorLanguages = api.lastAvailableDoctorLanguages;
+          _lastBackendQueryKey = queryKeySnapshot;
+          _isSearchingBackend = false;
+          _filterError = null;
+          if (availLangs.isNotEmpty) {
+            _backendDoctorLanguages = availLangs;
           }
+        });
+      } else {
+        final requiresAuthoritativeBackend =
+            DoctorSearchHelper.normalizePhoneQuery(_searchQuery.trim()) != null ||
+                _patientService.allDoctors.isEmpty;
+        setState(() {
+          _isSearchingBackend = false;
+          // Preserve existing matching doctors ONLY when retrying/refreshing the same query;
+          // clear stale doctors if the user switched to a different search query that failed.
+          if (_lastBackendQueryKey != queryKeySnapshot) {
+            _backendFilteredDoctors = null;
+          }
+          _filterError = (requiresAuthoritativeBackend &&
+                  (_backendFilteredDoctors == null || _backendFilteredDoctors!.isEmpty))
+              ? (result['message']?.toString() ?? 'Unable to reach search service right now.')
+              : null;
         });
       }
     } catch (_) {
-      // Keep local filtering fallback active when backend API is unreachable
+      if (!mounted || seq != _filterRequestSeq) return;
+      final requiresAuthoritativeBackend =
+          DoctorSearchHelper.normalizePhoneQuery(_searchQuery.trim()) != null ||
+              _patientService.allDoctors.isEmpty;
+      setState(() {
+        _isSearchingBackend = false;
+        if (_lastBackendQueryKey != queryKeySnapshot) {
+          _backendFilteredDoctors = null;
+        }
+        _filterError = (requiresAuthoritativeBackend &&
+                (_backendFilteredDoctors == null || _backendFilteredDoctors!.isEmpty))
+            ? 'Unable to reach search service right now.'
+            : null;
+      });
     }
   }
 
@@ -391,10 +474,16 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         });
       }
       if (_hasActiveBackendFilters && (widget.isAdminView || _doctorTabFilter == 0)) {
-        _backendFilteredDoctors = null;
-        await _fetchFilteredDoctorsFromBackend();
+        // Never wipe already-matched search results during a background sync completion.
+        // Only re-fetch if results haven't loaded for the current query/filter state or had an error.
+        if (_backendFilteredDoctors == null ||
+            _lastBackendQueryKey != _currentBackendQueryKey ||
+            _filterError != null) {
+          await _fetchFilteredDoctorsFromBackend(expectedSeq: _filterRequestSeq);
+        }
       } else {
         _backendFilteredDoctors = null;
+        _lastBackendQueryKey = '';
       }
     } catch (e) {
       if (mounted) {
@@ -835,13 +924,16 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                   const SizedBox(height: 10),
                   _buildOnlineAvailabilityFilterRow(),
                   const SizedBox(height: 16),
-                  if (_isSyncing && allDocs.isEmpty)
+                  if ((_isSyncing && allDocs.isEmpty) ||
+                      (_isSearchingBackend && filteredDocs.isEmpty && _backendFilteredDoctors == null))
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 48),
                       child: Center(child: CircularProgressIndicator()),
                     )
                   else if (_syncError != null && allDocs.isEmpty)
                     _buildErrorState(_syncError!)
+                  else if (_filterError != null && filteredDocs.isEmpty && !isFavTab)
+                    _buildErrorState(_filterError!, onRetry: _triggerBackendFilterFetch)
                   else if (filteredDocs.isEmpty)
                     _buildEmptyState()
                   else
@@ -2230,7 +2322,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     );
   }
 
-  Widget _buildErrorState(String errorMessage) {
+  Widget _buildErrorState(String errorMessage, {VoidCallback? onRetry}) {
     return Container(
       key: const Key('find_doctors_error_state'),
       width: double.infinity,
@@ -2256,7 +2348,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
           const SizedBox(height: 14),
           ElevatedButton.icon(
             key: const Key('find_doctors_retry_button'),
-            onPressed: _refreshDoctorsIfNeeded,
+            onPressed: onRetry ?? _refreshDoctorsIfNeeded,
             icon: const Icon(Icons.refresh_rounded, size: 16),
             label: Text(_tr('retry', 'Retry')),
             style: ElevatedButton.styleFrom(

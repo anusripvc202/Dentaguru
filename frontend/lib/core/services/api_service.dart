@@ -1661,10 +1661,10 @@ class ApiService {
     bool includeUnavailable,
   })? debugFetchDentistsOverride;
 
-  /// Fetch live dentists directory via Express Backend API first (enforces availability ON/OFF,
-  /// Admin approval, date/slot availability, consultation mode, India-wide location & pagination)
-  /// with direct Supabase fallback when Express is unreachable.
-  Future<List<dynamic>> fetchDentists({
+  /// Fetch live dentists directory with explicit status metadata so callers can distinguish
+  /// authoritative Express responses from non-authoritative fallbacks or transient failures
+  /// without racing on shared singleton state.
+  Future<Map<String, dynamic>> fetchDentistsWithStatus({
     String? state,
     String? city,
     String? pincode,
@@ -1702,7 +1702,16 @@ class ApiService {
       );
       _lastFetchDentistsTotal = res.length;
       _lastFetchDentistsHasMore = false;
-      return res;
+      return {
+        'success': true,
+        'isAuthoritative': true,
+        'fromFallback': false,
+        'dentists': res,
+        'total': res.length,
+        'hasMore': false,
+        'page': page ?? 1,
+        'availableLanguages': _lastAvailableDoctorLanguages,
+      };
     }
     final selectedLangs = <String>[
       if (languages != null)
@@ -1711,7 +1720,8 @@ class ApiService {
         ...language.split(',').map((l) => l.trim()).where((l) => l.isNotEmpty && l.toLowerCase() != 'any language'),
     ];
 
-    // 1. Express backend API first (authoritative eligibility, availability, language, date/slot & pagination filtering)
+    // 1. Express backend API first (authoritative eligibility, availability, registered-phone search, language, date/slot & pagination filtering)
+    String? expressErrorMessage;
     try {
       final params = <String, String>{};
       if (state != null && state.trim().isNotEmpty) params['state'] = state.trim();
@@ -1745,25 +1755,47 @@ class ApiService {
       if (includeUnavailable) params['includeUnavailable'] = 'true';
 
       final uri = Uri.parse('${ApiConstants.baseUrl}/dentists').replace(queryParameters: params.isNotEmpty ? params : null);
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         final availLangs = data['availableLanguages'];
+        final resolvedLangs = availLangs is List
+            ? deduplicateLanguages(availLangs)
+            : _lastAvailableDoctorLanguages;
         if (availLangs is List) {
-          _lastAvailableDoctorLanguages = deduplicateLanguages(availLangs);
+          _lastAvailableDoctorLanguages = resolvedLangs;
         }
         final list = data['dentists'] ?? data['doctors'] ?? [];
         if (list is List) {
+          final parsedList = List<dynamic>.from(list);
+          final parsedTotal = int.tryParse((data['total'] ?? parsedList.length).toString()) ?? parsedList.length;
+          final parsedHasMore = data['hasMore'] == true;
+          final parsedPage = int.tryParse((data['page'] ?? (page ?? 1)).toString()) ?? (page ?? 1);
           _lastFetchDentistsSucceeded = true;
-          _lastFetchDentistsTotal = int.tryParse((data['total'] ?? list.length).toString()) ?? list.length;
-          _lastFetchDentistsHasMore = data['hasMore'] == true;
-          _lastFetchDentistsPage = int.tryParse((data['page'] ?? (page ?? 1)).toString()) ?? (page ?? 1);
-          return list;
+          _lastFetchDentistsTotal = parsedTotal;
+          _lastFetchDentistsHasMore = parsedHasMore;
+          _lastFetchDentistsPage = parsedPage;
+          return {
+            'success': true,
+            'isAuthoritative': true,
+            'fromFallback': false,
+            'dentists': parsedList,
+            'total': parsedTotal,
+            'hasMore': parsedHasMore,
+            'page': parsedPage,
+            'availableLanguages': resolvedLangs,
+          };
         }
       }
+      expressErrorMessage = 'Unable to reach search service right now (HTTP ${response.statusCode}).';
     } catch (e) {
       debugPrint('Fetch dentists API notice: $e');
+      expressErrorMessage = 'Unable to reach search service right now.';
     }
+
+    final bool isPhoneSearch = search != null &&
+        search.trim().isNotEmpty &&
+        DoctorSearchHelper.normalizePhoneQuery(search.trim()) != null;
 
     // 2. Direct Supabase fallback (when Express is unreachable)
     try {
@@ -1816,6 +1848,18 @@ class ApiService {
           });
         }
         final fullList = List<dynamic>.from(filtered);
+        if (isPhoneSearch && fullList.isEmpty) {
+          return {
+            'success': false,
+            'isAuthoritative': false,
+            'fromFallback': true,
+            'dentists': const <dynamic>[],
+            'total': 0,
+            'hasMore': false,
+            'page': page ?? 1,
+            'message': expressErrorMessage,
+          };
+        }
         _lastFetchDentistsSucceeded = true;
         _lastFetchDentistsTotal = fullList.length;
         if (limit != null && limit > 0) {
@@ -1826,15 +1870,82 @@ class ApiService {
               : <dynamic>[];
           _lastFetchDentistsHasMore = (start + paged.length) < fullList.length;
           _lastFetchDentistsPage = safePage;
-          return paged;
+          return {
+            'success': true,
+            'isAuthoritative': !isPhoneSearch,
+            'fromFallback': true,
+            'dentists': paged,
+            'total': fullList.length,
+            'hasMore': _lastFetchDentistsHasMore,
+            'page': safePage,
+          };
         }
         _lastFetchDentistsHasMore = false;
-        return fullList;
+        return {
+          'success': true,
+          'isAuthoritative': !isPhoneSearch,
+          'fromFallback': true,
+          'dentists': fullList,
+          'total': fullList.length,
+          'hasMore': false,
+          'page': page ?? 1,
+        };
       }
     } catch (e) {
       debugPrint('Supabase direct fetch dentists notice: $e');
     }
-    return [];
+    return {
+      'success': false,
+      'isAuthoritative': false,
+      'fromFallback': true,
+      'dentists': const <dynamic>[],
+      'total': 0,
+      'hasMore': false,
+      'page': page ?? 1,
+      'message': expressErrorMessage,
+    };
+  }
+
+  /// Fetch live dentists directory via Express Backend API first (enforces availability ON/OFF,
+  /// Admin approval, date/slot availability, consultation mode, India-wide location & pagination)
+  /// with direct Supabase fallback when Express is unreachable.
+  Future<List<dynamic>> fetchDentists({
+    String? state,
+    String? city,
+    String? pincode,
+    String? specialty,
+    String? availability,
+    String? consultationMode,
+    String? date,
+    String? timeSlot,
+    String? language,
+    List<String>? languages,
+    String? search,
+    double? patientLat,
+    double? patientLng,
+    int? page,
+    int? limit,
+    bool includeUnavailable = false,
+  }) async {
+    final res = await fetchDentistsWithStatus(
+      state: state,
+      city: city,
+      pincode: pincode,
+      specialty: specialty,
+      availability: availability,
+      consultationMode: consultationMode,
+      date: date,
+      timeSlot: timeSlot,
+      language: language,
+      languages: languages,
+      search: search,
+      patientLat: patientLat,
+      patientLng: patientLng,
+      page: page,
+      limit: limit,
+      includeUnavailable: includeUnavailable,
+    );
+    return List<dynamic>.from((res['dentists'] as List?) ?? const []);
   }
 
   @visibleForTesting
@@ -8197,7 +8308,8 @@ class ApiService {
   })? debugSearchReferralTargetsOverride;
 
   /// Unified backend search for Refer a Friend: searches doctors (name, speciality, clinic,
-  /// pincode, address) AND clinics (name, pincode, address, associated doctors).
+  /// pincode, address, registered/clinic mobile) AND clinics (name, pincode, address, associated doctors),
+  /// with resilient fallback to `/dentists?search=...` when `/referrals/search` encounters transient issues.
   Future<Map<String, dynamic>> searchReferralTargets({
     required String query,
     String specialty = '',
@@ -8216,7 +8328,7 @@ class ApiService {
       final uri = Uri.parse('${ApiConstants.baseUrl}/referrals/search').replace(
         queryParameters: params.isEmpty ? null : params,
       );
-      final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
+      final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
         if (decoded is Map<String, dynamic>) {
@@ -8226,17 +8338,33 @@ class ApiService {
           return Map<String, dynamic>.from(decoded);
         }
       }
-      return {
-        'success': false,
-        'message': 'Search request returned status ${response.statusCode}.',
-      };
+      debugPrint('Unified referral search non-200 (${response.statusCode}); attempting fallback search.');
     } catch (e) {
       debugPrint('Unified referral search API notice: $e');
-      return {
-        'success': false,
-        'message': 'Unable to reach search service right now.',
-      };
     }
+
+    // Resilient fallback: query Express `/dentists?search=...` (supports registered doctor phones cleanly)
+    try {
+      final docRes = await fetchDentistsWithStatus(
+        search: cleanQ.isNotEmpty ? cleanQ : null,
+        specialty: (cleanSpec.isNotEmpty && cleanSpec.toLowerCase() != 'all') ? cleanSpec : null,
+        includeUnavailable: false,
+      );
+      final docs = List<dynamic>.from((docRes['dentists'] as List?) ?? const []);
+      if (docRes['success'] == true && (docRes['isAuthoritative'] == true || docs.isNotEmpty)) {
+        return {
+          'success': true,
+          'doctors': docs,
+          'clinics': const <dynamic>[],
+          'fromFallback': true,
+        };
+      }
+    } catch (_) {}
+
+    return {
+      'success': false,
+      'message': 'Unable to reach search service right now.',
+    };
   }
 
   /// Test-only hook to simulate or stub referral creation without live HTTP.

@@ -190,30 +190,34 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   void _onSearchChanged() {
     final nextQuery = _searchController.text.trim().toLowerCase();
     if (nextQuery == _searchQuery) return;
+    _searchDebounce?.cancel();
+    final int scheduledEpoch = ++_searchRequestEpoch;
     setState(() {
       _searchQuery = nextQuery;
       _searchErrorMessage = null;
       if (nextQuery.isEmpty) {
-        _searchRequestEpoch++;
         _isSearchingBackend = false;
         _remoteSearchDoctors = const [];
         _remoteSearchClinics = const [];
         _remoteClinicDoctorNames.clear();
+      } else {
+        _isSearchingBackend = true;
       }
     });
 
-    _searchDebounce?.cancel();
     if (nextQuery.isNotEmpty) {
       _searchDebounce = Timer(const Duration(milliseconds: 220), () {
-        _performBackendSearch(nextQuery);
+        if (mounted && scheduledEpoch == _searchRequestEpoch) {
+          _performBackendSearch(nextQuery, expectedEpoch: scheduledEpoch);
+        }
       });
     }
   }
 
-  Future<void> _performBackendSearch(String query) async {
+  Future<void> _performBackendSearch(String query, {int? expectedEpoch}) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
-    final reqEpoch = ++_searchRequestEpoch;
+    final reqEpoch = expectedEpoch ?? ++_searchRequestEpoch;
     if (mounted) {
       setState(() {
         _isSearchingBackend = true;
@@ -279,6 +283,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       } else {
         setState(() {
           _isSearchingBackend = false;
+          _remoteSearchDoctors = const [];
+          _remoteSearchClinics = const [];
+          _remoteClinicDoctorNames.clear();
           // Only show an error banner if local directory also has zero matches
           final localHasMatches = _getLocalFilteredDoctors().isNotEmpty || _getLocalFilteredClinics().isNotEmpty;
           _searchErrorMessage = localHasMatches
@@ -291,6 +298,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       final localHasMatches = _getLocalFilteredDoctors().isNotEmpty || _getLocalFilteredClinics().isNotEmpty;
       setState(() {
         _isSearchingBackend = false;
+        _remoteSearchDoctors = const [];
+        _remoteSearchClinics = const [];
+        _remoteClinicDoctorNames.clear();
         _searchErrorMessage = localHasMatches
             ? null
             : 'Unable to reach search service. Please check your connection and try again.';
@@ -388,6 +398,14 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     if (_searchQuery.isNotEmpty && _remoteSearchDoctors.isNotEmpty) {
       for (final rDoc in _remoteSearchDoctors) {
         if (!rDoc.isAvailable || !rDoc.isPubliclyEligible) continue;
+        if (_selectedSpecialty != 'All' &&
+            !MedicalSpecialtyModel.matchesSpecialtyFilter(
+              rDoc.specialty,
+              _selectedSpecialty,
+              specialties: _patientService.specialties,
+            )) {
+          continue;
+        }
         final alreadyIn = merged.any(
           (d) => (rDoc.id.isNotEmpty && d.id == rDoc.id) ||
               (d.name.toLowerCase() == rDoc.name.toLowerCase() &&
@@ -1352,6 +1370,10 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                                     _selectedSpecialty = spec;
                                     _errorMessage = null;
                                   });
+                                  final activeQuery = _searchController.text.trim();
+                                  if (activeQuery.isNotEmpty) {
+                                    _performBackendSearch(activeQuery);
+                                  }
                                 },
                               ),
                             );
@@ -1509,7 +1531,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                               ),
                               TextButton(
                                 key: const Key('referral_search_retry_btn'),
-                                onPressed: () => _performBackendSearch(_searchQuery),
+                                onPressed: () => _performBackendSearch(_searchController.text.trim()),
                                 child: Text(PatientLocaleService().t('retry'), style: const TextStyle(fontWeight: FontWeight.bold)),
                               ),
                             ],

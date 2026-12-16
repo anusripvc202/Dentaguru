@@ -6220,10 +6220,8 @@ class PatientProblemService extends ChangeNotifier {
     }
   }
 
-  /// Fetch doctors from API filtered by state, city, pincode, specialty, availability,
-  /// consultationMode, date, timeSlot, language, search, coordinates and pagination.
-  /// Returns filtered list without modifying the global [_allDoctors] cache.
-  Future<List<DoctorModel>> fetchDoctorsFiltered({
+  /// Fetch doctors from API with explicit success/authority flags without mutating [_allDoctors].
+  Future<Map<String, dynamic>> fetchDoctorsFilteredWithResult({
     String? state,
     String? city,
     String? pincode,
@@ -6242,7 +6240,7 @@ class PatientProblemService extends ChangeNotifier {
     bool includeUnavailable = false,
   }) async {
     try {
-      final apiDentists = await ApiService().fetchDentists(
+      final apiRes = await ApiService().fetchDentistsWithStatus(
         state: state,
         city: city,
         pincode: pincode,
@@ -6260,10 +6258,12 @@ class PatientProblemService extends ChangeNotifier {
         limit: limit,
         includeUnavailable: includeUnavailable,
       );
+      final apiDentists = List<dynamic>.from((apiRes['dentists'] as List?) ?? const []);
       final filtered = <DoctorModel>[];
       final seenIds = <String>{};
       final seenUserIds = <String>{};
       for (final dMap in apiDentists) {
+        if (dMap is! Map) continue;
         final id = (dMap['id']?.toString() ?? dMap['_id']?.toString() ?? '').trim();
         final userObj = dMap['users'] ?? dMap['user'] ?? {};
         final clinicObj = dMap['clinics'] ?? dMap['clinic'] ?? {};
@@ -6318,14 +6318,14 @@ class PatientProblemService extends ChangeNotifier {
             : <String>[];
 
         final List<String> doctorLangs = _extractDoctorLanguages(
-          dMap is Map ? dMap : <String, dynamic>{},
+          dMap,
           userObj is Map ? userObj : <String, dynamic>{},
         );
 
         final formattedName = name.startsWith('Dr.') ? name : 'Dr. $name';
         final resolvedClinicId = (dMap['clinic_id'] ?? dMap['clinicId'] ?? clinicObj['id'] ?? '').toString().trim();
         final parsedQual = (dMap['qualifications'] ?? dMap['qualification'] ?? '').toString().trim();
-        final parsedModes = DoctorModel.parseConsultationModes(dMap is Map ? dMap : <String, dynamic>{});
+        final parsedModes = DoctorModel.parseConsultationModes(dMap);
 
         filtered.add(DoctorModel(
           id: id.isNotEmpty ? id : 'DOC-${filtered.length + 1}',
@@ -6369,11 +6369,67 @@ class PatientProblemService extends ChangeNotifier {
           inPersonConsultationEnabled: parsedModes.inPerson,
         ));
       }
-      return filtered;
+      return {
+        'success': apiRes['success'] == true,
+        'isAuthoritative': apiRes['isAuthoritative'] == true,
+        'fromFallback': apiRes['fromFallback'] == true,
+        'doctors': filtered,
+        'availableLanguages': List<String>.from((apiRes['availableLanguages'] as List?) ?? const []),
+        'message': apiRes['message'],
+      };
     } catch (e) {
       debugPrint('fetchDoctorsFiltered error: $e');
-      return [];
+      return {
+        'success': false,
+        'isAuthoritative': false,
+        'fromFallback': true,
+        'doctors': const <DoctorModel>[],
+        'availableLanguages': const <String>[],
+        'message': 'Unable to reach search service right now.',
+      };
     }
+  }
+
+  /// Fetch doctors from API filtered by state, city, pincode, specialty, availability,
+  /// consultationMode, date, timeSlot, language, search, coordinates and pagination.
+  /// Returns filtered list without modifying the global [_allDoctors] cache.
+  Future<List<DoctorModel>> fetchDoctorsFiltered({
+    String? state,
+    String? city,
+    String? pincode,
+    String? specialty,
+    String? availability,
+    String? consultationMode,
+    String? date,
+    String? timeSlot,
+    String? language,
+    List<String>? languages,
+    String? search,
+    double? patientLat,
+    double? patientLng,
+    int? page,
+    int? limit,
+    bool includeUnavailable = false,
+  }) async {
+    final res = await fetchDoctorsFilteredWithResult(
+      state: state,
+      city: city,
+      pincode: pincode,
+      specialty: specialty,
+      availability: availability,
+      consultationMode: consultationMode,
+      date: date,
+      timeSlot: timeSlot,
+      language: language,
+      languages: languages,
+      search: search,
+      patientLat: patientLat,
+      patientLng: patientLng,
+      page: page,
+      limit: limit,
+      includeUnavailable: includeUnavailable,
+    );
+    return List<DoctorModel>.from((res['doctors'] as List?) ?? const <DoctorModel>[]);
   }
 
   Future<void> syncAppointmentsFromApi() => _dedupSync('appointments', _runSyncAppointmentsFromApi);

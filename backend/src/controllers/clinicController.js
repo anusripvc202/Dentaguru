@@ -1093,11 +1093,17 @@ exports.getAllDentists = async (req, res) => {
                 });
                 if (!canViewPersonal) {
                     const contactInfo = extractDoctorContactInfo(d);
-                    const cObj = Array.isArray(d.clinics) ? (d.clinics[0] || {}) : (d.clinics || d.clinic || {});
-                    const hasPublicClinicNumber = Boolean(contactInfo.clinicPhone || cObj?.phone);
-                    if (!hasPublicClinicNumber) {
+                    const hasExplicitDoctorClinicPhone = Boolean(contactInfo.clinicPhone);
+                    if (!hasExplicitDoctorClinicPhone) {
+                        const dUid = String(d.user_id || '').trim();
                         const uObj = Array.isArray(d.users) ? (d.users[0] || {}) : (d.users || d.user || {});
-                        const fallbackPhones = [contactInfo.personalPhone, uObj?.phone, d.phone]
+                        const lookupUser = dUid && userLookup?.byId ? userLookup.byId.get(dUid) : null;
+                        const fallbackPhones = [
+                            contactInfo.personalPhone,
+                            uObj?.phone,
+                            lookupUser?.phone,
+                            d.phone,
+                        ]
                             .map((v) => String(v || '').trim())
                             .filter(Boolean);
                         if (fallbackPhones.length > 0) {
@@ -2017,9 +2023,15 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
             if (docItem.id && cObj?.phone) {
                 doctorClinicRefByKey.set(docItem.id, cObj.phone);
             }
-            const hasPublicClinicNumber = Boolean(docContactInfo.clinicPhone || cObj?.phone);
-            if (!hasPublicClinicNumber && docItem.id) {
-                const fallbackPhones = [docContactInfo.personalPhone, uObj?.phone, d.phone]
+            const hasExplicitDoctorClinicPhone = Boolean(docContactInfo.clinicPhone);
+            if (!hasExplicitDoctorClinicPhone && docItem.id) {
+                const lookupUser = dUserId && userLookup?.byId ? userLookup.byId.get(dUserId) : null;
+                const fallbackPhones = [
+                    docContactInfo.personalPhone,
+                    uObj?.phone,
+                    lookupUser?.phone,
+                    d.phone,
+                ]
                     .map((v) => String(v || '').trim())
                     .filter(Boolean);
                 if (fallbackPhones.length > 0) {
@@ -3160,7 +3172,7 @@ exports.updateDoctorAccountStatus = async (req, res) => {
                     },
                 });
             }
-        } catch (_) {}
+        } catch (_) { }
 
         return res.status(200).json({
             success: true,
