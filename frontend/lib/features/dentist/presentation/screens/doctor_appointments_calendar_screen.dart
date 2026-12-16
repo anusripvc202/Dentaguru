@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/services/patient_problem_service.dart';
+import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../widgets/doctor_visits_calendar.dart';
 
@@ -39,10 +40,14 @@ class _DoctorAppointmentsCalendarScreenState extends State<DoctorAppointmentsCal
   void initState() {
     super.initState();
     _patientService.addListener(_onServiceChanged);
-    _subscribeRealtimeUpdates();
+    unawaited(_subscribeRealtimeUpdates());
   }
 
-  void _subscribeRealtimeUpdates() {
+  Future<void> _subscribeRealtimeUpdates() async {
+    try {
+      await SessionService().bindRealtimeSession();
+    } catch (_) {}
+    if (!mounted) return;
     try {
       final channelName = 'doctor_cal_${widget.doctorId}_${DateTime.now().microsecondsSinceEpoch}';
       _calendarRealtimeChannel = Supabase.instance.client

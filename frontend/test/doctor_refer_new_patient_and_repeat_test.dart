@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:dentaguru/core/models/referral_model.dart';
 import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/core/services/session_service.dart';
@@ -163,15 +164,15 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 400));
 
-        // Existing associated patient chip AND Refer New Patient option both visible
+        // Existing associated patient chip AND Add New Patient option both visible
         expect(find.byKey(Key('refer_patient_chip_${patA1.name}')), findsOneWidget);
-        expect(find.byKey(const Key('refer_new_patient_button')), findsOneWidget);
-        expect(find.text('Refer New Patient'), findsOneWidget);
+        expect(find.byKey(const Key('dentist_refer_add_new_patient_button')), findsOneWidget);
+        expect(find.text('Add New Patient'), findsOneWidget);
 
-        // Tap Refer New Patient
-        await tester.tap(find.byKey(const Key('refer_new_patient_button')));
+        // Tap Add New Patient
+        await tester.tap(find.byKey(const Key('dentist_refer_add_new_patient_button')));
         await tester.pump(const Duration(milliseconds: 200));
-        expect(find.text('Enter details for a new patient not yet in your practice'), findsOneWidget);
+        expect(find.text("Enter the new patient's name and mobile number below to refer directly."), findsOneWidget);
 
         // Enter new unregistered person details
         await tester.enterText(find.byKey(const Key('dentist_refer_patient_name')), 'Vikram Unregistered');
@@ -248,9 +249,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
 
       expect(find.byKey(const Key('dentist_refer_empty_patients_notice')), findsOneWidget);
-      expect(find.byKey(const Key('refer_new_patient_button')), findsOneWidget);
+      expect(find.byKey(const Key('dentist_refer_add_new_patient_button')), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('refer_new_patient_button')));
+      await tester.tap(find.byKey(const Key('dentist_refer_add_new_patient_button')));
       await tester.pump(const Duration(milliseconds: 150));
 
       await tester.enterText(find.byKey(const Key('dentist_refer_patient_name')), 'Rohan Walkin');
@@ -315,7 +316,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 400));
 
-      await tester.tap(find.byKey(const Key('refer_new_patient_button')));
+      await tester.tap(find.byKey(const Key('dentist_refer_add_new_patient_button')));
       await tester.enterText(find.byKey(const Key('dentist_refer_patient_name')), 'Vikram Unregistered');
       await tester.enterText(find.byKey(const Key('dentist_refer_patient_phone')), '9988776655');
       await tester.ensureVisible(find.byKey(Key('dentist_refer_fav_card_${docSpec.id}')));
@@ -368,6 +369,121 @@ void main() {
 
       expect(find.textContaining('Dr. Vikram Specialist'), findsWidgets);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('5. Quick-selecting a previously referred unregistered patient omits synthetic ref_pat_ ID and preserves Completed history', (tester) async {
+      tester.view.physicalSize = const Size(412, 892);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final service = PatientProblemService();
+      seedDoctorSession(service, associatedPatients: []);
+
+      final completedPriorRef = PatientReferral(
+        id: 'ref-completed-unregistered-1',
+        referrerPatientId: docA.userId,
+        referredPatientId: null,
+        referredPatientName: 'Suresh Unregistered',
+        referredPatientMobile: '9876509999',
+        referredPatientAge: '38',
+        referredPatientGender: 'Male',
+        referredPatientCity: 'Hyderabad',
+        referredPatientPincode: '500081',
+        referredPatientLocation: 'Madhapur',
+        requiredSpecialist: 'Cardiology',
+        clinicalComplaint: 'Initial cardiology consultation',
+        doctorId: docA.id,
+        doctorName: docA.name,
+        status: 'Completed',
+        referralDate: DateTime(2026, 12, 10),
+      );
+      service.addTestDoctorReceivedReferral(completedPriorRef);
+
+      final associated = service.getDentistAssociatedPatients();
+      final chipPatient = associated.firstWhere((p) => p.name == 'Suresh Unregistered');
+      expect(chipPatient.id, startsWith('ref_pat_'));
+
+      Map<String, dynamic>? capturedPayload;
+      ApiService.debugCreateReferralPayloadOverride = (payload) async {
+        capturedPayload = Map<String, dynamic>.from(payload);
+        return {
+          'success': true,
+          'referral': {
+            'id': 'ref-repeat-unregistered-2',
+            'referralCode': 'REF-UNREG2',
+            'referrerPatientId': docA.userId,
+            'referredPatientId': null,
+            'referredPatientName': payload['referredPatientName'],
+            'referredPatientMobile': payload['referredPatientMobile'],
+            'doctorId': payload['doctorId'],
+            'doctorName': docSpec.name,
+            'requiredSpecialist': payload['requiredSpecialist'],
+            'clinicalComplaint': payload['clinicalComplaint'],
+            'status': 'Pending',
+            'referralDate': DateTime.now().toIso8601String(),
+          },
+        };
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: DentistTimelineScreen(initialTabIndex: 3),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final quickChip = find.byKey(const Key('refer_patient_chip_Suresh Unregistered'));
+      expect(quickChip, findsOneWidget);
+      await tester.tap(quickChip);
+      await tester.pump(const Duration(milliseconds: 200));
+
+      await tester.ensureVisible(find.byKey(Key('dentist_refer_fav_card_${docSpec.id}')));
+      await tester.tap(find.byKey(Key('dentist_refer_fav_card_${docSpec.id}')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      await tester.enterText(
+        find.byKey(const Key('dentist_refer_notes_input')),
+        'Follow-up specialist review after completed visit',
+      );
+
+      await tester.ensureVisible(find.byKey(const Key('dentist_send_referral_button')));
+      await tester.tap(find.byKey(const Key('dentist_send_referral_button')));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(capturedPayload, isNotNull);
+      expect(capturedPayload!.containsKey('referredPatientId'), isFalse);
+      expect(capturedPayload!.containsKey('referred_patient_id'), isFalse);
+      expect(capturedPayload!['referredPatientName'], equals('Suresh Unregistered'));
+      expect(capturedPayload!['referredPatientMobile'], equals('9876509999'));
+      expect(find.text('Referral successfully sent for Suresh Unregistered.'), findsOneWidget);
+      expect(service.doctorReceivedPatientReferrals.any((r) => r.id == 'ref-completed-unregistered-1' && r.status == 'Completed'), isTrue);
+      expect(service.adminPatientReferrals.any((r) => r.id == 'ref-repeat-unregistered-2' && r.status == 'Pending'), isTrue);
+
+      // Defense-in-depth: even if a synthetic ref_pat_ ID is passed directly to submitPatientReferral, it is stripped
+      capturedPayload = null;
+      final directRes = await service.submitPatientReferral(
+        referrerPatientId: docA.userId,
+        referredPatientId: chipPatient.id,
+        referredPatientName: 'Suresh Unregistered',
+        referredPatientMobile: '9876509999',
+        referredPatientAge: '38',
+        referredPatientGender: 'Male',
+        referredPatientCity: 'Hyderabad',
+        referredPatientPincode: '500081',
+        referredPatientLocation: 'Madhapur',
+        requiredSpecialist: 'Cardiology',
+        clinicalComplaint: 'Direct service-level synthetic ID strip check',
+        doctorId: docSpec.id,
+      );
+      expect(directRes['success'], isTrue);
+      expect(capturedPayload, isNotNull);
+      expect(capturedPayload!.containsKey('referredPatientId'), isFalse);
+      expect(capturedPayload!.containsKey('referred_patient_id'), isFalse);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
   });
 }

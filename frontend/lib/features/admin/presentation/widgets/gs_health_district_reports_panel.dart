@@ -20,7 +20,14 @@ class _GsHealthDistrictReportsPanelState extends State<GsHealthDistrictReportsPa
   String _searchQuery = '';
 
   @override
+  void initState() {
+    super.initState();
+    widget.problemService.syncDistrictReportsFromApi();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final serverReports = widget.problemService.districtReports;
     final districts = widget.problemService.districts;
     final allPatients = widget.problemService.allPatients;
     final allDoctors = widget.problemService.allDoctors;
@@ -28,8 +35,17 @@ class _GsHealthDistrictReportsPanelState extends State<GsHealthDistrictReportsPa
     final allAssignments = widget.problemService.assignmentHistory;
     final subAdmins = widget.problemService.subAdmins;
 
-    final filtered = districts.where((d) {
-      final name = (d['name'] ?? '').toString().toLowerCase();
+    final List<Map<String, dynamic>> reportSource = serverReports.isNotEmpty
+        ? serverReports
+        : districts.map((d) => <String, dynamic>{
+              'district_id': d['id'],
+              'district_name': d['name'],
+              'state': d['state'],
+              'is_client_fallback': true,
+            }).toList();
+
+    final filtered = reportSource.where((d) {
+      final name = (d['district_name'] ?? d['name'] ?? '').toString().toLowerCase();
       final state = (d['state'] ?? '').toString().toLowerCase();
       final q = _searchQuery.trim().toLowerCase();
       return q.isEmpty || name.contains(q) || state.contains(q);
@@ -99,7 +115,10 @@ class _GsHealthDistrictReportsPanelState extends State<GsHealthDistrictReportsPa
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   tooltip: 'Sync Reports',
-                  onPressed: widget.onRefresh,
+                  onPressed: () {
+                    widget.problemService.syncDistrictReportsFromApi();
+                    widget.onRefresh();
+                  },
                 ),
               ],
             ),
@@ -161,23 +180,39 @@ class _GsHealthDistrictReportsPanelState extends State<GsHealthDistrictReportsPa
               separatorBuilder: (_, __) => const SizedBox(height: 12),
               itemBuilder: (context, index) {
                 final d = filtered[index];
-                final String dName = (d['name'] ?? 'District').toString();
+                final String dName = (d['district_name'] ?? d['name'] ?? 'District').toString();
                 final String dState = (d['state'] ?? 'State').toString();
-                final String dId = (d['id'] ?? '').toString();
+                final String dId = (d['district_id'] ?? d['id'] ?? '').toString();
+                final bool isServerReport = d['is_client_fallback'] != true;
 
-                // Calculate district-level counts dynamically
-                final dLower = dName.toLowerCase();
-                final patientCount = allPatients.where((p) => p.city.toLowerCase().contains(dLower) || (p.district ?? '').toLowerCase() == dLower).length;
-                final docCount = allDoctors.where((doc) => doc.city.toLowerCase().contains(dLower)).length;
-                final clinicCount = allClinics.where((c) => c.location.toLowerCase().contains(dLower)).length;
-                final assignmentCount = allAssignments.where((a) => (a['district_id'] ?? '').toString() == dId || (a['district_name'] ?? '').toString().toLowerCase() == dLower).length;
-                final saCount = subAdmins.where((sa) {
-                  final assigned = sa['assignedDistricts'];
-                  if (assigned is List) {
-                    return assigned.any((item) => item is Map && (item['id']?.toString() == dId || item['name']?.toString().toLowerCase() == dLower));
-                  }
-                  return false;
-                }).length;
+                int parseCount(dynamic val) => val is int ? val : (int.tryParse((val ?? '0').toString()) ?? 0);
+
+                final dLower = dName.trim().toLowerCase();
+                final int patientCount = isServerReport
+                    ? parseCount(d['total_patients'])
+                    : allPatients.where((p) {
+                        final pDist = (p.district ?? '').trim().toLowerCase();
+                        if (pDist.isNotEmpty) return pDist == dLower;
+                        return p.city.trim().toLowerCase() == dLower;
+                      }).length;
+                final int docCount = isServerReport
+                    ? parseCount(d['total_doctors'])
+                    : allDoctors.where((doc) => doc.city.trim().toLowerCase() == dLower).length;
+                final int clinicCount = isServerReport
+                    ? parseCount(d['total_clinics'])
+                    : allClinics.where((c) => c.location.trim().toLowerCase() == dLower).length;
+                final int assignmentCount = isServerReport
+                    ? parseCount(d['total_assignments'])
+                    : allAssignments.where((a) => (a['district_id'] ?? '').toString() == dId || (a['district_name'] ?? '').toString().toLowerCase() == dLower).length;
+                final int saCount = isServerReport
+                    ? parseCount(d['total_sub_admins'])
+                    : subAdmins.where((sa) {
+                        final assigned = sa['assignedDistricts'];
+                        if (assigned is List) {
+                          return assigned.any((item) => item is Map && (item['id']?.toString() == dId || item['name']?.toString().toLowerCase() == dLower));
+                        }
+                        return false;
+                      }).length;
 
                 return Container(
                   padding: const EdgeInsets.all(16),

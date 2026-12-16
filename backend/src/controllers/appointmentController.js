@@ -15,6 +15,8 @@ const {
     DoctorAvailability,
     PatientAssignmentHistory,
     AppointmentStatusHistory,
+    PatientProblemRequest,
+    DentistSuggestion,
     District,
     SubAdminDistrict,
     SubAdminPermission,
@@ -40,6 +42,58 @@ const {
     computeEarlyCompletionReleasedSlot,
 } = require('../services/smartSchedulingEngine');
 const { notifyEligiblePatientsForReleasedSlot } = require('../services/releasedSlotNotificationService');
+const { formatRecord } = require('./recordController');
+
+const FINALIZED_APPOINTMENT_STATUSES = new Set([
+    'COMPLETED',
+    'CANCELLED',
+    'CANCELED',
+    'REJECTED',
+    'NO_SHOW',
+    'NOSHOW',
+]);
+
+function _validateAppointmentTransition(appointment, {
+    allowedStatuses = null,
+    actionLabel = 'update appointment',
+} = {}) {
+    const currentStatusRaw = String(appointment?.status || 'PENDING').trim();
+    const currentStatusUpper = currentStatusRaw.toUpperCase();
+    if (currentStatusUpper === 'COMPLETED') {
+        return {
+            valid: false,
+            status: 409,
+            body: {
+                success: false,
+                code: 'APPOINTMENT_ALREADY_COMPLETED',
+                message: `Cannot ${actionLabel} because this consultation has already been marked as completed.`,
+            },
+        };
+    }
+    if (FINALIZED_APPOINTMENT_STATUSES.has(currentStatusUpper)) {
+        return {
+            valid: false,
+            status: 409,
+            body: {
+                success: false,
+                code: 'APPOINTMENT_FINALIZED',
+                message: `Cannot ${actionLabel} because appointment is already ${currentStatusRaw}.`,
+            },
+        };
+    }
+    if (allowedStatuses && !allowedStatuses.has(currentStatusUpper)) {
+        return {
+            valid: false,
+            status: 409,
+            body: {
+                success: false,
+                code: 'INVALID_STATUS_TRANSITION',
+                message: `Cannot ${actionLabel} from current status ${currentStatusRaw}.`,
+            },
+        };
+    }
+    return { valid: true };
+}
 const {
     getBookingRulesConfig,
     getNowPartsInTimezone,
@@ -218,8 +272,8 @@ function enrichAppointmentRecord(a, options = {}) {
         scheduled_start_time: startSlotStr || null,
         scheduled_end_time: scheduledEndTime,
         buffer_end_time: bufferEndTime,
-        actual_start_at: rawMeta.actualStartAt || null,
-        actual_end_at: rawMeta.actualEndAt || null,
+        actual_start_at: rawMeta.actualStartAt || a.actual_start_at || null,
+        actual_end_at: rawMeta.actualEndAt || a.actual_end_at || null,
         delay_minutes: delayMinutes,
         estimated_start_time: estimatedStartTime,
         finished_early: Boolean(rawMeta.finishedEarly),
@@ -610,6 +664,7 @@ exports.bookAppointment = async (req, res) => {
                     patientId: targetPatientId,
                     dentistId: effectiveDentistId,
                     clinicId: effectiveClinicId,
+                    requestId: requestId || null,
                     date: requestedDateStr,
                     timeSlot: normalizedSlot,
                     startMin: candStartMin,
@@ -701,6 +756,16 @@ exports.bookAppointment = async (req, res) => {
             return res.status(bookingOutcome.errorStatus).json(bookingOutcome.errorBody);
         }
         const appointment = bookingOutcome.appointment;
+        if (appointment?.id) {
+            await AppointmentStatusHistory.logTransition({
+                appointmentId: appointment.id,
+                previousStatus: null,
+                newStatus: appointment.status || 'PENDING',
+                changedByUserId: req.user?.id || targetPatientId || null,
+                changedByRole: req.user?.role || 'PATIENT',
+                reason: treatment ? `Appointment booked for ${treatment}` : 'Appointment booked',
+            });
+        }
 
         // 📜 Immutable Patient Assignment Audit Record (Scenario A: Direct Booking)
         if (targetPatientId && dentistId) {
@@ -756,9 +821,16 @@ exports.bookAppointment = async (req, res) => {
         // 🔗 Update Referral Attribution if patient was referred
         if (targetPatientId) {
             try {
+                const docRec = dentistId ? await Dentist.findById(dentistId).catch(() => null) : null;
+                const matchDoctorIds = Array.from(new Set(
+                    [appointment.dentist_id, dentistId, docRec?.id, docRec?.user_id]
+                        .filter(Boolean)
+                        .map((v) => String(v).trim())
+                ));
                 await Referral.updateStatusForReferredUser(targetPatientId, 'CONSULTATION_BOOKED', {
                     appointment_id: appointment.id,
-                    assigned_doctor_id: dentistId || null
+                    assigned_doctor_id: appointment.dentist_id || dentistId || null,
+                    matchDoctorIds,
                 });
             } catch (_) {}
         }
@@ -1217,6 +1289,14 @@ exports.acceptAppointment = async (req, res) => {
             return res.status(authResult.status).json({ success: false, message: authResult.message });
         }
 
+        const transitionCheck = _validateAppointmentTransition(appointment, {
+            allowedStatuses: new Set(['PENDING', 'RESCHEDULED']),
+            actionLabel: 'confirm appointment',
+        });
+        if (!transitionCheck.valid) {
+            return res.status(transitionCheck.status).json(transitionCheck.body);
+        }
+
         await Appointment.findByIdAndUpdate(id, { status: 'CONFIRMED' });
         await AppointmentStatusHistory.logTransition({
             appointmentId: id,
@@ -1295,6 +1375,14 @@ exports.rejectAppointment = async (req, res) => {
             return res.status(authResult.status).json({ success: false, message: authResult.message });
         }
 
+        const transitionCheck = _validateAppointmentTransition(appointment, {
+            allowedStatuses: new Set(['PENDING', 'RESCHEDULED']),
+            actionLabel: 'decline appointment',
+        });
+        if (!transitionCheck.valid) {
+            return res.status(transitionCheck.status).json(transitionCheck.body);
+        }
+
         await Appointment.findByIdAndUpdate(id, { status: 'REJECTED' });
         await AppointmentStatusHistory.logTransition({
             appointmentId: id,
@@ -1362,6 +1450,14 @@ exports.rescheduleAppointment = async (req, res) => {
                 success: false,
                 message: authResult.message || 'Access Denied: You are not authorized to reschedule this appointment.'
             });
+        }
+
+        const transitionCheck = _validateAppointmentTransition(appointment, {
+            allowedStatuses: new Set(['PENDING', 'CONFIRMED', 'ACCEPTED', 'DENTIST_ACCEPTED', 'DELAYED', 'RESCHEDULED']),
+            actionLabel: 'reschedule appointment',
+        });
+        if (!transitionCheck.valid) {
+            return res.status(transitionCheck.status).json(transitionCheck.body);
         }
 
         const newDateStr = date ? DoctorAvailability.extractDateYmd(date) : (appointment.date ? DoctorAvailability.extractDateYmd(appointment.date) : '');
@@ -1489,6 +1585,15 @@ exports.rescheduleAppointment = async (req, res) => {
             return res.status(outcome.errorStatus).json(outcome.errorBody);
         }
 
+        await AppointmentStatusHistory.logTransition({
+            appointmentId: id,
+            previousStatus: appointment.status,
+            newStatus: 'RESCHEDULED',
+            changedByUserId: req.user?.id || null,
+            changedByRole: req.user?.role || 'USER',
+            reason: `Rescheduled to ${newDateStr} at ${newSlot}`,
+        });
+
         const fullAppt = await Appointment.findById(id).catch(() => null);
         const enriched = enrichAppointmentRecord(fullAppt || {
             ...appointment,
@@ -1561,6 +1666,14 @@ exports.cancelAppointment = async (req, res) => {
                 success: false,
                 message: authResult.message || 'Access Denied: You are not authorized to cancel this appointment.'
             });
+        }
+
+        const transitionCheck = _validateAppointmentTransition(appointment, {
+            allowedStatuses: null,
+            actionLabel: 'cancel appointment',
+        });
+        if (!transitionCheck.valid) {
+            return res.status(transitionCheck.status).json(transitionCheck.body);
         }
 
         await Appointment.findByIdAndUpdate(id, {
@@ -1787,6 +1900,22 @@ exports.completeConsultation = async (req, res) => {
             return res.status(staffAuth.status).json({ success: false, message: staffAuth.message });
         }
 
+        const transitionCheck = _validateAppointmentTransition(appointment, {
+            allowedStatuses: new Set([
+                'CONFIRMED',
+                'ACCEPTED',
+                'DENTIST_ACCEPTED',
+                'IN_PROGRESS',
+                'STARTED',
+                'DELAYED',
+                'RESCHEDULED',
+            ]),
+            actionLabel: 'mark consultation completed',
+        });
+        if (!transitionCheck.valid) {
+            return res.status(transitionCheck.status).json(transitionCheck.body);
+        }
+
         const rules = getBookingRulesConfig();
         const completedAtIso = actualEndAt ? new Date(actualEndAt).toISOString() : new Date().toISOString();
         const interval = getAppointmentOccupiedInterval({
@@ -1873,14 +2002,95 @@ exports.completeConsultation = async (req, res) => {
             }
         }
 
-        // 🔗 Update Referral Attribution to CONSULTATION_COMPLETED
+        // 🔗 Update Linked Referral Attribution to CONSULTATION_COMPLETED (strictly scoped to completing doctor / appointment)
+        let docMatchIds = [];
+        if (appointment.dentist_id) {
+            const resolvedDoc = await resolveDentistIds(appointment.dentist_id).catch(() => null);
+            docMatchIds = [
+                String(appointment.dentist_id).trim(),
+                resolvedDoc?.dentistId,
+                resolvedDoc?.userId,
+            ].filter(Boolean);
+        }
         if (appointment.patient_id) {
             try {
                 await Referral.updateStatusForReferredUser(appointment.patient_id, 'CONSULTATION_COMPLETED', {
                     appointment_id: id,
-                    assigned_doctor_id: appointment.dentist_id || null
+                    assigned_doctor_id: appointment.dentist_id || null,
+                    matchDoctorIds: docMatchIds,
                 });
             } catch (_) {}
+        }
+
+        // 🔗 Close Linked Patient Problem Request Safely (Explicit `request_id` / QR meta, or unambiguous single active request for THIS doctor + patient)
+        let closedProblemRequestId = null;
+        try {
+            const terminalProblemStatuses = new Set(['COMPLETED', 'CLOSED', 'CANCELLED', 'CANCELED', 'RESOLVED']);
+            const qrMeta = typeof decodeAppointmentQrWithMeta === 'function'
+                ? decodeAppointmentQrWithMeta(appointment.qr_code_string)
+                : {};
+            const explicitRequestId = String(
+                appointment.request_id || appointment.requestId || qrMeta?.requestId || qrMeta?.request_id || ''
+            ).trim();
+
+            let targetProblemReq = null;
+            if (explicitRequestId) {
+                const foundReq = await PatientProblemRequest.findById(explicitRequestId).catch(() => null);
+                if (foundReq && !terminalProblemStatuses.has(String(foundReq.status || '').trim().toUpperCase())) {
+                    targetProblemReq = foundReq;
+                }
+            } else if (appointment.patient_id && docMatchIds.length > 0) {
+                const patientReqs = await PatientProblemRequest.find({ patient_id: appointment.patient_id }).catch(() => []);
+                const docIdSet = new Set(docMatchIds.map((v) => String(v).trim()));
+                const assignableMatches = (Array.isArray(patientReqs) ? patientReqs : []).filter((pr) => {
+                    const stUpper = String(pr.status || '').trim().toUpperCase();
+                    if (terminalProblemStatuses.has(stUpper)) return false;
+                    const assignedDoc = String(pr.suggested_dentist_id || '').trim();
+                    return Boolean(assignedDoc && docIdSet.has(assignedDoc));
+                });
+                if (assignableMatches.length === 1) {
+                    targetProblemReq = assignableMatches[0];
+                }
+            }
+
+            if (targetProblemReq?.id) {
+                const reqIdStr = String(targetProblemReq.id).trim();
+                await PatientProblemRequest.findByIdAndUpdate(reqIdStr, {
+                    status: 'COMPLETED',
+                    updated_at: completedAtIso,
+                });
+                if (DentistSuggestion && typeof DentistSuggestion.find === 'function') {
+                    const suggs = await DentistSuggestion.find({ request_id: reqIdStr }).catch(() => []);
+                    for (const s of (Array.isArray(suggs) ? suggs : [])) {
+                        const sUpper = String(s.status || '').trim().toUpperCase();
+                        if (sUpper === 'SUGGESTED' || sUpper === 'ACCEPTED') {
+                            await DentistSuggestion.findByIdAndUpdate(s.id, {
+                                status: 'COMPLETED',
+                                updated_at: completedAtIso,
+                            }).catch(() => null);
+                        }
+                    }
+                }
+                if (appointment.patient_id && appointment.dentist_id) {
+                    await PatientAssignmentHistory.recordAssignment({
+                        patientId: appointment.patient_id,
+                        doctorId: appointment.dentist_id,
+                        appointmentId: id,
+                        requestId: reqIdStr,
+                        assignedByUserId: req.user?.id || null,
+                        assignedByRole: req.user?.role || 'Dentist',
+                        assignedByName: docName,
+                        assignmentSource: ASSIGNMENT_SOURCES.PATIENT_DIRECT_BOOKING,
+                        districtId: targetProblemReq.district_id || null,
+                        districtName: targetProblemReq.district || '',
+                        assignmentReason: `Linked consultation completed (${String(diagnosis || appointment.treatment || 'Medical Consultation').trim()}).`,
+                        status: 'COMPLETED',
+                    }).catch(() => null);
+                }
+                closedProblemRequestId = reqIdStr;
+            }
+        } catch (probCloseErr) {
+            console.warn('⚠️ Linked problem request completion notice:', probCloseErr.message);
         }
 
         // 2. Create Medical Record & E-Prescription (persist structured clinical metadata so symptoms, treatment, attachments & follow-up date are never dropped)
@@ -1964,6 +2174,17 @@ exports.completeConsultation = async (req, res) => {
             });
         }
 
+        const completedDoctorRecipientId = String(appointment.dentist?.user_id || appointment.dentist_id || '').trim();
+        if (completedDoctorRecipientId && completedDoctorRecipientId.toUpperCase() !== 'ALL') {
+            await Notification.create({
+                recipient_role: 'Dentist',
+                recipient_id: completedDoctorRecipientId,
+                title: '✅ Consultation Marked Completed',
+                message: `Your consultation with ${patName} has been marked as completed.`,
+                type: 'doctor_consultation_completed'
+            });
+        }
+
         // Notify next queued confirmed patient on same day that doctor is available / ready soon
         if (appointment.dentist_id && interval) {
             try {
@@ -2006,9 +2227,10 @@ exports.completeConsultation = async (req, res) => {
             finishedEarly,
             releasedSlot,
             releasedSlotNotifications,
+            closedProblemRequestId,
             doctorStatus: 'Available',
             appointment: enriched,
-            record: newRecord
+            record: formatRecord(newRecord)
         });
     } catch (err) {
         console.error('Complete Consultation Error:', err.message);
@@ -2027,6 +2249,22 @@ exports.startConsultation = async (req, res) => {
         const staffAuth = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: false });
         if (!staffAuth.authorized) {
             return res.status(staffAuth.status).json({ success: false, message: staffAuth.message });
+        }
+
+        const transitionCheck = _validateAppointmentTransition(appointment, {
+            allowedStatuses: new Set([
+                'CONFIRMED',
+                'ACCEPTED',
+                'DENTIST_ACCEPTED',
+                'IN_PROGRESS',
+                'STARTED',
+                'DELAYED',
+                'RESCHEDULED',
+            ]),
+            actionLabel: 'start consultation',
+        });
+        if (!transitionCheck.valid) {
+            return res.status(transitionCheck.status).json(transitionCheck.body);
         }
 
         const prevMeta = extractAppointmentScheduleMeta(appointment);
@@ -2106,6 +2344,22 @@ exports.markConsultationDelayed = async (req, res) => {
             return res.status(staffAuth.status).json({ success: false, message: staffAuth.message });
         }
 
+        const transitionCheck = _validateAppointmentTransition(appointment, {
+            allowedStatuses: new Set([
+                'CONFIRMED',
+                'ACCEPTED',
+                'DENTIST_ACCEPTED',
+                'IN_PROGRESS',
+                'STARTED',
+                'DELAYED',
+                'RESCHEDULED',
+            ]),
+            actionLabel: 'mark consultation delayed',
+        });
+        if (!transitionCheck.valid) {
+            return res.status(transitionCheck.status).json(transitionCheck.body);
+        }
+
         const rules = getBookingRulesConfig();
         const interval = getAppointmentOccupiedInterval(appointment, rules);
         const requestedDelay = req.body?.delayMinutes !== undefined ? Number(req.body.delayMinutes) : null;
@@ -2127,6 +2381,14 @@ exports.markConsultationDelayed = async (req, res) => {
         await Appointment.findByIdAndUpdate(id, {
             status: 'DELAYED',
             qr_code_string: delayedQr,
+        });
+        await AppointmentStatusHistory.logTransition({
+            appointmentId: id,
+            previousStatus: appointment.status,
+            newStatus: 'DELAYED',
+            changedByUserId: req.user?.id || null,
+            changedByRole: req.user?.role || 'STAFF',
+            reason: `Marked delayed by ${delayMinutes} minutes`,
         });
         if (appointment.dentist_id) {
             await _updateDoctorLiveStatus(appointment.dentist_id, 'Delayed');
@@ -2229,6 +2491,21 @@ exports.markPatientNoShow = async (req, res) => {
         const staffAuth = await _verifyAppointmentAccess(req, appointment, { allowPatientOwner: false });
         if (!staffAuth.authorized) {
             return res.status(staffAuth.status).json({ success: false, message: staffAuth.message });
+        }
+
+        const transitionCheck = _validateAppointmentTransition(appointment, {
+            allowedStatuses: new Set([
+                'PENDING',
+                'CONFIRMED',
+                'ACCEPTED',
+                'DENTIST_ACCEPTED',
+                'DELAYED',
+                'RESCHEDULED',
+            ]),
+            actionLabel: 'mark patient no-show',
+        });
+        if (!transitionCheck.valid) {
+            return res.status(transitionCheck.status).json(transitionCheck.body);
         }
 
         const noShowQr = encodeAppointmentQrWithMeta(appointment.qr_code_string, {
@@ -2688,20 +2965,22 @@ exports.getNotifications = async (req, res) => {
         const callerRole = String(req.user.role || '').trim();
         const callerRoleLower = callerRole.toLowerCase();
         const callerId = String(req.user.id).trim();
-        const isMainAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(callerRoleLower);
-        const isSubAdmin = ['sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(callerRoleLower);
+        const isMainAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin', 'main_admin', 'mainadmin'].includes(callerRoleLower);
+        const isSubAdmin = ['sub-admin', 'subadmin', 'sub_admin', 'coordinator', 'district_coordinator'].includes(callerRoleLower);
 
         const queryRole = (req.query.role || '').toString().trim();
         const queryUserId = (req.query.userId || '').toString().trim();
 
         let effectiveRole = callerRole;
         let effectiveUserId = callerId;
+        let assignedDistrictIds = [];
+        let assignedDistrictNames = [];
 
         if (isMainAdmin) {
             effectiveRole = queryRole || callerRole;
             effectiveUserId = queryUserId || callerId;
         } else if (isSubAdmin) {
-            if (queryRole && !['admin', 'sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(queryRole.toLowerCase())) {
+            if (queryRole && !['admin', 'sub-admin', 'subadmin', 'sub_admin', 'coordinator', 'district_coordinator'].includes(queryRole.toLowerCase())) {
                 return res.status(403).json({
                     success: false,
                     message: 'Access Denied: Coordinators cannot read notifications belonging to other user roles.'
@@ -2713,6 +2992,9 @@ exports.getNotifications = async (req, res) => {
                     message: 'Access Denied: You can only view your own authorized coordinator notifications.'
                 });
             }
+            const callerCtx = await resolveCallerAccessContext(req).catch(() => ({ assignedDistricts: [] }));
+            assignedDistrictIds = (callerCtx.assignedDistricts || []).map(d => d.id).filter(Boolean);
+            assignedDistrictNames = (callerCtx.assignedDistricts || []).map(d => d.name).filter(Boolean);
             effectiveRole = callerRole;
             effectiveUserId = callerId;
         } else if (callerRoleLower === 'dentist' || callerRoleLower === 'doctor') {
@@ -2773,7 +3055,10 @@ exports.getNotifications = async (req, res) => {
 
         const list = await Notification.findForUser({
             role: effectiveRole,
-            userId: effectiveUserId
+            userId: effectiveUserId,
+            isSubAdmin,
+            assignedDistrictIds,
+            assignedDistrictNames,
         });
         const unreadCount = list.filter(n => !n.read).length;
 
@@ -2812,12 +3097,18 @@ exports.markNotificationRead = async (req, res) => {
         const nRecUpper = nRecId.toUpperCase();
 
         let authorized = false;
-        if (['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(callerRoleLower)) {
+        if (['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin', 'main_admin', 'mainadmin'].includes(callerRoleLower)) {
             authorized = true;
-        } else if (['sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(callerRoleLower)) {
-            authorized = nRecId === callerId ||
-                ((nRoleLower === 'admin' || nRoleLower === 'sub-admin' || nRoleLower === 'subadmin') &&
-                    (nRecUpper === 'ALL' || nRecUpper === 'ALL_ADMINS'));
+        } else if (['sub-admin', 'subadmin', 'sub_admin', 'coordinator', 'district_coordinator'].includes(callerRoleLower)) {
+            if (nRecId === callerId) {
+                authorized = true;
+            } else if ((nRoleLower === 'admin' || nRoleLower === 'sub-admin' || nRoleLower === 'subadmin' || nRoleLower === 'coordinator') &&
+                (nRecUpper === 'ALL' || nRecUpper === 'ALL_ADMINS')) {
+                const callerCtx = await resolveCallerAccessContext(req).catch(() => ({ assignedDistricts: [] }));
+                const dIds = (callerCtx.assignedDistricts || []).map(d => d.id).filter(Boolean);
+                const dNames = (callerCtx.assignedDistricts || []).map(d => d.name).filter(Boolean);
+                authorized = Notification._isNotificationInDistrictScope(existing, dIds, dNames);
+            }
         } else if (callerRoleLower === 'dentist' || callerRoleLower === 'doctor') {
             const resolvedDoc = await resolveDentistIds(callerId).catch(() => ({ allIds: [] }));
             const allowedIds = new Set([callerId, ...((resolvedDoc.allIds || []).map(String))]);
@@ -2837,7 +3128,7 @@ exports.markNotificationRead = async (req, res) => {
             });
         }
 
-        const updated = await Notification.markAsRead(id);
+        const updated = await Notification.markAsRead(id, { userId: callerId, existing });
         res.json({
             success: true,
             message: 'Notification marked as read.',
@@ -2859,17 +3150,29 @@ exports.markAllNotificationsRead = async (req, res) => {
         const callerRole = String(req.user.role || '').trim();
         const callerRoleLower = callerRole.toLowerCase();
         const callerId = String(req.user.id).trim();
-        const isMainAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(callerRoleLower);
+        const isMainAdmin = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin', 'main_admin', 'mainadmin'].includes(callerRoleLower);
+        const isSubAdmin = ['sub-admin', 'subadmin', 'sub_admin', 'coordinator', 'district_coordinator'].includes(callerRoleLower);
 
         const requestedUserId = String(req.body?.userId || req.query?.userId || '').trim();
         const requestedRole = String(req.body?.role || req.query?.role || '').trim();
 
         let effectiveRole = callerRole;
         let effectiveUserId = callerId;
+        let assignedDistrictIds = [];
+        let assignedDistrictNames = [];
 
         if (isMainAdmin) {
             effectiveRole = requestedRole || callerRole;
             effectiveUserId = requestedUserId || callerId;
+        } else if (isSubAdmin) {
+            if (requestedUserId && requestedUserId !== callerId && requestedUserId.toUpperCase() !== 'ALL_ADMINS') {
+                return res.status(403).json({ success: false, message: "Access Denied: Cannot mark another coordinator's notifications as read." });
+            }
+            const callerCtx = await resolveCallerAccessContext(req).catch(() => ({ assignedDistricts: [] }));
+            assignedDistrictIds = (callerCtx.assignedDistricts || []).map(d => d.id).filter(Boolean);
+            assignedDistrictNames = (callerCtx.assignedDistricts || []).map(d => d.name).filter(Boolean);
+            effectiveRole = callerRole;
+            effectiveUserId = callerId;
         } else if (callerRoleLower === 'dentist' || callerRoleLower === 'doctor') {
             const resolvedDoc = await resolveDentistIds(callerId).catch(() => ({ allIds: [] }));
             const allowedIds = new Set([callerId, ...((resolvedDoc.allIds || []).map(String))]);
@@ -2892,7 +3195,13 @@ exports.markAllNotificationsRead = async (req, res) => {
             effectiveUserId = callerId;
         }
 
-        const updatedCount = await Notification.markAllAsReadForUser({ role: effectiveRole, userId: effectiveUserId });
+        const updatedCount = await Notification.markAllAsReadForUser({
+            role: effectiveRole,
+            userId: effectiveUserId,
+            isSubAdmin,
+            assignedDistrictIds,
+            assignedDistrictNames,
+        });
         res.json({
             success: true,
             message: 'All notifications marked as read.',

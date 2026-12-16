@@ -982,13 +982,6 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 label: 'Experience',
                 value: '${doc.experienceYears}+ Years',
               ),
-              if (widget.isAdminView && doc.consultationFee.trim().isNotEmpty)
-                _buildMetricPill(
-                  icon: Icons.payments_outlined,
-                  iconColor: _successGreen,
-                  label: 'Consultation Fee',
-                  value: doc.consultationFee,
-                ),
             ],
           ),
           if (!widget.isAdminView &&
@@ -1508,10 +1501,36 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                   key: const Key('admin_edit_doctor_button'),
                   onPressed: widget.onAdminEditDoctor,
                   icon: const Icon(Icons.edit_note_rounded, size: 16),
-                  label: const Text('Edit Profile & Verification', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                  label: const Text('Edit Profile & Slots', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.primaryBlue,
                     foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              if (_patientService.isAdminMode && !_patientService.isSubAdminMode)
+                OutlinedButton.icon(
+                  key: const Key('admin_doctor_account_status_button'),
+                  onPressed: () => _showAdminDoctorStatusDialog(context, doc),
+                  icon: Icon(
+                    doc.accountStatus.trim().toUpperCase() == 'ACTIVE'
+                        ? Icons.manage_accounts_rounded
+                        : Icons.lock_reset_rounded,
+                    size: 16,
+                  ),
+                  label: Text(
+                    'Account Status (${doc.accountStatus.trim().toUpperCase()})',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: doc.accountStatus.trim().toUpperCase() == 'ACTIVE'
+                        ? const Color(0xFF012A58)
+                        : const Color(0xFFB45309),
+                    side: BorderSide(
+                      color: doc.accountStatus.trim().toUpperCase() == 'ACTIVE'
+                          ? const Color(0xFF012A58)
+                          : const Color(0xFFD97706),
+                    ),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                 ),
@@ -1559,6 +1578,118 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  void _showAdminDoctorStatusDialog(BuildContext context, DoctorModel doc) {
+    final currentStatus = doc.accountStatus.trim().toUpperCase();
+    String selectedStatus = ['ACTIVE', 'DEACTIVATED', 'SUSPENDED'].contains(currentStatus)
+        ? currentStatus
+        : 'ACTIVE';
+    final reasonCtrl = TextEditingController();
+    bool isSaving = false;
+    String? errorMsg;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              title: Text(
+                'Doctor Account Status • ${doc.name}',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Certificate Verification: ${doc.verificationStatus} (unchanged by account status)',
+                    style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569)),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedStatus,
+                    decoration: InputDecoration(
+                      labelText: 'Account Status',
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'ACTIVE', child: Text('ACTIVE (Eligible for patients & assignments)')),
+                      DropdownMenuItem(value: 'DEACTIVATED', child: Text('DEACTIVATED (Hidden & cannot receive requests)')),
+                      DropdownMenuItem(value: 'SUSPENDED', child: Text('SUSPENDED (Access blocked & hidden)')),
+                    ],
+                    onChanged: isSaving
+                        ? null
+                        : (v) {
+                            if (v != null) setDialogState(() => selectedStatus = v);
+                          },
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: reasonCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Reason / Admin Note (Optional)',
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                  if (errorMsg != null && errorMsg!.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(errorMsg!, style: const TextStyle(fontSize: 12, color: Color(0xFF991B1B))),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isSaving ? null : () => Navigator.of(dialogCtx).pop(),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF012A58),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          setDialogState(() {
+                            isSaving = true;
+                            errorMsg = null;
+                          });
+                          final res = await _patientService.updateAdminDoctorStatus(
+                            doc.id,
+                            status: selectedStatus,
+                            reason: reasonCtrl.text.trim(),
+                          );
+                          if (res['success'] == true) {
+                            if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(res['message']?.toString() ?? 'Doctor account status updated to $selectedStatus.'),
+                                  backgroundColor: const Color(0xFF012A58),
+                                ),
+                              );
+                            }
+                          } else {
+                            setDialogState(() {
+                              isSaving = false;
+                              errorMsg = res['message']?.toString() ?? 'Failed to update status.';
+                            });
+                          }
+                        },
+                  child: isSaving
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Text('Save Account Status'),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1651,14 +1782,22 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 key: const Key('clinic_toggle_doctor_status_button'),
                 onPressed: () async {
                   final newStatus = isAvailable ? 'Inactive' : 'Available';
-                  await _patientService.updateDoctorProfessionalProfile(
+                  final result = await _patientService.updateDoctorProfessionalProfile(
                     doctorId: doc.id,
                     status: newStatus,
                   );
                   if (mounted) {
                     setState(() {});
+                    final ok = result['success'] == true;
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Doctor status updated to $newStatus')),
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? 'Doctor status updated to $newStatus'
+                              : (result['message'] ?? 'Failed to update doctor status.').toString(),
+                        ),
+                        backgroundColor: ok ? AppTheme.gsNavy : const Color(0xFFFE3434),
+                      ),
                     );
                   }
                 },

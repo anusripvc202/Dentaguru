@@ -12,7 +12,6 @@ class ProductsDropdownMenu extends StatelessWidget {
         'tag': 'Precision Machined Surface',
         'desc': 'Engineered with a micro-smooth polished collar for minimal marginal bone loss and optimal soft-tissue seal in aesthetic zones.',
         'features': ['Grade 5 Titanium Alloy', 'Micro-grooved Neck', 'Internal Hex Connection', 'Ideal for Anterior Restoration'],
-        'price': '\$180 / Unit',
         'color': const Color(0xFF012A58),
       },
       'Rough Implant': {
@@ -20,7 +19,6 @@ class ProductsDropdownMenu extends StatelessWidget {
         'tag': 'SLA Acid-Etched Surface',
         'desc': 'Advanced sand-blasted & acid-etched macro/micro-roughness providing accelerated osseointegration and superior secondary stability.',
         'features': ['SLA Surface Technology', 'Self-Tapping Double Thread', 'Enhanced Bone Contact Ratio', 'High Primary Torque'],
-        'price': '\$210 / Unit',
         'color': const Color(0xFFFE3434),
       },
       'Combi Implant': {
@@ -28,7 +26,6 @@ class ProductsDropdownMenu extends StatelessWidget {
         'tag': 'Hybrid Smooth-Rough Geometry',
         'desc': 'Combines a 1.5mm smooth machined cervical collar with an SLA rough threaded body for dual soft-tissue and hard-tissue integration.',
         'features': ['Hybrid Dual-Surface', 'Conical Morse Taper Seal', 'Zero Micro-leakage Design', 'Universal Posterior & Anterior'],
-        'price': '\$240 / Unit',
         'color': const Color(0xFF012A58),
       },
       'Implant Surgical Kit': {
@@ -36,7 +33,6 @@ class ProductsDropdownMenu extends StatelessWidget {
         'tag': 'Complete Clinical Autoclavable Kit',
         'desc': 'Fully equipped surgical tray with color-coded drill sequence, depth stoppers, torque wrench, and directional indicators.',
         'features': ['Stainless Steel Surgical Drills', 'Integrated Depth Gauge Stopper', 'Ratchet Torque Wrench (15-45 Ncm)', 'Autoclavable Modular Tray'],
-        'price': '\$850 / Full Kit',
         'color': const Color(0xFFFE3434),
       },
     }[productName] ?? {
@@ -44,7 +40,6 @@ class ProductsDropdownMenu extends StatelessWidget {
       'tag': 'Medical Product',
       'desc': 'High precision clinical healthcare product.',
       'features': ['Clinical Grade', 'CE Certified'],
-      'price': '\$150',
       'color': AppTheme.primaryBlue,
     };
 

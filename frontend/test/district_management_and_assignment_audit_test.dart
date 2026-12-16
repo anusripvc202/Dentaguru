@@ -145,11 +145,11 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      expect(find.text('Patient Assignment & Audit Trail'), findsOneWidget);
+      expect(find.text('Doctor Assignments & Change History'), findsOneWidget);
       expect(find.text('Total Assignments'), findsOneWidget);
-      expect(find.text('Direct Bookings'), findsOneWidget);
-      expect(find.text('Main Admin Assigned'), findsOneWidget);
-      expect(find.text('Coordinator Assigned'), findsOneWidget);
+      expect(find.text('Current Assignments'), findsWidgets);
+      expect(find.text('Reassigned Cases'), findsOneWidget);
+      expect(find.text('Direct Patient Bookings'), findsOneWidget);
     });
   });
 

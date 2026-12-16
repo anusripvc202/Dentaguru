@@ -8,6 +8,7 @@ import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/widgets/referral_slot_selector_panel.dart';
 import '../widgets/referred_patients_sheet.dart';
@@ -193,6 +194,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       _searchQuery = nextQuery;
       _searchErrorMessage = null;
       if (nextQuery.isEmpty) {
+        _searchRequestEpoch++;
         _isSearchingBackend = false;
         _remoteSearchDoctors = const [];
         _remoteSearchClinics = const [];
@@ -324,12 +326,30 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     super.dispose();
   }
 
+  bool _isClinicPubliclyEligible(ClinicModel c) {
+    if (!c.verified) return false;
+    final st = c.verificationStatus.trim().toUpperCase();
+    return st != 'PENDING' &&
+        st != 'PENDING_VERIFICATION' &&
+        st != 'REJECTED' &&
+        st != 'SUSPENDED' &&
+        st != 'INACTIVE' &&
+        st != 'DISABLED' &&
+        st != 'DELETED';
+  }
+
   List<DoctorModel> _getLocalFilteredDoctors() {
-    final allDocs = _patientService.availableDoctors;
-    final favDocs = _patientService.myDoctors.where((d) => d.isAvailable).toList();
+    final allDocs = _patientService.availableDoctors
+        .where((d) => d.isAvailable && d.isPubliclyEligible)
+        .toList();
+    final favDocs = _patientService.myDoctors
+        .where((d) => d.isAvailable && d.isPubliclyEligible)
+        .toList();
 
     final orderedDocs = <DoctorModel>[];
-    if (widget.preselectedDoctor != null && widget.preselectedDoctor!.isAvailable) {
+    if (widget.preselectedDoctor != null &&
+        widget.preselectedDoctor!.isAvailable &&
+        widget.preselectedDoctor!.isPubliclyEligible) {
       orderedDocs.add(widget.preselectedDoctor!);
     }
     for (final doc in favDocs) {
@@ -353,30 +373,21 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             );
           }).toList();
 
-    if (_searchQuery.isEmpty) {
+    final rawQuery = _searchController.text.trim();
+    if (rawQuery.isEmpty) {
       return specialtyFiltered;
     }
 
-    return specialtyFiltered.where((doc) {
-      final haystack = [
-        doc.name,
-        doc.specialty,
-        doc.qualification,
-        doc.clinicName,
-        doc.clinicAddress,
-        doc.city,
-        doc.state,
-        doc.pincode,
-      ].join(' ').toLowerCase();
-      return haystack.contains(_searchQuery);
-    }).toList();
+    return specialtyFiltered
+        .where((doc) => DoctorSearchHelper.matchesDoctorModel(doc, rawQuery))
+        .toList();
   }
 
   List<DoctorModel> _getFilteredDoctors() {
     final merged = List<DoctorModel>.from(_getLocalFilteredDoctors());
     if (_searchQuery.isNotEmpty && _remoteSearchDoctors.isNotEmpty) {
       for (final rDoc in _remoteSearchDoctors) {
-        if (!rDoc.isAvailable) continue;
+        if (!rDoc.isAvailable || !rDoc.isPubliclyEligible) continue;
         final alreadyIn = merged.any(
           (d) => (rDoc.id.isNotEmpty && d.id == rDoc.id) ||
               (d.name.toLowerCase() == rDoc.name.toLowerCase() &&
@@ -391,11 +402,11 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   }
 
   List<ClinicModel> _getLocalFilteredClinics() {
-    final favClinics = _patientService.myFavouriteClinics;
-    final allClinics = _patientService.allClinics;
+    final favClinics = _patientService.myFavouriteClinics.where(_isClinicPubliclyEligible).toList();
+    final allClinics = _patientService.allClinics.where(_isClinicPubliclyEligible).toList();
 
     final ordered = <ClinicModel>[];
-    if (widget.preselectedClinic != null) {
+    if (widget.preselectedClinic != null && _isClinicPubliclyEligible(widget.preselectedClinic!)) {
       ordered.add(widget.preselectedClinic!);
     }
     for (final c in favClinics) {
@@ -420,24 +431,18 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             return matchesDocSpec || matchesService;
           }).toList();
 
-    if (_searchQuery.isEmpty) {
+    final rawQuery = _searchController.text.trim();
+    if (rawQuery.isEmpty) {
       return specialtyFiltered;
     }
 
     return specialtyFiltered.where((clinic) {
       final docs = _patientService.getDoctorsForClinic(clinic);
-      final haystack = [
-        clinic.clinicName,
-        clinic.clinicAddress,
-        clinic.location,
-        clinic.city,
-        clinic.district,
-        clinic.state,
-        clinic.pincode,
-        ...clinic.services,
-        ...docs.map((d) => '${d.name} ${d.specialty}'),
-      ].join(' ').toLowerCase();
-      return haystack.contains(_searchQuery);
+      return DoctorSearchHelper.matchesClinicModel(
+        clinic,
+        rawQuery,
+        associatedDoctors: docs,
+      );
     }).toList();
   }
 
@@ -445,6 +450,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     final merged = List<ClinicModel>.from(_getLocalFilteredClinics());
     if (_searchQuery.isNotEmpty && _remoteSearchClinics.isNotEmpty) {
       for (final rClinic in _remoteSearchClinics) {
+        if (!_isClinicPubliclyEligible(rClinic)) continue;
         final alreadyIn = merged.any(
           (c) => (rClinic.id.isNotEmpty && c.id == rClinic.id) ||
               c.clinicName.toLowerCase() == rClinic.clinicName.toLowerCase(),

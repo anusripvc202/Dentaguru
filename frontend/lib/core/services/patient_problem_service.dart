@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'api_service.dart';
 import 'app_badge_service.dart';
 import 'session_service.dart';
@@ -719,6 +718,8 @@ class DoctorModel {
           : null,
       onlineConsultationEnabled: parsedModes.online,
       inPersonConsultationEnabled: parsedModes.inPerson,
+      isDeleted: json['is_deleted'] == true || json['isDeleted'] == true || uMap['is_deleted'] == true || uMap['isDeleted'] == true,
+      accountStatus: (json['accountStatus'] ?? json['account_status'] ?? uMap['status'] ?? 'ACTIVE').toString().trim().toUpperCase(),
       procedureFees: pFees.isNotEmpty ? pFees : null,
     );
   }
@@ -2069,6 +2070,8 @@ class PatientProblemService extends ChangeNotifier {
 
   // Directory of All Doctors in the Platform
   final List<DoctorModel> _allDoctors = [];
+  final Set<String> _syncedAppointmentIds = <String>{};
+  final Set<String> _syncedProblemRequestIds = <String>{};
 
   List<DoctorModel> get allDoctors => List.unmodifiable(_allDoctors);
 
@@ -2267,6 +2270,23 @@ class PatientProblemService extends ChangeNotifier {
   void setTestAssignmentHistory(List<Map<String, dynamic>> list) {
     _assignmentHistory.clear();
     _assignmentHistory.addAll(list);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setDistrictReportsForTesting(List<Map<String, dynamic>> list) {
+    _districtReports
+      ..clear()
+      ..addAll(list.map((e) => Map<String, dynamic>.from(e)));
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setSpecialtiesForTesting(List<MedicalSpecialtyModel> specs) {
+    _specialtyAnalyticsReport.clear();
+    _specialties
+      ..clear()
+      ..addAll(specs);
     notifyListeners();
   }
 
@@ -2651,15 +2671,26 @@ class PatientProblemService extends ChangeNotifier {
 
   List<PatientConsultationRequest> get dentistAssignedRequests => List.unmodifiable(_dentistAssignedRequests);
 
-  Future<void> deleteProblemRequest(String id) async {
-    _requests.removeWhere((r) => r.id == id);
+  Future<bool> deleteProblemRequest(String id) async {
+    final cleanId = id.trim();
+    if (cleanId.isEmpty) return false;
+    final isDraftOnly = cleanId.startsWith('PR-') || cleanId.startsWith('REQ-');
+    if (!isDraftOnly) {
+      try {
+        final ok = await _api.deleteProblemRequest(cleanId);
+        if (!ok) {
+          return false;
+        }
+      } catch (e) {
+        debugPrint('Error deleting problem request: $e');
+        return false;
+      }
+    }
+    _requests.removeWhere((r) => r.id == cleanId);
+    _syncedProblemRequestIds.remove(cleanId);
     _saveToStorage();
     notifyListeners();
-    try {
-      await ApiService().deleteProblemRequest(id);
-    } catch (e) {
-      debugPrint('Error deleting problem request: $e');
-    }
+    return true;
   }
 
   // List of In-App Notifications
@@ -3280,6 +3311,9 @@ class PatientProblemService extends ChangeNotifier {
 
   final List<Map<String, dynamic>> _districtReports = [];
   List<Map<String, dynamic>> get districtReports => List.unmodifiable(_districtReports);
+
+  final List<Map<String, dynamic>> _specialtyAnalyticsReport = [];
+  List<Map<String, dynamic>> get specialtyAnalyticsReport => List.unmodifiable(_specialtyAnalyticsReport);
 
   // Sub-Admin RBAC Session State
   bool _isSubAdminMode = false;
@@ -4053,7 +4087,13 @@ class PatientProblemService extends ChangeNotifier {
       final isClinicSession = !isAdminOrSubAdmin && (_isClinicMode || sessRoleLower.contains('clinic'));
       final isPatientSession = !isAdminOrSubAdmin && !isDoctorSession && !isClinicSession && sessRoleLower == 'patient';
 
+      final String? explicitNotifRole = isPatientSession
+          ? 'Patient'
+          : (isDoctorSession ? 'Dentist' : (isClinicSession ? 'Clinic' : (isAdminOrSubAdmin ? 'Admin' : null)));
+
       await Future.wait([
+        // Fetch notifications in Phase 1 so bell badge & list populate immediately on cold launch
+        syncNotificationsFromApi(role: explicitNotifRole),
         syncSpecialtiesFromApi(),
         if (isAdminOrSubAdmin) syncPatientsFromApi(),
         if (isPatientSession) syncCurrentPatientProfileFromApi(),
@@ -4082,9 +4122,10 @@ class PatientProblemService extends ChangeNotifier {
           syncClinicFavouriteClinicsFromApi(),
           syncClinicSharedRecordsFromApi(),
         ],
-        syncNotificationsFromApi(),
         if (isAdminOrSubAdmin) syncAssignmentStatsFromApi(),
         if (isAdminOrSubAdmin) syncAssignmentHistoryFromApi(),
+        if (isAdminOrSubAdmin) syncDistrictReportsFromApi(),
+        if (isAdminOrSubAdmin && !_isSubAdminMode) syncSpecialtyAnalyticsFromApi(),
         if (_isSubAdminMode && _subAdminId.isNotEmpty) syncCurrentSubAdminDistrictsFromApi(),
       ]);
     } catch (e) {
@@ -4127,6 +4168,10 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   Future<void> syncDistrictsFromApi() async {
+    if (_isSubAdminMode && !_isAdminMode) {
+      await syncCurrentSubAdminDistrictsFromApi();
+      return;
+    }
     try {
       final list = await ApiService().fetchAdminDistricts();
       if (list.isNotEmpty) {
@@ -4231,6 +4276,23 @@ class PatientProblemService extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('Sync district reports error: $e');
+    }
+  }
+
+  Future<void> syncSpecialtyAnalyticsFromApi() async {
+    try {
+      final list = await ApiService().fetchSpecialtyAnalytics();
+      if (list.isNotEmpty) {
+        _specialtyAnalyticsReport.clear();
+        for (final item in list) {
+          if (item is Map) {
+            _specialtyAnalyticsReport.add(Map<String, dynamic>.from(item));
+          }
+        }
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('Sync specialty analytics error: $e');
     }
   }
 
@@ -4436,28 +4498,65 @@ class PatientProblemService extends ChangeNotifier {
   Future<Map<String, dynamic>> reassignPatient({
     required String patientId,
     required String newDentistId,
+    String? requestId,
     String? previousAssignmentId,
     String? reason,
     String? notes,
+    bool confirmUnavailable = false,
+    String? expectedUpdatedAt,
   }) async {
     try {
       final res = await ApiService().reassignPatient(
         patientId: patientId,
         newDentistId: newDentistId,
+        requestId: requestId,
         previousAssignmentId: previousAssignmentId,
         reason: reason,
         notes: notes,
+        confirmUnavailable: confirmUnavailable,
+        expectedUpdatedAt: expectedUpdatedAt,
       );
       if (res['success'] == true) {
-        await syncAssignmentHistoryFromApi();
-        await syncAssignmentStatsFromApi();
-        await syncAllDataFromApi();
+        await Future.wait([
+          syncProblemRequestsFromApi(),
+          syncAssignmentHistoryFromApi(),
+          syncAssignmentStatsFromApi(),
+          syncNotificationsFromApi(),
+        ]);
       }
       return res;
     } catch (e) {
       debugPrint('reassignPatient error: $e');
       return {'success': false, 'message': e.toString()};
     }
+  }
+
+  /// Main Admin: Safely deactivate (or purge when no clinical history exists) a patient account.
+  Future<Map<String, dynamic>> deleteAdminPatient(String patientId) async {
+    final res = await ApiService().deleteAdminPatient(patientId);
+    if (res['success'] == true) {
+      await syncPatientsFromApi();
+      notifyListeners();
+    }
+    return res;
+  }
+
+  /// Main Admin: Activate, Deactivate, or Suspend a Doctor account without bypassing verification.
+  Future<Map<String, dynamic>> updateAdminDoctorStatus(
+    String doctorId, {
+    required String status,
+    String? reason,
+  }) async {
+    final res = await ApiService().updateAdminDoctorStatus(
+      doctorId,
+      status: status,
+      reason: reason,
+    );
+    if (res['success'] == true) {
+      await syncDoctorsFromApi(adminView: true, forceRefresh: true);
+      notifyListeners();
+    }
+    return res;
   }
 
   void updateSubAdminStatusLocally(String id, String status) {
@@ -4798,8 +4897,9 @@ class PatientProblemService extends ChangeNotifier {
     try {
       final pId = currentPatient.id.isNotEmpty ? currentPatient.id : _safeAuthUserId;
       if (pId != null && pId.isNotEmpty) {
-        final apiRecords = await ApiService().fetchMedicalRecords(patientId: pId);
-        // Preserve any records belonging to other patients or local-only slips while replacing current patient's DB records with fresh API snapshot
+        final recRes = await _api.fetchMedicalRecordsWithStatus(patientId: pId);
+        final apiRecords = List<dynamic>.from(recRes['records'] ?? const []);
+        final remoteSucceeded = recRes['success'] == true;
         final apiIds = <String>{};
         final freshMaps = <Map<String, dynamic>>[];
         for (final item in apiRecords) {
@@ -4809,6 +4909,15 @@ class PatientProblemService extends ChangeNotifier {
             if (id.isNotEmpty) apiIds.add(id);
             freshMaps.add(itemMap);
           }
+        }
+
+        if (remoteSucceeded) {
+          _medicalRecords.removeWhere((r) {
+            final id = (r['id'] ?? '').toString();
+            final rPid = (r['patientId'] ?? r['patient_id'] ?? '').toString().trim();
+            final belongsToPatient = rPid.isEmpty || rPid == pId;
+            return belongsToPatient && id.isNotEmpty && !apiIds.contains(id);
+          });
         }
 
         // Update or insert fresh records from API
@@ -4981,22 +5090,48 @@ class PatientProblemService extends ChangeNotifier {
                       currentPatient.email.toLowerCase().contains('admin') ||
                       currentPatient.id.toLowerCase().contains('admin');
 
+      final api = ApiService();
       final List problemReqs = isAdmin
-          ? await ApiService().fetchAdminProblemRequests()
+          ? await api.fetchAdminProblemRequests()
           : (_isDentistMode
-              ? await ApiService().fetchDentistAssignedRequests(
+              ? await api.fetchDentistAssignedRequests(
                   dentistId: currentDoctor?.id.isNotEmpty == true ? currentDoctor!.id : currentDoctor?.userId,
                   dentistName: currentDoctor?.name,
                 )
-              : await ApiService().fetchPatientProblemRequests(patientId: pId));
+              : await api.fetchPatientProblemRequests(patientId: pId));
+
+      final bool authoritativeDentistFetch = _isDentistMode && api.lastFetchDentistAssignedRequestsSucceeded;
+      final bool authoritativePatientFetch = !isAdmin && !_isDentistMode && api.lastFetchPatientProblemRequestsSucceeded;
 
       if (problemReqs.isEmpty) {
+        if (authoritativeDentistFetch || authoritativePatientFetch) {
+          _syncedProblemRequestIds.clear();
+        }
+        if (authoritativeDentistFetch) {
+          // Server confirmed this doctor has 0 active assigned requests (e.g. reassigned away).
+          // Remove any stale assigned requests for this doctor from _requests so Doctor A never keeps old cards.
+          final serverIds = <String>{};
+          _reconcileDoctorRequestsAfterFetch(serverIds);
+        } else if (authoritativePatientFetch && pId != null && pId.isNotEmpty) {
+          _requests.removeWhere((r) =>
+              (r.patientId ?? '').trim() == pId &&
+              !_syncedAppointmentIds.contains(r.id) &&
+              !(r.problemDescription.startsWith('Scheduled ') &&
+                  (r.confirmedTimeSlot?.isNotEmpty ?? false)) &&
+              !r.id.startsWith('PR-') &&
+              !r.id.startsWith('REQ-'));
+          _saveToStorage();
+          notifyListeners();
+        }
         return;
       }
+
+      final Set<String> fetchedIds = {};
 
       for (final pr in problemReqs) {
         final prId = (pr['_id'] ?? pr['id'] ?? '').toString();
         if (prId.isEmpty) continue;
+        fetchedIds.add(prId.trim());
         final reqPatientId = (pr['patient_id'] ?? pr['patientId'] ?? pr['patient']?['id'])?.toString() ?? '';
 
         // ✅ If Dentist mode, enforce strict dentist ownership verification
@@ -5038,7 +5173,13 @@ class PatientProblemService extends ChangeNotifier {
         final desc = (pr['problem_description'] ?? pr['problemDescription'] ?? '').toString();
         final rawStatus = (pr['status'] ?? 'SUBMITTED').toString();
         final severity = (pr['severity'] ?? 'Moderate').toString();
-        final adminNotes = pr['admin_notes']?.toString() ?? pr['adminNotes']?.toString();
+        final rawAdminNotes = pr['admin_notes']?.toString() ?? pr['adminNotes']?.toString();
+        String? adminNotes = rawAdminNotes;
+        if (rawAdminNotes != null && rawAdminNotes.contains('COORD_META:')) {
+          final markerIdx = rawAdminNotes.indexOf('COORD_META:');
+          final cleanHuman = rawAdminNotes.substring(0, markerIdx).trim();
+          adminNotes = cleanHuman.isNotEmpty ? cleanHuman : null;
+        }
         String? confirmedSlot = pr['confirmed_time_slot']?.toString() ?? pr['confirmedTimeSlot']?.toString();
         final symptoms = (pr['symptoms'] ?? '').toString();
         final preferredLocation = (pr['preferred_location'] ?? pr['preferredLocation'] ?? '').toString();
@@ -5191,18 +5332,34 @@ class PatientProblemService extends ChangeNotifier {
           districtId: reqDistrictId,
         );
 
-        final existingIdx = _requests.indexWhere((r) =>
-            r.id == prId ||
-            (r.id.isNotEmpty && prId.isNotEmpty && (r.id.contains(prId) || prId.contains(r.id))) ||
-            (reqPatientId.isNotEmpty && r.patientId != null && r.patientId == reqPatientId && r.problemCategory.trim().toLowerCase() == category.trim().toLowerCase()) ||
-            (pName.isNotEmpty && pName.toLowerCase() != 'patient' && r.patientName.trim().toLowerCase() == pName.trim().toLowerCase() && r.problemCategory.trim().toLowerCase() == category.trim().toLowerCase()) ||
-            (r.id.startsWith('PR-') &&
-                r.patientName.trim().toLowerCase() == pName.trim().toLowerCase() &&
-                r.problemCategory.trim().toLowerCase() == category.trim().toLowerCase()));
+        final existingIdx = _requests.indexWhere((r) {
+          if (r.id == prId) return true;
+          final rIsDraft = r.id.startsWith('PR-') || r.id.startsWith('REQ-');
+          if (!rIsDraft) return false;
+          if (reqPatientId.isNotEmpty &&
+              r.patientId == reqPatientId &&
+              r.problemCategory.trim().toLowerCase() == category.trim().toLowerCase()) {
+            return true;
+          }
+          if (pName.isNotEmpty &&
+              pName.toLowerCase() != 'patient' &&
+              r.patientName.trim().toLowerCase() == pName.trim().toLowerCase() &&
+              r.problemCategory.trim().toLowerCase() == category.trim().toLowerCase()) {
+            return true;
+          }
+          return false;
+        });
 
         if (existingIdx != -1) {
           final existing = _requests[existingIdx];
-          if (existing.status == 'Confirmed' || existing.status == 'Accepted') {
+          final existingDocId = (existing.assignedDoctorId ?? '').trim();
+          final nextDocId = (assignedDocId ?? '').trim();
+          final doctorReassignedOrCleared =
+              (nextDocId.isNotEmpty && existingDocId.isNotEmpty && nextDocId != existingDocId) ||
+              (nextDocId.isEmpty && existingDocId.isNotEmpty) ||
+              (normalizedStatus == 'Submitted' || normalizedStatus == 'Admin Review');
+
+          if (!doctorReassignedOrCleared && (existing.status == 'Confirmed' || existing.status == 'Accepted')) {
             if (normalizedStatus != 'Confirmed' && normalizedStatus != 'Accepted') {
               normalizedStatus = 'Confirmed';
             }
@@ -5224,34 +5381,56 @@ class PatientProblemService extends ChangeNotifier {
             submittedAt: pr['created_at'] != null ? DateTime.tryParse(pr['created_at'].toString()) ?? DateTime.now() : existing.submittedAt,
             status: normalizedStatus,
             adminNotes: (adminNotes != null && adminNotes.isNotEmpty) ? adminNotes : existing.adminNotes,
-            assignedDoctorId: (assignedDocId != null && assignedDocId.isNotEmpty) ? assignedDocId : existing.assignedDoctorId,
-            assignedDoctorName: (assignedDocName.isNotEmpty && assignedDocName != 'null') ? assignedDocName : existing.assignedDoctorName,
-            assignedDoctorSpecialty: (assignedDocSpecialty != null && assignedDocSpecialty.isNotEmpty) ? assignedDocSpecialty : existing.assignedDoctorSpecialty,
-            assignedDoctorClinic: (assignedDocClinic != null && assignedDocClinic.isNotEmpty) ? assignedDocClinic : existing.assignedDoctorClinic,
-            confirmedTimeSlot: (confirmedSlot != null && confirmedSlot.isNotEmpty) ? confirmedSlot : existing.confirmedTimeSlot,
+            assignedDoctorId: doctorReassignedOrCleared
+                ? (nextDocId.isNotEmpty ? nextDocId : null)
+                : (nextDocId.isNotEmpty ? nextDocId : existing.assignedDoctorId),
+            assignedDoctorName: doctorReassignedOrCleared
+                ? (assignedDocName.isNotEmpty && assignedDocName != 'null' ? assignedDocName : null)
+                : ((assignedDocName.isNotEmpty && assignedDocName != 'null') ? assignedDocName : existing.assignedDoctorName),
+            assignedDoctorSpecialty: doctorReassignedOrCleared
+                ? assignedDocSpecialty
+                : ((assignedDocSpecialty != null && assignedDocSpecialty.isNotEmpty) ? assignedDocSpecialty : existing.assignedDoctorSpecialty),
+            assignedDoctorClinic: doctorReassignedOrCleared
+                ? assignedDocClinic
+                : ((assignedDocClinic != null && assignedDocClinic.isNotEmpty) ? assignedDocClinic : existing.assignedDoctorClinic),
+            confirmedTimeSlot: doctorReassignedOrCleared
+                ? confirmedSlot
+                : ((confirmedSlot != null && confirmedSlot.isNotEmpty) ? confirmedSlot : existing.confirmedTimeSlot),
             city: city.isNotEmpty ? city : existing.city,
             pincode: pincode.isNotEmpty ? pincode : existing.pincode,
             state: state.isNotEmpty ? state : existing.state,
+            district: reqDistrict.isNotEmpty ? reqDistrict : existing.district,
+            districtId: reqDistrictId ?? existing.districtId,
           );
         } else {
           _requests.add(newReq);
         }
       }
 
-      // Final deduplication pass to ensure 0 duplicate cards exist in memory
+      _syncedProblemRequestIds
+        ..clear()
+        ..addAll(fetchedIds);
+
+      if (authoritativeDentistFetch) {
+        _reconcileDoctorRequestsAfterFetch(fetchedIds, saveAndNotify: false);
+      }
+
+      // Final deduplication pass keyed by authoritative UUID so distinct requests never collapse together
       final Map<String, PatientConsultationRequest> deduplicated = {};
       for (final r in _requests) {
+        final hasRealUuid = r.id.isNotEmpty && !r.id.startsWith('PR-') && !r.id.startsWith('REQ-');
         final pKey = (r.patientId != null && r.patientId!.isNotEmpty && !r.patientId!.startsWith('USR-'))
             ? r.patientId!.trim().toLowerCase()
             : (r.patientName.isNotEmpty && r.patientName.toLowerCase() != 'patient' && r.patientName != 'Patient Consultation' ? r.patientName.trim().toLowerCase() : '');
         final catKey = r.problemCategory.trim().toLowerCase();
-        final key = (pKey.isNotEmpty && catKey.isNotEmpty) ? '${pKey}_$catKey' : r.id;
+        final key = hasRealUuid
+            ? r.id.trim()
+            : ((pKey.isNotEmpty && catKey.isNotEmpty) ? '${pKey}_$catKey' : r.id);
 
         if (!deduplicated.containsKey(key)) {
           deduplicated[key] = r;
         } else {
           final existing = deduplicated[key]!;
-          final hasRealUuid = r.id.isNotEmpty && !r.id.startsWith('PR-') && !r.id.startsWith('REQ-');
           final hasAssignedDoctor = (r.assignedDoctorName != null && r.assignedDoctorName!.isNotEmpty && r.assignedDoctorName != 'null');
           final isConfirmed = (r.status == 'Confirmed' || r.status == 'Accepted' || r.status == 'Doctor Assigned');
 
@@ -5260,6 +5439,7 @@ class PatientProblemService extends ChangeNotifier {
             patientId: (r.patientId != null && r.patientId!.isNotEmpty) ? r.patientId : existing.patientId,
             patientName: (r.patientName.isNotEmpty && r.patientName != 'Patient' && r.patientName != 'Patient Consultation') ? r.patientName : existing.patientName,
             patientPhone: r.patientPhone.isNotEmpty ? r.patientPhone : existing.patientPhone,
+            patientLanguages: r.patientLanguages.isNotEmpty ? r.patientLanguages : existing.patientLanguages,
             problemCategory: r.problemCategory.isNotEmpty ? r.problemCategory : existing.problemCategory,
             problemDescription: (r.problemDescription.isNotEmpty && r.problemDescription != 'Scheduled dental consultation' && r.problemDescription != 'Scheduled medical consultation') ? r.problemDescription : existing.problemDescription,
             symptoms: r.symptoms.isNotEmpty ? r.symptoms : existing.symptoms,
@@ -5276,6 +5456,8 @@ class PatientProblemService extends ChangeNotifier {
             city: r.city.isNotEmpty ? r.city : existing.city,
             pincode: r.pincode.isNotEmpty ? r.pincode : existing.pincode,
             state: r.state.isNotEmpty ? r.state : existing.state,
+            district: r.district.isNotEmpty ? r.district : existing.district,
+            districtId: r.districtId ?? existing.districtId,
           );
         }
       }
@@ -5286,6 +5468,42 @@ class PatientProblemService extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       debugPrint('Sync problem requests error: $e');
+    }
+  }
+
+  void _reconcileDoctorRequestsAfterFetch(Set<String> authoritativeServerIds, {bool saveAndNotify = true}) {
+    final docIds = <String>{
+      if (currentDoctor != null && currentDoctor!.id.isNotEmpty) currentDoctor!.id.trim(),
+      if (currentDoctor != null && currentDoctor!.userId.isNotEmpty) currentDoctor!.userId.trim(),
+      if (currentDoctor != null && currentDoctor!.email.isNotEmpty) currentDoctor!.email.trim().toLowerCase(),
+    };
+    final docNameClean = (currentDoctor?.name ?? '').replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
+    _requests.removeWhere((r) {
+      if (r.id.startsWith('PR-') || r.id.startsWith('REQ-')) return false;
+      if (authoritativeServerIds.contains(r.id.trim())) return false;
+      final aId = (r.assignedDoctorId ?? '').trim();
+      final aName = (r.assignedDoctorName ?? '').replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
+      final belongsToMe = (aId.isNotEmpty && docIds.contains(aId)) ||
+          (docNameClean.isNotEmpty && docNameClean != 'dentist' && aName.isNotEmpty && aName == docNameClean);
+      return belongsToMe;
+    });
+    if (saveAndNotify) {
+      _saveToStorage();
+      notifyListeners();
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> fetchPatientAssignmentTimeline([String? patientId]) async {
+    final targetId = (patientId != null && patientId.trim().isNotEmpty)
+        ? patientId.trim()
+        : (currentPatient.id.trim().isNotEmpty ? currentPatient.id.trim() : (_safeAuthUserId ?? ''));
+    if (targetId.isEmpty) return const [];
+    try {
+      final raw = await ApiService().fetchPatientAssignmentTimeline(targetId);
+      return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (e) {
+      debugPrint('Fetch patient timeline notice: $e');
+      return const [];
     }
   }
 
@@ -5308,10 +5526,12 @@ class PatientProblemService extends ChangeNotifier {
         return;
       }
       
-      final List problemReqs = await ApiService().fetchDentistAssignedRequests(
+      final api = ApiService();
+      final List problemReqs = await api.fetchDentistAssignedRequests(
         dentistId: targetDocId,
         dentistName: currentDoctor?.name,
       );
+      final bool authoritativeFetchSucceeded = api.lastFetchDentistAssignedRequestsSucceeded;
 
       final List<PatientConsultationRequest> freshAssigned = [];
 
@@ -5323,7 +5543,13 @@ class PatientProblemService extends ChangeNotifier {
         final desc = (pr['problem_description'] ?? pr['problemDescription'] ?? '').toString();
         final rawStatus = (pr['status'] ?? 'SUBMITTED').toString();
         final severity = (pr['severity'] ?? 'Moderate').toString();
-        final adminNotes = pr['admin_notes']?.toString() ?? pr['adminNotes']?.toString();
+        final rawAdminNotes = pr['admin_notes']?.toString() ?? pr['adminNotes']?.toString();
+        String? adminNotes = rawAdminNotes;
+        if (rawAdminNotes != null && rawAdminNotes.contains('COORD_META:')) {
+          final markerIdx = rawAdminNotes.indexOf('COORD_META:');
+          final cleanHuman = rawAdminNotes.substring(0, markerIdx).trim();
+          adminNotes = cleanHuman.isNotEmpty ? cleanHuman : null;
+        }
         String? confirmedSlot = pr['confirmed_time_slot']?.toString() ?? pr['confirmedTimeSlot']?.toString();
         final symptoms = (pr['symptoms'] ?? '').toString();
         final preferredLocation = (pr['preferred_location'] ?? pr['preferredLocation'] ?? '').toString();
@@ -5450,14 +5676,21 @@ class PatientProblemService extends ChangeNotifier {
         }
       }
 
-      for (final req in _requests) {
-        final aId = req.assignedDoctorId?.trim();
-        final aName = req.assignedDoctorName?.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().toLowerCase();
-        final isMatch = (aId != null && aId.isNotEmpty && myDoctorIds.contains(aId)) ||
-            (currentDocName.isNotEmpty && currentDocName != 'dentist' && currentDocName != 'doctor' && aName != null && aName.isNotEmpty && (aName == currentDocName || currentDocName.contains(aName) || aName.contains(currentDocName)));
-        if (isMatch && !freshAssigned.any((r) => r.id == req.id)) {
-          freshAssigned.add(req);
+      if (!authoritativeFetchSucceeded) {
+        // Offline / unreachable fallback only: keep any local matching entries from _requests
+        for (final req in _requests) {
+          final aId = req.assignedDoctorId?.trim();
+          final aName = req.assignedDoctorName?.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().toLowerCase();
+          final isMatch = (aId != null && aId.isNotEmpty && myDoctorIds.contains(aId)) ||
+              (currentDocName.isNotEmpty && currentDocName != 'dentist' && currentDocName != 'doctor' && aName != null && aName.isNotEmpty && (aName == currentDocName || currentDocName.contains(aName) || aName.contains(currentDocName)));
+          if (isMatch && !freshAssigned.any((r) => r.id == req.id)) {
+            freshAssigned.add(req);
+          }
         }
+      } else {
+        // Authoritative backend queue fetched: prune any reassigned/superseded requests from _requests for this doctor
+        final freshIds = freshAssigned.map((r) => r.id.trim()).toSet();
+        _reconcileDoctorRequestsAfterFetch(freshIds, saveAndNotify: false);
       }
 
       _dentistAssignedRequests.clear();
@@ -6232,16 +6465,23 @@ class PatientProblemService extends ChangeNotifier {
                       : (_authenticatedClinicName.isNotEmpty ? _authenticatedClinicName : _safeAuthUserId))))
           : null;
 
-      final list = _isDentistMode
-          ? (dId != null ? await _api.fetchAppointments(dentistId: dId) : <dynamic>[])
+      final fetchRes = _isDentistMode
+          ? (dId != null
+              ? await _api.fetchAppointmentsWithStatus(dentistId: dId)
+              : {'success': false, 'appointments': <dynamic>[]})
           : (isClinicSession
-              ? (cId != null && cId.isNotEmpty ? await _api.fetchAppointments(clinicId: cId) : <dynamic>[])
-              : (pId != null ? await _api.fetchAppointments(patientId: pId) : <dynamic>[]));
+              ? (cId != null && cId.isNotEmpty
+                  ? await _api.fetchAppointmentsWithStatus(clinicId: cId)
+                  : {'success': false, 'appointments': <dynamic>[]})
+              : (pId != null
+                  ? await _api.fetchAppointmentsWithStatus(patientId: pId)
+                  : {'success': false, 'appointments': <dynamic>[]}));
 
-      if (list.isEmpty) {
+      final bool remoteSucceeded = fetchRes['success'] == true;
+      final List<dynamic> list = List<dynamic>.from(fetchRes['appointments'] ?? const []);
+
+      if (!remoteSucceeded) {
         if (_isDentistMode && myDoctorIds.isNotEmpty) {
-          // Strict doctor isolation: purge any cached entries belonging to other doctors
-          // without wiping the logged-in doctor's own appointments on temporary offline/empty responses.
           _requests.removeWhere((r) {
             final aId = (r.assignedDoctorId ?? '').trim();
             return aId.isNotEmpty && !myDoctorIds.contains(aId);
@@ -6249,6 +6489,47 @@ class PatientProblemService extends ChangeNotifier {
           _saveToStorage();
           notifyListeners();
         }
+        return;
+      }
+
+      final Set<String> apiApptIds = list
+          .whereType<Map>()
+          .map((item) => (item['_id'] ?? item['id'] ?? '').toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      _syncedAppointmentIds
+        ..clear()
+        ..addAll(apiApptIds);
+
+      const apptStatusTokens = {
+        'PENDING',
+        'CONFIRMED',
+        'ACCEPTED',
+        'RESCHEDULED',
+        'IN_PROGRESS',
+        'DELAYED',
+        'CANCELLED',
+        'NO_SHOW',
+        'REJECTED',
+        'COMPLETED',
+      };
+      _requests.removeWhere((r) {
+        if (apiApptIds.contains(r.id)) return false;
+        if (_syncedProblemRequestIds.contains(r.id)) return false;
+        final isScheduledAppt = r.problemDescription.startsWith('Scheduled ') &&
+            apptStatusTokens.contains(r.status.trim().toUpperCase());
+        return isScheduledAppt || r.id.startsWith('APT-');
+      });
+
+      if (list.isEmpty) {
+        if (_isDentistMode && myDoctorIds.isNotEmpty) {
+          _requests.removeWhere((r) {
+            final aId = (r.assignedDoctorId ?? '').trim();
+            return aId.isNotEmpty && !myDoctorIds.contains(aId);
+          });
+        }
+        _saveToStorage();
+        notifyListeners();
         return;
       }
 
@@ -6624,6 +6905,7 @@ class PatientProblemService extends ChangeNotifier {
   Future<Map<String, dynamic>> bookAppointment({
     required String dentistId,
     String clinicId = '',
+    String requestId = '',
     required String date,
     required String timeSlot,
     required String treatment,
@@ -6724,6 +7006,9 @@ class PatientProblemService extends ChangeNotifier {
         ? currentPatient.id
         : (_safeAuthUserId ?? '');
     String effectiveClinicId = clinicId.trim();
+    if (effectiveClinicId.isEmpty && matchedDoc.clinicId.trim().isNotEmpty) {
+      effectiveClinicId = matchedDoc.clinicId.trim();
+    }
     if (effectiveClinicId.isEmpty && matchedDoc.clinicName.trim().isNotEmpty) {
       final docClinicLower = matchedDoc.clinicName.trim().toLowerCase();
       final matchedClinic = _allClinics
@@ -6744,6 +7029,7 @@ class PatientProblemService extends ChangeNotifier {
       patientId: pId,
       dentistId: dentistId,
       clinicId: effectiveClinicId,
+      requestId: requestId.trim().isNotEmpty ? requestId.trim() : null,
       date: cleanDate,
       timeSlot: cleanSlot,
       treatment: effectiveTreatment,
@@ -6753,43 +7039,25 @@ class PatientProblemService extends ChangeNotifier {
       requireLock: requireLock,
     );
 
-    final msgLower = (res['message']?.toString() ?? '').toLowerCase();
-    final reasonUpper = (res['reason']?.toString() ?? '').toUpperCase();
-    final isExplicitSlotConflict = res['success'] == false &&
-        (msgLower.contains('already booked') ||
-         msgLower.contains('blocked') ||
-         msgLower.contains('unavailable') ||
-         msgLower.contains('no longer available') ||
-         msgLower.contains('working day') ||
-         msgLower.contains('does not consult') ||
-         msgLower.contains('lunch break') ||
-         msgLower.contains('break period') ||
-         msgLower.contains('published slot') ||
-         msgLower.contains('past dates') ||
-         msgLower.contains('passed') ||
-         msgLower.contains('in advance') ||
-         msgLower.contains('conflicts') ||
-         msgLower.contains('overlap') ||
-         msgLower.contains('lock') ||
-         msgLower.contains('maximum') ||
-         reasonUpper == 'LOCK_REQUIRED' ||
-         reasonUpper == 'LOCK_MISMATCH_OR_EXPIRED' ||
-         reasonUpper == 'RELEASED_SLOT_UNAVAILABLE' ||
-         reasonUpper == 'RELEASED_SLOT_LOCK_MISMATCH' ||
-         reasonUpper == 'RELEASED_SLOT_LOCK_REQUIRED' ||
-         reasonUpper == 'SLOT_LOCKED' ||
-         reasonUpper == 'DAILY_LIMIT_REACHED' ||
-         res['conflict'] == true ||
-         res['isBlocked'] == true ||
-         res['unavailable'] == true);
-
-    if (isExplicitSlotConflict) {
+    if (res['success'] != true) {
       return res;
     }
 
-    // Record appointment in local _requests and update availability cache immediately
+    // Record appointment in local _requests and update availability cache ONLY after backend confirms
     final apptMap = res['appointment'] is Map ? Map<String, dynamic>.from(res['appointment']) : <String, dynamic>{};
-    final apptId = (apptMap['id'] ?? apptMap['_id'] ?? 'APT-${DateTime.now().millisecondsSinceEpoch}').toString();
+    final apptId = (apptMap['id'] ?? apptMap['_id'] ?? '').toString().trim();
+    if (apptId.isEmpty) {
+      return {
+        'success': false,
+        'message': 'Booking response was missing a confirmed appointment ID.',
+      };
+    }
+    _syncedAppointmentIds.add(apptId);
+    final rawReturnedStatus = (apptMap['status'] ?? res['status'] ?? 'PENDING').toString().trim();
+    final returnedUpper = rawReturnedStatus.toUpperCase();
+    final displayStatus = returnedUpper == 'CONFIRMED'
+        ? 'Confirmed'
+        : (returnedUpper == 'PENDING' ? 'Pending' : rawReturnedStatus);
     final pName = currentPatient.name.trim().isNotEmpty ? currentPatient.name.trim() : 'Patient';
     final resolvedDur = int.tryParse('${apptMap['durationMinutes'] ?? ''}') ?? BookingRulesConfig.durationForType(reqMode);
     final resolvedBuf = int.tryParse('${apptMap['bufferMinutes'] ?? ''}') ?? BookingRulesConfig.bufferForType(reqMode);
@@ -6811,11 +7079,11 @@ class PatientProblemService extends ChangeNotifier {
       symptoms: symptoms.trim(),
       severity: 'Moderate',
       submittedAt: DateTime.now(),
-      status: 'Confirmed',
+      status: displayStatus,
       assignedDoctorId: matchedDoc.id.isNotEmpty ? matchedDoc.id : dentistId,
       assignedDoctorName: matchedDoc.name.isNotEmpty ? matchedDoc.name : null,
       assignedDoctorSpecialty: matchedDoc.specialty.isNotEmpty ? matchedDoc.specialty : 'Medical Specialist',
-      assignedDoctorClinic: matchedDoc.clinicName.isNotEmpty ? matchedDoc.clinicName : (clinicId.isNotEmpty ? clinicId : null),
+      assignedDoctorClinic: matchedDoc.clinicName.isNotEmpty ? matchedDoc.clinicName : (effectiveClinicId.isNotEmpty ? effectiveClinicId : null),
       assignedDoctorPhone: matchedDoc.phone,
       assignedDoctorFee: matchedDoc.consultationFee,
       confirmedDate: cleanDate,
@@ -6851,23 +7119,13 @@ class PatientProblemService extends ChangeNotifier {
       );
     }
 
-    if (res['success'] == true) {
-      await syncAppointmentsFromApi();
-    }
+    await syncAppointmentsFromApi();
     _saveToStorage();
     notifyListeners();
     return {
       'success': true,
       'message': res['message'] ?? 'Appointment booked successfully.',
-      'appointment': apptMap.isNotEmpty ? apptMap : {
-        'id': apptId,
-        'patient_id': pId,
-        'dentist_id': dentistId,
-        'date': cleanDate,
-        'time_slot': cleanSlot,
-        'treatment': treatment,
-        'status': 'CONFIRMED',
-      },
+      'appointment': apptMap,
     };
   }
 
@@ -6892,70 +7150,63 @@ class PatientProblemService extends ChangeNotifier {
   /// Cancel an existing appointment
   Future<Map<String, dynamic>> cancelAppointment(String appointmentId) async {
     final res = await _api.cancelAppointment(appointmentId);
-    final idx = _requests.indexWhere((r) => r.id == appointmentId);
-    if (res['success'] == true || idx != -1) {
-      if (idx != -1) {
-        _requests[idx].status = 'CANCELLED';
-        await _saveToStorage();
-      }
-      if (res['success'] == true) {
-        await syncAppointmentsFromApi();
-      }
-      notifyListeners();
-      return {
-        'success': true,
-        'message': res['message'] ?? 'Appointment cancelled successfully.',
-      };
+    if (res['success'] != true) {
+      return res;
     }
-    return res;
+    final idx = _requests.indexWhere((r) => r.id == appointmentId);
+    if (idx != -1) {
+      _requests[idx].status = 'CANCELLED';
+      await _saveToStorage();
+    }
+    await syncAppointmentsFromApi();
+    notifyListeners();
+    return {
+      'success': true,
+      'message': res['message'] ?? 'Appointment cancelled successfully.',
+    };
   }
 
   /// Doctor/Admin: Start consultation lifecycle -> marks IN_PROGRESS & Busy – Online/In-Person Consultation
   Future<Map<String, dynamic>> startConsultation(String appointmentId) async {
     final res = await _api.startConsultation(appointmentId);
-    final idx = _requests.indexWhere((r) => r.id == appointmentId);
-    if (res['success'] == true || idx != -1) {
-      final nowIso = DateTime.now().toIso8601String();
-      if (idx != -1) {
-        _requests[idx].status = 'IN_PROGRESS';
-        _requests[idx].actualStartAt = nowIso;
-        final mode = _requests[idx].displayConsultationMode;
-        final busyStatus = mode == 'Online' ? 'Busy – Online Consultation' : 'Busy – In-Person Consultation';
-        _applyLocalDoctorPresenceOverride(busyStatus, isAvailable: true);
-        await _saveToStorage();
-      }
-      if (res['success'] == true) {
-        await syncAppointmentsFromApi();
-        await syncDoctorsFromApi(includeUnavailable: true);
-      }
-      notifyListeners();
-      return res['success'] == true
-          ? res
-          : {'success': true, 'message': 'Consultation started locally.'};
+    if (res['success'] != true) {
+      return res;
     }
+    final idx = _requests.indexWhere((r) => r.id == appointmentId);
+    final nowIso = DateTime.now().toIso8601String();
+    if (idx != -1) {
+      _requests[idx].status = 'IN_PROGRESS';
+      _requests[idx].actualStartAt = nowIso;
+      final mode = _requests[idx].displayConsultationMode;
+      final busyStatus = mode == 'Online' ? 'Busy – Online Consultation' : 'Busy – In-Person Consultation';
+      _applyLocalDoctorPresenceOverride(busyStatus, isAvailable: true);
+      await _saveToStorage();
+    }
+    await syncAppointmentsFromApi();
+    await syncDoctorsFromApi(includeUnavailable: true);
+    notifyListeners();
     return res;
   }
 
-  /// Doctor/Admin: Complete consultation lifecycle -> marks COMPLETED & frees early slot if finished early
+  /// Doctor/Admin: Complete consultation lifecycle -> marks COMPLETED only after backend confirms
   Future<Map<String, dynamic>> completeConsultationLifecycle(String appointmentId) async {
     final res = await _api.completeConsultation(appointmentId: appointmentId);
-    final idx = _requests.indexWhere((r) => r.id == appointmentId);
-    if (res['success'] == true || idx != -1) {
+    if (res['success'] == true) {
+      final idx = _requests.indexWhere((r) => r.id == appointmentId);
+      final returnedAppt = res['appointment'] is Map ? Map<String, dynamic>.from(res['appointment'] as Map) : null;
+      final completedAt = (returnedAppt?['actual_end_at'] ?? returnedAppt?['actualEndAt'] ?? DateTime.now().toIso8601String()).toString();
       if (idx != -1) {
         _requests[idx].status = 'COMPLETED';
-        _requests[idx].actualEndAt = DateTime.now().toIso8601String();
+        _requests[idx].actualEndAt = completedAt;
         _requests[idx].delayMinutes = 0;
         _applyLocalDoctorPresenceOverride('Available', isAvailable: true);
         await _saveToStorage();
       }
-      if (res['success'] == true) {
-        await syncAppointmentsFromApi();
-        await syncDoctorsFromApi(includeUnavailable: true);
-      }
+      await syncAppointmentsFromApi();
+      await syncDoctorsFromApi(includeUnavailable: true);
+      await syncProblemRequestsFromApi();
       notifyListeners();
-      return res['success'] == true
-          ? res
-          : {'success': true, 'message': 'Consultation completed locally.'};
+      return res;
     }
     return res;
   }
@@ -6963,71 +7214,63 @@ class PatientProblemService extends ChangeNotifier {
   /// Doctor/Admin: Mark consultation delayed -> notifies next patient & Admin without altering confirmed bookings
   Future<Map<String, dynamic>> markConsultationDelayed(String appointmentId, {int delayMinutes = 15}) async {
     final res = await _api.markConsultationDelayed(appointmentId, delayMinutes: delayMinutes);
-    final idx = _requests.indexWhere((r) => r.id == appointmentId);
-    if (res['success'] == true || idx != -1) {
-      if (idx != -1) {
-        _requests[idx].status = 'DELAYED';
-        _requests[idx].delayMinutes = delayMinutes;
-        _applyLocalDoctorPresenceOverride('Delayed', isAvailable: true);
-        // Cascade local ETA update to next queued patient on same doctor & date without cancelling it
-        final cur = _requests[idx];
-        final curStart = BookingRulesConfig.parseClockSlotMinutes(cur.confirmedTimeSlot ?? '');
-        final curDate = (cur.confirmedDate ?? '').split('T').first;
-        if (curStart != null) {
-          final nextList = _requests.where((r) {
-            if (r.id == cur.id) return false;
-            final st = r.status.toUpperCase();
-            if (st == 'CANCELLED' || st == 'REJECTED' || st == 'COMPLETED' || st == 'NO_SHOW') return false;
-            final rDate = (r.confirmedDate ?? '').split('T').first;
-            final rStart = BookingRulesConfig.parseClockSlotMinutes(r.confirmedTimeSlot ?? '');
-            return r.assignedDoctorId == cur.assignedDoctorId &&
-                rDate == curDate &&
-                rStart != null &&
-                rStart > curStart;
-          }).toList()
-            ..sort((a, b) => (BookingRulesConfig.parseClockSlotMinutes(a.confirmedTimeSlot ?? '') ?? 9999)
-                .compareTo(BookingRulesConfig.parseClockSlotMinutes(b.confirmedTimeSlot ?? '') ?? 9999));
-          if (nextList.isNotEmpty) {
-            final nextAppt = nextList.first;
-            final nextStart = BookingRulesConfig.parseClockSlotMinutes(nextAppt.confirmedTimeSlot ?? '')!;
-            nextAppt.delayMinutes = delayMinutes;
-            nextAppt.estimatedStartTime = BookingRulesConfig.minutesToClockSlot(nextStart + delayMinutes);
-          }
-        }
-        await _saveToStorage();
-      }
-      if (res['success'] == true) {
-        await syncAppointmentsFromApi();
-        await syncDoctorsFromApi(includeUnavailable: true);
-      }
-      notifyListeners();
-      return res['success'] == true
-          ? res
-          : {'success': true, 'message': 'Consultation marked delayed ($delayMinutes mins).'};
+    if (res['success'] != true) {
+      return res;
     }
+    final idx = _requests.indexWhere((r) => r.id == appointmentId);
+    if (idx != -1) {
+      _requests[idx].status = 'DELAYED';
+      _requests[idx].delayMinutes = delayMinutes;
+      _applyLocalDoctorPresenceOverride('Delayed', isAvailable: true);
+      // Cascade local ETA update to next queued patient on same doctor & date without cancelling it
+      final cur = _requests[idx];
+      final curStart = BookingRulesConfig.parseClockSlotMinutes(cur.confirmedTimeSlot ?? '');
+      final curDate = (cur.confirmedDate ?? '').split('T').first;
+      if (curStart != null) {
+        final nextList = _requests.where((r) {
+          if (r.id == cur.id) return false;
+          final st = r.status.toUpperCase();
+          if (st == 'CANCELLED' || st == 'REJECTED' || st == 'COMPLETED' || st == 'NO_SHOW') return false;
+          final rDate = (r.confirmedDate ?? '').split('T').first;
+          final rStart = BookingRulesConfig.parseClockSlotMinutes(r.confirmedTimeSlot ?? '');
+          return r.assignedDoctorId == cur.assignedDoctorId &&
+              rDate == curDate &&
+              rStart != null &&
+              rStart > curStart;
+        }).toList()
+          ..sort((a, b) => (BookingRulesConfig.parseClockSlotMinutes(a.confirmedTimeSlot ?? '') ?? 9999)
+              .compareTo(BookingRulesConfig.parseClockSlotMinutes(b.confirmedTimeSlot ?? '') ?? 9999));
+        if (nextList.isNotEmpty) {
+          final nextAppt = nextList.first;
+          final nextStart = BookingRulesConfig.parseClockSlotMinutes(nextAppt.confirmedTimeSlot ?? '')!;
+          nextAppt.delayMinutes = delayMinutes;
+          nextAppt.estimatedStartTime = BookingRulesConfig.minutesToClockSlot(nextStart + delayMinutes);
+        }
+      }
+      await _saveToStorage();
+    }
+    await syncAppointmentsFromApi();
+    await syncDoctorsFromApi(includeUnavailable: true);
+    notifyListeners();
     return res;
   }
 
   /// Doctor/Admin: Mark patient no-show and release slot
   Future<Map<String, dynamic>> markPatientNoShow(String appointmentId) async {
     final res = await _api.markPatientNoShow(appointmentId);
-    final idx = _requests.indexWhere((r) => r.id == appointmentId);
-    if (res['success'] == true || idx != -1) {
-      if (idx != -1) {
-        _requests[idx].status = 'NO_SHOW';
-        _requests[idx].delayMinutes = 0;
-        _applyLocalDoctorPresenceOverride('Available', isAvailable: true);
-        await _saveToStorage();
-      }
-      if (res['success'] == true) {
-        await syncAppointmentsFromApi();
-        await syncDoctorsFromApi(includeUnavailable: true);
-      }
-      notifyListeners();
-      return res['success'] == true
-          ? res
-          : {'success': true, 'message': 'Marked Patient No-Show.'};
+    if (res['success'] != true) {
+      return res;
     }
+    final idx = _requests.indexWhere((r) => r.id == appointmentId);
+    if (idx != -1) {
+      _requests[idx].status = 'NO_SHOW';
+      _requests[idx].delayMinutes = 0;
+      _applyLocalDoctorPresenceOverride('Available', isAvailable: true);
+      await _saveToStorage();
+    }
+    await syncAppointmentsFromApi();
+    await syncDoctorsFromApi(includeUnavailable: true);
+    notifyListeners();
     return res;
   }
 
@@ -7046,8 +7289,11 @@ class PatientProblemService extends ChangeNotifier {
       requestedTimeSlot: requestedTimeSlot,
       reason: reason,
     );
+    if (res['success'] != true) {
+      return res;
+    }
     final idx = _requests.indexWhere((r) => r.id == appointmentId);
-    if (idx != -1 && (res['success'] == true || action.isNotEmpty)) {
+    if (idx != -1) {
       _requests[idx].patientDelayChoice = action.toUpperCase();
       if (action.toUpperCase() == 'REQUEST_RESCHEDULE') {
         _requests[idx].rescheduleRequestStatus = 'PENDING';
@@ -7058,17 +7304,7 @@ class PatientProblemService extends ChangeNotifier {
       await _saveToStorage();
       notifyListeners();
     }
-    if (res['success'] == true) {
-      return res;
-    }
-    return {
-      'success': true,
-      'action': action.toUpperCase(),
-      'alternateDoctors': action.toUpperCase() == 'SWITCH_DOCTOR'
-          ? _allDoctors.where((d) => d.isAvailable).map((d) => {'id': d.id, 'name': d.name, 'specialty': d.specialty}).toList()
-          : const [],
-      'message': 'Response saved locally.',
-    };
+    return res;
   }
 
   void _applyLocalDoctorPresenceOverride(String statusText, {required bool isAvailable}) {
@@ -7423,6 +7659,177 @@ class PatientProblemService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Authoritatively persists Patient profile edits to Express/Supabase BEFORE updating local state.
+  /// Never mutates cached profile, SessionService, or storage when the backend rejects or fails.
+  Future<Map<String, dynamic>> persistPatientProfile({
+    String id = '',
+    required String name,
+    required String email,
+    required String phone,
+    required String age,
+    required String gender,
+    required String bloodGroup,
+    required String emergencyContact,
+    String address = '',
+    String city = '',
+    String pincode = '',
+    String state = '',
+    String? district,
+    String? districtId,
+    List<String>? languages,
+    Uint8List? photoBytes,
+    String? profileImageUrl,
+    bool preserveExistingPhoto = true,
+  }) async {
+    final sess = SessionService().currentSession;
+    final effectiveId = id.trim().isNotEmpty
+        ? id.trim()
+        : (currentPatient.id.trim().isNotEmpty
+            ? currentPatient.id.trim()
+            : (sess?.userId.trim() ?? ''));
+    if (effectiveId.isEmpty) {
+      return {
+        'success': false,
+        'message': 'No active patient session found. Please sign in again.',
+      };
+    }
+
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) {
+      return {'success': false, 'message': 'Full name is required.'};
+    }
+
+    final cleanEmailKey = email.trim().toLowerCase();
+    final cachedPhoto = photoBytes ??
+        (preserveExistingPhoto
+            ? ((cleanEmailKey.isNotEmpty ? _userPhotoCache[cleanEmailKey] : null) ??
+                currentPatient.photoBytes)
+            : null);
+    final effectiveImageUrl = (profileImageUrl != null && profileImageUrl.trim().isNotEmpty)
+        ? profileImageUrl.trim()
+        : (preserveExistingPhoto && photoBytes == null ? currentPatient.profileImageUrl : null);
+    final effectiveLanguages = languages != null
+        ? PatientProfile.parseLanguages(languages)
+        : List<String>.from(currentPatient.cleanLanguages);
+    final prefLangStr = effectiveLanguages.join(', ');
+    final cleanGender = gender.trim().toLowerCase() == 'null' ? '' : gender.trim();
+    final cleanAge = age.trim().toLowerCase() == 'null' ? '' : age.trim();
+    final cleanPincode = pincode.trim().toLowerCase() == 'null' ? '' : pincode.trim();
+    final effectiveState = state.trim().isNotEmpty ? state.trim() : currentPatient.state.trim();
+    final resolvedEmergency = emergencyContact.trim().isNotEmpty
+        ? emergencyContact.trim()
+        : (phone.trim().isNotEmpty ? phone.trim() : currentPatient.emergencyContact);
+    final resolvedBlood = bloodGroup.trim().isNotEmpty
+        ? bloodGroup.trim()
+        : (currentPatient.bloodGroup.isNotEmpty ? currentPatient.bloodGroup : 'O Positive (O+)');
+
+    final photoPayload = cachedPhoto != null && cachedPhoto.isNotEmpty
+        ? 'data:image/png;base64,${base64Encode(cachedPhoto)}'
+        : effectiveImageUrl;
+
+    final apiRes = await _api.updatePatientProfileApi(
+      patientId: effectiveId,
+      name: cleanName,
+      age: cleanAge,
+      gender: cleanGender,
+      pincode: cleanPincode,
+      city: city.trim(),
+      address: address.trim(),
+      state: effectiveState.isNotEmpty ? effectiveState : null,
+      district: (district != null && district.trim().isNotEmpty) ? district.trim() : null,
+      districtId: (districtId != null && districtId.trim().isNotEmpty) ? districtId.trim() : null,
+      bloodGroup: resolvedBlood,
+      emergencyContact: resolvedEmergency,
+      languages: effectiveLanguages,
+      preferredLanguage: prefLangStr,
+      profilePhoto: photoPayload,
+      completeProfile: false,
+    );
+
+    if (apiRes['success'] != true) {
+      return {
+        'success': false,
+        if (apiRes['code'] != null) 'code': apiRes['code'],
+        'message': apiRes['message']?.toString() ?? 'Failed to save patient profile. Please try again.',
+      };
+    }
+
+    final returnedUser = apiRes['user'] is Map
+        ? Map<String, dynamic>.from(apiRes['user'] as Map)
+        : const <String, dynamic>{};
+    final persistedPhotoUrl = (returnedUser['profilePhoto'] ?? returnedUser['profile_photo'] ?? '')
+        .toString()
+        .trim();
+
+    updatePatientProfile(
+      id: effectiveId,
+      name: cleanName,
+      email: email.trim().isNotEmpty ? email.trim() : currentPatient.email,
+      phone: phone.trim().isNotEmpty ? phone.trim() : currentPatient.phone,
+      age: cleanAge,
+      gender: cleanGender,
+      bloodGroup: resolvedBlood,
+      emergencyContact: resolvedEmergency,
+      address: address.trim(),
+      city: city.trim(),
+      pincode: cleanPincode,
+      state: (returnedUser['state'] ?? effectiveState).toString().trim(),
+      languages: effectiveLanguages,
+      photoBytes: cachedPhoto,
+      profileImageUrl: persistedPhotoUrl.isNotEmpty ? persistedPhotoUrl : effectiveImageUrl,
+      preserveExistingPhoto: true,
+      syncRemote: false,
+    );
+
+    if (returnedUser.isNotEmpty) {
+      final resolvedDist = resolvePatientDistrictStrict(
+        districtId: (returnedUser['districtId'] ?? returnedUser['district_id'] ?? '').toString(),
+        district: (returnedUser['district'] ?? '').toString(),
+        city: (returnedUser['city'] ?? city).toString(),
+        state: (returnedUser['state'] ?? effectiveState).toString(),
+        pincode: (returnedUser['pincode'] ?? cleanPincode).toString(),
+      );
+      currentPatient.districtId = resolvedDist.districtId;
+      currentPatient.district = resolvedDist.districtName;
+      currentPatient.districtIdentificationStatus = resolvedDist.status;
+    }
+
+    if (effectiveLanguages.isNotEmpty) {
+      await PatientLocaleService().restoreLanguageForPatient(
+        patientId: effectiveId,
+        serverPreferredLanguage: prefLangStr,
+        fallbackLanguages: effectiveLanguages,
+      );
+    }
+
+    await SessionService().updateSessionUser(
+      name: currentPatient.name,
+      phone: currentPatient.phone.isNotEmpty ? currentPatient.phone : null,
+      email: currentPatient.email.isNotEmpty ? currentPatient.email : null,
+      additionalMetadata: {
+        'age': cleanAge,
+        'gender': cleanGender,
+        'pincode': cleanPincode,
+        'city': city.trim(),
+        'state': currentPatient.state,
+        'address': address.trim(),
+        if (currentPatient.districtId != null) 'districtId': currentPatient.districtId,
+        if (currentPatient.district?.trim().isNotEmpty == true) 'district': currentPatient.district,
+        'bloodGroup': currentPatient.bloodGroup,
+        'emergencyContact': currentPatient.emergencyContact,
+        'languages': effectiveLanguages,
+        'preferredLanguage': prefLangStr,
+        if (persistedPhotoUrl.isNotEmpty) 'profilePhoto': persistedPhotoUrl,
+      },
+    );
+
+    return {
+      'success': true,
+      'message': apiRes['message']?.toString() ?? 'Profile updated successfully.',
+      if (apiRes['user'] != null) 'user': apiRes['user'],
+    };
+  }
+
   /// Persists deferred Patient Profile Completion against the existing authenticated Patient ID
   /// without creating duplicate accounts.
   Future<Map<String, dynamic>> completePatientProfile({
@@ -7632,6 +8039,8 @@ class PatientProblemService extends ChangeNotifier {
     _myClinicsMutationEpoch++;
     _userPhotoCache.clear();
     _appNotifications.clear();
+    _inFlightSyncs.clear();
+    _syncAllInFlight = null;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('dentaguru_patient_profile');
@@ -7781,7 +8190,7 @@ class PatientProblemService extends ChangeNotifier {
     };
   }
 
-  Future<void> submitProblem({
+  Future<Map<String, dynamic>> submitProblem({
     required String problemCategory,
     required String problemDescription,
     required String severity,
@@ -7800,7 +8209,7 @@ class PatientProblemService extends ChangeNotifier {
     if (pName.isEmpty || pName.toLowerCase() == 'patient') {
       pName = currentPatient.name.isNotEmpty ? currentPatient.name : 'Patient';
     }
-    String pPhone = currentPatient.phone.trim();
+    final String pPhone = currentPatient.phone.trim();
     String pCity = currentPatient.city.trim();
     String pPincode = currentPatient.pincode.trim();
     String pState = currentPatient.state.trim();
@@ -7832,52 +8241,10 @@ class PatientProblemService extends ChangeNotifier {
       }
     }
 
-    // Insert a temp record immediately for optimistic UI feedback
-    final tempId = 'PR-${DateTime.now().millisecondsSinceEpoch}';
-    final pId = currentPatient.id.isNotEmpty ? currentPatient.id : _safeAuthUserId;
-    final newReq = PatientConsultationRequest(
-      id: tempId,
-      patientId: pId,
-      patientName: pName,
-      patientPhone: pPhone,
-      problemCategory: problemCategory,
-      problemDescription: problemDescription,
-      symptoms: symptoms,
-      preferredLocation: preferredLocation,
-      attachments: attachments,
-      severity: severity,
-      submittedAt: DateTime.now(),
-      status: isDirectReferral
-          ? 'DENTIST_ASSIGNED'
-          : (isCoordinatorEscalation ? 'Submitted' : 'PENDING_ADMIN_REVIEW'),
-      city: pCity,
-      pincode: pPincode,
-      state: pState,
-      preferredDoctorId: preferredDoctorId,
-      preferredDoctorName: preferredDoctorName ?? doc?.name,
-      preferredDoctorClinic: preferredDoctorClinic ?? doc?.clinicName,
-      assignedDoctorId: isDirectReferral ? (doc?.id ?? preferredDoctorId) : null,
-      assignedDoctorName: isDirectReferral ? (doc?.name ?? preferredDoctorName) : null,
-      assignedDoctorSpecialty: isDirectReferral
-          ? (doc?.specialty.isNotEmpty == true ? doc!.specialty : (specialty ?? problemCategory))
-          : (specialty != null && specialty.trim().isNotEmpty ? specialty.trim() : null),
-      assignedDoctorClinic: isDirectReferral ? (doc?.clinicName ?? preferredDoctorClinic) : null,
-      assignedDoctorPhone: isDirectReferral ? (doc?.phone ?? '') : null,
-      assignedDoctorFee: isDirectReferral ? (doc?.consultationFee ?? '') : null,
-      adminNotes: isDirectReferral
-          ? 'Referral directly assigned to ${doc?.name ?? preferredDoctorName}'
-          : (isCoordinatorEscalation
-              ? 'Coordinator assistance requested${specialty != null && specialty.isNotEmpty ? ' for $specialty' : ''}.'
-              : null),
-    );
-    _requests.insert(0, newReq);
-    _saveToStorage();
-    notifyListeners();
-
-    // 🌐 Save immediately to Supabase PostgreSQL database table ('patient_problem_requests')
-    // then re-sync so the local record gets the real UUID from the DB
+    // Call authoritative backend FIRST; never leave synthetic PR- records when backend fails
+    Map<String, dynamic> apiRes;
     try {
-      await ApiService().createProblemRequest(
+      apiRes = await _api.createProblemRequest(
         problemCategory: problemCategory,
         problemDescription: problemDescription,
         symptoms: symptoms,
@@ -7896,11 +8263,70 @@ class PatientProblemService extends ChangeNotifier {
         referringDentistName: referringDentistName,
         escalationType: escalationType,
       );
-      // Replace temp record with the server-assigned UUID record
-      await syncProblemRequestsFromApi();
     } catch (e) {
       debugPrint('Error saving problem request to Supabase DB: $e');
+      return {
+        'success': false,
+        'message': 'Failed to submit consultation request. Please check your connection and try again.',
+      };
     }
+
+    if (apiRes['success'] != true) {
+      return {
+        ...apiRes,
+        'success': false,
+        'message': apiRes['message']?.toString() ?? 'Failed to submit consultation request.',
+      };
+    }
+
+    final serverReq = apiRes['request'] is Map ? Map<String, dynamic>.from(apiRes['request'] as Map) : null;
+    final persistedId = (serverReq?['id'] ?? serverReq?['_id'] ?? '').toString().trim();
+    final pId = currentPatient.id.isNotEmpty ? currentPatient.id : _safeAuthUserId;
+    if (persistedId.isNotEmpty) {
+      _syncedProblemRequestIds.add(persistedId);
+      final newReq = PatientConsultationRequest(
+        id: persistedId,
+        patientId: pId,
+        patientName: pName,
+        patientPhone: pPhone,
+        problemCategory: problemCategory,
+        problemDescription: problemDescription,
+        symptoms: symptoms,
+        preferredLocation: preferredLocation,
+        attachments: attachments,
+        severity: severity,
+        submittedAt: DateTime.now(),
+        status: isDirectReferral
+            ? 'DENTIST_ASSIGNED'
+            : (isCoordinatorEscalation ? 'Submitted' : 'PENDING_ADMIN_REVIEW'),
+        city: pCity,
+        pincode: pPincode,
+        state: pState,
+        preferredDoctorId: preferredDoctorId,
+        preferredDoctorName: preferredDoctorName ?? doc?.name,
+        preferredDoctorClinic: preferredDoctorClinic ?? doc?.clinicName,
+        assignedDoctorId: isDirectReferral ? (doc?.id ?? preferredDoctorId) : null,
+        assignedDoctorName: isDirectReferral ? (doc?.name ?? preferredDoctorName) : null,
+        assignedDoctorSpecialty: isDirectReferral
+            ? (doc?.specialty.isNotEmpty == true ? doc!.specialty : (specialty ?? problemCategory))
+            : (specialty != null && specialty.trim().isNotEmpty ? specialty.trim() : null),
+        assignedDoctorClinic: isDirectReferral ? (doc?.clinicName ?? preferredDoctorClinic) : null,
+        assignedDoctorPhone: isDirectReferral ? (doc?.phone ?? '') : null,
+        assignedDoctorFee: isDirectReferral ? (doc?.consultationFee ?? '') : null,
+        adminNotes: isDirectReferral
+            ? 'Referral directly assigned to ${doc?.name ?? preferredDoctorName}'
+            : (isCoordinatorEscalation
+                ? 'Coordinator assistance requested${specialty != null && specialty.isNotEmpty ? ' for $specialty' : ''}.'
+                : null),
+      );
+      _requests.removeWhere((r) => r.id == persistedId);
+      _requests.insert(0, newReq);
+      _saveToStorage();
+      notifyListeners();
+    }
+
+    await syncProblemRequestsFromApi();
+    return {...apiRes, 'success': true};
   }
 
   /// Coordinator Escalation 6-stage lifecycle helpers & update method
@@ -7921,15 +8347,6 @@ class PatientProblemService extends ChangeNotifier {
     String? coordinatorName,
     String? doctorId,
   }) async {
-    final idx = _requests.indexWhere((r) => r.id == requestId);
-    if (idx != -1) {
-      _requests[idx].status = status;
-      if (followUpNote != null && followUpNote.trim().isNotEmpty) {
-        _requests[idx].adminNotes = followUpNote.trim();
-      }
-      _saveToStorage();
-      notifyListeners();
-    }
     final res = await _api.updateCoordinatorStatus(
       requestId: requestId,
       status: status,
@@ -7938,54 +8355,104 @@ class PatientProblemService extends ChangeNotifier {
       coordinatorName: coordinatorName,
       doctorId: doctorId,
     );
-    if (res['success'] == true) {
-      await syncProblemRequestsFromApi();
+    if (res['success'] != true) {
+      return {
+        ...res,
+        'success': false,
+        'message': res['message']?.toString() ?? 'Failed to update coordinator status.',
+      };
     }
+    final idx = _requests.indexWhere((r) => r.id == requestId);
+    if (idx != -1 && followUpNote != null && followUpNote.trim().isNotEmpty) {
+      _requests[idx].adminNotes = followUpNote.trim();
+      _saveToStorage();
+      notifyListeners();
+    }
+    await syncProblemRequestsFromApi();
     return res;
   }
 
-  Future<void> markAdminReviewed(String requestId, {String? notes}) async {
+  Future<Map<String, dynamic>> markAdminReviewed(String requestId, {String? notes}) async {
     final index = _requests.indexWhere((r) => r.id == requestId);
-    if (index != -1) {
-      final req = _requests[index];
-      if (req.status == 'Submitted' || req.status == 'PENDING_ADMIN_REVIEW' || req.status == 'SUBMITTED') {
-        req.status = 'Admin Review';
-        if (notes != null && notes.isNotEmpty) req.adminNotes = notes;
-        _saveToStorage();
-        notifyListeners();
+    if (index == -1) {
+      return {'success': false, 'message': 'Request not found.'};
+    }
+    final req = _requests[index];
+    final st = req.status.trim();
+    if (st != 'Submitted' && st != 'PENDING_ADMIN_REVIEW' && st != 'SUBMITTED') {
+      return {'success': true, 'message': 'Already reviewed.'};
+    }
 
-        try {
-          await ApiService().markAdminReviewed(requestId, notes: notes);
-        } catch (e) {
-          debugPrint('Error syncing markAdminReviewed to API: $e');
-        }
+    try {
+      final apiRes = await _api.markAdminReviewed(requestId, notes: notes);
+      if (apiRes['success'] != true) {
+        return {
+          'success': false,
+          'message': apiRes['message']?.toString() ?? 'Failed to mark request as reviewed.',
+        };
       }
+      req.status = 'Admin Review';
+      if (notes != null && notes.isNotEmpty) req.adminNotes = notes;
+      _saveToStorage();
+      notifyListeners();
+      return {'success': true, 'request': apiRes['request']};
+    } catch (e) {
+      debugPrint('Error syncing markAdminReviewed to API: $e');
+      return {'success': false, 'message': 'Failed to mark request as reviewed.'};
     }
   }
 
 
-  Future<void> assignDoctorToRequest({
+  Future<Map<String, dynamic>> assignDoctorToRequest({
     required String requestId,
     required DoctorModel doctor,
     required String adminNotes,
+    bool confirmUnavailable = false,
+    String? expectedUpdatedAt,
   }) async {
-    // Resolve valid dentist table UUID to satisfy foreign key constraints
-    String targetDentistTableId = doctor.id;
+    // Call authoritative Express Backend API FIRST (backend resolves dentists.id / user_id,
+    // validates doctor eligibility & availability, enforces atomic concurrency, and persists
+    // patient_problem_requests + dentist_suggestions + patient_assignment_history).
+    Map<String, dynamic> res;
     try {
-      final dRes = await Supabase.instance.client
-          .from('dentists')
-          .select('id')
-          .or('id.eq.${doctor.id},user_id.eq.${doctor.id}')
-          .maybeSingle();
-      if (dRes != null && dRes['id'] != null) {
-        targetDentistTableId = dRes['id'].toString();
+      res = await _api.suggestDentist(
+        requestId: requestId,
+        dentistId: doctor.id,
+        notes: adminNotes,
+        doctorName: doctor.name,
+        doctorSpecialty: doctor.specialty,
+        doctorClinic: doctor.clinicName,
+        confirmUnavailable: confirmUnavailable,
+        expectedUpdatedAt: expectedUpdatedAt,
+      );
+    } catch (e) {
+      debugPrint('Error syncing assignDoctorToRequest to API: $e');
+      return {
+        'success': false,
+        'message': 'Unable to assign doctor right now. Please check your connection and retry.',
+      };
+    }
+
+    if (res['success'] != true) {
+      // Never mutate local state or report success when the backend rejects or fails the assignment.
+      if (res['code'] == 'CONCURRENT_ASSIGNMENT_CONFLICT' ||
+          res['code'] == 'REQUEST_STATUS_LOCKED') {
+        unawaited(syncProblemRequestsFromApi());
       }
-    } catch (_) {}
+      return {
+        ...res,
+        'success': false,
+        'message': (res['message'] ?? 'Failed to assign doctor to this request.').toString(),
+      };
+    }
+
+    final serverReq = res['request'] is Map ? Map<String, dynamic>.from(res['request'] as Map) : null;
+    final resolvedDoctorId = (serverReq?['suggested_dentist_id'] ?? doctor.id).toString().trim();
 
     for (final req in _requests) {
-      if (req.id == requestId || req.id.contains(requestId) || requestId.contains(req.id)) {
+      if (req.id == requestId) {
         req.status = 'Doctor Assigned';
-        req.assignedDoctorId = targetDentistTableId;
+        req.assignedDoctorId = resolvedDoctorId;
         req.assignedDoctorName = doctor.name;
         req.assignedDoctorSpecialty = doctor.specialty;
         req.assignedDoctorClinic = doctor.clinicName;
@@ -7996,22 +8463,16 @@ class PatientProblemService extends ChangeNotifier {
     _saveToStorage();
     notifyListeners();
 
-    // 🌐 Save immediately to authoritative Express Backend API (handles patient_problem_requests + dentist_suggestions)
-    try {
-      await ApiService().suggestDentist(
-        requestId: requestId,
-        dentistId: targetDentistTableId,
-        notes: adminNotes,
-        doctorName: doctor.name,
-        doctorSpecialty: doctor.specialty,
-        doctorClinic: doctor.clinicName,
-      );
-    } catch (e) {
-      debugPrint('Error syncing assignDoctorToRequest to API: $e');
-    }
-
-    await syncProblemRequestsFromApi();
+    await Future.wait([
+      syncProblemRequestsFromApi(),
+      syncAssignmentHistoryFromApi(),
+      syncAssignmentStatsFromApi(),
+    ]);
     notifyListeners();
+    return {
+      ...res,
+      'success': true,
+    };
   }
 
   /// Retrieves the latest dental consultation / problem request for a given patient
@@ -8068,7 +8529,7 @@ class PatientProblemService extends ChangeNotifier {
         email: '',
         status: 'Available',
         nextAvailableSlots: ['10:00 AM', '02:00 PM', '04:30 PM'],
-        consultationFee: '₹500',
+        consultationFee: '',
         city: req.city.isNotEmpty ? req.city : 'Hyderabad',
         state: req.state,
         pincode: req.pincode,
@@ -8079,42 +8540,64 @@ class PatientProblemService extends ChangeNotifier {
     return null;
   }
 
-  Future<void> acceptReferralByDentist(String requestId, {String? timeSlot, String? date}) async {
+  Future<Map<String, dynamic>> acceptReferralByDentist(String requestId, {String? timeSlot, String? date}) async {
     final slotText = (timeSlot != null && timeSlot.trim().isNotEmpty) ? timeSlot.trim() : 'Today, 2:30 PM';
 
-    debugPrint('[ACCEPT] API request started');
-    debugPrint('[ACCEPT] Referral ID: $requestId');
-
     final index = _requests.indexWhere((r) => r.id == requestId || r.id.contains(requestId) || requestId.contains(r.id));
+    final assignedIndex = _dentistAssignedRequests.indexWhere((r) => r.id == requestId || r.id.contains(requestId) || requestId.contains(r.id));
+    final reqObj = index != -1 ? _requests[index] : (assignedIndex != -1 ? _dentistAssignedRequests[assignedIndex] : null);
+
+    // 1. Call authoritative Express backend API FIRST; never mutate local state before confirmation
+    Map<String, dynamic> apiRes;
+    bool acceptedAppointment = false;
+    try {
+      final apptRes = await _api.acceptAppointment(requestId);
+      if (apptRes['success'] == true) {
+        acceptedAppointment = true;
+        apiRes = apptRes;
+      } else {
+        apiRes = await _api.acceptProblemRequest(
+          requestId: requestId,
+          timeSlot: slotText,
+          date: date,
+        );
+      }
+    } catch (e) {
+      debugPrint('Backend API acceptReferralByDentist notice: $e');
+      return {'success': false, 'message': 'Unable to accept consultation request right now.'};
+    }
+
+    if (apiRes['success'] != true) {
+      return {
+        ...apiRes,
+        'success': false,
+        'message': apiRes['message']?.toString() ?? 'Failed to accept consultation request.',
+      };
+    }
+
     if (index != -1) {
       final req = _requests[index];
-      debugPrint('[ACCEPT] Patient ID: ${req.patientId}');
-      debugPrint('[ACCEPT] Dentist ID: ${req.assignedDoctorId ?? ""}');
       req.status = 'Confirmed';
       req.confirmedTimeSlot = slotText;
       if (date != null && date.trim().isNotEmpty) req.confirmedDate = date.trim();
     }
-
-    final assignedIndex = _dentistAssignedRequests.indexWhere((r) => r.id == requestId || r.id.contains(requestId) || requestId.contains(r.id));
     if (assignedIndex != -1) {
       final req = _dentistAssignedRequests[assignedIndex];
       req.status = 'Confirmed';
       req.confirmedTimeSlot = slotText;
       if (date != null && date.trim().isNotEmpty) req.confirmedDate = date.trim();
     }
-
     if (index == -1 && assignedIndex != -1) {
       _requests.add(_dentistAssignedRequests[assignedIndex]);
     }
 
-    final reqObj = index != -1 ? _requests[index] : (assignedIndex != -1 ? _dentistAssignedRequests[assignedIndex] : null);
     final reqName = reqObj?.patientName ?? 'Patient';
     final docName = reqObj?.assignedDoctorName ?? 'Your Doctor';
     final category = reqObj?.problemCategory ?? 'Medical Consultation';
 
     addNotification(
       recipientRole: 'Patient',
-      recipientId: reqName,
+      recipientId: (reqObj?.patientId ?? '').trim().isNotEmpty ? reqObj!.patientId!.trim() : reqName,
       title: '🎉 Consultation Accepted!',
       message: '$docName accepted your consultation for $category. Confirmed Time Slot: $slotText',
     );
@@ -8129,43 +8612,46 @@ class PatientProblemService extends ChangeNotifier {
     _saveToStorage();
     notifyListeners();
 
-    // 1. Call authoritative Express backend API first to persist acceptance and trigger notifications
-    bool acceptedAppointment = false;
-    try {
-      final apptRes = await ApiService().acceptAppointment(requestId);
-      if (apptRes['success'] == true) {
-        acceptedAppointment = true;
+    // 2. Link / create appointment only for accepted problem requests when backend did not accept an existing appointment
+    if (!acceptedAppointment && reqObj != null && (reqObj.patientId ?? '').trim().isNotEmpty) {
+      final docId = (reqObj.assignedDoctorId ?? currentDoctor?.id ?? '').trim();
+      String resolvedClinicId = '';
+      if (docId.isNotEmpty) {
+        final matchedDoc = _allDoctors.where((d) => d.id == docId || d.userId == docId).firstOrNull;
+        if (matchedDoc != null && matchedDoc.clinicId.trim().isNotEmpty) {
+          resolvedClinicId = matchedDoc.clinicId.trim();
+        }
       }
-    } catch (_) {}
-
-    if (!acceptedAppointment) {
-      try {
-        await ApiService().acceptProblemRequest(
-          requestId: requestId,
-          timeSlot: slotText,
-          date: date,
-        );
-      } catch (e) {
-        debugPrint('Backend API acceptProblemRequest notice: $e');
+      if (resolvedClinicId.isEmpty && currentDoctor != null && currentDoctor!.clinicId.trim().isNotEmpty) {
+        resolvedClinicId = currentDoctor!.clinicId.trim();
       }
-    }
-
-    // 2. Only create a new appointment if this was a triage problem request (not an existing appointment record)
-    if (!acceptedAppointment && reqObj != null && requestId.startsWith('PR-')) {
-      ApiService().createAppointment(
-        patientId: reqObj.patientId ?? reqObj.patientName,
-        dentistId: reqObj.assignedDoctorId ?? '',
-        clinicId: reqObj.assignedDoctorClinic ?? '',
+      if (resolvedClinicId.isEmpty && (reqObj.assignedDoctorClinic ?? '').trim().isNotEmpty) {
+        final clinicNameLower = reqObj.assignedDoctorClinic!.trim().toLowerCase();
+        resolvedClinicId = _allClinics
+                .where((c) => c.clinicName.trim().toLowerCase() == clinicNameLower)
+                .firstOrNull
+                ?.id ??
+            '';
+      }
+      await _api.createAppointment(
+        patientId: reqObj.patientId!.trim(),
+        dentistId: docId,
+        clinicId: resolvedClinicId,
+        requestId: reqObj.id,
         date: date ?? DateTime.now().toIso8601String(),
         timeSlot: slotText,
         treatment: reqObj.problemCategory,
-      ).then((_) => syncAppointmentsFromApi()).catchError((e) {
-        debugPrint('Error persisting appointment in acceptReferralByDentist: $e');
-      });
-    } else {
-      syncAppointmentsFromApi();
-      syncNotificationsFromApi(role: 'Dentist');
+      );
     }
+
+    await syncAppointmentsFromApi();
+    await syncProblemRequestsFromApi();
+    await syncNotificationsFromApi(role: 'Dentist');
+    return {
+      ...apiRes,
+      'success': true,
+      'message': apiRes['message']?.toString() ?? 'Consultation accepted.',
+    };
   }
 
   /// Doctor: Accept / Confirm a Pending Appointment directly from the Doctor Dashboard
@@ -8179,38 +8665,51 @@ class PatientProblemService extends ChangeNotifier {
     String? dateStr;
 
     if (index != -1) {
-      _requests[index].status = 'CONFIRMED';
       patientName = _requests[index].patientName;
       patientId = _requests[index].patientId ?? '';
       slot = _requests[index].confirmedTimeSlot;
       dateStr = _requests[index].confirmedDate;
     }
     if (assignedIndex != -1) {
-      _dentistAssignedRequests[assignedIndex].status = 'CONFIRMED';
       patientName = _dentistAssignedRequests[assignedIndex].patientName;
       patientId = _dentistAssignedRequests[assignedIndex].patientId ?? patientId;
       slot ??= _dentistAssignedRequests[assignedIndex].confirmedTimeSlot;
       dateStr ??= _dentistAssignedRequests[assignedIndex].confirmedDate;
     }
 
-    await _saveToStorage();
-    notifyListeners();
-
     Map<String, dynamic> res = {'success': false};
     try {
       res = await _api.acceptAppointment(appointmentId);
-      if (res['success'] != true) {
+      if (res['success'] != true &&
+          (res['statusCode'] == 404 ||
+              (res['message']?.toString().toLowerCase().contains('not found') ?? false))) {
         final prRes = await _api.acceptProblemRequest(
           requestId: appointmentId,
           timeSlot: slot,
           date: dateStr,
         );
         if (prRes['success'] == true) {
-          res = {'success': true, 'message': 'Appointment confirmed successfully.'};
+          res = {'success': true, 'message': prRes['message'] ?? 'Appointment confirmed successfully.'};
         }
       }
     } catch (e) {
       debugPrint('acceptAppointmentByDoctor API notice: $e');
+      return {'success': false, 'message': 'Unable to confirm appointment right now.'};
+    }
+
+    if (res['success'] != true) {
+      return {
+        ...res,
+        'success': false,
+        'message': res['message']?.toString() ?? 'Failed to confirm appointment.',
+      };
+    }
+
+    if (index != -1) {
+      _requests[index].status = 'CONFIRMED';
+    }
+    if (assignedIndex != -1) {
+      _dentistAssignedRequests[assignedIndex].status = 'CONFIRMED';
     }
 
     addNotification(
@@ -8243,24 +8742,35 @@ class PatientProblemService extends ChangeNotifier {
     String patientId = '';
 
     if (index != -1) {
-      _requests[index].status = 'REJECTED';
       patientName = _requests[index].patientName;
       patientId = _requests[index].patientId ?? '';
     }
     if (assignedIndex != -1) {
-      _dentistAssignedRequests[assignedIndex].status = 'REJECTED';
       patientName = _dentistAssignedRequests[assignedIndex].patientName;
       patientId = _dentistAssignedRequests[assignedIndex].patientId ?? patientId;
     }
-
-    await _saveToStorage();
-    notifyListeners();
 
     Map<String, dynamic> res = {'success': false};
     try {
       res = await _api.rejectAppointment(appointmentId, reason: reason);
     } catch (e) {
       debugPrint('rejectAppointmentByDoctor API notice: $e');
+      return {'success': false, 'message': 'Unable to decline appointment right now.'};
+    }
+
+    if (res['success'] != true) {
+      return {
+        ...res,
+        'success': false,
+        'message': res['message']?.toString() ?? 'Failed to decline appointment.',
+      };
+    }
+
+    if (index != -1) {
+      _requests[index].status = 'REJECTED';
+    }
+    if (assignedIndex != -1) {
+      _dentistAssignedRequests[assignedIndex].status = 'REJECTED';
     }
 
     addNotification(
@@ -8347,19 +8857,26 @@ class PatientProblemService extends ChangeNotifier {
     }
   }
 
-  Future<void> deleteDoctor(String doctorId) async {
-    _allDoctors.removeWhere((d) => d.id == doctorId || d.userId == doctorId);
-    if (currentDoctor?.id == doctorId || currentDoctor?.userId == doctorId) {
+  Future<bool> deleteDoctor(String doctorId) async {
+    final cleanId = doctorId.trim();
+    if (cleanId.isEmpty) return false;
+    bool ok = false;
+    try {
+      ok = await _api.deleteDoctor(cleanId);
+    } catch (e) {
+      debugPrint('PatientProblemService deleteDoctor error: $e');
+      return false;
+    }
+    if (!ok) {
+      return false;
+    }
+    _allDoctors.removeWhere((d) => d.id == cleanId || d.userId == cleanId);
+    if (currentDoctor?.id == cleanId || currentDoctor?.userId == cleanId) {
       currentDoctor = _allDoctors.firstOrNull;
     }
     _saveToStorage();
     notifyListeners();
-
-    try {
-      await ApiService().deleteDoctor(doctorId);
-    } catch (e) {
-      debugPrint('PatientProblemService deleteDoctor error: $e');
-    }
+    return true;
   }
 
   void removeDoctor(String doctorId) {
@@ -8397,6 +8914,7 @@ class PatientProblemService extends ChangeNotifier {
     String consultationFee = '',
     String bio = '',
     String status = 'Available',
+    String verificationStatus = '',
     Uint8List? photoBytes,
     String? profileImageUrl,
     String clinicAddress = '',
@@ -8485,6 +9003,9 @@ class PatientProblemService extends ChangeNotifier {
       canViewPersonalPhone: canViewPersonalPhone || personalPhone.trim().isNotEmpty,
       email: cleanEmail,
       status: status.trim().isNotEmpty ? status.trim() : (existingDoc.status.isNotEmpty ? existingDoc.status : 'Available'),
+      verificationStatus: verificationStatus.trim().isNotEmpty
+          ? verificationStatus.trim()
+          : (existingDoc.verificationStatus.isNotEmpty ? existingDoc.verificationStatus : 'PENDING_VERIFICATION'),
       nextAvailableSlots: existingDoc.nextAvailableSlots,
       consultationFee: consultationFee.trim(),
       licenseNumber: cleanLicense,
@@ -8580,6 +9101,116 @@ class PatientProblemService extends ChangeNotifier {
     }
 
     return newDoctor;
+  }
+
+  /// Registers a Doctor through Express/Supabase FIRST and only adds to local memory/storage on backend success.
+  Future<Map<String, dynamic>> registerDoctorWithPersistence({
+    required String name,
+    required String email,
+    required String phone,
+    String licenseNumber = '',
+    required String specialty,
+    String qualification = '',
+    String clinicId = '',
+    String clinicName = '',
+    int experienceYears = 5,
+    String consultationFee = '',
+    String bio = '',
+    String city = '',
+    String pincode = '',
+    String state = '',
+    String clinicAddress = '',
+    double? latitude,
+    double? longitude,
+    List<String> languages = const ['English'],
+    bool setAsCurrentDoctor = false,
+  }) async {
+    final cleanName = name.trim();
+    final formattedName = cleanName.startsWith('Dr.') || cleanName.startsWith('Dr ')
+        ? cleanName
+        : 'Dr. $cleanName';
+    final cleanEmail = email.trim();
+    final cleanPhone = phone.trim();
+    final cleanQual = qualification.trim().isEmpty
+        ? MedicalSpecialtyModel.getDefaultQualificationForSpecialty(specialty)
+        : qualification.trim();
+
+    final res = await _api.registerUser(
+      name: formattedName,
+      email: cleanEmail.isEmpty ? null : cleanEmail,
+      password: 'Password123!',
+      phone: cleanPhone,
+      role: 'Dentist',
+      specialty: specialty.trim(),
+      licenseNumber: licenseNumber.trim().isEmpty ? null : licenseNumber.trim(),
+      clinicId: clinicId.trim().isEmpty ? null : clinicId.trim(),
+      clinicName: clinicName.trim(),
+      clinicAddress: clinicAddress.trim(),
+      state: state.trim().isEmpty ? null : state.trim(),
+      latitude: latitude,
+      longitude: longitude,
+      consultationFee: consultationFee.trim().isEmpty ? null : consultationFee.trim(),
+      bio: bio.trim().isEmpty ? null : bio.trim(),
+      location: clinicAddress.trim(),
+      city: city.trim(),
+      pincode: pincode.trim(),
+      qualification: cleanQual,
+      experienceYears: experienceYears <= 0 ? 5 : experienceYears,
+      languages: languages.isNotEmpty ? languages : const ['English'],
+    );
+
+    if (res['success'] != true) {
+      return {
+        'success': false,
+        'message': res['message']?.toString() ?? 'Failed to register doctor.',
+        if (res['code'] != null) 'code': res['code'],
+      };
+    }
+
+    final regUser = res['user'] is Map
+        ? Map<String, dynamic>.from(res['user'] as Map)
+        : const <String, dynamic>{};
+    final regDoc = res['doctor'] is Map
+        ? Map<String, dynamic>.from(res['doctor'] as Map)
+        : const <String, dynamic>{};
+    final docId = (regDoc['id'] ?? regUser['dentistId'] ?? regUser['id'] ?? '').toString().trim();
+    final userId = (regDoc['user_id'] ?? regDoc['userId'] ?? regUser['id'] ?? '').toString().trim();
+    final resolvedClinicId = (regDoc['clinic_id'] ?? regUser['clinicId'] ?? clinicId).toString().trim();
+
+    final doctor = registerDoctor(
+      id: docId,
+      userId: userId,
+      name: formattedName,
+      email: (regUser['email'] ?? cleanEmail).toString().trim(),
+      phone: cleanPhone,
+      licenseNumber: licenseNumber.trim(),
+      specialty: specialty.trim(),
+      qualification: cleanQual,
+      clinicId: resolvedClinicId,
+      clinicName: clinicName.trim(),
+      experienceYears: experienceYears <= 0 ? 5 : experienceYears,
+      consultationFee: consultationFee.trim(),
+      bio: bio.trim(),
+      city: city.trim(),
+      pincode: pincode.trim(),
+      state: state.trim(),
+      clinicAddress: clinicAddress.trim(),
+      latitude: latitude,
+      longitude: longitude,
+      languages: languages,
+      verificationStatus: (regDoc['verification_status'] ?? regUser['verificationStatus'] ?? 'PENDING_VERIFICATION').toString(),
+      setAsCurrentDoctor: setAsCurrentDoctor,
+      skipApiRegister: true,
+    );
+
+    await syncClinicsFromApi();
+    await syncDoctorsFromApi(adminView: isAdminMode);
+
+    return {
+      'success': true,
+      'doctor': doctor,
+      'message': res['message']?.toString() ?? 'Doctor registered successfully.',
+    };
   }
 
   /// Awaited Clinic Dashboard doctor registration & Supabase persistence (supports multiple doctors per clinic)
@@ -10327,7 +10958,7 @@ class PatientProblemService extends ChangeNotifier {
 
       if (!associatedMap.containsKey(key)) {
         associatedMap[key] = PatientProfile(
-          id: ref.referredPatientId ?? 'ref_pat_${ref.id}',
+          id: refPid.isNotEmpty ? refPid : 'ref_pat_${ref.id}',
           name: ref.referredPatientName.trim(),
           phone: raw10.isNotEmpty ? raw10 : ref.referredPatientMobile,
           email: '',
@@ -10344,6 +10975,13 @@ class PatientProblemService extends ChangeNotifier {
     final result = associatedMap.values.toList()
       ..sort((a, b) => a.name.trim().toLowerCase().compareTo(b.name.trim().toLowerCase()));
     return result;
+  }
+
+  /// Returns true for client-generated synthetic patient IDs (e.g. `ref_pat_...`, `assoc_...`)
+  /// that must never be transmitted as persisted `users.id` UUIDs.
+  static bool isSyntheticPatientId(String? rawId) {
+    final lower = (rawId ?? '').trim().toLowerCase();
+    return lower.startsWith('ref_pat_') || lower.startsWith('assoc_');
   }
 
   /// Submit a new Patient Referral (supports Patient Referrer and Dentist Referrer)
@@ -10395,7 +11033,10 @@ class PatientProblemService extends ChangeNotifier {
           };
         }
       }
-      final cleanTargetPatientId = (referredPatientId ?? '').trim();
+      final cleanTargetPatientId = isSyntheticPatientId(referredPatientId)
+          ? ''
+          : (referredPatientId ?? '').trim();
+      final effectiveReferredPatientId = cleanTargetPatientId.isNotEmpty ? cleanTargetPatientId : null;
       final cleanTargetDigits = referredPatientMobile.replaceAll(RegExp(r'[^0-9]'), '');
       final cleanTargetPhone10 = cleanTargetDigits.length >= 10
           ? cleanTargetDigits.substring(cleanTargetDigits.length - 10)
@@ -10448,7 +11089,7 @@ class PatientProblemService extends ChangeNotifier {
         referredPatientName: referredPatientName,
         referredPatientMobile: referredPatientMobile,
         referredPatientEmail: referredPatientEmail,
-        referredPatientId: referredPatientId,
+        referredPatientId: effectiveReferredPatientId,
         referredPatientAge: referredPatientAge,
         referredPatientGender: referredPatientGender,
         referredPatientCity: referredPatientCity,
@@ -10523,7 +11164,10 @@ class PatientProblemService extends ChangeNotifier {
             }
           }
           notifyListeners();
-          syncNotificationsFromApi(role: 'Patient');
+          final notifRole = isDoctorSession
+              ? 'Dentist'
+              : (isClinicSession ? 'Clinic' : 'Patient');
+          syncNotificationsFromApi(role: notifRole);
         } catch (_) {}
       }
 
@@ -10874,11 +11518,11 @@ class PatientProblemService extends ChangeNotifier {
       }
       if (isPatientRole) {
         // Strict patient-ID isolation: unregistered users (no patient ID) and wildcard 'ALL' rows are never shown
-        if (candidateIds.isEmpty) return false;
+        if (candidateLower.isEmpty) return false;
         if (nRec.isEmpty || nRecUpper == 'ALL') return false;
         final roleMatch = nRole == 'patient' || nRole == 'all';
         if (!roleMatch) return false;
-        return candidateIds.contains(nRec);
+        return candidateLower.contains(nRecLower);
       }
       return nRole == normRole || candidateIds.contains(nRec);
     }).toList();
@@ -10910,20 +11554,22 @@ class PatientProblemService extends ChangeNotifier {
     if (explicitRole != null && explicitRole.trim().isNotEmpty) {
       return explicitRole.trim();
     }
+    // Authoritative active session role MUST take precedence over stale legacy mode flags or cached currentDoctor
     final sessRole = (SessionService().currentSession?.role ?? '').trim();
     final lower = sessRole.toLowerCase();
-    if (_isSubAdminMode || lower.contains('sub-admin') || lower.contains('subadmin') || lower.contains('coordinator')) {
-      return 'Sub-Admin';
+    if (lower.isNotEmpty) {
+      if (lower.contains('sub-admin') || lower.contains('subadmin') || lower.contains('sub_admin') || lower.contains('coordinator')) {
+        return 'Sub-Admin';
+      }
+      if (lower.contains('admin')) return 'Admin';
+      if (lower.contains('clinic')) return 'Clinic';
+      if (lower == 'dentist' || lower == 'doctor') return 'Dentist';
+      if (lower == 'patient') return 'Patient';
     }
-    if (_isAdminMode || lower.contains('admin')) {
-      return 'Admin';
-    }
-    if (_isClinicMode || lower.contains('clinic')) {
-      return 'Clinic';
-    }
-    if (_isDentistMode || currentDoctor != null || lower == 'dentist' || lower == 'doctor') {
-      return 'Dentist';
-    }
+    if (_isSubAdminMode) return 'Sub-Admin';
+    if (_isAdminMode) return 'Admin';
+    if (_isClinicMode) return 'Clinic';
+    if (_isDentistMode || currentDoctor != null) return 'Dentist';
     return 'Patient';
   }
 
@@ -10992,24 +11638,20 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   /// Sync In-App Notifications from DB & synthesize dynamic consultation/referral alerts
-  Future<void> syncNotificationsFromApi({String? role, String? userId}) =>
-      _dedupSync('notifications_${role ?? ''}_${userId ?? ''}', () => _runSyncNotificationsFromApi(role: role, userId: userId));
+  Future<void> syncNotificationsFromApi({String? role, String? userId, bool forceRefresh = false}) {
+    final key = 'notifications_${(role ?? '').trim().toLowerCase()}_${(userId ?? '').trim().toLowerCase()}';
+    if (forceRefresh) {
+      return _runSyncNotificationsFromApi(role: role, userId: userId);
+    }
+    return _dedupSync(key, () => _runSyncNotificationsFromApi(role: role, userId: userId));
+  }
 
   Future<void> _runSyncNotificationsFromApi({String? role, String? userId}) async {
     try {
       final authUser = SupabaseService.safeCurrentUser;
       final sess = SessionService().currentSession;
-      final sessRole = (sess?.role ?? '').trim();
 
-      final effectiveRole = (role != null && role.trim().isNotEmpty)
-          ? role.trim()
-          : (_isAdminMode || _isSubAdminMode || sessRole.toLowerCase().contains('admin')
-              ? 'Admin'
-              : ((_isClinicMode || sessRole.toLowerCase().contains('clinic'))
-                  ? 'Clinic'
-                  : ((_isDentistMode || currentDoctor != null || sessRole.toLowerCase() == 'dentist' || sessRole.toLowerCase() == 'doctor')
-                      ? 'Dentist'
-                      : 'Patient')));
+      final effectiveRole = _resolveActiveNotificationRole(explicitRole: role);
 
       String? effectiveUserId = userId;
       if (effectiveUserId == null || effectiveUserId.trim().isEmpty) {
@@ -11029,7 +11671,10 @@ class PatientProblemService extends ChangeNotifier {
         } else if (effectiveRole == 'Admin' || effectiveRole == 'Sub-Admin') {
           effectiveUserId = _subAdminId.isNotEmpty ? _subAdminId : (sess?.userId ?? authUser?.id);
         } else {
-          effectiveUserId = currentPatient.id.isNotEmpty ? currentPatient.id : (sess?.userId ?? authUser?.id);
+          // Prefer authoritative restored session userId for Patient role so stale profile cache can never mismatch
+          effectiveUserId = (sess?.userId.trim().isNotEmpty == true)
+              ? sess!.userId.trim()
+              : (currentPatient.id.isNotEmpty ? currentPatient.id : authUser?.id);
         }
       }
 
@@ -11048,19 +11693,29 @@ class PatientProblemService extends ChangeNotifier {
         userId: cleanEffectiveUserId,
       );
 
-      final Map<String, AppNotificationModel> notifMap = {};
+      // Do not wipe existing valid notifications on transient network/500 failure
+      if (rawList.isEmpty && !_api.lastFetchNotificationsSucceeded) {
+        return;
+      }
 
-      // 1. Keep notifications belonging to other roles; for Patient role, replace stale Patient notifications
-      //    so cached alerts from a previous patient session can never bleed into a new session.
+      final Map<String, AppNotificationModel> notifMap = {};
+      final String activeRoleLower = effectiveRole.trim().toLowerCase();
+      final bool isDoctorSync = activeRoleLower == 'dentist' || activeRoleLower == 'doctor';
+      final bool isClinicSync = activeRoleLower == 'clinic' || activeRoleLower == 'clinic_admin';
+      final bool isAdminSync = activeRoleLower.contains('admin') || activeRoleLower.contains('coordinator');
+
+      // 1. Replace cached notifications belonging to the currently active role so account switches never leak stale alerts
       for (final n in _appNotifications) {
         if (n.id.isEmpty) continue;
-        if (isPatientSync && n.recipientRole.trim().toLowerCase() == 'patient') {
-          continue;
-        }
+        final nRoleLower = n.recipientRole.trim().toLowerCase();
+        if (isPatientSync && nRoleLower == 'patient') continue;
+        if (isDoctorSync && (nRoleLower == 'dentist' || nRoleLower == 'doctor')) continue;
+        if (isClinicSync && (nRoleLower == 'clinic' || nRoleLower == 'clinic_admin')) continue;
+        if (isAdminSync && (nRoleLower.contains('admin') || nRoleLower.contains('coordinator'))) continue;
         notifMap[n.id] = n;
       }
 
-      // 2. Add/update API notifications from DB (authoritative read status from Supabase)
+      // 2. Add/update authoritative notifications persisted by Backend / Supabase (never fabricate synthetic REF-NOTIF/REQ-NOTIF rows)
       for (final item in rawList) {
         try {
           final id = item['id']?.toString() ?? 'NOTIF-${DateTime.now().millisecondsSinceEpoch}';
@@ -11085,44 +11740,6 @@ class PatientProblemService extends ChangeNotifier {
         } catch (_) {}
       }
 
-      // 3. Automatically synthesize in-app notifications strictly for THIS authenticated doctor's referrals & assigned consultations
-      if (effectiveRole == 'Dentist') {
-        final strictDocRefs = doctorReceivedPatientReferrals;
-        final validRefNotifKeys = strictDocRefs.map((r) => 'REF-NOTIF-${r.id}').toSet();
-        // Remove any stale synthesized referral notifications from previously logged-in doctors
-        notifMap.removeWhere((k, _) => k.startsWith('REF-NOTIF-') && !validRefNotifKeys.contains(k));
-
-        for (final ref in strictDocRefs) {
-          final notifKey = 'REF-NOTIF-${ref.id}';
-          if (!notifMap.containsKey(notifKey)) {
-            notifMap[notifKey] = AppNotificationModel(
-              id: notifKey,
-              recipientRole: 'Dentist',
-              recipientId: effectiveUserId ?? '',
-              title: ref.status == 'Accepted' ? '✅ Consultation Confirmed' : '👥 New Patient Referral',
-              message: 'Patient ${ref.referredPatientName} (${ref.referredPatientMobile}) referred for ${ref.requiredSpecialist}.',
-              timestamp: ref.createdAt,
-              isRead: ref.status == 'Accepted',
-            );
-          }
-        }
-
-        for (final req in _dentistAssignedRequests) {
-          final notifKey = 'REQ-NOTIF-${req.id}';
-          if (!notifMap.containsKey(notifKey)) {
-            notifMap[notifKey] = AppNotificationModel(
-              id: notifKey,
-              recipientRole: 'Dentist',
-              recipientId: effectiveUserId ?? '',
-              title: (req.status == 'Accepted' || req.status == 'Confirmed') ? '✅ Active Consultation' : '🩺 New Patient Assigned',
-              message: '${req.patientName} assigned for ${req.problemCategory}. Severity: ${req.severity}.',
-              timestamp: req.submittedAt,
-              isRead: req.status == 'Accepted' || req.status == 'Confirmed',
-            );
-          }
-        }
-      }
-
       _appNotifications.clear();
       final sortedList = notifMap.values.toList()
         ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
@@ -11137,9 +11754,12 @@ class PatientProblemService extends ChangeNotifier {
       }
       _saveToStorage();
       notifyListeners();
-      await syncAppIconBadge(
-        role: effectiveRole,
-        userId: cleanEffectiveUserId,
+      unawaited(
+        syncAppIconBadge(
+          role: effectiveRole,
+          userId: cleanEffectiveUserId,
+          force: true,
+        ).catchError((_) {}),
       );
     } catch (e) {
       debugPrint('Error in syncNotificationsFromApi: $e');
@@ -12321,14 +12941,12 @@ class PatientProblemService extends ChangeNotifier {
     };
 
     final apiRes = await ApiService().updateDoctorProfileWithResult(doctorId, payload);
-    final apiCode = (apiRes['code'] ?? '').toString();
-    if (apiRes['success'] != true &&
-        (apiCode.startsWith('PROFILE_IMAGE_') ||
-            apiCode == 'INVALID_PERSONAL_PHONE' ||
-            apiCode == 'INVALID_CLINIC_PHONE' ||
-            apiCode == 'INVALID_EMAIL' ||
-            apiCode == 'EMAIL_ALREADY_REGISTERED')) {
-      return apiRes;
+    if (apiRes['success'] != true) {
+      return {
+        'success': false,
+        if (apiRes['code'] != null) 'code': apiRes['code'],
+        'message': apiRes['message']?.toString() ?? 'Failed to update doctor profile.',
+      };
     }
 
     String? resolvedImageUrl = removeProfilePhoto ? null : (profileImageUrl ?? baseDoc.profileImageUrl);
@@ -12439,7 +13057,7 @@ class PatientProblemService extends ChangeNotifier {
     _saveToStorage();
     notifyListeners();
     return {
-      'success': apiRes['success'] == true || !apiCode.startsWith('PROFILE_IMAGE_'),
+      'success': true,
       'doctor': updatedDoc,
       if (apiRes['message'] != null) 'message': apiRes['message'],
     };
@@ -12523,13 +13141,35 @@ class PatientProblemService extends ChangeNotifier {
     return res;
   }
 
-  /// Compute specialty-based analytics report across all active & registered specialties
+  /// Compute specialty-based analytics report across all active & registered specialties,
+  /// preferring authoritative server-side counts when loaded and counting both APPROVED & VERIFIED doctors.
   List<Map<String, dynamic>> getSpecialtyAnalyticsBreakdown() {
+    if (_specialtyAnalyticsReport.isNotEmpty) {
+      return _specialtyAnalyticsReport.map<Map<String, dynamic>>((row) {
+        final specName = (row['name'] ?? '').toString();
+        final matchingDocs = _allDoctors
+            .where((d) => MedicalSpecialtyModel.matchesSpecialtyFilter(d.specialty, specName, specialties: _specialties))
+            .toList();
+        return <String, dynamic>{
+          ...row,
+          'isActive': row['isActive'] ?? row['is_active'] ?? true,
+          'consultations': row['consultations'] ?? row['totalConsultations'] ?? 0,
+          'appointments': row['appointments'] ?? row['confirmedAppointments'] ?? row['totalAppointments'] ?? 0,
+          'confirmedAppointments': row['confirmedAppointments'] ?? row['totalAppointments'] ?? 0,
+          'availableDoctors': row['availableDoctors'] ?? matchingDocs.where((d) => d.isAvailable).length,
+        };
+      }).toList();
+    }
+
+    const approvedStatuses = {'APPROVED', 'VERIFIED'};
     return _specialties.map<Map<String, dynamic>>((spec) {
       final matchingDocs = _allDoctors
           .where((d) => MedicalSpecialtyModel.matchesSpecialtyFilter(d.specialty, spec.name, specialties: _specialties))
           .toList();
-      final verifiedDocs = matchingDocs.where((d) => d.verificationStatus.toUpperCase() == 'VERIFIED').length;
+      final verifiedDocs = matchingDocs
+          .where((d) => !d.isAccountDeleted && approvedStatuses.contains(d.verificationStatus.trim().toUpperCase()))
+          .length;
+      final availableDocs = matchingDocs.where((d) => d.isAvailable).length;
       final docIds = matchingDocs.map((d) => d.id).toSet();
       final docNames = matchingDocs.map((d) => d.name.toLowerCase()).toSet();
 
@@ -12556,6 +13196,7 @@ class PatientProblemService extends ChangeNotifier {
         'isActive': spec.isActive,
         'totalDoctors': matchingDocs.length,
         'verifiedDoctors': verifiedDocs,
+        'availableDoctors': availableDocs,
         'consultations': matchingRequests.length,
         'totalConsultations': matchingRequests.length,
         'appointments': confirmedAppointments,
@@ -12614,24 +13255,77 @@ class PatientProblemService extends ChangeNotifier {
     return null;
   }
 
-  /// Associate an existing doctor with a clinic without creating a duplicate account
-  Future<bool> associateDoctorWithClinic({
+  String _resolveClinicIdForAssociation(String clinicId, String clinicName) {
+    final explicit = clinicId.trim();
+    if (explicit.isNotEmpty && explicit != 'default' && !explicit.startsWith('LOCAL-')) {
+      return explicit;
+    }
+    final cleanName = clinicName.trim().toLowerCase();
+    if (cleanName.isNotEmpty) {
+      for (final c in _allClinics) {
+        if (c.clinicName.trim().toLowerCase() == cleanName &&
+            c.id.trim().isNotEmpty &&
+            !c.id.trim().startsWith('LOCAL-')) {
+          return c.id.trim();
+        }
+      }
+    }
+    final authId = _authenticatedClinicId.trim();
+    if (authId.isNotEmpty && authId != 'default' && !authId.startsWith('LOCAL-')) {
+      return authId;
+    }
+    final sess = SessionService().currentSession;
+    final sessClinicId = (sess?.metadata['clinicId'] ?? sess?.metadata['clinic_id'] ?? '').toString().trim();
+    if (sessClinicId.isNotEmpty && sessClinicId != 'default' && !sessClinicId.startsWith('LOCAL-')) {
+      return sessClinicId;
+    }
+    return '';
+  }
+
+  /// Associate an existing doctor with a clinic without creating a duplicate account (API-confirmed).
+  Future<Map<String, dynamic>> associateDoctorWithClinicWithResult({
     required String doctorId,
     required String clinicName,
+    String clinicId = '',
     String? specialty,
     String? consultationFee,
     List<String>? availableDays,
     List<String>? availableSlots,
   }) async {
     final idx = _allDoctors.indexWhere((d) => d.id == doctorId || d.userId == doctorId);
-    if (idx != -1) {
-      final base = _allDoctors[idx];
+    if (idx == -1) {
+      return {'success': false, 'message': 'Doctor record not found.'};
+    }
+
+    final resolvedClinicId = _resolveClinicIdForAssociation(clinicId, clinicName);
+    final apiRes = await ApiService().associateClinicDoctorWithResult(
+      clinicId: resolvedClinicId,
+      doctorId: doctorId,
+      clinicName: clinicName,
+      specialty: specialty,
+      consultationFee: consultationFee,
+      availableDays: availableDays,
+      availableSlots: availableSlots,
+    );
+
+    if (apiRes['success'] != true) {
+      return {
+        'success': false,
+        if (apiRes['code'] != null) 'code': apiRes['code'],
+        'message': apiRes['message']?.toString() ?? 'Failed to associate doctor with clinic.',
+      };
+    }
+
+    final currentIdx = _allDoctors.indexWhere((d) => d.id == doctorId || d.userId == doctorId);
+    if (currentIdx != -1) {
+      final base = _allDoctors[currentIdx];
       final updatedSlots = (availableSlots != null && availableSlots.isNotEmpty)
           ? availableSlots
           : base.nextAvailableSlots;
       final updated = DoctorModel(
         id: base.id,
         userId: base.userId,
+        clinicId: resolvedClinicId.isNotEmpty ? resolvedClinicId : base.clinicId,
         name: base.name,
         specialty: (specialty != null && specialty.trim().isNotEmpty) ? specialty.trim() : base.specialty,
         qualification: base.qualification,
@@ -12640,8 +13334,16 @@ class PatientProblemService extends ChangeNotifier {
         reviewCount: base.reviewCount,
         clinicName: clinicName.trim(),
         phone: base.phone,
+        personalPhone: base.personalPhone,
+        personalPhoneCountryCode: base.personalPhoneCountryCode,
+        clinicPhone: base.clinicPhone,
+        clinicPhoneCountryCode: base.clinicPhoneCountryCode,
+        useSameContactNumber: base.useSameContactNumber,
+        canViewPersonalPhone: base.canViewPersonalPhone,
         email: base.email,
         status: 'Available',
+        accountStatus: base.accountStatus,
+        onlineStatus: base.onlineStatus,
         verificationStatus: base.verificationStatus,
         nextAvailableSlots: updatedSlots,
         consultationFee: (consultationFee != null && consultationFee.trim().isNotEmpty)
@@ -12649,6 +13351,7 @@ class PatientProblemService extends ChangeNotifier {
             : base.consultationFee,
         licenseNumber: base.licenseNumber,
         photoBytes: base.photoBytes,
+        profileImageUrl: base.profileImageUrl,
         clinicAddress: base.clinicAddress,
         city: base.city,
         pincode: base.pincode,
@@ -12657,37 +13360,75 @@ class PatientProblemService extends ChangeNotifier {
         languages: base.languages,
         latitude: base.latitude,
         longitude: base.longitude,
+        onlineConsultationEnabled: base.onlineConsultationEnabled,
+        inPersonConsultationEnabled: base.inPersonConsultationEnabled,
         procedureFees: base.procedureFees,
       );
-      _allDoctors[idx] = updated;
+      _allDoctors[currentIdx] = updated;
       _saveToStorage();
       notifyListeners();
-
-      await ApiService().associateClinicDoctorApi(
-        clinicId: 'default',
-        doctorId: doctorId,
-        clinicName: clinicName,
-        specialty: specialty,
-        consultationFee: consultationFee,
-        availableDays: availableDays,
-        availableSlots: availableSlots,
-      );
-      return true;
     }
-    return false;
+    return {
+      'success': true,
+      'message': apiRes['message']?.toString() ?? 'Doctor associated with clinic successfully.',
+    };
   }
 
-  /// Remove a doctor from a clinic without deleting their global account or patient records
-  Future<bool> removeDoctorFromClinic({
+  /// Associate an existing doctor with a clinic without creating a duplicate account
+  Future<bool> associateDoctorWithClinic({
     required String doctorId,
     required String clinicName,
+    String clinicId = '',
+    String? specialty,
+    String? consultationFee,
+    List<String>? availableDays,
+    List<String>? availableSlots,
+  }) async {
+    final res = await associateDoctorWithClinicWithResult(
+      doctorId: doctorId,
+      clinicName: clinicName,
+      clinicId: clinicId,
+      specialty: specialty,
+      consultationFee: consultationFee,
+      availableDays: availableDays,
+      availableSlots: availableSlots,
+    );
+    return res['success'] == true;
+  }
+
+  /// Remove a doctor from a clinic without deleting their global account or patient records (API-confirmed).
+  Future<Map<String, dynamic>> removeDoctorFromClinicWithResult({
+    required String doctorId,
+    required String clinicName,
+    String clinicId = '',
   }) async {
     final idx = _allDoctors.indexWhere((d) => d.id == doctorId || d.userId == doctorId);
-    if (idx != -1) {
-      final base = _allDoctors[idx];
+    if (idx == -1) {
+      return {'success': false, 'message': 'Doctor record not found.'};
+    }
+    final resolvedClinicId = _resolveClinicIdForAssociation(
+      clinicId.trim().isNotEmpty ? clinicId : _allDoctors[idx].clinicId,
+      clinicName,
+    );
+    final apiRes = await ApiService().removeDoctorFromClinicWithResult(
+      clinicId: resolvedClinicId,
+      doctorId: doctorId,
+    );
+    if (apiRes['success'] != true) {
+      return {
+        'success': false,
+        if (apiRes['code'] != null) 'code': apiRes['code'],
+        'message': apiRes['message']?.toString() ?? 'Failed to remove doctor from clinic.',
+      };
+    }
+
+    final currentIdx = _allDoctors.indexWhere((d) => d.id == doctorId || d.userId == doctorId);
+    if (currentIdx != -1) {
+      final base = _allDoctors[currentIdx];
       final updated = DoctorModel(
         id: base.id,
         userId: base.userId,
+        clinicId: '',
         name: base.name,
         specialty: base.specialty,
         qualification: base.qualification,
@@ -12696,13 +13437,22 @@ class PatientProblemService extends ChangeNotifier {
         reviewCount: base.reviewCount,
         clinicName: 'Independent Practice',
         phone: base.phone,
+        personalPhone: base.personalPhone,
+        personalPhoneCountryCode: base.personalPhoneCountryCode,
+        clinicPhone: base.clinicPhone,
+        clinicPhoneCountryCode: base.clinicPhoneCountryCode,
+        useSameContactNumber: base.useSameContactNumber,
+        canViewPersonalPhone: base.canViewPersonalPhone,
         email: base.email,
         status: base.status,
+        accountStatus: base.accountStatus,
+        onlineStatus: base.onlineStatus,
         verificationStatus: base.verificationStatus,
         nextAvailableSlots: base.nextAvailableSlots,
         consultationFee: base.consultationFee,
         licenseNumber: base.licenseNumber,
         photoBytes: base.photoBytes,
+        profileImageUrl: base.profileImageUrl,
         clinicAddress: base.clinicAddress,
         city: base.city,
         pincode: base.pincode,
@@ -12711,19 +13461,32 @@ class PatientProblemService extends ChangeNotifier {
         languages: base.languages,
         latitude: base.latitude,
         longitude: base.longitude,
+        onlineConsultationEnabled: base.onlineConsultationEnabled,
+        inPersonConsultationEnabled: base.inPersonConsultationEnabled,
         procedureFees: base.procedureFees,
       );
-      _allDoctors[idx] = updated;
+      _allDoctors[currentIdx] = updated;
       _saveToStorage();
       notifyListeners();
-
-      await ApiService().removeDoctorFromClinicApi(
-        clinicId: 'default',
-        doctorId: doctorId,
-      );
-      return true;
     }
-    return false;
+    return {
+      'success': true,
+      'message': apiRes['message']?.toString() ?? 'Doctor removed from clinic successfully.',
+    };
+  }
+
+  /// Remove a doctor from a clinic without deleting their global account or patient records
+  Future<bool> removeDoctorFromClinic({
+    required String doctorId,
+    required String clinicName,
+    String clinicId = '',
+  }) async {
+    final res = await removeDoctorFromClinicWithResult(
+      doctorId: doctorId,
+      clinicName: clinicName,
+      clinicId: clinicId,
+    );
+    return res['success'] == true;
   }
 
   // ─────────────────────────────────────────────
@@ -13013,12 +13776,54 @@ class PatientProblemService extends ChangeNotifier {
     final cleanLoc = location.trim();
     final prevName = (previousClinicName ?? _authenticatedClinicName).trim();
 
+    int idx = _allClinics.indexWhere((c) =>
+        (clinicId.trim().isNotEmpty && c.id == clinicId.trim()) ||
+        (prevName.isNotEmpty && c.clinicName.trim().toLowerCase() == prevName.toLowerCase()) ||
+        (cleanName.isNotEmpty && c.clinicName.trim().toLowerCase() == cleanName.toLowerCase()));
+
+    String resolvedId = clinicId.trim();
+    if (idx != -1) {
+      resolvedId = _allClinics[idx].id;
+    } else if (resolvedId.isEmpty && _authenticatedClinicId.trim().isNotEmpty) {
+      resolvedId = _authenticatedClinicId.trim();
+    }
+
+    final apiRes = await _api.updateClinicProfileApi(
+      clinicId: resolvedId,
+      clinicName: cleanName,
+      location: cleanLoc,
+      city: city,
+      district: district,
+      state: state,
+      pincode: pincode,
+      country: country,
+      latitude: latitude,
+      longitude: longitude,
+      placeId: placeId,
+      coverImageUrl: removeCoverPhoto ? null : coverImageUrl,
+      removeCoverPhoto: removeCoverPhoto,
+      departmentIds: departmentIds,
+      departments: departments,
+      isFeatured: isFeatured,
+      featuredPlan: featuredPlan,
+    );
+
+    if (apiRes['success'] != true) {
+      return {
+        'success': false,
+        'clinicId': resolvedId,
+        if (apiRes['code'] != null) 'code': apiRes['code'],
+        'message': apiRes['message']?.toString() ?? 'Failed to update clinic details.',
+        'apiResult': apiRes,
+      };
+    }
+
     if (cleanName.isNotEmpty) {
       _authenticatedClinicName = cleanName;
     }
     _authenticatedClinicLocation = cleanLoc;
-    if (clinicId.trim().isNotEmpty) {
-      _authenticatedClinicId = clinicId.trim();
+    if (resolvedId.isNotEmpty) {
+      _authenticatedClinicId = resolvedId;
     }
     if (removeCoverPhoto) {
       _authenticatedClinicCoverUrl = '';
@@ -13038,7 +13843,7 @@ class PatientProblemService extends ChangeNotifier {
       _authenticatedClinicFeaturedPlan = featuredPlan.trim();
     }
 
-    final idKey = clinicId.trim().toLowerCase();
+    final idKey = resolvedId.trim().toLowerCase();
     final nameKey = cleanName.toLowerCase();
     final prevKey = prevName.toLowerCase();
     for (final key in {idKey, nameKey, prevKey}) {
@@ -13058,12 +13863,11 @@ class PatientProblemService extends ChangeNotifier {
       }
     }
 
-    int idx = _allClinics.indexWhere((c) =>
-        (clinicId.trim().isNotEmpty && c.id == clinicId.trim()) ||
+    idx = _allClinics.indexWhere((c) =>
+        (resolvedId.isNotEmpty && c.id == resolvedId) ||
         (prevName.isNotEmpty && c.clinicName.trim().toLowerCase() == prevName.toLowerCase()) ||
         (cleanName.isNotEmpty && c.clinicName.trim().toLowerCase() == cleanName.toLowerCase()));
 
-    String resolvedId = clinicId.trim();
     if (idx != -1) {
       final base = _allClinics[idx];
       resolvedId = base.id;
@@ -13142,6 +13946,7 @@ class PatientProblemService extends ChangeNotifier {
           _allDoctors[i] = DoctorModel(
             id: d.id,
             userId: d.userId,
+            clinicId: d.clinicId,
             name: d.name,
             specialty: d.specialty,
             qualification: d.qualification,
@@ -13150,13 +13955,22 @@ class PatientProblemService extends ChangeNotifier {
             reviewCount: d.reviewCount,
             clinicName: cleanName,
             phone: d.phone,
+            personalPhone: d.personalPhone,
+            personalPhoneCountryCode: d.personalPhoneCountryCode,
+            clinicPhone: d.clinicPhone,
+            clinicPhoneCountryCode: d.clinicPhoneCountryCode,
+            useSameContactNumber: d.useSameContactNumber,
+            canViewPersonalPhone: d.canViewPersonalPhone,
             email: d.email,
             status: d.status,
+            accountStatus: d.accountStatus,
+            onlineStatus: d.onlineStatus,
             verificationStatus: d.verificationStatus,
             nextAvailableSlots: d.nextAvailableSlots,
             consultationFee: d.consultationFee,
             licenseNumber: d.licenseNumber,
             photoBytes: d.photoBytes,
+            profileImageUrl: d.profileImageUrl,
             clinicAddress: cleanLoc.isNotEmpty ? cleanLoc : d.clinicAddress,
             city: d.city,
             pincode: d.pincode,
@@ -13165,6 +13979,8 @@ class PatientProblemService extends ChangeNotifier {
             languages: d.languages,
             latitude: d.latitude,
             longitude: d.longitude,
+            onlineConsultationEnabled: d.onlineConsultationEnabled,
+            inPersonConsultationEnabled: d.inPersonConsultationEnabled,
             procedureFees: d.procedureFees,
           );
         }
@@ -13173,26 +13989,6 @@ class PatientProblemService extends ChangeNotifier {
 
     await _saveToStorage();
     notifyListeners();
-
-    final apiRes = await _api.updateClinicProfileApi(
-      clinicId: resolvedId,
-      clinicName: cleanName,
-      location: cleanLoc,
-      city: city,
-      district: district,
-      state: state,
-      pincode: pincode,
-      country: country,
-      latitude: latitude,
-      longitude: longitude,
-      placeId: placeId,
-      coverImageUrl: removeCoverPhoto ? null : coverImageUrl,
-      removeCoverPhoto: removeCoverPhoto,
-      departmentIds: departmentIds,
-      departments: departments,
-      isFeatured: isFeatured,
-      featuredPlan: featuredPlan,
-    );
     return {'success': true, 'clinicId': resolvedId, 'apiResult': apiRes};
   }
 
@@ -13209,18 +14005,47 @@ class PatientProblemService extends ChangeNotifier {
     String? dateStr;
 
     if (reqIdx != -1) {
-      _requests[reqIdx].status = 'Confirmed';
       patientName = _requests[reqIdx].patientName;
       patientId = _requests[reqIdx].patientId ?? '';
       slot = _requests[reqIdx].confirmedTimeSlot;
       dateStr = _requests[reqIdx].confirmedDate;
     }
     if (assignedIdx != -1) {
-      _dentistAssignedRequests[assignedIdx].status = 'Confirmed';
       patientName = _dentistAssignedRequests[assignedIdx].patientName;
       patientId = _dentistAssignedRequests[assignedIdx].patientId ?? patientId;
       slot ??= _dentistAssignedRequests[assignedIdx].confirmedTimeSlot;
       dateStr ??= _dentistAssignedRequests[assignedIdx].confirmedDate;
+    }
+
+    Map<String, dynamic> apiRes;
+    try {
+      apiRes = await _api.acceptAppointment(requestId);
+      if (apiRes['success'] != true &&
+          (apiRes['statusCode'] == 404 ||
+              (apiRes['message']?.toString().toLowerCase().contains('not found') ?? false))) {
+        apiRes = await _api.acceptProblemRequest(
+          requestId: requestId,
+          timeSlot: slot,
+          date: dateStr,
+        );
+      }
+    } catch (e) {
+      return {'success': false, 'message': 'Failed to confirm booking: $e'};
+    }
+
+    if (apiRes['success'] != true) {
+      return {
+        'success': false,
+        'statusCode': apiRes['statusCode'],
+        'message': apiRes['message']?.toString() ?? 'Failed to confirm booking.',
+      };
+    }
+
+    if (reqIdx != -1) {
+      _requests[reqIdx].status = 'Confirmed';
+    }
+    if (assignedIdx != -1) {
+      _dentistAssignedRequests[assignedIdx].status = 'Confirmed';
     }
 
     addNotification(
@@ -13231,20 +14056,9 @@ class PatientProblemService extends ChangeNotifier {
     );
 
     await _saveToStorage();
+    await syncAppointmentsFromApi();
     notifyListeners();
-
-    try {
-      final res = await _api.acceptAppointment(requestId);
-      if (res['success'] != true) {
-        await _api.acceptProblemRequest(
-          requestId: requestId,
-          timeSlot: slot,
-          date: dateStr,
-        );
-      }
-    } catch (_) {}
-
-    return {'success': true, 'message': 'Booking confirmed.'};
+    return {'success': true, 'message': apiRes['message']?.toString() ?? 'Booking confirmed.'};
   }
 
   Future<Map<String, dynamic>> cancelBookingByClinic(
@@ -13262,20 +14076,40 @@ class PatientProblemService extends ChangeNotifier {
     String patientId = '';
 
     if (reqIdx != -1) {
+      patientName = _requests[reqIdx].patientName;
+      patientId = _requests[reqIdx].patientId ?? '';
+    }
+    if (assignedIdx != -1) {
+      patientName = _dentistAssignedRequests[assignedIdx].patientName;
+      patientId = _dentistAssignedRequests[assignedIdx].patientId ?? patientId;
+    }
+
+    Map<String, dynamic> apiRes;
+    try {
+      apiRes = await _api.cancelAppointment(requestId);
+    } catch (e) {
+      return {'success': false, 'message': 'Failed to cancel booking: $e'};
+    }
+
+    if (apiRes['success'] != true) {
+      return {
+        'success': false,
+        'statusCode': apiRes['statusCode'],
+        'message': apiRes['message']?.toString() ?? 'Failed to cancel booking.',
+      };
+    }
+
+    if (reqIdx != -1) {
       _requests[reqIdx].status = 'Cancelled';
       if (cleanReason.isNotEmpty) {
         _requests[reqIdx].adminNotes = 'Cancelled by clinic: $cleanReason';
       }
-      patientName = _requests[reqIdx].patientName;
-      patientId = _requests[reqIdx].patientId ?? '';
     }
     if (assignedIdx != -1) {
       _dentistAssignedRequests[assignedIdx].status = 'Cancelled';
       if (cleanReason.isNotEmpty) {
         _dentistAssignedRequests[assignedIdx].adminNotes = 'Cancelled by clinic: $cleanReason';
       }
-      patientName = _dentistAssignedRequests[assignedIdx].patientName;
-      patientId = _dentistAssignedRequests[assignedIdx].patientId ?? patientId;
     }
 
     addNotification(
@@ -13288,13 +14122,9 @@ class PatientProblemService extends ChangeNotifier {
     );
 
     await _saveToStorage();
+    await syncAppointmentsFromApi();
     notifyListeners();
-
-    try {
-      await _api.cancelAppointment(requestId);
-    } catch (_) {}
-
-    return {'success': true, 'message': 'Booking cancelled.'};
+    return {'success': true, 'message': apiRes['message']?.toString() ?? 'Booking cancelled.'};
   }
 
   Future<Map<String, dynamic>> submitClinicAdRequest({

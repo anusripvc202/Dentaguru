@@ -327,7 +327,7 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
     });
 
     try {
-      await _patientService.submitProblem(
+      final submitRes = await _patientService.submitProblem(
         specialty: _selectedSpecialty,
         problemCategory: '$_selectedSpecialty — $_selectedCategory',
         problemDescription: text,
@@ -340,6 +340,16 @@ class _AiTriageScreenState extends State<AiTriageScreen> {
       );
 
       if (!mounted) return;
+      if (submitRes['success'] != true) {
+        setState(() => _isSubmitting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(submitRes['message']?.toString() ?? 'Failed to submit consultation request.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
 
       showDialog(
         context: context,

@@ -309,6 +309,16 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
         items: effectiveItems,
       );
 
+      if (apiRes['success'] != true) {
+        if (mounted) {
+          setState(() {
+            _isSaving = false;
+            _validationError = apiRes['message']?.toString() ?? 'Unable to issue prescription right now.';
+          });
+        }
+        return;
+      }
+
       final savedRecord = (apiRes['record'] is Map<String, dynamic>)
           ? <String, dynamic>{...record, ...Map<String, dynamic>.from(apiRes['record'] as Map)}
           : record;

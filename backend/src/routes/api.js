@@ -124,7 +124,18 @@ router.delete('/admin/sub-admins/:id/districts/:districtId', authenticateJWT, re
 router.post('/patient-assignments', authenticateJWT, requirePermission('ASSIGNMENT_CREATE', ['PATIENT_ASSIGN']), assignments.assignPatientToDoctor);
 router.post('/patient-assignments/reassign', authenticateJWT, requirePermission('ASSIGNMENT_CREATE', ['PATIENT_REASSIGN']), assignments.reassignPatient);
 router.get('/patient-assignments/history', authenticateJWT, requirePermission('ASSIGNMENT_VIEW', ['ASSIGNMENT_HISTORY_VIEW']), assignments.getAssignmentHistory);
-router.get('/patient-assignments/patient/:patientId', authenticateJWT, requirePermission('ASSIGNMENT_VIEW', ['PATIENT_VIEW']), assignments.getPatientTimeline);
+const allowSelfPatientOrPermission = (requiredPermission, alternativePermissions = []) => {
+    const checker = requirePermission(requiredPermission, alternativePermissions);
+    return (req, res, next) => {
+        const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+        if (callerRoleLower === 'patient' && String(req.user?.id || '').trim() === String(req.params?.patientId || '').trim()) {
+            return next();
+        }
+        return checker(req, res, next);
+    };
+};
+
+router.get('/patient-assignments/patient/:patientId', authenticateJWT, allowSelfPatientOrPermission('ASSIGNMENT_VIEW', ['PATIENT_VIEW']), assignments.getPatientTimeline);
 router.get('/admin/reports/assignment-statistics', authenticateJWT, requirePermission('REPORT_VIEW', ['REPORT_ASSIGNMENT_VIEW']), assignments.getAssignmentStatistics);
 router.get('/admin/reports/districts', authenticateJWT, requirePermission('REPORT_VIEW', ['REPORT_DISTRICT_VIEW']), assignments.getDistrictReports);
 
@@ -239,6 +250,8 @@ router.put('/dentists/:id/profile', authenticateJWT, clinics.updateDoctorProfile
 router.patch('/dentists/:id/profile', authenticateJWT, clinics.updateDoctorProfile);
 router.put('/doctors/:id/profile', authenticateJWT, clinics.updateDoctorProfile);
 router.patch('/doctors/:id/profile', authenticateJWT, clinics.updateDoctorProfile);
+router.patch('/admin/dentists/:id/status', authenticateJWT, requireMainAdmin, clinics.updateDoctorAccountStatus);
+router.patch('/admin/doctors/:id/status', authenticateJWT, requireMainAdmin, clinics.updateDoctorAccountStatus);
 router.delete('/dentists/:id', authenticateJWT, clinics.deleteDentist);
 router.delete('/doctors/:id', authenticateJWT, clinics.deleteDentist);
 router.delete('/admin/dentists/:id', authenticateJWT, requireMainAdmin, clinics.deleteDentist);

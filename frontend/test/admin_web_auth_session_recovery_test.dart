@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:dentaguru/core/models/user_session.dart';
 import 'package:dentaguru/core/services/api_service.dart';
+import 'package:dentaguru/core/services/cross_tab_session_sync.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/core/services/session_service.dart';
 import 'package:dentaguru/features/admin_web/admin_web_portal_scope.dart';
@@ -38,6 +41,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
+    CrossTabSessionSync().resetForTest();
     SessionService().resetInMemoryCacheForTest();
     ApiService().clearAuthToken();
     AdminWebSessionGuard().resetForTest();
@@ -50,6 +54,7 @@ void main() {
     ApiService.debugFetchAdminActivityCalendarMonthOverride = null;
     ApiService.debugFetchAdminActivityCalendarDayOverride = null;
     AdminWebSessionGuard().resetForTest();
+    CrossTabSessionSync().resetForTest();
     await SessionService().clearSession(notifyBackend: false);
     ApiService().clearAuthToken();
   });
@@ -439,7 +444,514 @@ void main() {
           findsOneWidget);
       expect(find.text('Invalid or expired token.'), findsNothing);
     });
+
+    test(
+        '6. Multiple simultaneous 401/403 API calls trigger ONLY a single /auth/refresh and all succeed without logging out',
+        () async {
+      final expiredJwt = _buildTestJwt(expOffsetSeconds: -30, sub: 'admin-1');
+      final freshJwt = _buildTestJwt(expOffsetSeconds: 7200, sub: 'admin-1');
+
+      await SessionService().saveSession(
+        token: expiredJwt,
+        refreshToken: 'rt-initial-single-flight',
+        role: 'MAIN_ADMIN',
+        userId: 'admin-1',
+        phone: '+919063663180',
+        name: 'Main Admin',
+      );
+
+      int refreshCalls = 0;
+      ApiService.debugRefreshAuthTokenOverride = (rt) async {
+        refreshCalls++;
+        expect(rt, 'rt-initial-single-flight');
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        return {
+          'success': true,
+          'accessToken': freshJwt,
+          'refreshToken': 'rt-rotated-single-flight',
+        };
+      };
+
+      Future<Map<String, dynamic>> simulatedProtectedCall(String label) async {
+        final token = ApiService().currentToken;
+        if (token != freshJwt) {
+          return {
+            'success': false,
+            'statusCode': 401,
+            'code': 'TOKEN_EXPIRED',
+            'message': 'Invalid or expired token.',
+          };
+        }
+        return {'success': true, 'panel': label};
+      }
+
+      // Skip pre-flight refresh so all 4 calls hit 401 concurrently with expiredJwt
+      final results = await Future.wait([
+        AdminWebSessionGuard().executeAuthenticatedCall(
+          () => simulatedProtectedCall('metrics'),
+          requireHydratedSession: false,
+        ),
+        AdminWebSessionGuard().executeAuthenticatedCall(
+          () => simulatedProtectedCall('activity_calendar'),
+          requireHydratedSession: false,
+        ),
+        AdminWebSessionGuard().executeAuthenticatedCall(
+          () => simulatedProtectedCall('doctor_calendar'),
+          requireHydratedSession: false,
+        ),
+        AdminWebSessionGuard().executeAuthenticatedCall(
+          () => simulatedProtectedCall('problems'),
+          requireHydratedSession: false,
+        ),
+      ]);
+
+      expect(refreshCalls, 1);
+      for (final res in results) {
+        expect(res['success'], isTrue);
+      }
+      expect(AdminWebSessionGuard().sessionExpiredNotice.value, isNull);
+      expect(SessionService().currentSession, isNotNull);
+      expect(SessionService().currentSession!.token, freshJwt);
+      expect(
+        SessionService().currentSession!.refreshToken,
+        'rt-rotated-single-flight',
+      );
+    });
+
+    test(
+        '7. Transient 503/network refresh error preserves active Admin session instead of logging out',
+        () async {
+      final validJwt = _buildTestJwt(expOffsetSeconds: 600, sub: 'admin-1');
+
+      await SessionService().saveSession(
+        token: validJwt,
+        refreshToken: 'rt-valid-still-alive',
+        role: 'SUPER_ADMIN',
+        userId: 'admin-1',
+        phone: '+919063663180',
+        name: 'Super Admin',
+      );
+
+      ApiService.debugRefreshAuthTokenOverride = (_) async => {
+            'success': false,
+            'statusCode': 503,
+            'message': 'Service temporarily unavailable (Render cold start).',
+          };
+
+      final res = await AdminWebSessionGuard().executeAuthenticatedCall(
+        () async => {
+          'success': false,
+          'statusCode': 401,
+          'message': 'Temporary auth gateway failure.',
+        },
+        requireHydratedSession: false,
+      );
+
+      expect(res['success'], isFalse);
+      expect(res['transientRefreshError'], isTrue);
+      expect(res['sessionExpired'], isFalse);
+      expect(AdminWebSessionGuard().sessionExpiredNotice.value, isNull);
+      expect(SessionService().currentSession, isNotNull);
+      expect(SessionService().currentSession!.token, validJwt);
+    });
+
+    test(
+        '8. Permanent invalid/revoked or expired refresh token stops without loop, clears session, and preserves role checks across account switch',
+        () async {
+      final jwtAdmin1 = _buildTestJwt(expOffsetSeconds: 3600, sub: 'admin-1');
+      final jwtAdmin2 = _buildTestJwt(expOffsetSeconds: 3600, sub: 'admin-2');
+
+      await SessionService().saveSession(
+        token: jwtAdmin1,
+        refreshToken: 'rt-revoked-1',
+        role: 'ADMIN',
+        userId: 'admin-1',
+        phone: '+919063663180',
+        name: 'Admin One',
+      );
+
+      // Navigating across Admin routes keeps valid session alive
+      expect(
+        evaluateAdminWebRedirect(
+          path: '/admin',
+          session: SessionService().currentSession,
+        ),
+        isNull,
+      );
+      expect(
+        evaluateAdminWebRedirect(
+          path: '/admin/profile',
+          session: SessionService().currentSession,
+        ),
+        isNull,
+      );
+      expect(isMainAdminRole('ADMIN'), isTrue);
+      expect(isMainAdminRole('MAIN_ADMIN'), isTrue);
+      expect(isMainAdminRole('SUPER_ADMIN'), isTrue);
+      expect(isAuthorizedAdminWebRole('Patient'), isFalse);
+      expect(isAuthorizedAdminWebRole('Doctor'), isFalse);
+
+      // Simulate revoked refresh token -> exactly 1 refresh attempt (no infinite loop) & clean expiry notice
+      int refreshAttempts = 0;
+      ApiService.debugRefreshAuthTokenOverride = (_) async {
+        refreshAttempts++;
+        return {
+          'success': false,
+          'statusCode': 403,
+          'code': 'REFRESH_TOKEN_REVOKED',
+          'message': 'Refresh token has been revoked. Please sign in again.',
+        };
+      };
+
+      final revokedRes = await AdminWebSessionGuard().executeAuthenticatedCall(
+        () async => {
+          'success': false,
+          'statusCode': 401,
+          'message': 'Invalid or expired token.',
+        },
+      );
+
+      expect(refreshAttempts, 1);
+      expect(revokedRes['sessionExpired'], isTrue);
+      expect(SessionService().currentSession, isNull);
+      expect(AdminWebSessionGuard().sessionExpiredNotice.value, isNotNull);
+      expect(
+        evaluateAdminWebRedirect(path: '/admin', session: null),
+        '/login',
+      );
+
+      // Login as a different authorized Admin account cleanly
+      await SessionService().saveSession(
+        token: jwtAdmin2,
+        refreshToken: 'rt-admin-2',
+        role: 'SUPER_ADMIN',
+        userId: 'admin-2',
+        phone: '+919876543210',
+        name: 'Admin Two',
+      );
+      AdminWebSessionGuard().onFreshAdminLogin(token: jwtAdmin2);
+
+      expect(AdminWebSessionGuard().sessionExpiredNotice.value, isNull);
+      expect(SessionService().currentSession!.userId, 'admin-2');
+      expect(ApiService().currentToken, jwtAdmin2);
+      expect(
+        evaluateAdminWebRedirect(
+          path: '/admin',
+          session: SessionService().currentSession,
+        ),
+        isNull,
+      );
+    });
+
+    test(
+        '9. Sibling tab rotation updates encrypted storage and lets stale tab recover with 0 duplicate /auth/refresh calls',
+        () async {
+      final hub = _FakeCrossTabCoordinator();
+      CrossTabSessionSync().setBackendForTest(hub);
+
+      final staleJwt = _buildTestJwt(expOffsetSeconds: 600, sub: 'admin-1');
+      final freshJwtFromTabA =
+          _buildTestJwt(expOffsetSeconds: 3600, sub: 'admin-1');
+
+      // Tab B initially saves & caches staleJwt / rt-tab-b-old
+      await SessionService().saveSession(
+        token: staleJwt,
+        refreshToken: 'rt-tab-b-old',
+        role: 'ADMIN',
+        userId: 'admin-1',
+        phone: '+919063663180',
+        name: 'Admin One',
+      );
+
+      // Simulate Tab A rotating tokens directly in shared encrypted storage + broadcasting
+      final rotatedSession = UserSession(
+        token: freshJwtFromTabA,
+        refreshToken: 'rt-rotated-by-tab-a',
+        userId: 'admin-1',
+        role: 'ADMIN',
+        phone: '+919063663180',
+        name: 'Admin One',
+        createdAt: DateTime.now(),
+        expiresAt: DateTime.now().add(const Duration(days: 30)),
+      );
+      await const FlutterSecureStorage().write(
+        key: 'dentaguru_secure_auth_session',
+        value: rotatedSession.serialize(),
+      );
+      await const FlutterSecureStorage().write(
+        key: 'dentaguru_secure_auth_token',
+        value: freshJwtFromTabA,
+      );
+      await const FlutterSecureStorage().write(
+        key: 'dentaguru_secure_refresh_token',
+        value: 'rt-rotated-by-tab-a',
+      );
+      // Simulate storage change WITHOUT even waiting on BroadcastChannel microtask
+      // Tab B tries an API call with staleJwt -> 401 -> reloads storage & retries
+      int refreshCalls = 0;
+      ApiService.debugRefreshAuthTokenOverride = (_) async {
+        refreshCalls++;
+        return {'success': false, 'statusCode': 403, 'code': 'REFRESH_TOKEN_REVOKED'};
+      };
+
+      final List<String> seenTokens = [];
+      final res = await AdminWebSessionGuard().executeAuthenticatedCall(() async {
+        final token = ApiService().currentToken ?? '';
+        seenTokens.add(token);
+        if (token == staleJwt) {
+          return {
+            'success': false,
+            'statusCode': 401,
+            'message': 'Invalid or expired token.',
+          };
+        }
+        if (token == freshJwtFromTabA) {
+          return {'success': true, 'data': 'synced-from-tab-a'};
+        }
+        return {'success': false, 'statusCode': 401};
+      });
+
+      expect(res['success'], isTrue);
+      expect(refreshCalls, 0);
+      expect(seenTokens, [staleJwt, freshJwtFromTabA]);
+      expect(SessionService().currentSession?.token, freshJwtFromTabA);
+      expect(
+        SessionService().currentSession?.refreshToken,
+        'rt-rotated-by-tab-a',
+      );
+      expect(AdminWebSessionGuard().sessionExpiredNotice.value, isNull);
+    });
+
+    test(
+        '10. Cross-tab lock prevents duplicate /auth/refresh when Tab B contends right behind Tab A',
+        () async {
+      final hub = _FakeCrossTabCoordinator();
+      CrossTabSessionSync().setBackendForTest(hub);
+
+      final expiringJwt = _buildTestJwt(expOffsetSeconds: -10, sub: 'admin-1');
+      final freshJwt = _buildTestJwt(expOffsetSeconds: 3600, sub: 'admin-1');
+
+      await SessionService().saveSession(
+        token: expiringJwt,
+        refreshToken: 'rt-shared-1',
+        role: 'ADMIN',
+        userId: 'admin-1',
+      );
+
+      final tabALockEntered = Completer<void>();
+      final releaseTabALock = Completer<void>();
+      int refreshCalls = 0;
+      ApiService.debugRefreshAuthTokenOverride = (_) async {
+        refreshCalls++;
+        return {
+          'success': true,
+          'accessToken': freshJwt,
+          'refreshToken': 'rt-should-not-happen',
+        };
+      };
+
+      // Tab A holds cross-tab lock and rotates encrypted storage
+      final tabAFuture = hub.runWithRefreshLock(() async {
+        tabALockEntered.complete();
+        await releaseTabALock.future;
+        final rotated = UserSession(
+          token: freshJwt,
+          refreshToken: 'rt-shared-2-tab-a',
+          userId: 'admin-1',
+          role: 'ADMIN',
+          createdAt: DateTime.now(),
+          expiresAt: DateTime.now().add(const Duration(days: 30)),
+        );
+        await const FlutterSecureStorage().write(
+          key: 'dentaguru_secure_auth_session',
+          value: rotated.serialize(),
+        );
+        await const FlutterSecureStorage().write(
+          key: 'dentaguru_secure_refresh_token',
+          value: 'rt-shared-2-tab-a',
+        );
+      });
+
+      await tabALockEntered.future;
+
+      // While Tab A holds the lock with old cached token, Tab B starts a forced refresh
+      final tabBFuture =
+          SessionService().refreshAccessTokenIfNeeded(force: true);
+
+      // Give Tab B a chance to enqueue behind the lock, then finish Tab A
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      releaseTabALock.complete();
+
+      await tabAFuture;
+      final tabBSession = await tabBFuture;
+
+      expect(refreshCalls, 0);
+      expect(tabBSession, isNotNull);
+      expect(tabBSession!.token, freshJwt);
+      expect(tabBSession.refreshToken, 'rt-shared-2-tab-a');
+      expect(SessionService().lastRefreshOutcome, AuthRefreshOutcome.succeeded);
+    });
+
+    test(
+        '11. Stale 403 REFRESH_TOKEN_REVOKED recovers gracefully when storage already holds newer sibling refresh token',
+        () async {
+      final hub = _FakeCrossTabCoordinator();
+      CrossTabSessionSync().setBackendForTest(hub);
+
+      final staleJwt = _buildTestJwt(expOffsetSeconds: -5, sub: 'admin-1');
+      final freshJwt = _buildTestJwt(expOffsetSeconds: 3600, sub: 'admin-1');
+
+      await SessionService().saveSession(
+        token: staleJwt,
+        refreshToken: 'rt-stale-1',
+        role: 'ADMIN',
+        userId: 'admin-1',
+      );
+
+      ApiService.debugRefreshAuthTokenOverride = (_) async {
+        // Simulate Tab A committing rt-newer-2 right before server responds 403 for rt-stale-1
+        final newer = UserSession(
+          token: freshJwt,
+          refreshToken: 'rt-newer-2',
+          userId: 'admin-1',
+          role: 'ADMIN',
+          createdAt: DateTime.now(),
+          expiresAt: DateTime.now().add(const Duration(days: 30)),
+        );
+        await const FlutterSecureStorage().write(
+          key: 'dentaguru_secure_auth_session',
+          value: newer.serialize(),
+        );
+        await const FlutterSecureStorage().write(
+          key: 'dentaguru_secure_refresh_token',
+          value: 'rt-newer-2',
+        );
+        return {
+          'success': false,
+          'statusCode': 403,
+          'code': 'REFRESH_TOKEN_REVOKED',
+          'message': 'Refresh token has been revoked. Please sign in again.',
+        };
+      };
+
+      final recovered =
+          await SessionService().refreshAccessTokenIfNeeded(force: true);
+
+      expect(recovered, isNotNull);
+      expect(recovered!.token, freshJwt);
+      expect(recovered.refreshToken, 'rt-newer-2');
+      expect(SessionService().lastRefreshOutcome, AuthRefreshOutcome.succeeded);
+      expect(AdminWebSessionGuard().sessionExpiredNotice.value, isNull);
+    });
+
+    test(
+        '12. Sibling BroadcastChannel event syncs external logout and account switch cleanly without exposing secrets',
+        () async {
+      final hub = _FakeCrossTabCoordinator();
+      CrossTabSessionSync().setBackendForTest(hub);
+
+      final admin1Jwt = _buildTestJwt(expOffsetSeconds: 3600, sub: 'admin-1');
+      final admin2Jwt = _buildTestJwt(expOffsetSeconds: 3600, sub: 'admin-2');
+
+      await SessionService().saveSession(
+        token: admin1Jwt,
+        refreshToken: 'rt-admin-1',
+        role: 'ADMIN',
+        userId: 'admin-1',
+      );
+
+      // Account switch from sibling Tab A (ADMIN 1 -> Sub-Admin 2)
+      final switched = UserSession(
+        token: admin2Jwt,
+        refreshToken: 'rt-subadmin-2',
+        userId: 'admin-2',
+        role: 'Sub-Admin',
+        createdAt: DateTime.now(),
+        expiresAt: DateTime.now().add(const Duration(days: 30)),
+      );
+      await const FlutterSecureStorage().write(
+        key: 'dentaguru_secure_auth_session',
+        value: switched.serialize(),
+      );
+      hub.simulateExternalEvent(
+        type: CrossTabSessionEventType.sessionSaved,
+        userId: 'admin-2',
+        senderId: 'sibling_tab_a',
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(SessionService().currentSession?.userId, 'admin-2');
+      expect(ApiService().currentToken, admin2Jwt);
+      expect(PatientProblemService().isSubAdminMode, isTrue);
+
+      // Sibling Tab A logs out -> deletes secure storage + emits sessionCleared
+      await const FlutterSecureStorage().delete(
+        key: 'dentaguru_secure_auth_session',
+      );
+      hub.simulateExternalEvent(
+        type: CrossTabSessionEventType.sessionCleared,
+        userId: 'admin-2',
+        senderId: 'sibling_tab_a',
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(SessionService().currentSession, isNull);
+      expect(ApiService().currentToken, isNull);
+    });
   });
+}
+
+class _FakeCrossTabCoordinator implements CrossTabLockBackend {
+  final StreamController<CrossTabSessionEvent> _events =
+      StreamController<CrossTabSessionEvent>.broadcast();
+  Future<void> _lockChain = Future<void>.value();
+
+  @override
+  String get tabId => 'tab_b_current';
+
+  @override
+  Stream<CrossTabSessionEvent> get onExternalSessionEvent => _events.stream;
+
+  @override
+  Future<T> runWithRefreshLock<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _lockChain = _lockChain.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  @override
+  void publishSessionEvent({
+    required CrossTabSessionEventType type,
+    required String userId,
+  }) {
+    // Only publishes from current tab; sibling events come from simulateExternalEvent.
+  }
+
+  void simulateExternalEvent({
+    required CrossTabSessionEventType type,
+    required String userId,
+    required String senderId,
+  }) {
+    _events.add(
+      CrossTabSessionEvent(
+        type: type,
+        userId: userId,
+        senderId: senderId,
+        epochMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _events.close();
+  }
 }
 
 class _SessionAwareCalendarHost extends StatefulWidget {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../../core/models/user_session.dart';
 import '../../core/services/api_service.dart';
+import '../../core/services/cross_tab_session_sync.dart';
 import '../../core/services/session_service.dart';
 import 'admin_web_metrics_service.dart';
 import 'admin_web_router.dart';
@@ -51,6 +52,7 @@ class AdminWebSessionGuard {
     if (clean.isNotEmpty) {
       ApiService().setAuthToken(clean);
     }
+    _expiryInFlight = null;
     sessionExpiredNotice.value = null;
   }
 
@@ -101,52 +103,85 @@ class AdminWebSessionGuard {
   /// expired and cannot be refreshed so the router redirects to `/login?expired=1`.
   Future<UserSession?> ensureFreshSessionOnBootstrap(
       UserSession? session) async {
-    if (session == null) return null;
-    if (session.isExpired || session.token.trim().isEmpty) {
+    SessionService().ensureCrossTabSyncInitialized();
+    var activeSession = session;
+    if (CrossTabSessionSync().needsStorageReload) {
+      activeSession = await SessionService().reloadSessionFromStorage();
+    }
+    if (activeSession == null) return null;
+    if (activeSession.isExpired || activeSession.token.trim().isEmpty) {
       await SessionService().clearSession(notifyBackend: false);
       return null;
     }
-    if (!isAuthorizedAdminWebRole(session.role)) {
+    if (!isAuthorizedAdminWebRole(activeSession.role)) {
       await SessionService().clearSession(notifyBackend: false);
       return null;
     }
 
-    ApiService().setAuthToken(session.token);
+    ApiService().setAuthToken(activeSession.token);
 
-    if (session.isAccessTokenExpiringSoon()) {
-      final previousToken = session.token.trim();
+    if (activeSession.isAccessTokenExpiringSoon(minRemaining: const Duration(minutes: 5))) {
+      final previousToken = activeSession.token.trim();
       final refreshed =
           await SessionService().refreshAccessTokenIfNeeded(force: true);
-      if (refreshed == null || refreshed.token.trim().isEmpty) {
+      final outcome = SessionService().lastRefreshOutcome;
+
+      if (refreshed == null ||
+          refreshed.token.trim().isEmpty ||
+          outcome == AuthRefreshOutcome.permanentlyInvalid ||
+          outcome == AuthRefreshOutcome.noSession) {
         await SessionService().clearSession(notifyBackend: false);
         return null;
       }
-      // If the access token was strictly already past exp and refresh did NOT
-      // rotate it to a fresh token, fail closed to Admin OTP login.
+
+      // On transient network/server errors while access token is still valid, preserve the session.
       final strictlyExpired =
           refreshed.isAccessTokenExpiringSoon(minRemaining: Duration.zero);
-      if (strictlyExpired && refreshed.token.trim() == previousToken) {
+      if (strictlyExpired &&
+          outcome != AuthRefreshOutcome.succeeded &&
+          refreshed.token.trim() == previousToken) {
         await SessionService().clearSession(notifyBackend: false);
         return null;
       }
+
       ApiService().setAuthToken(refreshed.token);
       return refreshed;
     }
 
-    return session;
+    return activeSession;
   }
 
-  /// Proactively refreshes the Admin Web session on tab focus / app resume.
+  /// Proactively refreshes the Admin Web session on tab focus / app resume / timer,
+  /// reloading encrypted storage first so sibling-tab rotations are adopted immediately.
   Future<UserSession?> handleResumeRefresh() async {
-    final session = SessionService().currentSession;
-    if (session == null ||
-        session.token.trim().isEmpty ||
+    SessionService().ensureCrossTabSyncInitialized();
+    final bool hadCachedSession = SessionService().currentSession != null;
+    final session = await SessionService().reloadSessionFromStorage();
+    if (session == null) {
+      if (hadCachedSession) {
+        await expireSessionAndNotify(
+          message:
+              'Your administrator session was signed out in another tab or has expired. Please sign in again with your registered mobile number and OTP.',
+        );
+      }
+      return null;
+    }
+    if (session.token.trim().isEmpty ||
         !isAuthorizedAdminWebRole(session.role)) {
       return null;
     }
-    if (session.isAccessTokenExpiringSoon()) {
+    if (session.isAccessTokenExpiringSoon(minRemaining: const Duration(minutes: 5))) {
       final refreshed =
           await SessionService().refreshAccessTokenIfNeeded(force: true);
+      final outcome = SessionService().lastRefreshOutcome;
+      if (outcome == AuthRefreshOutcome.permanentlyInvalid ||
+          outcome == AuthRefreshOutcome.noSession) {
+        await expireSessionAndNotify(
+          message:
+              'Your administrator session has expired or is no longer valid. Please sign in again with your registered mobile number and OTP.',
+        );
+        return null;
+      }
       if (refreshed != null && refreshed.token.trim().isNotEmpty) {
         ApiService().setAuthToken(refreshed.token);
         return refreshed;
@@ -158,20 +193,31 @@ class AdminWebSessionGuard {
 
   /// Executes a protected Admin Web API call with:
   /// 1. Pre-flight session & Authorization token hydration.
-  /// 2. Automatic single-flight token refresh + single retry on `401`/`403` token failure.
-  /// 3. Automatic clean logout + `/login?expired=1` redirect when the token cannot be recovered.
+  /// 2. Concurrency-safe token comparison using the exact token sent on attempt 1.
+  /// 3. Automatic single-flight token refresh + single retry on `401`/`403` token failure.
+  /// 4. Preserves valid sessions on transient refresh network/5xx glitches; clears &
+  ///    redirects to `/login?expired=1` only when the session is permanently invalid/expired.
   Future<Map<String, dynamic>> executeAuthenticatedCall(
     Future<Map<String, dynamic>> Function() request, {
     bool requireHydratedSession = true,
   }) async {
+    SessionService().ensureCrossTabSyncInitialized();
     if (requireHydratedSession) {
-      final session = SessionService().currentSession;
+      UserSession? session = SessionService().currentSession;
+      final bool hasInMemoryToken =
+          (ApiService().currentToken ?? '').trim().isNotEmpty;
+      if (CrossTabSessionSync().needsStorageReload ||
+          (session == null && !hasInMemoryToken)) {
+        session = await SessionService().reloadSessionFromStorage();
+      }
       if (session != null && session.token.trim().isNotEmpty) {
-        if (session.isAccessTokenExpiringSoon()) {
+        if (session.isAccessTokenExpiringSoon(minRemaining: const Duration(minutes: 5))) {
           final refreshed =
               await SessionService().refreshAccessTokenIfNeeded(force: true);
           if (refreshed != null && refreshed.token.trim().isNotEmpty) {
             ApiService().setAuthToken(refreshed.token);
+          } else {
+            ApiService().setAuthToken(session.token);
           }
         } else {
           ApiService().setAuthToken(session.token);
@@ -179,23 +225,65 @@ class AdminWebSessionGuard {
       }
     }
 
+    // Capture the exact Bearer token used for attempt 1 BEFORE invoking request()
+    // so overlapping requests and sibling tabs can detect when another caller rotated it.
+    final String sentToken =
+        (ApiService().currentToken ?? SessionService().currentSession?.token ?? '')
+            .trim();
+
     final firstRes = await request();
     if (firstRes['success'] == true || !isTokenAuthFailure(firstRes)) {
       return firstRes;
     }
 
-    // Attempt a single forced refresh via existing /auth/refresh endpoint
-    final failedToken =
+    // If a sibling concurrent request or another browser tab already rotated
+    // encrypted storage while firstRes was in flight, adopt that newer token
+    // immediately instead of calling /auth/refresh with an older refresh token.
+    final String inMemoryToken =
         (SessionService().currentSession?.token ?? ApiService().currentToken ?? '')
+            .trim();
+    if (sentToken.isNotEmpty &&
+        inMemoryToken.isNotEmpty &&
+        inMemoryToken != sentToken) {
+      ApiService().setAuthToken(inMemoryToken);
+      final siblingRetryRes = await request();
+      if (siblingRetryRes['success'] == true || !isTokenAuthFailure(siblingRetryRes)) {
+        return siblingRetryRes;
+      }
+    }
+
+    final bool canReloadFromStorage = kIsWeb ||
+        SessionService().currentSession != null ||
+        CrossTabSessionSync().needsStorageReload;
+    if (canReloadFromStorage) {
+      final reloadedAfterFailure = await SessionService().reloadSessionFromStorage();
+      final String reloadedToken = (reloadedAfterFailure?.token ?? '').trim();
+      if (sentToken.isNotEmpty &&
+          reloadedToken.isNotEmpty &&
+          reloadedToken != sentToken &&
+          reloadedToken != inMemoryToken) {
+        ApiService().setAuthToken(reloadedToken);
+        final crossTabRetryRes = await request();
+        if (crossTabRetryRes['success'] == true || !isTokenAuthFailure(crossTabRetryRes)) {
+          return crossTabRetryRes;
+        }
+      }
+    }
+
+    // Otherwise execute a single-flight refresh via /auth/refresh
+    final String tokenBeforeRefresh =
+        (SessionService().currentSession?.token ?? ApiService().currentToken ?? sentToken)
             .trim();
     final refreshed =
         await SessionService().refreshAccessTokenIfNeeded(force: true);
+    final outcome = SessionService().lastRefreshOutcome;
 
-    final bool gotFreshToken = refreshed != null &&
+    final bool refreshSucceeded = refreshed != null &&
         refreshed.token.trim().isNotEmpty &&
-        refreshed.token.trim() != failedToken;
+        (outcome == AuthRefreshOutcome.succeeded ||
+            refreshed.token.trim() != tokenBeforeRefresh);
 
-    if (gotFreshToken) {
+    if (refreshSucceeded) {
       ApiService().setAuthToken(refreshed.token);
       final retryRes = await request();
       if (retryRes['success'] == true || !isTokenAuthFailure(retryRes)) {
@@ -208,7 +296,20 @@ class AdminWebSessionGuard {
       return retryRes;
     }
 
-    // Refresh could not recover a valid access token -> fail closed & redirect to Admin OTP login
+    // Transient network / 5xx error during refresh: do NOT force-logout an active Admin.
+    if (outcome == AuthRefreshOutcome.transientFailure &&
+        SessionService().currentSession != null) {
+      return {
+        ...firstRes,
+        'success': false,
+        'transientRefreshError': true,
+        'sessionExpired': false,
+        'message':
+            'Temporary connection issue while refreshing your administrator session. Please retry.',
+      };
+    }
+
+    // Permanent refresh rejection or unrecoverable dead session -> fail closed & redirect
     await expireSessionAndNotify(
       message:
           'Your administrator session has expired or is no longer valid. Please sign in again with your registered mobile number and OTP.',

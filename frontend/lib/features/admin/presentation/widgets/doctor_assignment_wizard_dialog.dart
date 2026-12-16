@@ -306,11 +306,20 @@ class _DoctorAssignmentWizardDialogState extends State<DoctorAssignmentWizardDia
       }
 
       // 1. Persist doctor assignment on consultation request
-      await _problemService.assignDoctorToRequest(
+      final assignRes = await _problemService.assignDoctorToRequest(
         requestId: req.id,
         doctor: doc,
         adminNotes: notes,
       );
+      if (assignRes['success'] != true) {
+        if (!mounted) return;
+        setState(() {
+          _isSubmitting = false;
+          _slotConflictWarning =
+              (assignRes['message'] ?? 'Failed to assign doctor to this consultation request.').toString();
+        });
+        return;
+      }
 
       // 2. Submit backend referral request (creates referral ID + backend WhatsApp alerts + Admin/Doctor/Clinic tracking)
       final refRes = await _problemService.submitPatientReferral(

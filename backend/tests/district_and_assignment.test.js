@@ -273,7 +273,7 @@ console.log('--- STARTING GS HEALTH DISTRICT & ASSIGNMENT AUDIT TESTS ---');
         assert.strictEqual(adminAssignRes.assignment.assigned_by_role, 'MAIN_ADMIN');
         console.log('✓ SUCCESS: Test 5C - Main Admin assignment verified.');
 
-        // SCENARIO D: Reassignment with Immutable History Chaining
+        // SCENARIO D: Reassignment with Immutable History Chaining + Active Problem Request
         const newDoctor = await Dentist.create({
             id: 'd0000000-0000-0000-0000-000000000002',
             name: 'Dr. Neha Sen',
@@ -281,7 +281,20 @@ console.log('--- STARTING GS HEALTH DISTRICT & ASSIGNMENT AUDIT TESTS ---');
             city: 'Hyderabad',
             district: 'Hyderabad',
             state: 'Telangana',
+            verification_status: 'APPROVED',
             license_number: `DENT-HYD-NEW-${Date.now()}`
+        });
+
+        const { PatientProblemRequest } = require('../src/models/Schemas');
+        const problemReqHyd = await PatientProblemRequest.create({
+            patient_id: patientHyderabad.id,
+            problem_category: 'Orthodontic Consult',
+            description: 'Need orthodontic second opinion',
+            city: 'Hyderabad',
+            district: 'Hyderabad',
+            state: 'Telangana',
+            status: 'DENTIST_ASSIGNED',
+            suggested_dentist_id: testDoctor.id,
         });
 
         const initialAssignmentId = subAdminAssignRes.assignment.id;
@@ -291,6 +304,7 @@ console.log('--- STARTING GS HEALTH DISTRICT & ASSIGNMENT AUDIT TESTS ---');
                 previousAssignmentId: initialAssignmentId,
                 patientId: patientHyderabad.id,
                 newDoctorId: newDoctor.id,
+                requestId: problemReqHyd.id,
                 reason: 'Patient requested second opinion with orthodontic specialist.'
             }
         };

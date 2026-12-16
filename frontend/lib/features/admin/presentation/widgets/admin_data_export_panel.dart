@@ -40,26 +40,31 @@ class _AdminDataExportPanelState extends State<AdminDataExportPanel> {
     (key: 'consultations_visits', label: 'Consultations / Visits', icon: Icons.verified_outlined),
     (key: 'sub_admins', label: 'Sub-Admins', icon: Icons.supervisor_account_outlined),
     (key: 'problem_requests', label: 'Symptom Requests', icon: Icons.inbox_outlined),
+    (key: 'assignment_audit', label: 'Assignments & Audit', icon: Icons.assignment_ind_outlined),
   ];
 
-  static const List<String> _statusOptions = [
-    'All',
-    'ACTIVE',
-    'PENDING',
-    'CONFIRMED',
-    'COMPLETED',
-    'CANCELLED',
-    'APPROVED',
-    'PENDING_VERIFICATION',
-    'Accepted',
-    'Rejected',
-  ];
+  static const Map<String, List<String>> _statusOptionsByCategory = {
+    'patients': ['All', 'ACTIVE', 'INACTIVE', 'Registered', 'In Treatment', 'Appointment Pending', 'Pending Review', 'Assigned', 'Completed'],
+    'doctors': ['All', 'APPROVED', 'PENDING_VERIFICATION', 'REJECTED', 'ACTIVE', 'INACTIVE', 'Available'],
+    'clinics': ['All', 'APPROVED', 'PENDING_VERIFICATION', 'REJECTED', 'ACTIVE', 'INACTIVE'],
+    'referrals': ['All', 'Pending', 'Accepted', 'Contacted', 'Completed', 'Rejected'],
+    'appointments': ['All', 'PENDING', 'CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'RESCHEDULED'],
+    'consultations_visits': ['All', 'Completed Visit', 'In-Progress Visit', 'Consultation Record'],
+    'sub_admins': ['All', 'ACTIVE', 'INACTIVE'],
+    'problem_requests': ['All', 'PENDING_ADMIN_REVIEW', 'SUBMITTED', 'DENTIST_ASSIGNED', 'DENTIST_ACCEPTED', 'COMPLETED', 'CLOSED', 'CANCELLED'],
+    'assignment_audit': ['All', 'ASSIGNED', 'DENTIST_ACCEPTED', 'REASSIGNED', 'DECLINED', 'COMPLETED'],
+  };
+
+  List<String> _statusOptionsForCategory(String category) {
+    return _statusOptionsByCategory[category] ?? const ['All', 'ACTIVE', 'PENDING', 'COMPLETED'];
+  }
 
   String _selectedCategory = 'patients';
   bool _allDates = true;
   DateTime? _fromDate;
   DateTime? _toDate;
   String _selectedStatus = 'All';
+  int _statusFieldGen = 0;
   String _selectedDoctorId = 'All';
   String _selectedClinicId = 'All';
 
@@ -195,6 +200,7 @@ class _AdminDataExportPanelState extends State<AdminDataExportPanel> {
       _fromDate = null;
       _toDate = null;
       _selectedStatus = 'All';
+      _statusFieldGen++;
       _selectedDoctorId = 'All';
       _selectedClinicId = 'All';
       _successMessage = null;
@@ -324,6 +330,8 @@ class _AdminDataExportPanelState extends State<AdminDataExportPanel> {
                       : (_) {
                           setState(() {
                             _selectedCategory = cat.key;
+                            _selectedStatus = 'All';
+                            _statusFieldGen++;
                             _successMessage = null;
                           });
                           _loadPreview();
@@ -395,23 +403,28 @@ class _AdminDataExportPanelState extends State<AdminDataExportPanel> {
                   children: [
                     SizedBox(
                       width: 200,
-                      child: DropdownButtonFormField<String>(
-                        key: const Key('admin_export_status_dropdown'),
-                        initialValue: _selectedStatus,
-                        isExpanded: true,
-                        isDense: true,
-                        decoration: InputDecoration(
-                          labelText: 'Status',
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      child: KeyedSubtree(
+                        key: ValueKey('status_wrap_${_selectedCategory}_$_statusFieldGen'),
+                        child: DropdownButtonFormField<String>(
+                          key: const Key('admin_export_status_dropdown'),
+                          initialValue: _statusOptionsForCategory(_selectedCategory).contains(_selectedStatus)
+                              ? _selectedStatus
+                              : 'All',
+                          isExpanded: true,
+                          isDense: true,
+                          decoration: InputDecoration(
+                            labelText: 'Status',
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          items: _statusOptionsForCategory(_selectedCategory)
+                              .map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis)))
+                              .toList(),
+                          onChanged: (val) {
+                            if (val == null) return;
+                            setState(() => _selectedStatus = val);
+                            _loadPreview();
+                          },
                         ),
-                        items: _statusOptions
-                            .map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis)))
-                            .toList(),
-                        onChanged: (val) {
-                          if (val == null) return;
-                          setState(() => _selectedStatus = val);
-                          _loadPreview();
-                        },
                       ),
                     ),
                     SizedBox(

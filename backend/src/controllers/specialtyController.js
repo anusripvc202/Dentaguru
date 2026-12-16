@@ -365,8 +365,11 @@ exports.getSpecialtyAnalyticsReport = async (req, res) => {
             PatientProblemRequest.find({})
         ]);
 
+        const APPROVED_DOCTOR_STATUSES = new Set(['APPROVED', 'VERIFIED']);
+        const activeDoctors = doctors.filter((d) => d && d.is_deleted !== true);
+
         const doctorSpecialtyMap = new Map();
-        for (const doc of doctors) {
+        for (const doc of activeDoctors) {
             const spec = doc.speciality || doc.specialty || 'Dentistry';
             if (doc.id) doctorSpecialtyMap.set(String(doc.id), spec);
             if (doc.user_id) doctorSpecialtyMap.set(String(doc.user_id), spec);
@@ -374,8 +377,14 @@ exports.getSpecialtyAnalyticsReport = async (req, res) => {
 
         const report = specialties.map(spec => {
             const specName = spec.name;
-            const matchedDoctors = doctors.filter(d => matchesSpecialtyQuery(d.speciality || d.specialty, specName));
-            const verifiedDoctors = matchedDoctors.filter(d => (d.verification_status || 'VERIFIED').toUpperCase() === 'VERIFIED');
+            const matchedDoctors = activeDoctors.filter(d => matchesSpecialtyQuery(d.speciality || d.specialty, specName));
+            const verifiedDoctors = matchedDoctors.filter(d =>
+                APPROVED_DOCTOR_STATUSES.has(String(d.verification_status || d.verificationStatus || '').trim().toUpperCase())
+            );
+            const availableDoctors = matchedDoctors.filter(d => {
+                const avail = String(d.availability_status || d.status || 'Available').trim().toLowerCase();
+                return avail !== 'unavailable' && avail !== 'inactive' && avail !== 'suspended' && avail !== 'off';
+            });
 
             const matchedAppointments = appointments.filter(a => {
                 const apptSpec = a.specialty || doctorSpecialtyMap.get(String(a.dentist_id || '')) || 'Dentistry';
@@ -400,6 +409,7 @@ exports.getSpecialtyAnalyticsReport = async (req, res) => {
                 is_active: spec.is_active !== false,
                 totalDoctors: matchedDoctors.length,
                 verifiedDoctors: verifiedDoctors.length,
+                availableDoctors: availableDoctors.length,
                 totalAppointments: matchedAppointments.length,
                 totalReferrals: matchedReferrals.length,
                 totalConsultations: matchedRequests.length

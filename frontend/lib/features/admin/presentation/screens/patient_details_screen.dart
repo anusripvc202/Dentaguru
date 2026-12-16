@@ -215,11 +215,22 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
     );
 
     if (shouldAssign == true) {
-      await _problemService.assignDoctorToRequest(
+      final assignRes = await _problemService.assignDoctorToRequest(
         requestId: reqToAssign.id,
         doctor: doctor,
         adminNotes: notesController.text.trim(),
       );
+      if (assignRes['success'] != true) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text((assignRes['message'] ?? 'Failed to assign doctor.').toString()),
+              backgroundColor: const Color(0xFFFE3434),
+            ),
+          );
+        }
+        return;
+      }
       if (widget.patient.id.isNotEmpty) {
         await _problemService.assignPatientToDoctor(
           patientId: widget.patient.id,
@@ -1442,7 +1453,7 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 Text(
-                                  '${doc.reviewCount > 0 && doc.rating > 0 ? '⭐ ${doc.rating.toStringAsFixed(1)} • ' : ''}${doc.experienceYears} Yrs Exp${doc.consultationFee.trim().isNotEmpty ? ' • Fee: ${doc.consultationFee}' : ''}',
+                                  '${doc.reviewCount > 0 && doc.rating > 0 ? '⭐ ${doc.rating.toStringAsFixed(1)} • ' : ''}${doc.experienceYears} Yrs Exp',
                                   style: const TextStyle(fontSize: 10.5, color: Color(0xFF64748B)),
                                 ),
                               ],
@@ -1631,7 +1642,6 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                         _buildDetailRow(Icons.timeline_rounded, 'Experience', '${doc.experienceYears} Years in Clinical Practice'),
                         if (doc.clinicAddress.isNotEmpty)
                           _buildDetailRow(Icons.location_city_rounded, 'Clinic Address', doc.clinicAddress),
-                        _buildDetailRow(Icons.payments_outlined, 'Consultation Fee', doc.consultationFee.trim().isNotEmpty ? doc.consultationFee.trim() : 'As per clinic tariff'),
                         _buildDetailRow(Icons.event_available_rounded, 'Availability', doc.status),
                         _buildDetailRow(Icons.verified_user_rounded, 'Verification Status', doc.verificationStatus),
                         if (doc.nextAvailableSlots.isNotEmpty)

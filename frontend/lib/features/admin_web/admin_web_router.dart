@@ -17,6 +17,8 @@ const Set<String> kAdminWebProtectedRoutes = {
 bool isMainAdminRole(String rawRole) {
   final r = rawRole.trim().toLowerCase();
   return r == 'admin' ||
+      r == 'main_admin' ||
+      r == 'mainadmin' ||
       r == 'primaryadmin' ||
       r == 'primary_admin' ||
       r == 'superadmin' ||

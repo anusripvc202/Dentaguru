@@ -1863,11 +1863,19 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             departments: savedDepts,
             departmentIds: savedDeptIds,
           );
-          await PatientProblemService().registerClinic(
-            clinicName: resolvedClinicName,
-            location: resolvedClinicAddr.isNotEmpty ? resolvedClinicAddr : city,
-            services: savedDepts.isNotEmpty ? savedDepts : null,
-          );
+          // POST /auth/register already creates the clinics row when regUser.clinicId is returned.
+          // Only invoke fallback POST /clinics when no clinicId came back from registration.
+          final hasBackendClinicId = (regUser['clinicId'] ?? regUser['clinic_id'] ?? '')
+              .toString()
+              .trim()
+              .isNotEmpty;
+          if (!hasBackendClinicId) {
+            await PatientProblemService().registerClinic(
+              clinicName: resolvedClinicName,
+              location: resolvedClinicAddr.isNotEmpty ? resolvedClinicAddr : city,
+              services: savedDepts.isNotEmpty ? savedDepts : null,
+            );
+          }
           await PatientProblemService().syncClinicsFromApi();
           await SessionService().saveSession(
             token: regToken,

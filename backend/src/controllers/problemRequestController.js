@@ -1,8 +1,9 @@
-const { PatientProblemRequest, DentistSuggestion, Dentist, User, Notification, PatientAssignmentHistory, District, SubAdminDistrict, ASSIGNMENT_SOURCES, isDoctorRecordAvailable } = require('../models/Schemas');
+const { PatientProblemRequest, DentistSuggestion, Dentist, Clinic, User, Notification, PatientAssignmentHistory, District, SubAdminDistrict, ASSIGNMENT_SOURCES, isDoctorRecordAvailable } = require('../models/Schemas');
 const { sendPushNotification } = require('../services/notificationService');
 const { resolveCallerAccessContext } = require('../middleware/auth');
 const { extractPatientLanguageInfo } = require('../utils/patientLanguageHelper');
 const { isPatientAuthorizedForDoctor } = require('../utils/doctorPatientAccessHelper');
+const { isRecordDeleted } = require('../utils/accountStatusHelper');
 
 /**
  * Resolves a consultation request's patient district strictly from the PATIENT'S registered location
@@ -17,6 +18,37 @@ function buildRequestPatientLocationPayload(reqRow = {}, patientUser = null) {
         pincode: (patientUser?.pincode && String(patientUser.pincode).trim()) ? patientUser.pincode : (reqRow.pincode || ''),
         device_token: patientUser?.device_token || null
     };
+}
+
+const UUID_STRING_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Ensures any persisted district_id is a real UUID (never a synthetic 'dist-*' slug)
+ * while resolving canonical district UUIDs from the districts table when available.
+ */
+async function resolveDistrictUuidAndName(locRes = {}) {
+    const finalDistrictName = locRes.districtName || 'Unassigned / Review';
+    let finalDistrictId = (locRes.districtId && UUID_STRING_RE.test(String(locRes.districtId).trim()))
+        ? String(locRes.districtId).trim()
+        : null;
+
+    if (!finalDistrictId && (locRes.isVerified || locRes.districtId) && typeof District.find === 'function') {
+        const activeDists = await District.find({ is_active: true }).catch(() => []);
+        const targetLegacyId = locRes.districtId ? String(locRes.districtId).trim().toLowerCase() : '';
+        const targetName = String(locRes.districtName || '').trim().toLowerCase();
+        const matchedDist = (Array.isArray(activeDists) ? activeDists : []).find((d) => {
+            if (!d) return false;
+            if (targetLegacyId && d.legacy_id && String(d.legacy_id).trim().toLowerCase() === targetLegacyId) {
+                return true;
+            }
+            return Boolean(targetName && d.name && String(d.name).trim().toLowerCase() === targetName);
+        });
+        if (matchedDist?.id && UUID_STRING_RE.test(String(matchedDist.id).trim())) {
+            finalDistrictId = String(matchedDist.id).trim();
+        }
+    }
+
+    return { finalDistrictId, finalDistrictName };
 }
 
 const COORDINATOR_STAGES = [
@@ -136,26 +168,43 @@ exports.createProblemRequest = async (req, res) => {
         const isDirectReferral = !!preferredDoctorId;
         const isCoordinatorEscalation = !isDirectReferral && String(escalationType || '').toUpperCase() === 'COORDINATOR_ASSISTANCE';
 
-        // Resolve patient's district & matching Sub-Admin coordinator if available
+        // Resolve patient's district & matching Sub-Admin / Coordinator if available
         const locRes = District.resolveDistrictFromLocation({
             city: realCity,
             district: patientUser?.district,
             state: realState,
             pincode: realPincode
         });
-        const resolvedDistrictName = locRes.district || patientUser?.district || realCity || '';
-        const resolvedDistrictId = locRes.districtId || null;
+        const { finalDistrictId: resolvedDistrictId, finalDistrictName: resolvedDistrictName } =
+            await resolveDistrictUuidAndName({
+                districtId: locRes.districtId,
+                districtName: locRes.district || patientUser?.district || realCity || '',
+                isVerified: locRes.isVerified,
+            });
 
         let matchedCoordinator = null;
         if (!isDirectReferral) {
             try {
-                const subAdmins = await User.find({ role: { $in: ['Sub-Admin', 'SUB_ADMIN', 'SUB-ADMIN'] } });
+                const subAdmins = await User.find({
+                    role: {
+                        $in: [
+                            'Sub-Admin',
+                            'SUB_ADMIN',
+                            'SUB-ADMIN',
+                            'Coordinator',
+                            'COORDINATOR',
+                            'District_Coordinator',
+                            'DISTRICT_COORDINATOR',
+                        ]
+                    }
+                });
                 for (const sa of (subAdmins || [])) {
                     const saStatus = String(sa.status || 'ACTIVE').toUpperCase();
                     if (saStatus !== 'ACTIVE') continue;
                     const assignedDists = await SubAdminDistrict.getDistrictsForSubAdmin(sa.id).catch(() => []);
                     const matchesDistrict = assignedDists.some(d =>
                         (resolvedDistrictId && d.id === resolvedDistrictId) ||
+                        (locRes.districtId && d.id === locRes.districtId) ||
                         (resolvedDistrictName && d.name && d.name.toLowerCase() === resolvedDistrictName.toLowerCase())
                     );
                     if (matchesDistrict) {
@@ -207,6 +256,8 @@ exports.createProblemRequest = async (req, res) => {
             city: realCity,
             pincode: realPincode,
             state: realState,
+            district: resolvedDistrictName && resolvedDistrictName !== 'Unassigned / Review' ? resolvedDistrictName : undefined,
+            district_id: resolvedDistrictId || undefined,
             specialty: resolvedSpecialty || undefined,
             problem_category: effectiveCategory,
             problem_description: problemDescription || '',
@@ -324,6 +375,9 @@ exports.getPatientProblemRequests = async (req, res) => {
             if (!targetUser) {
                 return res.status(404).json({ success: false, message: 'Patient record not found.' });
             }
+            if (typeof District.ensureHydrated === 'function') {
+                await District.ensureHydrated().catch(() => { });
+            }
             const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, targetUser);
             if (!check.allowed) {
                 return res.status(403).json({
@@ -342,11 +396,24 @@ exports.getPatientProblemRequests = async (req, res) => {
         const query = { patient_id: { $in: possibleIds } };
 
         const rawRequests = await PatientProblemRequest.find(query);
-        const patientUsers = await User.find({ role: 'Patient' });
+        const [patientUsers, allDoctors, allClinics] = await Promise.all([
+            User.find({ role: 'Patient' }),
+            Dentist.find({}).catch(() => []),
+            Clinic.find({}).catch(() => []),
+        ]);
         const userMap = new Map();
         for (const u of patientUsers) {
             userMap.set(u.id, u);
             if (u.email) userMap.set(u.email.toLowerCase(), u);
+        }
+        const dentistMap = new Map();
+        for (const d of (allDoctors || [])) {
+            if (d && d.id) dentistMap.set(String(d.id).trim(), d);
+            if (d && d.user_id) dentistMap.set(String(d.user_id).trim(), d);
+        }
+        const clinicMap = new Map();
+        for (const c of (allClinics || [])) {
+            if (c && c.id) clinicMap.set(String(c.id).trim(), c);
         }
 
         const requests = rawRequests.map(r => {
@@ -371,6 +438,21 @@ exports.getPatientProblemRequests = async (req, res) => {
             let realState = r.state || (u ? u.state : '') || '';
             const patientLangInfo = extractPatientLanguageInfo(u);
 
+            const reqStatusUpper = String(r.status || '').trim().toUpperCase();
+            const isActiveAssignment = Boolean(
+                r.suggested_dentist_id &&
+                reqStatusUpper !== 'PENDING_ADMIN_REVIEW' &&
+                reqStatusUpper !== 'SUBMITTED' &&
+                reqStatusUpper !== 'DECLINED' &&
+                reqStatusUpper !== 'REASSIGNED'
+            );
+            const assignedDoc = isActiveAssignment ? dentistMap.get(String(r.suggested_dentist_id).trim()) : null;
+            const rawDocName = assignedDoc ? String(assignedDoc.name || assignedDoc.users?.name || '').trim() : '';
+            const formattedDocName = rawDocName ? (/^dr\.?\s/i.test(rawDocName) ? rawDocName : `Dr. ${rawDocName}`) : (reqObj.assigned_doctor_name || '');
+            const docSpecialty = assignedDoc ? String(assignedDoc.speciality || assignedDoc.specialty || '').trim() : (reqObj.assigned_doctor_specialty || '');
+            const linkedClinic = assignedDoc?.clinic_id ? clinicMap.get(String(assignedDoc.clinic_id).trim()) : null;
+            const docClinic = String(assignedDoc?.clinics?.clinic_name || assignedDoc?.clinic_name || linkedClinic?.clinic_name || linkedClinic?.name || reqObj.assigned_doctor_clinic || '').trim();
+
             return {
                 ...reqObj,
                 patientId: r.patient_id || (u ? u.id : targetId),
@@ -384,6 +466,17 @@ exports.getPatientProblemRequests = async (req, res) => {
                 city: realCity,
                 pincode: realPincode,
                 state: realState,
+                assigned_doctor_name: isActiveAssignment ? (formattedDocName || undefined) : undefined,
+                assigned_doctor_specialty: isActiveAssignment ? (docSpecialty || undefined) : undefined,
+                assigned_doctor_clinic: isActiveAssignment ? (docClinic || undefined) : undefined,
+                ...(isActiveAssignment && assignedDoc ? {
+                    dentist: {
+                        id: assignedDoc.id || r.suggested_dentist_id,
+                        name: formattedDocName,
+                        specialty: docSpecialty,
+                        clinicName: docClinic,
+                    }
+                } : {}),
                 patient: {
                     id: u ? u.id : r.patient_id,
                     name: realName,
@@ -440,6 +533,10 @@ exports.getAdminProblemRequests = async (req, res) => {
             if (u.email) userMap.set(u.email.toLowerCase(), u);
             const digits10 = String(u.phone || '').replace(/\D/g, '').slice(-10);
             if (digits10.length === 10) phoneMap.set(digits10, u);
+        }
+
+        if (typeof District.ensureHydrated === 'function') {
+            await District.ensureHydrated().catch(() => { });
         }
 
         let requests = [];
@@ -605,6 +702,9 @@ exports.markAdminReviewed = async (req, res) => {
         if (callerCtx.isSubAdmin) {
             const patientUserObj = problemReq.patient_id ? await User.findById(problemReq.patient_id).catch(() => null) : null;
             const locPayload = buildRequestPatientLocationPayload(problemReq, patientUserObj);
+            if (typeof District.ensureHydrated === 'function') {
+                await District.ensureHydrated().catch(() => { });
+            }
             const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, locPayload);
             if (!check.allowed) {
                 return res.status(403).json({
@@ -658,129 +758,382 @@ exports.markAdminReviewed = async (req, res) => {
     }
 };
 
-// 4. ADMIN: SUGGEST DENTIST FOR REQUEST
-exports.suggestDentist = async (req, res) => {
-    const { id } = req.params; // Request ID
-    const { dentistId, notes, doctorName, doctorSpecialty, doctorClinic } = req.body;
-    try {
-        const problemReq = await PatientProblemRequest.findById(id);
-        if (!problemReq) {
-            return res.status(404).json({ success: false, message: 'Problem request not found.' });
+// 4. ADMIN: SUGGEST / ASSIGN DENTIST FOR REQUEST (Atomic, Eligibility-Checked & Reassignment-Safe)
+const LOCKED_ASSIGNMENT_STATUSES = new Set([
+    'COMPLETED',
+    'CLOSED',
+    'CANCELLED',
+    'CANCELED',
+    'RESOLVED',
+    'DENTIST_ACCEPTED',
+    'CONFIRMED',
+]);
+
+const APPROVED_DOCTOR_VERIFICATION_STATUSES = new Set(['APPROVED', 'VERIFIED']);
+const INACTIVE_ACCOUNT_STATUSES = new Set(['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED']);
+
+function isDeletedRow(row) {
+    if (!row || typeof row !== 'object') return false;
+    if (row.is_deleted === true || row.isDeleted === true) return true;
+    const deletedAt = row.deleted_at ?? row.deletedAt;
+    return Boolean(deletedAt && String(deletedAt).trim() !== '' && String(deletedAt).trim() !== 'null');
+}
+
+async function performAtomicProblemRequestAssignment({
+    req,
+    requestId,
+    dentistId,
+    doctorName = null,
+    notes = null,
+    reason = null,
+    confirmUnavailable = false,
+    expectedUpdatedAt = null,
+    previousAssignmentId = null,
+    forceReassignMode = false,
+}) {
+    if (!dentistId || String(dentistId).trim() === '') {
+        return {
+            statusCode: 400,
+            body: {
+                success: false,
+                code: 'DENTIST_ID_REQUIRED',
+                message: 'A valid doctor ID is required to assign this request.'
+            }
+        };
+    }
+
+    const problemReq = await PatientProblemRequest.findById(requestId);
+    if (!problemReq) {
+        return {
+            statusCode: 404,
+            body: {
+                success: false,
+                code: 'REQUEST_NOT_FOUND',
+                message: 'Problem request not found.'
+            }
+        };
+    }
+
+    // 1. Prevent assignment / reassignment of terminal or doctor-accepted requests
+    const currentStatusUpper = String(problemReq.status || '').trim().toUpperCase();
+    if (LOCKED_ASSIGNMENT_STATUSES.has(currentStatusUpper)) {
+        return {
+            statusCode: 409,
+            body: {
+                success: false,
+                code: 'REQUEST_STATUS_LOCKED',
+                status: problemReq.status,
+                message: `Cannot assign or reassign this request because its current status is '${problemReq.status}'.`
+            }
+        };
+    }
+
+    // 2. Resolve and strictly validate target doctor (must exist, be active, non-deleted, and APPROVED)
+    let dentist = await Dentist.findById(dentistId).catch(() => null);
+    if (!dentist) {
+        dentist = await Dentist.findOne({ $or: [{ id: dentistId }, { user_id: dentistId }, { _id: dentistId }] }).catch(() => null);
+    }
+    if (!dentist) {
+        return {
+            statusCode: 404,
+            body: {
+                success: false,
+                code: 'DOCTOR_NOT_FOUND',
+                message: 'Selected doctor record was not found.'
+            }
+        };
+    }
+    if (isDeletedRow(dentist) || isRecordDeleted(dentist)) {
+        return {
+            statusCode: 409,
+            body: {
+                success: false,
+                code: 'DOCTOR_INACTIVE',
+                message: 'Cannot assign request: selected doctor account has been deleted.'
+            }
+        };
+    }
+
+    let dentistUser = dentist.users || null;
+    if (dentist.user_id) {
+        const hasJoinedStatus = Boolean(
+            dentistUser &&
+            dentistUser.status !== undefined &&
+            dentistUser.status !== null &&
+            String(dentistUser.status).trim() !== ''
+        );
+        if (!dentistUser || !hasJoinedStatus) {
+            const fetchedUser = await User.findById(dentist.user_id).catch(() => null);
+            if (fetchedUser) {
+                dentistUser = dentistUser ? { ...dentistUser, ...fetchedUser } : fetchedUser;
+            }
         }
-
-        let dentist = null;
-        if (dentistId) {
-            dentist = await Dentist.findById(dentistId).catch(() => null);
+        if (!dentistUser) {
+            return {
+                statusCode: 409,
+                body: {
+                    success: false,
+                    code: 'DOCTOR_INACTIVE',
+                    message: 'Cannot assign request: selected doctor user account was not found.'
+                }
+            };
         }
-        if (!dentist && dentistId) {
-            dentist = await Dentist.findOne({ $or: [{ id: dentistId }, { user_id: dentistId }, { _id: dentistId }] }).catch(() => null);
+    }
+    if (dentistUser) {
+        if (isDeletedRow(dentistUser) || isRecordDeleted(dentistUser)) {
+            return {
+                statusCode: 409,
+                body: {
+                    success: false,
+                    code: 'DOCTOR_INACTIVE',
+                    message: 'Cannot assign request: selected doctor account has been deleted.'
+                }
+            };
         }
+        const userStatusUpper = String(dentistUser.status ?? '').trim().toUpperCase();
+        if (!userStatusUpper || INACTIVE_ACCOUNT_STATUSES.has(userStatusUpper) || userStatusUpper !== 'ACTIVE') {
+            return {
+                statusCode: 409,
+                body: {
+                    success: false,
+                    code: 'DOCTOR_INACTIVE',
+                    message: userStatusUpper
+                        ? 'Cannot assign request: selected doctor account is inactive or suspended.'
+                        : 'Cannot assign request: selected doctor account status could not be verified as active.'
+                }
+            };
+        }
+    }
 
-        const resolvedDentistTableId = dentist ? dentist.id : dentistId;
-        const resolvedDentistUserId = dentist ? (dentist.user_id || dentistId) : dentistId;
+    const verificationUpper = String(dentist.verification_status ?? dentist.verificationStatus ?? '').trim().toUpperCase();
+    if (!APPROVED_DOCTOR_VERIFICATION_STATUSES.has(verificationUpper)) {
+        return {
+            statusCode: 409,
+            body: {
+                success: false,
+                code: 'DOCTOR_NOT_APPROVED',
+                verificationStatus: dentist.verification_status || 'PENDING_VERIFICATION',
+                message: 'Cannot assign request: only APPROVED doctors can receive patient assignments.'
+            }
+        };
+    }
 
-        const docName = doctorName || (dentist ? (dentist.users?.name || dentist.name) : 'Dr. Specialist');
+    const resolvedDentistTableId = dentist.id;
+    const resolvedDentistUserId = dentist.user_id || dentist.id;
+    const rawDocName = doctorName || dentistUser?.name || dentist.name || 'Specialist';
+    const docName = String(rawDocName).trim().toLowerCase().startsWith('dr.')
+        ? String(rawDocName).trim()
+        : `Dr. ${String(rawDocName).trim()}`;
 
-        // Resolve Patient District Strictly from Patient Location & Enforce Sub-Admin Access
-        const patientUserObj = problemReq.patient_id ? await User.findById(problemReq.patient_id).catch(() => null) : null;
-        const patientLocPayload = buildRequestPatientLocationPayload(problemReq, patientUserObj);
-        const locRes = District.resolvePatientDistrictStrict(patientLocPayload);
+    // 3. Availability check — warn Admin clearly and require explicit confirmation when unavailable
+    const doctorAvailable = isDoctorRecordAvailable(dentist);
+    if (!doctorAvailable && confirmUnavailable !== true) {
+        return {
+            statusCode: 409,
+            body: {
+                success: false,
+                code: 'DOCTOR_UNAVAILABLE',
+                requiresConfirmation: true,
+                isAvailable: false,
+                doctorName: docName,
+                message: `${docName} is currently marked unavailable. Please confirm if you still want to assign this request.`
+            }
+        };
+    }
 
-        const callerCtx = await resolveCallerAccessContext(req);
-        const isMainAdmin = callerCtx.isMainAdmin;
-        const isSubAdmin = callerCtx.isSubAdmin;
+    // Resolve Patient District Strictly from Patient Location & Enforce Sub-Admin Access
+    const patientUserObj = problemReq.patient_id ? await User.findById(problemReq.patient_id).catch(() => null) : null;
+    const patientLocPayload = buildRequestPatientLocationPayload(problemReq, patientUserObj);
+    const locRes = typeof District.resolvePatientDistrictStrictAsync === 'function'
+        ? await District.resolvePatientDistrictStrictAsync(patientLocPayload)
+        : District.resolvePatientDistrictStrict(patientLocPayload);
 
-        const finalDistrictName = locRes.districtName || 'Unassigned / Review';
-        const finalDistrictId = locRes.districtId || null;
+    const callerCtx = await resolveCallerAccessContext(req);
+    const isMainAdmin = callerCtx.isMainAdmin;
+    const isSubAdmin = callerCtx.isSubAdmin;
 
-        // Sub-Admin District Jurisdiction Enforcement (Strict districtId match; rejects missing/unverified district)
-        if (isSubAdmin) {
-            const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, patientLocPayload);
-            if (!check.allowed) {
-                return res.status(403).json({
+    const { finalDistrictId, finalDistrictName } = await resolveDistrictUuidAndName(locRes);
+
+    // Sub-Admin District Jurisdiction Enforcement (Strict districtId match; rejects missing/unverified district)
+    if (isSubAdmin) {
+        const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, patientLocPayload);
+        if (!check.allowed) {
+            return {
+                statusCode: 403,
+                body: {
                     success: false,
                     code: 'DISTRICT_ACCESS_DENIED',
                     message: `Access Denied: You cannot assign patients in '${finalDistrictName}'. This patient request is outside your assigned district or has unverified district information.`
-                });
-            }
+                }
+            };
         }
+    }
 
-        // 1. Update Request Status to DENTIST_ASSIGNED with valid native schema columns
-        const updatedReq = await PatientProblemRequest.findByIdAndUpdate(id, {
+    const previousDentistId = String(problemReq.suggested_dentist_id || '').trim() || null;
+    const isReassignment = Boolean(
+        (previousDentistId && String(previousDentistId) !== String(resolvedDentistTableId)) ||
+        (forceReassignMode && (previousAssignmentId || previousDentistId))
+    );
+    const expectedPrevUpdatedAt = expectedUpdatedAt || problemReq.updated_at || null;
+
+    // 4. Atomic compare-and-swap update on patient_problem_requests to prevent concurrent dual assignment
+    const nowIso = new Date().toISOString();
+    const effectiveNote = String(notes || reason || '').trim();
+    const updatedReq = await PatientProblemRequest.atomicAssignDoctor(requestId, {
+        expectedStatus: problemReq.status,
+        expectedDentistId: previousDentistId,
+        expectedUpdatedAt: expectedPrevUpdatedAt,
+        updateData: {
             status: 'DENTIST_ASSIGNED',
             suggested_dentist_id: resolvedDentistTableId,
             district_id: finalDistrictId,
             district: finalDistrictName,
-            admin_notes: notes || 'Admin reviewed symptoms and suggested specialized dentist.'
-        });
+            admin_notes: effectiveNote || (isReassignment
+                ? `Reassigned to ${docName}.`
+                : 'Admin reviewed symptoms and suggested specialized dentist.'),
+            updated_at: nowIso,
+        },
+    });
 
-        // 📜 Record in Immutable Patient Assignment Audit History
+    if (!updatedReq) {
+        return {
+            statusCode: 409,
+            body: {
+                success: false,
+                code: 'CONCURRENT_ASSIGNMENT_CONFLICT',
+                message: 'This request was already modified or assigned by another administrator. Please refresh and review the latest assignment.'
+            }
+        };
+    }
+
+    // 5. On reassignment, mark prior active dentist_suggestions rows as REASSIGNED
+    if (isReassignment || previousDentistId) {
         try {
-            const assignmentSource = isMainAdmin ? ASSIGNMENT_SOURCES.MAIN_ADMIN_ASSIGNMENT : ASSIGNMENT_SOURCES.SUB_ADMIN_ASSIGNMENT;
-            const assignedByRole = isMainAdmin ? 'MAIN_ADMIN' : 'SUB_ADMIN';
-            const assignedByName = req.user?.name || (isMainAdmin ? 'Main Admin' : 'Sub-Admin');
-
-            await PatientAssignmentHistory.recordAssignment({
-                patientId: problemReq.patient_id,
-                doctorId: resolvedDentistTableId,
-                appointmentId: null,
-                requestId: id,
-                assignedByUserId: req.user?.id || null,
-                assignedByName,
-                assignedByRole,
-                assignmentSource,
-                districtId: finalDistrictId,
-                districtName: finalDistrictName,
-                assignmentReason: notes || 'Admin reviewed symptoms and suggested specialized dentist.',
-                status: 'ASSIGNED'
+            await DentistSuggestion.markPreviousReassigned(requestId, {
+                notes: `Reassigned to ${docName} by ${req.user?.name || (isMainAdmin ? 'Main Admin' : 'Sub-Admin')}.`
             });
-        } catch (auditErr) {
-            console.warn('⚠️ Patient assignment audit trail notice:', auditErr.message);
+        } catch (reassignErr) {
+            console.warn('⚠️ Previous dentist_suggestions REASSIGNED update notice:', reassignErr.message);
         }
+    }
 
-        // 2. Create Dentist Suggestion Record with Location Snapshot
-        const adminId = req.user ? req.user.id : null;
-        await DentistSuggestion.create({
-            request_id: id,
-            patient_id: problemReq.patient_id,
-            admin_id: adminId,
-            dentist_id: resolvedDentistTableId,
-            patient_state: problemReq.state || patientUserObj?.state || '',
-            patient_city: problemReq.city || patientUserObj?.city || '',
-            patient_pincode: problemReq.pincode || patientUserObj?.pincode || '',
-            dentist_state: dentist ? (dentist.state || '') : '',
-            dentist_city: dentist ? (dentist.city || '') : '',
-            dentist_pincode: dentist ? (dentist.pincode || '') : '',
-            notes: notes || 'Admin suggested dentist based on location & specialty matching'
+    // 6. Record in Immutable Patient Assignment Audit History
+    let auditRecord = null;
+    try {
+        const assignmentSource = isMainAdmin ? ASSIGNMENT_SOURCES.MAIN_ADMIN_ASSIGNMENT : ASSIGNMENT_SOURCES.SUB_ADMIN_ASSIGNMENT;
+        const assignedByRole = isMainAdmin ? 'MAIN_ADMIN' : 'SUB_ADMIN';
+        const assignedByName = req.user?.name || (isMainAdmin ? 'Main Admin' : 'Sub-Admin');
+
+        auditRecord = await PatientAssignmentHistory.recordAssignment({
+            patientId: problemReq.patient_id,
+            doctorId: resolvedDentistTableId,
+            appointmentId: null,
+            requestId,
+            assignedByUserId: req.user?.id || null,
+            assignedByName,
+            assignedByRole,
+            assignmentSource,
+            districtId: finalDistrictId,
+            districtName: finalDistrictName,
+            previousAssignmentId: previousAssignmentId || null,
+            assignmentReason: effectiveNote || (isReassignment
+                ? `Reassigned to ${docName}.`
+                : 'Admin reviewed symptoms and suggested specialized dentist.'),
+            status: isReassignment ? 'REASSIGNED' : 'ASSIGNED'
         });
+    } catch (auditErr) {
+        console.warn('⚠️ Patient assignment audit trail notice:', auditErr.message);
+    }
 
-        // 3. Create In-App Notification for Patient & Dentist (never broadcast to ALL)
-        const suggestPatientId = String(problemReq.patient_id || '').trim();
-        if (suggestPatientId && suggestPatientId.toUpperCase() !== 'ALL') {
-            await Notification.create({
-                recipient_role: 'Patient',
-                recipient_id: suggestPatientId,
-                title: '🩺 Doctor Suggested by Admin',
-                message: `Admin has reviewed your consultation request and suggested ${docName}. Tap to view profile.`,
-                type: 'doctor_suggested'
-            });
+    // 7. Create Dentist Suggestion Record with Location Snapshot
+    const adminId = req.user ? req.user.id : null;
+    await DentistSuggestion.create({
+        request_id: requestId,
+        patient_id: problemReq.patient_id,
+        admin_id: adminId,
+        dentist_id: resolvedDentistTableId,
+        patient_state: problemReq.state || patientUserObj?.state || '',
+        patient_city: problemReq.city || patientUserObj?.city || '',
+        patient_pincode: problemReq.pincode || patientUserObj?.pincode || '',
+        dentist_state: dentist.state || '',
+        dentist_city: dentist.city || '',
+        dentist_pincode: dentist.pincode || '',
+        status: 'SUGGESTED',
+        notes: effectiveNote || 'Admin suggested dentist based on location & specialty matching'
+    });
+
+    // 8. Dispatch In-App Notifications (Patient, New Doctor, and Previous Doctor on reassignment)
+    const suggestPatientId = String(problemReq.patient_id || '').trim();
+    if (suggestPatientId && suggestPatientId.toUpperCase() !== 'ALL') {
+        await Notification.create({
+            recipient_role: 'Patient',
+            recipient_id: suggestPatientId,
+            title: isReassignment ? '🔄 New Doctor Assigned by Admin' : '🩺 Doctor Suggested by Admin',
+            message: isReassignment
+                ? `Admin has updated your consultation assignment to ${docName}. Tap to view profile.`
+                : `Admin has reviewed your consultation request and suggested ${docName}. Tap to view profile.`,
+            type: isReassignment ? 'dentist_reassigned' : 'doctor_suggested'
+        });
+    }
+
+    if (isReassignment && previousDentistId && String(previousDentistId) !== String(resolvedDentistTableId)) {
+        try {
+            const prevDentist = await Dentist.findById(previousDentistId).catch(() => null);
+            const prevRecipientId = String(prevDentist?.user_id || previousDentistId).trim();
+            if (prevRecipientId && prevRecipientId !== String(resolvedDentistUserId)) {
+                await Notification.create({
+                    recipient_role: 'Dentist',
+                    recipient_id: prevRecipientId,
+                    title: '🔄 Consultation Request Reassigned',
+                    message: `Admin reassigned the patient request (${problemReq.problem_category || 'Medical Consultation'}) to another specialist. It has been removed from your active queue.`,
+                    type: 'referral_reassigned'
+                });
+            }
+        } catch (prevNotifErr) {
+            console.warn('⚠️ Previous doctor reassignment notification notice:', prevNotifErr.message);
         }
+    }
 
-        if (dentist || resolvedDentistUserId) {
-            await Notification.create({
-                recipient_role: 'Dentist',
-                recipient_id: resolvedDentistUserId,
-                title: '📋 New Patient Referral',
-                message: `Admin suggested a patient request (${problemReq.problem_category}) to your profile.`,
-                type: 'referral_received'
-            });
-        }
+    await Notification.create({
+        recipient_role: 'Dentist',
+        recipient_id: resolvedDentistUserId,
+        title: isReassignment ? '📋 Reassigned Patient Consultation' : '📋 New Patient Referral',
+        message: `Admin assigned a patient request (${problemReq.problem_category || 'Medical Consultation'}) to your profile.`,
+        type: 'referral_received'
+    });
 
-        res.json({
+    return {
+        statusCode: 200,
+        body: {
             success: true,
-            message: 'Doctor details successfully suggested to patient.',
-            request: updatedReq
+            reassigned: isReassignment,
+            doctorAvailable,
+            ...(doctorAvailable ? {} : { availabilityWarning: `${docName} is currently marked unavailable.` }),
+            message: isReassignment
+                ? `Request successfully reassigned to ${docName}.`
+                : 'Doctor details successfully suggested to patient.',
+            request: updatedReq,
+            ...(auditRecord ? { assignment: auditRecord } : {}),
+        }
+    };
+}
+
+exports.performAtomicProblemRequestAssignment = performAtomicProblemRequestAssignment;
+
+exports.suggestDentist = async (req, res) => {
+    const { id } = req.params; // Request ID
+    const { dentistId, notes, doctorName, confirmUnavailable, expectedUpdatedAt } = req.body || {};
+    try {
+        const outcome = await performAtomicProblemRequestAssignment({
+            req,
+            requestId: id,
+            dentistId,
+            doctorName,
+            notes,
+            confirmUnavailable,
+            expectedUpdatedAt,
         });
+        return res.status(outcome.statusCode).json(outcome.body);
     } catch (err) {
         console.error('Suggest Doctor Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to suggest doctor.' });
@@ -841,6 +1194,9 @@ exports.deleteProblemRequest = async (req, res) => {
         } else if (callerCtx.isSubAdmin) {
             const patientUserObj = existing.patient_id ? await User.findById(existing.patient_id).catch(() => null) : null;
             const locPayload = buildRequestPatientLocationPayload(existing, patientUserObj);
+            if (typeof District.ensureHydrated === 'function') {
+                await District.ensureHydrated().catch(() => { });
+            }
             const check = SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, locPayload);
             if (!check.allowed) {
                 return res.status(403).json({
@@ -958,6 +1314,19 @@ exports.getDentistAssignedRequests = async (req, res) => {
             suggested_dentist_id: possibleIds.length === 1 ? possibleIds[0] : { $in: possibleIds }
         });
 
+        // Strict active-assignment ownership filter: never return declined/unassigned
+        // or reassigned requests whose current suggested_dentist_id does not belong to this doctor.
+        const possibleIdSet = new Set(possibleIds.map((v) => String(v).trim().toLowerCase()));
+        const activeOwnedRequests = (rawRequests || []).filter((r) => {
+            const currentAssigned = String(r.suggested_dentist_id || '').trim().toLowerCase();
+            if (!currentAssigned || !possibleIdSet.has(currentAssigned)) return false;
+            const st = String(r.status || '').trim().toUpperCase();
+            if (st === 'PENDING_ADMIN_REVIEW' || st === 'SUBMITTED' || st === 'DECLINED' || st === 'REASSIGNED') {
+                return false;
+            }
+            return true;
+        });
+
         const patientUsers = await User.find({ role: 'Patient' });
         const userMap = new Map();
         for (const u of patientUsers) {
@@ -965,7 +1334,7 @@ exports.getDentistAssignedRequests = async (req, res) => {
             if (u.email) userMap.set(u.email.toLowerCase(), u);
         }
 
-        const requests = rawRequests.map(r => {
+        const requests = activeOwnedRequests.map(r => {
             const reqObj = r.toObject ? r.toObject() : { ...r };
             const u = userMap.get(r.patient_id) || (r.patient_id ? userMap.get(String(r.patient_id).toLowerCase()) : null);
 
@@ -1064,40 +1433,69 @@ exports.acceptProblemRequest = async (req, res) => {
 
         const { supabaseAdmin } = require('../config/supabase');
 
-        // 1. Update status in Supabase patient_problem_requests
-        try {
-            await supabaseAdmin.from('patient_problem_requests').update({
+        const { humanNote: prevHumanNote, meta: prevMeta } = parseCoordinatorMeta(problemReq.admin_notes);
+        const slotSummary = `Confirmed Slot: ${slotText}${date ? ` (${date})` : ''}`;
+        const nextHumanNote = prevHumanNote
+            ? (prevHumanNote.includes('Confirmed Slot:') ? prevHumanNote : `${prevHumanNote} • ${slotSummary}`)
+            : slotSummary;
+        const nextMeta = Object.keys(prevMeta).length > 0
+            ? {
+                ...prevMeta,
+                confirmedTimeSlot: slotText,
+                ...(date ? { confirmedDate: date } : {}),
+                coordinatorStatus: 'RESOLVED',
+            }
+            : null;
+        const nextNotes = nextMeta
+            ? serializeCoordinatorMeta(nextHumanNote, nextMeta)
+            : nextHumanNote;
+
+        // 1. Update status and preserve slot metadata atomically in patient_problem_requests
+        const { data: updatedProblemReq, error: acceptUpdateError } = await supabaseAdmin
+            .from('patient_problem_requests')
+            .update({
                 status: 'DENTIST_ACCEPTED',
-            }).eq('id', id);
-        } catch (e) {
-            console.warn('Supabase status update in acceptProblemRequest:', e.message);
+                admin_notes: nextNotes,
+            })
+            .eq('id', id)
+            .select()
+            .single();
+
+        if (acceptUpdateError || !updatedProblemReq) {
+            return res.status(500).json({
+                success: false,
+                message: acceptUpdateError?.message || 'Failed to persist accepted consultation status.'
+            });
         }
 
-        // 2. Update confirmed slot if column available
+        // 2. Update only currently suggested dentist_suggestions row (preserve REASSIGNED/DECLINED audit rows)
         try {
-            await supabaseAdmin.from('patient_problem_requests').update({
-                confirmed_time_slot: slotText,
-                ...(date ? { confirmed_date: date } : {})
-            }).eq('id', id);
+            await supabaseAdmin
+                .from('dentist_suggestions')
+                .update({ status: 'ACCEPTED' })
+                .eq('request_id', id)
+                .eq('status', 'SUGGESTED');
         } catch (_) { }
 
-        // 3. Update dentist_suggestions
+        // 3. Synchronize latest active patient_assignment_history row
         try {
-            await supabaseAdmin.from('dentist_suggestions').update({
-                status: 'ACCEPTED'
-            }).eq('request_id', id);
+            await supabaseAdmin
+                .from('patient_assignment_history')
+                .update({ status: 'DENTIST_ACCEPTED' })
+                .eq('request_id', id)
+                .in('status', ['ASSIGNED', 'REASSIGNED']);
         } catch (_) { }
 
         // 4. Notifications
         try {
-            const problemReq = await PatientProblemRequest.findById(id);
-            const pId = String(problemReq?.patient_id || '').trim();
+            const refreshedReq = updatedProblemReq || await PatientProblemRequest.findById(id);
+            const pId = String(refreshedReq?.patient_id || problemReq.patient_id || '').trim();
             if (pId && pId.toUpperCase() !== 'ALL') {
                 await Notification.create({
                     recipient_role: 'Patient',
                     recipient_id: pId,
                     title: '🎉 Consultation Accepted!',
-                    message: `Your dentist has accepted the consultation. Confirmed Time Slot: ${slotText}`,
+                    message: `Your doctor has accepted the consultation. Confirmed Time Slot: ${slotText}`,
                     type: 'referral_accepted'
                 });
             }
@@ -1105,7 +1503,7 @@ exports.acceptProblemRequest = async (req, res) => {
                 recipient_role: 'Admin',
                 recipient_id: 'ALL_ADMINS',
                 title: '✅ Doctor Accepted Referral',
-                message: `Consultation referral was accepted by dentist. Time Slot: ${slotText}`,
+                message: `Consultation referral was accepted by doctor. Time Slot: ${slotText}`,
                 type: 'referral_accepted'
             });
         } catch (_) { }
@@ -1113,7 +1511,8 @@ exports.acceptProblemRequest = async (req, res) => {
         res.json({
             success: true,
             message: 'Consultation referral accepted successfully.',
-            confirmedTimeSlot: slotText
+            confirmedTimeSlot: slotText,
+            request: updatedProblemReq,
         });
     } catch (err) {
         console.error('Accept Problem Request Error:', err.message);
@@ -1201,13 +1600,19 @@ exports.declineProblemRequest = async (req, res) => {
             });
         }
 
-        // Best-effort update on dentist_suggestions table via service_role
+        // Scope suggestion update strictly to currently SUGGESTED rows (preserve REASSIGNED audit rows)
         try {
             const { supabaseAdmin } = require('../config/supabase');
             await supabaseAdmin
                 .from('dentist_suggestions')
                 .update({ status: 'DECLINED', notes: declineNote })
-                .eq('request_id', id);
+                .eq('request_id', id)
+                .eq('status', 'SUGGESTED');
+            await supabaseAdmin
+                .from('patient_assignment_history')
+                .update({ status: 'DECLINED', assignment_reason: declineNote })
+                .eq('request_id', id)
+                .in('status', ['ASSIGNED', 'REASSIGNED']);
         } catch (_) { }
 
         // Trusted server-side Admin notification (ALL_ADMINS)
@@ -1250,9 +1655,10 @@ exports.updateCoordinatorStatus = async (req, res) => {
 
         const patientUserObj = problemReq.patient_id ? await User.findById(problemReq.patient_id).catch(() => null) : null;
         const patientLocPayload = buildRequestPatientLocationPayload(problemReq, patientUserObj);
-        const locRes = District.resolvePatientDistrictStrict(patientLocPayload);
-        const finalDistrictName = locRes.districtName || 'Unassigned / Review';
-        const finalDistrictId = locRes.districtId || null;
+        const locRes = typeof District.resolvePatientDistrictStrictAsync === 'function'
+            ? await District.resolvePatientDistrictStrictAsync(patientLocPayload)
+            : District.resolvePatientDistrictStrict(patientLocPayload);
+        const { finalDistrictId, finalDistrictName } = await resolveDistrictUuidAndName(locRes);
 
         const callerCtx = await resolveCallerAccessContext(req);
         if (callerCtx.isSubAdmin) {
@@ -1264,6 +1670,14 @@ exports.updateCoordinatorStatus = async (req, res) => {
                     message: `Access Denied: You cannot manage assistance requests in '${finalDistrictName}'.`
                 });
             }
+        }
+
+        if (doctorId) {
+            return res.status(400).json({
+                success: false,
+                code: 'USE_ATOMIC_ASSIGN_ENDPOINT',
+                message: 'Doctor assignment must use the verified /suggest-dentist assignment workflow instead of updateCoordinatorStatus.'
+            });
         }
 
         const nextStage = normalizeCoordinatorStage(status);
@@ -1288,15 +1702,18 @@ exports.updateCoordinatorStatus = async (req, res) => {
             });
         }
 
+        // Preserve patient_problem_requests.status lifecycle while storing 6-stage coordinator workflow metadata cleanly
         const updatePayload = {
-            status: nextStage,
             admin_notes: serializeCoordinatorMeta(noteText || parsed.humanNote, meta),
         };
-        if (doctorId) {
-            updatePayload.suggested_dentist_id = doctorId;
-        }
 
         const updatedReq = await PatientProblemRequest.findByIdAndUpdate(id, updatePayload);
+        if (!updatedReq) {
+            return res.status(500).json({
+                success: false,
+                message: 'Failed to persist coordinator assistance status.'
+            });
+        }
 
         if (problemReq.patient_id) {
             await Notification.create({
@@ -1315,7 +1732,7 @@ exports.updateCoordinatorStatus = async (req, res) => {
             message: `Coordinator status updated to ${stageLabel}.`,
             coordinatorStatus: stageLabel,
             coordinatorMeta: meta,
-            request: updatedReq || { ...problemReq, ...updatePayload }
+            request: updatedReq
         });
     } catch (err) {
         console.error('Update Coordinator Status Error:', err.message);

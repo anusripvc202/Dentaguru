@@ -91,6 +91,15 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
           });
         }
       }
+      final fetchedRecords = await ApiService().fetchMedicalRecords(
+        patientId: pid,
+        doctorId: _patientService.currentDoctor?.id,
+      );
+      for (final rec in fetchedRecords) {
+        if (rec is Map) {
+          _patientService.addMedicalRecord(Map<String, dynamic>.from(rec));
+        }
+      }
     } catch (_) {}
   }
 
@@ -426,10 +435,13 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
                             ],
                           };
 
-                          _patientService.addMedicalRecord(newRecord);
-
-                          await ApiService().createMedicalRecord(
+                          final apiRes = await ApiService().createMedicalRecord(
                             patientId: widget.patient.id.isNotEmpty ? widget.patient.id : pName,
+                            patientName: pName,
+                            dentistId: _patientService.currentDoctor?.id,
+                            specialty: _patientService.currentDoctor?.specialty,
+                            diagnosis: diagnosis.isNotEmpty ? diagnosis : 'Medical Care',
+                            instructions: notes,
                             type: 'prescription',
                             title: 'Digital Prescription Slips',
                             subtitle: 'Diagnosis: ${diagnosis.isNotEmpty ? diagnosis : "Medical Care"} (${medName.isNotEmpty ? medName : "Medication"})',
@@ -447,9 +459,27 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
                             ],
                           );
 
+                          if (apiRes['success'] != true) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(apiRes['message']?.toString() ?? 'Failed to issue prescription. Please try again.'),
+                                  backgroundColor: Colors.red.shade700,
+                                  duration: const Duration(seconds: 3),
+                                ),
+                              );
+                            }
+                            return;
+                          }
+
+                          final persistedRecord = apiRes['record'] is Map
+                              ? <String, dynamic>{...newRecord, ...Map<String, dynamic>.from(apiRes['record'] as Map)}
+                              : newRecord;
+                          _patientService.addMedicalRecord(persistedRecord);
+
                           _patientService.addNotification(
                             recipientRole: 'Patient',
-                            recipientId: pName,
+                            recipientId: widget.patient.id.isNotEmpty ? widget.patient.id : pName,
                             title: '💊 New E-Prescription Issued!',
                             message: 'Dr. ${_patientService.currentDoctor?.name ?? "Attending Doctor"} has issued an E-Prescription for $diagnosis.',
                           );

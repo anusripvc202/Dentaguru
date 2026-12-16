@@ -132,7 +132,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
     });
 
     try {
-      await _patientService.submitProblem(
+      final submitRes = await _patientService.submitProblem(
         specialty: _selectedSpecialty != 'All' ? _selectedSpecialty : null,
         problemCategory: _selectedSpecialty != 'All'
             ? 'Immediate $_selectedSpecialty Consultation'
@@ -146,6 +146,15 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
       );
 
       if (!mounted) return;
+      if (submitRes['success'] != true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(submitRes['message']?.toString() ?? 'Failed to submit consultation request.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
 
       _showConnectedDialog(matchedDoctor);
     } catch (e) {
@@ -304,7 +313,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                   Navigator.of(ctx).pop();
                   setState(() => _isSubmitting = true);
                   try {
-                    await _patientService.submitProblem(
+                    final submitRes = await _patientService.submitProblem(
                       specialty: _selectedSpecialty != 'All' ? _selectedSpecialty : null,
                       problemCategory: _selectedSpecialty != 'All'
                           ? 'Coordinator Assistance ($_selectedSpecialty)'
@@ -315,13 +324,18 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                       escalationType: 'COORDINATOR_ASSISTANCE',
                     );
                     if (mounted) {
+                      final ok = submitRes['success'] == true;
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Assistance request Submitted. A district coordinator will call you shortly.'),
-                          backgroundColor: Color(0xFF012A58),
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'Assistance request Submitted. A district coordinator will call you shortly.'
+                                : (submitRes['message']?.toString() ?? 'Failed to submit assistance request.'),
+                          ),
+                          backgroundColor: ok ? const Color(0xFF012A58) : AppTheme.gsRed,
                         ),
                       );
-                      Navigator.of(context).pop();
+                      if (ok) Navigator.of(context).pop();
                     }
                   } finally {
                     if (mounted) setState(() => _isSubmitting = false);
@@ -368,7 +382,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                   Navigator.of(ctx).pop();
                   setState(() => _isSubmitting = true);
                   try {
-                    await _patientService.submitProblem(
+                    final submitRes = await _patientService.submitProblem(
                       specialty: _selectedSpecialty != 'All' ? _selectedSpecialty : null,
                       problemCategory: 'General Consultation',
                       problemDescription: concern,
@@ -376,13 +390,18 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
                       symptoms: 'Queued consultation request (no online doctors)',
                     );
                     if (mounted) {
+                      final ok = submitRes['success'] == true;
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Your request has been queued. Our clinical team will reach out promptly.'),
-                          backgroundColor: Color(0xFF012A58),
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'Your request has been queued. Our clinical team will reach out promptly.'
+                                : (submitRes['message']?.toString() ?? 'Failed to queue request.'),
+                          ),
+                          backgroundColor: ok ? const Color(0xFF012A58) : AppTheme.gsRed,
                         ),
                       );
-                      Navigator.of(context).pop();
+                      if (ok) Navigator.of(context).pop();
                     }
                   } finally {
                     if (mounted) setState(() => _isSubmitting = false);

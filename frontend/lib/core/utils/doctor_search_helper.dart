@@ -226,4 +226,59 @@ class DoctorSearchHelper {
       return false;
     });
   }
+
+  static bool _matchesClinicModelText(
+    ClinicModel c,
+    String q, {
+    List<DoctorModel> associatedDoctors = const [],
+  }) {
+    return c.clinicName.toLowerCase().contains(q) ||
+        c.clinicAddress.toLowerCase().contains(q) ||
+        c.location.toLowerCase().contains(q) ||
+        c.city.toLowerCase().contains(q) ||
+        c.district.toLowerCase().contains(q) ||
+        c.state.toLowerCase().contains(q) ||
+        c.pincode.toLowerCase().contains(q) ||
+        c.services.any((s) => s.toLowerCase().contains(q)) ||
+        associatedDoctors.any(
+          (d) => d.name.toLowerCase().contains(q) || d.specialty.toLowerCase().contains(q),
+        );
+  }
+
+  /// Matches a [ClinicModel] against text (clinic name, address, pincode, services, associated doctors)
+  /// AND normalized clinic contact phone numbers (full, partial >=3 digits, `+91`, spaces, hyphens).
+  static bool matchesClinicModel(
+    ClinicModel c,
+    String rawQuery, {
+    List<DoctorModel> associatedDoctors = const [],
+    int minPhoneDigits = 3,
+  }) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return true;
+
+    final lower = trimmed.toLowerCase();
+    if (_matchesClinicModelText(c, lower, associatedDoctors: associatedDoctors)) {
+      return true;
+    }
+
+    final phoneCandidates = <String>{};
+    _addPhoneVariants(phoneCandidates, c.phone);
+    final isPurePhoneLike = !_hasLetters.hasMatch(trimmed) && _hasDigits.hasMatch(trimmed);
+    if (isPurePhoneLike) {
+      return _matchesPhoneCandidates(phoneCandidates, trimmed, minPhoneDigits: minPhoneDigits);
+    }
+
+    final tokens = tokenizeQuery(trimmed);
+    if (tokens.length <= 1) return false;
+
+    return tokens.every((tok) {
+      if (_matchesClinicModelText(c, tok.toLowerCase(), associatedDoctors: associatedDoctors)) {
+        return true;
+      }
+      if (!_hasLetters.hasMatch(tok) && _hasDigits.hasMatch(tok)) {
+        return _matchesPhoneCandidates(phoneCandidates, tok, minPhoneDigits: minPhoneDigits);
+      }
+      return false;
+    });
+  }
 }

@@ -9,9 +9,21 @@ import '../l10n/patient_locale_service.dart';
 import '../models/user_session.dart';
 import 'api_service.dart';
 import 'app_badge_service.dart';
+import 'cross_tab_session_sync.dart';
 import 'firebase_service.dart';
 import 'patient_problem_service.dart';
 import 'supabase_service.dart';
+
+/// Outcome classification for `SessionService.refreshAccessTokenIfNeeded()` so
+/// callers can distinguish permanent revocation/expiry from transient network errors.
+enum AuthRefreshOutcome {
+  notNeeded,
+  succeeded,
+  permanentlyInvalid,
+  transientFailure,
+  noSession,
+  noRefreshToken,
+}
 
 /// Central Service managing secure persistent authentication sessions across the DentaGuru application.
 class SessionService {
@@ -130,12 +142,66 @@ class SessionService {
   UserSession? _cachedSession;
   Future<UserSession?>? _restoreInFlight;
   Future<UserSession?>? _refreshInFlight;
+  Future<UserSession?>? _reloadInFlight;
   Future<void>? _revocationInFlight;
+  StreamSubscription<CrossTabSessionEvent>? _crossTabSubscription;
+  AuthRefreshOutcome _lastRefreshOutcome = AuthRefreshOutcome.notNeeded;
+  int? _lastRefreshStatusCode;
+  String? _lastRefreshErrorCode;
+  String? _lastRefreshErrorMessage;
+
+  AuthRefreshOutcome get lastRefreshOutcome => _lastRefreshOutcome;
+  int? get lastRefreshStatusCode => _lastRefreshStatusCode;
+  String? get lastRefreshErrorCode => _lastRefreshErrorCode;
+  String? get lastRefreshErrorMessage => _lastRefreshErrorMessage;
+
+  /// Emits cross-tab session lifecycle notifications (saved/refreshed/cleared)
+  /// without ever carrying tokens or secrets.
+  final ValueNotifier<CrossTabSessionEvent?> crossTabSessionEvent =
+      ValueNotifier<CrossTabSessionEvent?>(null);
 
   /// Emits a non-null message whenever the current device's session is remotely
   /// revoked (`401 SESSION_REVOKED` / `SESSION_EXPIRED`) so active screens can
   /// redirect immediately to `/login`.
   final ValueNotifier<String?> remoteRevocationMessage = ValueNotifier<String?>(null);
+
+  /// Binds listener for cross-tab storage/BroadcastChannel notifications (idempotent).
+  void ensureCrossTabSyncInitialized() {
+    _crossTabSubscription ??=
+        CrossTabSessionSync().onExternalSessionEvent.listen((event) {
+      unawaited(_handleExternalCrossTabEvent(event));
+    });
+  }
+
+  Future<void> _handleExternalCrossTabEvent(CrossTabSessionEvent event) async {
+    CrossTabSessionSync().consumeNeedsStorageReload();
+    if (event.type == CrossTabSessionEventType.sessionCleared) {
+      final stillStored = await _readStoredSessionDirect();
+      if (stillStored == null || stillStored.isExpired) {
+        _clearInMemorySessionCacheOnly();
+        crossTabSessionEvent.value = event;
+        return;
+      }
+      await reloadSessionFromStorage();
+      crossTabSessionEvent.value = event;
+      return;
+    }
+    await reloadSessionFromStorage();
+    crossTabSessionEvent.value = event;
+  }
+
+  void _clearInMemorySessionCacheOnly() {
+    _cachedSession = null;
+    ApiService().clearAuthToken();
+    try {
+      SupabaseService().clearRealtimeAuth();
+    } catch (_) {}
+    try {
+      PatientProblemService().clearSubAdminSession();
+      PatientProblemService().clearDoctorSessionCache();
+      PatientProblemService().clearClinicSessionCache();
+    } catch (_) {}
+  }
 
   Future<void> handleRemoteSessionRevocation({String? message}) {
     if (_revocationInFlight != null) return _revocationInFlight!;
@@ -170,8 +236,16 @@ class SessionService {
     _cachedSession = null;
     _restoreInFlight = null;
     _refreshInFlight = null;
+    _reloadInFlight = null;
     _revocationInFlight = null;
+    _crossTabSubscription?.cancel();
+    _crossTabSubscription = null;
+    _lastRefreshOutcome = AuthRefreshOutcome.notNeeded;
+    _lastRefreshStatusCode = null;
+    _lastRefreshErrorCode = null;
+    _lastRefreshErrorMessage = null;
     remoteRevocationMessage.value = null;
+    crossTabSessionEvent.value = null;
   }
 
   /// Save an authenticated user session securely
@@ -236,6 +310,11 @@ class SessionService {
       }
       await _secureStorage.write(key: _roleKey, value: role);
       await _secureStorage.write(key: _userIdKey, value: userId);
+      ensureCrossTabSyncInitialized();
+      CrossTabSessionSync().publishSessionEvent(
+        type: CrossTabSessionEventType.sessionSaved,
+        userId: userId,
+      );
 
       // Also backup non-sensitive metadata to SharedPreferences for fast offline bootstrap
       final prefs = await SharedPreferences.getInstance();
@@ -308,8 +387,122 @@ class SessionService {
     return false;
   }
 
+  /// Reads encrypted `FlutterSecureStorage` directly, bypassing [_cachedSession].
+  Future<UserSession?> _readStoredSessionDirect() async {
+    try {
+      final rawJson = await _secureStorage.read(key: _sessionKey);
+      final session = UserSession.deserialize(rawJson);
+      if (session == null) return null;
+
+      String? storedRefresh = session.refreshToken;
+      if (storedRefresh == null || storedRefresh.trim().isEmpty) {
+        try {
+          storedRefresh = await _secureStorage.read(key: _refreshTokenKey);
+        } catch (_) {}
+      }
+      if (storedRefresh != null &&
+          storedRefresh.trim().isNotEmpty &&
+          storedRefresh != session.refreshToken) {
+        return session.copyWith(refreshToken: storedRefresh.trim());
+      }
+      return session;
+    } on PlatformException catch (e) {
+      debugPrint('⚠️ Secure storage decryption error, clearing corrupted session: $e');
+      try {
+        await _secureStorage.delete(key: _sessionKey);
+        await _secureStorage.delete(key: _tokenKey);
+      } catch (_) {}
+      return null;
+    } catch (e) {
+      debugPrint('⚠️ Error reading secure session: $e');
+      return null;
+    }
+  }
+
+  /// Reloads the latest session from encrypted persistent storage so sibling browser
+  /// tabs immediately adopt access/refresh tokens rotated in another tab.
+  Future<UserSession?> reloadSessionFromStorage() {
+    ensureCrossTabSyncInitialized();
+    if (_reloadInFlight != null) return _reloadInFlight!;
+    final future = () async {
+      CrossTabSessionSync().consumeNeedsStorageReload();
+      final previous = _cachedSession;
+      final stored = await _readStoredSessionDirect();
+
+      if (stored == null) {
+        if (previous != null) {
+          _clearInMemorySessionCacheOnly();
+        }
+        return null;
+      }
+
+      if (stored.isExpired) {
+        debugPrint('⌛ Stored session has expired (${stored.expiresAt}). Clearing...');
+        await clearSession(notifyBackend: false);
+        return null;
+      }
+
+      final switchingUserOrRole = previous != null &&
+          (previous.userId.trim() != stored.userId.trim() ||
+              previous.role.trim().toLowerCase() != stored.role.trim().toLowerCase());
+      if (switchingUserOrRole) {
+        try {
+          PatientProblemService().clearSubAdminSession();
+          PatientProblemService().clearDoctorSessionCache();
+          PatientProblemService().clearClinicSessionCache();
+        } catch (_) {}
+      }
+
+      _cachedSession = stored;
+      ApiService().setAuthToken(stored.token);
+      if (switchingUserOrRole) {
+        final normRole = stored.role.trim().toLowerCase();
+        if (normRole.contains('sub-admin') ||
+            normRole.contains('subadmin') ||
+            normRole.contains('sub_admin') ||
+            normRole.contains('coordinator')) {
+          final meta = stored.metadata;
+          final perms = meta['permissions'] is List
+              ? List<String>.from((meta['permissions'] as List).map((e) => e.toString()))
+              : <String>[];
+          final districts = meta['assignedDistricts'] ?? meta['districts'] ?? meta['districtIds'];
+          PatientProblemService().setSubAdminSession(
+            id: stored.userId,
+            name: stored.name ?? 'Coordinator',
+            email: stored.email ?? '',
+            phone: stored.phone ?? '',
+            permissions: perms,
+            assignedDistricts: districts is List ? districts : null,
+            status: meta['status']?.toString() ?? 'ACTIVE',
+          );
+        } else if (normRole.contains('admin')) {
+          PatientProblemService().clearSubAdminSession();
+          PatientProblemService().setAdminMode(true);
+        }
+      }
+      unawaited(
+        AppBadgeService().setActiveUser(
+          userId: stored.userId,
+          role: stored.role,
+        ),
+      );
+      return stored;
+    }();
+    _reloadInFlight = future;
+    future.whenComplete(() {
+      if (identical(_reloadInFlight, future)) {
+        _reloadInFlight = null;
+      }
+    });
+    return future;
+  }
+
   /// Retrieve the current session from secure storage
   Future<UserSession?> getSession() async {
+    ensureCrossTabSyncInitialized();
+    if (CrossTabSessionSync().needsStorageReload) {
+      return reloadSessionFromStorage();
+    }
     if (_cachedSession != null) {
       if (_cachedSession!.isExpired) {
         debugPrint('⌛ Cached session expired. Clearing session...');
@@ -319,43 +512,22 @@ class SessionService {
       return _cachedSession;
     }
 
-    try {
-      final rawJson = await _secureStorage.read(key: _sessionKey);
-      final session = UserSession.deserialize(rawJson);
-
-      if (session != null) {
-        if (session.isExpired) {
-          debugPrint('⌛ Stored session has expired (${session.expiresAt}). Requiring fresh login.');
-          await clearSession();
-          return null;
-        }
-        String? storedRefresh = session.refreshToken;
-        if (storedRefresh == null || storedRefresh.trim().isEmpty) {
-          try {
-            storedRefresh = await _secureStorage.read(key: _refreshTokenKey);
-          } catch (_) {}
-        }
-        final hydrated = (storedRefresh != null && storedRefresh.trim().isNotEmpty && storedRefresh != session.refreshToken)
-            ? session.copyWith(refreshToken: storedRefresh.trim())
-            : session;
-        _cachedSession = hydrated;
-        ApiService().setAuthToken(hydrated.token);
-        unawaited(
-          AppBadgeService().setActiveUser(
-            userId: hydrated.userId,
-            role: hydrated.role,
-          ),
-        );
-        return hydrated;
+    final hydrated = await _readStoredSessionDirect();
+    if (hydrated != null) {
+      if (hydrated.isExpired) {
+        debugPrint('⌛ Stored session has expired (${hydrated.expiresAt}). Requiring fresh login.');
+        await clearSession();
+        return null;
       }
-    } on PlatformException catch (e) {
-      debugPrint('⚠️ Android secure storage decryption/keystore error, clearing corrupted session: $e');
-      try {
-        await _secureStorage.delete(key: _sessionKey);
-        await _secureStorage.delete(key: _tokenKey);
-      } catch (_) {}
-    } catch (e) {
-      debugPrint('⚠️ Error reading secure session: $e');
+      _cachedSession = hydrated;
+      ApiService().setAuthToken(hydrated.token);
+      unawaited(
+        AppBadgeService().setActiveUser(
+          userId: hydrated.userId,
+          role: hydrated.role,
+        ),
+      );
+      return hydrated;
     }
 
     return null;
@@ -380,9 +552,51 @@ class SessionService {
 
   /// Refreshes the JWT access token using the stored refresh token (or active Supabase session)
   /// without unnecessarily clearing a valid admin/user session on transient network failure.
+  /// Coordinates across browser tabs so concurrent/waiting tabs reuse sibling-rotated tokens
+  /// instead of replaying an already-rotated refresh token.
   Future<UserSession?> refreshAccessTokenIfNeeded({bool force = false}) {
+    ensureCrossTabSyncInitialized();
     if (_refreshInFlight != null) return _refreshInFlight!;
-    final future = _runRefreshAccessTokenIfNeeded(force: force);
+    final future = () async {
+      final preLockSession = await getSession();
+      if (preLockSession == null && !kIsWeb && !CrossTabSessionSync().needsStorageReload) {
+        _lastRefreshOutcome = AuthRefreshOutcome.noSession;
+        _lastRefreshStatusCode = 401;
+        _lastRefreshErrorCode = 'NO_SESSION';
+        _lastRefreshErrorMessage = 'No active session found.';
+        return null;
+      }
+      final preLockToken = (preLockSession?.token ?? '').trim();
+      final preLockRefreshToken = (preLockSession?.refreshToken ?? '').trim();
+
+      return CrossTabSessionSync().runWithRefreshLock(() async {
+        final latestStored = await reloadSessionFromStorage();
+        if (latestStored != null && !latestStored.isExpired) {
+          final latestToken = latestStored.token.trim();
+          final latestRt = (latestStored.refreshToken ?? '').trim();
+          final bool rotatedBySiblingTab =
+              (preLockToken.isNotEmpty && latestToken != preLockToken) ||
+                  (preLockRefreshToken.isNotEmpty &&
+                      latestRt.isNotEmpty &&
+                      latestRt != preLockRefreshToken);
+          if (rotatedBySiblingTab &&
+              !latestStored.isAccessTokenExpiringSoon(
+                minRemaining: const Duration(seconds: 30),
+              )) {
+            _lastRefreshOutcome = AuthRefreshOutcome.succeeded;
+            _lastRefreshStatusCode = 200;
+            _lastRefreshErrorCode = null;
+            _lastRefreshErrorMessage = null;
+            ApiService().setAuthToken(latestToken);
+            return latestStored;
+          }
+        }
+        return _runRefreshAccessTokenIfNeeded(
+          force: force,
+          preloadedSession: latestStored,
+        );
+      });
+    }();
     _refreshInFlight = future;
     future.whenComplete(() {
       if (identical(_refreshInFlight, future)) {
@@ -392,12 +606,25 @@ class SessionService {
     return future;
   }
 
-  Future<UserSession?> _runRefreshAccessTokenIfNeeded({bool force = false}) async {
-    final session = await getSession();
-    if (session == null) return null;
+  Future<UserSession?> _runRefreshAccessTokenIfNeeded({
+    bool force = false,
+    UserSession? preloadedSession,
+  }) async {
+    final session = preloadedSession ?? await getSession();
+    if (session == null) {
+      _lastRefreshOutcome = AuthRefreshOutcome.noSession;
+      _lastRefreshStatusCode = 401;
+      _lastRefreshErrorCode = 'NO_SESSION';
+      _lastRefreshErrorMessage = 'No active session found.';
+      return null;
+    }
 
     final needsRefresh = force || session.isAccessTokenExpiringSoon();
     if (!needsRefresh) {
+      _lastRefreshOutcome = AuthRefreshOutcome.notNeeded;
+      _lastRefreshStatusCode = null;
+      _lastRefreshErrorCode = null;
+      _lastRefreshErrorMessage = null;
       ApiService().setAuthToken(session.token);
       return session;
     }
@@ -422,29 +649,94 @@ class SessionService {
             token: newAccess,
             refreshToken: newRefresh,
             sessionId: newSessionId,
+            expiresAt: DateTime.now().add(const Duration(days: 30)),
             realtimeToken: (newRtToken != null && newRtToken.isNotEmpty) ? newRtToken : session.realtimeToken,
             realtimeTokenExpiresAt: newRtExp,
           );
           _cachedSession = updated;
+          _lastRefreshOutcome = AuthRefreshOutcome.succeeded;
+          _lastRefreshStatusCode = 200;
+          _lastRefreshErrorCode = null;
+          _lastRefreshErrorMessage = null;
           ApiService().setAuthToken(newAccess);
           try {
             await _secureStorage.write(key: _sessionKey, value: updated.serialize());
             await _secureStorage.write(key: _tokenKey, value: newAccess);
             await _secureStorage.write(key: _refreshTokenKey, value: newRefresh);
+            CrossTabSessionSync().publishSessionEvent(
+              type: CrossTabSessionEventType.sessionRefreshed,
+              userId: updated.userId,
+            );
           } catch (_) {}
           debugPrint('🔄 Access token refreshed cleanly for ${updated.displayRole}.');
           return updated;
         }
-        // If this device session was remotely revoked or expired, clear ONLY local state cleanly
+        final int? errStatus = res['statusCode'] is int
+            ? res['statusCode'] as int
+            : int.tryParse((res['statusCode'] ?? '').toString());
         final errCode = (res['code'] ?? '').toString().trim().toUpperCase();
-        if (res['statusCode'] == 401 &&
-            (errCode == 'SESSION_REVOKED' || errCode == 'SESSION_EXPIRED')) {
-          await clearSession(notifyBackend: false);
-          return null;
+        final errMsg = (res['message'] ?? '').toString().trim();
+        final errMsgLower = errMsg.toLowerCase();
+        final bool isPermanentRefreshRejection = errStatus == 401 ||
+            errStatus == 403 ||
+            errCode == 'SESSION_REVOKED' ||
+            errCode == 'SESSION_EXPIRED' ||
+            errCode == 'REFRESH_TOKEN_REVOKED' ||
+            errCode == 'ACCOUNT_DEACTIVATED' ||
+            errMsgLower.contains('invalid or expired refresh token') ||
+            errMsgLower.contains('refresh token has been revoked');
+
+        if (isPermanentRefreshRejection) {
+          // Grace check: another tab may have just rotated the refresh token in encrypted
+          // storage milliseconds before this HTTP request reached the server.
+          final rechecked = await _readStoredSessionDirect();
+          final recheckedRt = (rechecked?.refreshToken ?? '').trim();
+          if (rechecked != null &&
+              !rechecked.isExpired &&
+              recheckedRt.isNotEmpty &&
+              recheckedRt != rt) {
+            _cachedSession = rechecked;
+            _lastRefreshOutcome = AuthRefreshOutcome.succeeded;
+            _lastRefreshStatusCode = 200;
+            _lastRefreshErrorCode = null;
+            _lastRefreshErrorMessage = null;
+            ApiService().setAuthToken(rechecked.token);
+            return rechecked;
+          }
+
+          _lastRefreshOutcome = AuthRefreshOutcome.permanentlyInvalid;
+          _lastRefreshStatusCode = errStatus ?? 403;
+          _lastRefreshErrorCode = errCode.isNotEmpty ? errCode : 'REFRESH_REJECTED';
+          _lastRefreshErrorMessage = errMsg.isNotEmpty
+              ? errMsg
+              : 'Refresh token is invalid or expired.';
+          if (errStatus == 401 &&
+              (errCode == 'SESSION_REVOKED' || errCode == 'SESSION_EXPIRED')) {
+            if (rechecked == null || recheckedRt == rt || rechecked.token.trim() == session.token.trim()) {
+              await clearSession(notifyBackend: false);
+            }
+            return null;
+          }
+        } else {
+          _lastRefreshOutcome = AuthRefreshOutcome.transientFailure;
+          _lastRefreshStatusCode = errStatus;
+          _lastRefreshErrorCode = errCode.isNotEmpty ? errCode : null;
+          _lastRefreshErrorMessage = errMsg.isNotEmpty
+              ? errMsg
+              : 'Temporary error refreshing session.';
         }
       } catch (e) {
+        _lastRefreshOutcome = AuthRefreshOutcome.transientFailure;
+        _lastRefreshStatusCode = null;
+        _lastRefreshErrorCode = null;
+        _lastRefreshErrorMessage = e.toString();
         debugPrint('⚠️ Access token refresh notice (preserving session): $e');
       }
+    } else {
+      _lastRefreshOutcome = AuthRefreshOutcome.noRefreshToken;
+      _lastRefreshStatusCode = 401;
+      _lastRefreshErrorCode = 'REFRESH_TOKEN_MISSING';
+      _lastRefreshErrorMessage = 'Refresh token missing.';
     }
 
     // Also try Supabase session refresh if Supabase holds a live session for the same user
@@ -457,10 +749,18 @@ class SessionService {
         if (freshSbToken.isNotEmpty && freshSbToken != session.token) {
           final updated = session.copyWith(token: freshSbToken);
           _cachedSession = updated;
+          _lastRefreshOutcome = AuthRefreshOutcome.succeeded;
+          _lastRefreshStatusCode = 200;
+          _lastRefreshErrorCode = null;
+          _lastRefreshErrorMessage = null;
           ApiService().setAuthToken(freshSbToken);
           try {
             await _secureStorage.write(key: _sessionKey, value: updated.serialize());
             await _secureStorage.write(key: _tokenKey, value: freshSbToken);
+            CrossTabSessionSync().publishSessionEvent(
+              type: CrossTabSessionEventType.sessionRefreshed,
+              userId: updated.userId,
+            );
           } catch (_) {}
           return updated;
         }
@@ -616,8 +916,14 @@ class SessionService {
       PatientProblemService().clearSubAdminSession();
       PatientProblemService().setAdminMode(true);
     }
-    // 3. Restore Patient State
+    // 3. Restore Patient State (explicitly clear stale non-patient role flags so notifications & APIs never resolve as Dentist/Clinic/Admin)
     else if (normalizedRole.contains('patient')) {
+      PatientProblemService().setAdminMode(false);
+      PatientProblemService().setDentistMode(false);
+      PatientProblemService().clearSubAdminSession();
+      PatientProblemService().clearDoctorSessionCache();
+      PatientProblemService().clearClinicSessionCache();
+
       final meta = session.metadata;
       final parsedPhoto = PatientProfile.parseProfilePhoto(meta['profilePhoto']);
       final metaLangs = PatientProfile.parseLanguages(
@@ -650,6 +956,23 @@ class SessionService {
         );
       }
       PatientProblemService().syncCurrentPatientProfileFromApi();
+    }
+
+    // Immediately fetch notifications scoped to the restored session BEFORE slower background syncs complete
+    try {
+      final restoredNotifRole = normalizedRole.contains('patient')
+          ? 'Patient'
+          : (normalizedRole.contains('dentist') || normalizedRole.contains('doctor')
+              ? 'Dentist'
+              : (normalizedRole.contains('clinic') ? 'Clinic' : 'Admin'));
+      unawaited(
+        PatientProblemService().syncNotificationsFromApi(
+          role: restoredNotifRole,
+          userId: session.userId,
+        ),
+      );
+    } catch (e) {
+      debugPrint('⚠️ Immediate notification sync notice during session restore: $e');
     }
 
     // Always trigger background sync from Supabase DB AFTER auth token & role flags are fully restored
@@ -712,6 +1035,10 @@ class SessionService {
       await _secureStorage.delete(key: _refreshTokenKey);
       await _secureStorage.delete(key: _roleKey);
       await _secureStorage.delete(key: _userIdKey);
+      CrossTabSessionSync().publishSessionEvent(
+        type: CrossTabSessionEventType.sessionCleared,
+        userId: previousSession?.userId ?? '',
+      );
     } catch (e) {
       debugPrint('⚠️ Error deleting secure storage session keys: $e');
     }

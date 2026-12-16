@@ -9,11 +9,24 @@ const {
     District,
     User,
     Dentist,
+    Clinic,
     PatientProblemRequest,
     Notification,
     ASSIGNMENT_SOURCES
 } = require('../models/Schemas');
 const { resolveCallerAccessContext } = require('../middleware/auth');
+
+const COORDINATOR_OR_SUBADMIN_ROLES = new Set([
+    'sub-admin',
+    'subadmin',
+    'sub_admin',
+    'coordinator',
+    'district_coordinator',
+]);
+
+function isCoordinatorOrSubAdminRole(role) {
+    return COORDINATOR_OR_SUBADMIN_ROLES.has(String(role || '').trim().toLowerCase());
+}
 
 // Helper: Check if Sub-Admin is authorized for a district
 async function isSubAdminAuthorizedForDistrict(subAdminId, districtId, districtName) {
@@ -47,8 +60,8 @@ exports.assignPatientToDoctor = async (req, res) => {
         }
 
         const roleLower = (user.role || '').toLowerCase();
-        const isMainAdmin = roleLower === 'admin' || roleLower === 'primaryadmin' || roleLower === 'primary_admin' || roleLower === 'superadmin' || roleLower === 'super_admin';
-        const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin';
+        const isMainAdmin = roleLower === 'admin' || roleLower === 'primaryadmin' || roleLower === 'primary_admin' || roleLower === 'superadmin' || roleLower === 'super_admin' || roleLower === 'main_admin' || roleLower === 'mainadmin';
+        const isSubAdmin = isCoordinatorOrSubAdminRole(roleLower);
 
         if (!isMainAdmin && !isSubAdmin) {
             return res.status(403).json({
@@ -168,13 +181,26 @@ exports.assignPatientToDoctor = async (req, res) => {
 };
 
 // 2. REASSIGN PATIENT TO NEW DOCTOR (Main Admin or Authorized Sub-Admin)
+//    NEVER creates fake `request_id: null` audit-only reassignments — updates the actual
+//    `patient_problem_requests`, marks previous `dentist_suggestions` as `REASSIGNED`,
+//    creates the new suggestion, logs history, and notifies patient + both doctors.
 exports.reassignPatient = async (req, res) => {
     try {
-        const { previousAssignmentId, patientId, newDoctorId, reason, districtId } = req.body;
+        const {
+            previousAssignmentId,
+            patientId,
+            reason,
+            notes,
+            confirmUnavailable,
+            expectedUpdatedAt,
+        } = req.body || {};
+        const newDoctorId = req.body?.newDoctorId || req.body?.newDentistId || '';
+        const explicitRequestId = req.body?.requestId || req.body?.request_id || '';
 
         if (!patientId || !newDoctorId) {
             return res.status(400).json({
                 success: false,
+                code: 'PATIENT_AND_DOCTOR_REQUIRED',
                 message: 'patientId and newDoctorId are required for reassignment.'
             });
         }
@@ -185,8 +211,8 @@ exports.reassignPatient = async (req, res) => {
         }
 
         const roleLower = (user.role || '').toLowerCase();
-        const isMainAdmin = roleLower === 'admin' || roleLower === 'primaryadmin' || roleLower === 'primary_admin' || roleLower === 'superadmin' || roleLower === 'super_admin';
-        const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin';
+        const isMainAdmin = roleLower === 'admin' || roleLower === 'primaryadmin' || roleLower === 'primary_admin' || roleLower === 'superadmin' || roleLower === 'super_admin' || roleLower === 'main_admin' || roleLower === 'mainadmin';
+        const isSubAdmin = isCoordinatorOrSubAdminRole(roleLower);
 
         if (!isMainAdmin && !isSubAdmin) {
             return res.status(403).json({
@@ -195,88 +221,171 @@ exports.reassignPatient = async (req, res) => {
             });
         }
 
-        // Fetch patient
-        const patient = await User.findById(patientId);
-        if (!patient) {
-            return res.status(404).json({ success: false, message: 'Patient not found.' });
-        }
-
-        // Fetch new doctor
-        let newDoctor = await Dentist.findById(newDoctorId).catch(() => null);
-        if (!newDoctor) {
-            newDoctor = await Dentist.findOne({ user_id: newDoctorId }).catch(() => null);
-        }
-        if (!newDoctor) {
-            return res.status(404).json({ success: false, message: 'New doctor record not found.' });
-        }
-
-        // Resolve District Strictly from Patient's Registered Location
-        const patientDistRes = District.resolvePatientDistrictStrict(patient);
-        let resolvedDistrict = null;
-        if (patientDistRes.districtId && patientDistRes.isVerified) {
-            resolvedDistrict = await District.findById(patientDistRes.districtId);
-        } else if (isMainAdmin && districtId) {
-            resolvedDistrict = await District.findById(districtId);
-        }
-
-        const finalDistrictId = resolvedDistrict ? resolvedDistrict.id : null;
-        const finalDistrictName = resolvedDistrict ? resolvedDistrict.name : 'Unassigned / Review';
-
-        // Sub-Admin District-level Security Enforcement
-        if (isSubAdmin) {
-            const assignedDistricts = await SubAdminDistrict.getDistrictsForSubAdmin(user.id);
-            const check = SubAdminDistrict.canSubAdminAccessPatientSync(assignedDistricts, patient);
-            if (!check.allowed) {
-                return res.status(403).json({
-                    success: false,
-                    code: 'DISTRICT_ACCESS_DENIED',
-                    message: `Access Denied: You are not authorized to reassign patients in '${finalDistrictName}'.`
-                });
+        let resolvedRequestId = String(explicitRequestId || '').trim();
+        if (!resolvedRequestId && previousAssignmentId) {
+            const historyRows = await PatientAssignmentHistory.getHistory({ patientId }).catch(() => []);
+            const prevRow = (historyRows || []).find(
+                (h) => String(h.id || '').trim() === String(previousAssignmentId).trim()
+            );
+            if (prevRow && prevRow.request_id) {
+                resolvedRequestId = String(prevRow.request_id).trim();
             }
         }
 
-        const assignmentSource = isMainAdmin
-            ? ASSIGNMENT_SOURCES.MAIN_ADMIN_ASSIGNMENT
-            : ASSIGNMENT_SOURCES.SUB_ADMIN_ASSIGNMENT;
-        const assignedByRole = isMainAdmin ? 'MAIN_ADMIN' : 'SUB_ADMIN';
-        const assignedByName = user.name || (isMainAdmin ? 'Main Admin' : 'Sub-Admin');
+        if (!resolvedRequestId) {
+            return res.status(400).json({
+                success: false,
+                code: 'REQUEST_ID_REQUIRED',
+                message: 'Cannot reassign without a linked active patient problem request. Audit-only reassignments without an active request are disabled.'
+            });
+        }
 
-        // APPEND-ONLY: Create NEW history record referencing the previous assignment
-        const newAuditRecord = await PatientAssignmentHistory.recordAssignment({
-            patientId,
-            doctorId: newDoctor.id,
-            appointmentId: null,
-            requestId: null,
-            assignedByUserId: user.id,
-            assignedByName,
-            assignedByRole,
-            assignmentSource,
-            districtId: finalDistrictId,
-            districtName: finalDistrictName,
+        const { performAtomicProblemRequestAssignment } = require('./problemRequestController');
+        const outcome = await performAtomicProblemRequestAssignment({
+            req,
+            requestId: resolvedRequestId,
+            dentistId: newDoctorId,
+            notes: notes || null,
+            reason: reason || 'Patient consultation reassignment to another specialist.',
+            confirmUnavailable: confirmUnavailable === true,
+            expectedUpdatedAt: expectedUpdatedAt || null,
             previousAssignmentId: previousAssignmentId || null,
-            assignmentReason: reason || 'Patient consultation reassignment to another specialist.',
-            status: 'REASSIGNED'
+            forceReassignMode: true,
         });
 
-        // Notifications
-        await Notification.create({
-            recipient_role: 'Patient',
-            recipient_id: patientId,
-            title: '🔄 Consultation Reassigned',
-            message: `Your consultation has been reassigned to Dr. ${newDoctor.name || 'Specialist'} by ${assignedByName}.`,
-            type: 'dentist_reassigned'
-        }).catch(() => null);
-
-        res.json({
-            success: true,
-            message: `Patient successfully reassigned to Dr. ${newDoctor.name || 'Specialist'}. New immutable audit record created.`,
-            assignment: newAuditRecord
-        });
+        return res.status(outcome.statusCode).json(outcome.body);
     } catch (err) {
         console.error('Reassign Patient Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to reassign patient.' });
     }
 };
+
+// Helper: Compute logical case key and superseded IDs for Current vs History separation
+function getAssignmentLogicalCaseKey(h) {
+    if (!h) return '';
+    const reqId = String(h.request_id || '').trim();
+    if (reqId) return `req:${reqId}`;
+    const apptId = String(h.appointment_id || '').trim();
+    if (apptId) return `appt:${apptId}`;
+    const pId = String(h.patient_id || '').trim();
+    const docId = String(h.doctor_id || '').trim();
+    const src = String(h.assignment_source || '').trim();
+    return `standalone:${h.id || `${pId}:${docId}:${src}`}`;
+}
+
+function enrichAssignmentRows(historyRows, {
+    patientMap = new Map(),
+    doctorMap = new Map(),
+    clinicMap = new Map(),
+    requestMap = new Map(),
+    allHistoryRows = [],
+} = {}) {
+    const historyById = new Map();
+    const supersededIds = new Set();
+
+    for (const row of (allHistoryRows.length > 0 ? allHistoryRows : historyRows)) {
+        if (row && row.id) {
+            historyById.set(String(row.id), row);
+        }
+        if (row && row.previous_assignment_id) {
+            supersededIds.add(String(row.previous_assignment_id));
+        }
+    }
+
+    // Also identify superseded records within the same logical request_id/case (older timestamps)
+    const latestByCase = new Map();
+    for (const row of (allHistoryRows.length > 0 ? allHistoryRows : historyRows)) {
+        const key = getAssignmentLogicalCaseKey(row);
+        if (!key) continue;
+        const ts = new Date(row.created_at || row.timestamp || 0).getTime() || 0;
+        const prev = latestByCase.get(key);
+        if (!prev || ts >= prev.ts) {
+            latestByCase.set(key, { id: String(row.id || ''), ts });
+        }
+    }
+    for (const row of (allHistoryRows.length > 0 ? allHistoryRows : historyRows)) {
+        const key = getAssignmentLogicalCaseKey(row);
+        const winner = latestByCase.get(key);
+        if (winner && row.id && String(row.id) !== winner.id) {
+            supersededIds.add(String(row.id));
+        }
+    }
+
+    const resolveDoctorMeta = (doctorId) => {
+        if (!doctorId) return null;
+        return doctorMap.get(String(doctorId).trim()) || null;
+    };
+
+    const formatDoctorName = (doc, fallback = 'Dr. Specialist') => {
+        if (!doc) return fallback;
+        const raw = String(doc.name || doc.users?.name || '').trim();
+        if (!raw) return fallback;
+        return /^dr\.?\s/i.test(raw) ? raw : `Dr. ${raw}`;
+    };
+
+    const resolveClinicName = (doc) => {
+        if (!doc) return 'GS HEALTH Care Center';
+        const fromJoin = doc.clinics?.clinic_name || doc.clinic_name || doc.clinicName;
+        if (fromJoin && String(fromJoin).trim()) return String(fromJoin).trim();
+        if (doc.clinic_id) {
+            const c = clinicMap.get(String(doc.clinic_id).trim());
+            if (c && (c.clinic_name || c.name)) return String(c.clinic_name || c.name).trim();
+        }
+        return 'GS HEALTH Care Center';
+    };
+
+    return (historyRows || []).map((h) => {
+        const p = h.patient_id ? patientMap.get(String(h.patient_id).trim()) : null;
+        const doc = resolveDoctorMeta(h.doctor_id);
+        const prevAssignment = h.previous_assignment_id ? historyById.get(String(h.previous_assignment_id).trim()) : null;
+        const prevDoc = prevAssignment ? resolveDoctorMeta(prevAssignment.doctor_id) : null;
+        const linkedReq = h.request_id ? requestMap.get(String(h.request_id).trim()) : null;
+
+        const doctorName = formatDoctorName(doc, h.doctor_name || h.dentist_name || 'Dr. Specialist');
+        const doctorSpecialty = (doc?.speciality || doc?.specialty || h.doctor_specialty || 'General Medicine').toString().trim();
+        const clinicName = resolveClinicName(doc);
+        const previousDoctorName = prevAssignment
+            ? formatDoctorName(prevDoc, prevAssignment.doctor_name || prevAssignment.dentist_name || 'Previous Doctor')
+            : null;
+
+        const rawReason = String(h.assignment_reason || h.reason || '').trim();
+        const isSuperseded = Boolean(h.id && supersededIds.has(String(h.id)));
+        const patientName = (p && p.name && String(p.name).trim().toLowerCase() !== 'patient')
+            ? String(p.name).trim()
+            : (linkedReq?.patient_name && String(linkedReq.patient_name).trim().toLowerCase() !== 'patient'
+                ? String(linkedReq.patient_name).trim()
+                : (h.patient_name || 'Patient'));
+        const patientPhone = (p?.phone || linkedReq?.patient_phone || h.patient_phone || '').toString().trim();
+        const requestStatus = linkedReq?.status ? String(linkedReq.status).trim().toUpperCase() : null;
+        const problemCategory = (linkedReq?.problem_category || h.problem_category || '').toString().trim();
+        const problemDescription = (linkedReq?.problem_description || h.problem_description || '').toString().trim();
+        const districtName = (h.district_name && String(h.district_name).trim() && String(h.district_name).trim().toLowerCase() !== 'unknown')
+            ? String(h.district_name).trim()
+            : (linkedReq?.district || p?.district || linkedReq?.city || p?.city || 'Unassigned');
+
+        return {
+            ...h,
+            patient_name: patientName,
+            patient_phone: patientPhone,
+            doctor_name: doctorName,
+            dentist_name: doctorName,
+            doctor_specialty: doctorSpecialty,
+            clinic_name: clinicName,
+            previous_doctor_id: prevAssignment?.doctor_id || null,
+            previous_doctor_name: previousDoctorName,
+            previous_dentist_name: previousDoctorName,
+            assignment_reason: rawReason,
+            reason: rawReason,
+            problem_category: problemCategory || null,
+            problem_description: problemDescription || null,
+            request_status: requestStatus,
+            request_updated_at: linkedReq?.updated_at || null,
+            district_name: districtName,
+            is_superseded: isSuperseded,
+            logical_case_key: getAssignmentLogicalCaseKey(h),
+        };
+    });
+}
 
 // 3. GET ASSIGNMENT AUDIT HISTORY WITH FILTERS
 exports.getAssignmentHistory = async (req, res) => {
@@ -317,24 +426,57 @@ exports.getAssignmentHistory = async (req, res) => {
             }
         }
 
-        let history = await PatientAssignmentHistory.getHistory({
-            patientId,
-            doctorId,
-            districtId,
-            assignedByUserId,
-            assignedByRole,
-            assignmentSource,
-            status,
-            search
+        // Load full history first so previous_assignment_id & superseded computation remain accurate even when filtered
+        const [rawFilteredHistory, allHistoryRows, allUsers, allDoctors, allClinics, allRequests] = await Promise.all([
+            PatientAssignmentHistory.getHistory({
+                patientId,
+                doctorId,
+                districtId,
+                assignedByUserId,
+                assignedByRole,
+                assignmentSource,
+                status,
+            }),
+            PatientAssignmentHistory.getHistory({}).catch(() => []),
+            User.find({ role: 'Patient' }).catch(() => []),
+            Dentist.find({}).catch(() => []),
+            Clinic.find({}).catch(() => []),
+            PatientProblemRequest.find({}).catch(() => []),
+        ]);
+
+        const patientMap = new Map();
+        for (const u of (allUsers || [])) {
+            if (u && u.id) patientMap.set(String(u.id).trim(), u);
+        }
+
+        const doctorMap = new Map();
+        for (const d of (allDoctors || [])) {
+            if (d && d.id) doctorMap.set(String(d.id).trim(), d);
+            if (d && d.user_id) doctorMap.set(String(d.user_id).trim(), d);
+        }
+
+        const clinicMap = new Map();
+        for (const c of (allClinics || [])) {
+            if (c && c.id) clinicMap.set(String(c.id).trim(), c);
+        }
+
+        const requestMap = new Map();
+        for (const r of (allRequests || [])) {
+            if (r && r.id) requestMap.set(String(r.id).trim(), r);
+        }
+
+        let history = enrichAssignmentRows(rawFilteredHistory, {
+            patientMap,
+            doctorMap,
+            clinicMap,
+            requestMap,
+            allHistoryRows,
         });
 
         // If Sub-Admin, strictly filter to patients in their assigned districts by districtId
         if (isSubAdmin) {
-            const allPatients = await User.find({ role: 'Patient' });
-            const patientMap = new Map(allPatients.map(p => [String(p.id), p]));
-
             history = history.filter(h => {
-                const p = h.patient_id ? patientMap.get(String(h.patient_id)) : null;
+                const p = h.patient_id ? patientMap.get(String(h.patient_id).trim()) : null;
                 if (p) {
                     return SubAdminDistrict.canSubAdminAccessPatientSync(callerCtx.assignedDistricts, p).allowed;
                 }
@@ -343,6 +485,23 @@ exports.getAssignmentHistory = async (req, res) => {
                 }
                 return false;
             });
+        }
+
+        if (search && String(search).trim()) {
+            const q = String(search).trim().toLowerCase();
+            history = history.filter(h =>
+                String(h.patient_name || '').toLowerCase().includes(q) ||
+                String(h.patient_phone || '').toLowerCase().includes(q) ||
+                String(h.doctor_name || '').toLowerCase().includes(q) ||
+                String(h.previous_doctor_name || '').toLowerCase().includes(q) ||
+                String(h.clinic_name || '').toLowerCase().includes(q) ||
+                String(h.district_name || '').toLowerCase().includes(q) ||
+                String(h.problem_category || '').toLowerCase().includes(q) ||
+                String(h.assigned_by_name || '').toLowerCase().includes(q) ||
+                String(h.assignment_reason || '').toLowerCase().includes(q) ||
+                String(h.patient_id || '').toLowerCase().includes(q) ||
+                String(h.doctor_id || '').toLowerCase().includes(q)
+            );
         }
 
         res.json({
@@ -361,6 +520,14 @@ exports.getPatientTimeline = async (req, res) => {
     try {
         const { patientId } = req.params;
         const callerCtx = await resolveCallerAccessContext(req);
+        const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+
+        if (callerRoleLower === 'patient' && String(req.user?.id || '').trim() !== String(patientId || '').trim()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: You can only view your own assignment timeline.'
+            });
+        }
 
         if (callerCtx.isSubAdmin) {
             const targetPatient = await User.findById(patientId).catch(() => null);
@@ -377,18 +544,42 @@ exports.getPatientTimeline = async (req, res) => {
             }
         }
 
-        const history = await PatientAssignmentHistory.getHistoryForPatient(patientId);
+        const [history, targetPatient, allDoctors, allClinics, patientRequests] = await Promise.all([
+            PatientAssignmentHistory.getHistoryForPatient(patientId),
+            User.findById(patientId).catch(() => null),
+            Dentist.find({}).catch(() => []),
+            Clinic.find({}).catch(() => []),
+            PatientProblemRequest.find({ patient_id: patientId }).catch(() => []),
+        ]);
 
-        // Enhance history with doctor and patient details
-        const enrichedTimeline = [];
-        for (const item of history) {
-            const doctor = await Dentist.findById(item.doctor_id).catch(() => null);
-            enrichedTimeline.push({
-                ...item,
-                doctor_name: doctor ? (doctor.name || doctor.users?.name || 'Dr. Specialist') : 'Dr. Specialist',
-                doctor_specialty: doctor ? (doctor.speciality || 'General Medicine') : 'Specialist'
-            });
+        const patientMap = new Map();
+        if (targetPatient && targetPatient.id) {
+            patientMap.set(String(targetPatient.id).trim(), targetPatient);
         }
+
+        const doctorMap = new Map();
+        for (const d of (allDoctors || [])) {
+            if (d && d.id) doctorMap.set(String(d.id).trim(), d);
+            if (d && d.user_id) doctorMap.set(String(d.user_id).trim(), d);
+        }
+
+        const clinicMap = new Map();
+        for (const c of (allClinics || [])) {
+            if (c && c.id) clinicMap.set(String(c.id).trim(), c);
+        }
+
+        const requestMap = new Map();
+        for (const r of (patientRequests || [])) {
+            if (r && r.id) requestMap.set(String(r.id).trim(), r);
+        }
+
+        const enrichedTimeline = enrichAssignmentRows(history, {
+            patientMap,
+            doctorMap,
+            clinicMap,
+            requestMap,
+            allHistoryRows: history,
+        });
 
         res.json({
             success: true,
@@ -409,6 +600,33 @@ exports.getAssignmentStatistics = async (req, res) => {
         const allUsers = await User.find({});
         const allDistricts = await District.find({});
         const problemRequests = await PatientProblemRequest.find({});
+        const allHistory = await PatientAssignmentHistory.getHistory();
+
+        const computeCaseBreakdown = (rows) => {
+            const caseMap = new Map();
+            let reassignedEvents = 0;
+            const reassignedCaseKeys = new Set();
+
+            for (const row of (rows || [])) {
+                const key = getAssignmentLogicalCaseKey(row);
+                const ts = new Date(row.created_at || row.timestamp || 0).getTime() || 0;
+                const prev = caseMap.get(key);
+                if (!prev || ts >= prev.ts) {
+                    caseMap.set(key, { row, ts });
+                }
+                const st = String(row.status || '').trim().toUpperCase();
+                if (st === 'REASSIGNED' || Boolean(row.previous_assignment_id)) {
+                    reassignedEvents++;
+                    if (key) reassignedCaseKeys.add(key);
+                }
+            }
+
+            return {
+                currentAssignments: caseMap.size,
+                reassignedCases: reassignedCaseKeys.size || reassignedEvents,
+                reassignedEvents,
+            };
+        };
 
         if (callerCtx.isSubAdmin) {
             const allPatients = allUsers.filter(u => String(u.role || 'Patient').toLowerCase() === 'patient');
@@ -418,7 +636,6 @@ exports.getAssignmentStatistics = async (req, res) => {
             const allowedPatientIds = new Set(allowedPatients.map(p => String(p.id)));
             const patientMap = new Map(allPatients.map(p => [String(p.id), p]));
 
-            const allHistory = await PatientAssignmentHistory.getHistory();
             const scopedHistory = allHistory.filter(h => {
                 if (h.patient_id && allowedPatientIds.has(String(h.patient_id))) return true;
                 const p = h.patient_id ? patientMap.get(String(h.patient_id)) : null;
@@ -443,6 +660,10 @@ exports.getAssignmentStatistics = async (req, res) => {
                 r.status === 'PENDING_ADMIN_REVIEW' || r.status === 'PENDING' || r.status === 'SUBMITTED'
             ).length;
             const assignedPatientSet = new Set(scopedHistory.map(h => String(h.patient_id || '')).filter(Boolean));
+            const directCount = scopedHistory.filter(a => a.assignment_source === ASSIGNMENT_SOURCES.PATIENT_DIRECT_BOOKING).length;
+            const adminCount = scopedHistory.filter(a => a.assignment_source === ASSIGNMENT_SOURCES.MAIN_ADMIN_ASSIGNMENT).length;
+            const subAdminCount = scopedHistory.filter(a => a.assignment_source === ASSIGNMENT_SOURCES.SUB_ADMIN_ASSIGNMENT).length;
+            const breakdown = computeCaseBreakdown(scopedHistory);
 
             return res.json({
                 success: true,
@@ -452,9 +673,13 @@ exports.getAssignmentStatistics = async (req, res) => {
                     activeSubAdmins: 1,
                     totalDistricts: callerCtx.assignedDistricts.length,
                     totalAssignedPatients: assignedPatientSet.size,
-                    directPatientBookings: scopedHistory.filter(a => a.assignment_source === ASSIGNMENT_SOURCES.PATIENT_DIRECT_BOOKING).length,
-                    adminAssignments: scopedHistory.filter(a => a.assignment_source === ASSIGNMENT_SOURCES.MAIN_ADMIN_ASSIGNMENT).length,
-                    subAdminAssignments: scopedHistory.filter(a => a.assignment_source === ASSIGNMENT_SOURCES.SUB_ADMIN_ASSIGNMENT).length,
+                    directPatientBookings: directCount,
+                    directBookings: directCount,
+                    adminAssignments: adminCount,
+                    mainAdminAssignments: adminCount,
+                    subAdminAssignments: subAdminCount,
+                    currentAssignments: breakdown.currentAssignments,
+                    reassignedCases: breakdown.reassignedCases,
                     pendingDoctorAssignments,
                     totalRequests: scopedProblemRequests.length,
                     totalAssignments: scopedHistory.length
@@ -464,14 +689,12 @@ exports.getAssignmentStatistics = async (req, res) => {
 
         const stats = await PatientAssignmentHistory.getStatistics();
         const allPatients = allUsers.filter(u => String(u.role || 'Patient').toLowerCase() === 'patient');
-        const subAdmins = allUsers.filter(u => {
-            const r = (u.role || '').toLowerCase();
-            return r === 'sub-admin' || r === 'subadmin' || r === 'sub_admin';
-        });
+        const subAdmins = allUsers.filter(u => isCoordinatorOrSubAdminRole(u.role));
         const activeSubAdmins = subAdmins.filter(s => (s.status || 'ACTIVE').toUpperCase() === 'ACTIVE');
 
         // Count pending doctor problem requests
         const pendingDoctorAssignments = problemRequests.filter(r => r.status === 'PENDING_ADMIN_REVIEW' || r.status === 'PENDING' || r.status === 'SUBMITTED').length;
+        const breakdown = computeCaseBreakdown(allHistory);
 
         res.json({
             success: true,
@@ -482,8 +705,12 @@ exports.getAssignmentStatistics = async (req, res) => {
                 totalDistricts: allDistricts.length,
                 totalAssignedPatients: stats.totalAssignedPatients,
                 directPatientBookings: stats.directBookings,
+                directBookings: stats.directBookings,
                 adminAssignments: stats.adminAssignments,
+                mainAdminAssignments: stats.adminAssignments,
                 subAdminAssignments: stats.subAdminAssignments,
+                currentAssignments: breakdown.currentAssignments,
+                reassignedCases: breakdown.reassignedCases,
                 pendingDoctorAssignments,
                 totalRequests: problemRequests.length,
                 totalAssignments: stats.totalAssignments
@@ -506,6 +733,7 @@ exports.getDistrictReports = async (req, res) => {
 
         const allUsers = await User.find({});
         const allDoctors = await Dentist.find({});
+        const allClinics = await Clinic.find({}).catch(() => []);
         const allHistory = await PatientAssignmentHistory.getHistory();
 
         const reports = [];
@@ -517,11 +745,14 @@ exports.getDistrictReports = async (req, res) => {
             // Sub-admins in district
             const subAdminIds = await SubAdminDistrict.getSubAdminsForDistrict(dId);
 
-            // Patients belonging strictly to this district by resolved districtId
+            // Patients belonging strictly to this district by resolved districtId or canonical district name
             const districtPatients = allUsers.filter(u => {
                 if (u.role && u.role.toLowerCase() !== 'patient') return false;
                 const resolved = District.resolvePatientDistrictStrict(u);
-                return Boolean(resolved.isVerified && resolved.districtId && String(resolved.districtId).toLowerCase() === dIdLower);
+                if (!resolved.isVerified) return false;
+                if (resolved.districtId && String(resolved.districtId).toLowerCase() === dIdLower) return true;
+                const resolvedDistName = resolved.districtName || resolved.district;
+                return Boolean(resolvedDistName && String(resolvedDistName).toLowerCase() === dName);
             });
 
             // Doctors practicing in this district
@@ -533,7 +764,26 @@ exports.getDistrictReports = async (req, res) => {
                     state: d.state,
                     pincode: d.pincode
                 });
-                return Boolean(resolved.isVerified && resolved.districtId && String(resolved.districtId).toLowerCase() === dIdLower);
+                if (!resolved.isVerified) return false;
+                if (resolved.districtId && String(resolved.districtId).toLowerCase() === dIdLower) return true;
+                const resolvedDistName = resolved.districtName || resolved.district;
+                return Boolean(resolvedDistName && String(resolvedDistName).toLowerCase() === dName);
+            });
+
+            // Clinics operating in this district
+            const districtClinics = (Array.isArray(allClinics) ? allClinics : []).filter(c => {
+                if (c.district_id && String(c.district_id).toLowerCase() === dIdLower) return true;
+                const resolved = District.resolveDistrictFromLocation({
+                    districtId: c.district_id,
+                    district: c.district,
+                    city: c.city || c.location,
+                    state: c.state,
+                    pincode: c.pincode
+                });
+                if (!resolved.isVerified) return false;
+                if (resolved.districtId && String(resolved.districtId).toLowerCase() === dIdLower) return true;
+                const resolvedDistName = resolved.districtName || resolved.district;
+                return Boolean(resolvedDistName && String(resolvedDistName).toLowerCase() === dName);
             });
 
             // Assignments in this district
@@ -550,6 +800,7 @@ exports.getDistrictReports = async (req, res) => {
                 is_active: dist.is_active,
                 total_patients: districtPatients.length,
                 total_doctors: districtDoctors.length,
+                total_clinics: districtClinics.length,
                 total_sub_admins: subAdminIds.length,
                 total_assignments: districtAssignments.length,
                 direct_bookings: districtAssignments.filter(a => a.assignment_source === ASSIGNMENT_SOURCES.PATIENT_DIRECT_BOOKING).length,

@@ -419,11 +419,27 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
 
                                   // 3. Update Clinic Cache in PatientProblemService
                                   if (clinic != null) {
-                                    await _problemService.updateClinicDetails(
+                                    final clinicRes = await _problemService.updateClinicDetails(
                                       clinicId: clinic.id,
                                       clinicName: clinic.clinicName,
                                       location: clinic.location,
                                     );
+                                    if (clinicRes['success'] != true) {
+                                      if (mounted) {
+                                        setState(() {
+                                          _isSavingProfile = false;
+                                        });
+                                      }
+                                      if (sheetCtx.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text((clinicRes['message'] ?? 'Failed to update clinic profile.').toString()),
+                                            backgroundColor: AppTheme.gsRed,
+                                          ),
+                                        );
+                                      }
+                                      return;
+                                    }
                                   }
 
                                   if (mounted) {
@@ -553,7 +569,8 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
         List<String> departmentIds = const [],
         List<String> departmentNames = const [],
       }) async {
-        await _problemService.updateClinicDetails(
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        final res = await _problemService.updateClinicDetails(
           clinicId: cId,
           clinicName: name,
           location: location,
@@ -564,6 +581,14 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
           departmentIds: departmentIds,
           departments: departmentNames,
         );
+        if (res['success'] != true) {
+          messenger?.showSnackBar(
+            SnackBar(
+              content: Text((res['message'] ?? 'Failed to save clinic details.').toString()),
+              backgroundColor: AppTheme.gsRed,
+            ),
+          );
+        }
       },
       onSaveWithLocation: ({
         required String name,
@@ -583,7 +608,7 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
         List<String> departmentNames = const [],
       }) async {
         final messenger = ScaffoldMessenger.maybeOf(context);
-        await _problemService.updateClinicDetails(
+        final res = await _problemService.updateClinicDetails(
           clinicId: cId,
           clinicName: name,
           location: location,
@@ -602,6 +627,15 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
           departmentIds: departmentIds,
           departments: departmentNames,
         );
+        if (res['success'] != true) {
+          messenger?.showSnackBar(
+            SnackBar(
+              content: Text((res['message'] ?? 'Failed to save clinic details.').toString()),
+              backgroundColor: AppTheme.gsRed,
+            ),
+          );
+          return;
+        }
         if (SessionService().currentSession?.role.toLowerCase().contains('clinic') == true) {
           await SessionService().updateSessionUser(
             name: name,

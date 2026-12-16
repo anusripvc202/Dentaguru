@@ -154,15 +154,20 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
     });
 
     try {
-      await _patientService.updateDoctorProfessionalProfile(
+      final result = await _patientService.updateDoctorProfessionalProfile(
         doctorId: doc.id,
         languages: currentLangs,
       );
       if (mounted) {
+        final ok = result['success'] == true;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Consultation languages updated (${currentLangs.join(", ")})'),
-            backgroundColor: AppTheme.gsNavy,
+            content: Text(
+              ok
+                  ? 'Consultation languages updated (${currentLangs.join(", ")})'
+                  : (result['message'] ?? 'Failed to update consultation languages.').toString(),
+            ),
+            backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
             duration: const Duration(seconds: 2),
           ),
         );

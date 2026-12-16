@@ -1,457 +1,374 @@
+import 'package:dentaguru/core/models/medical_specialty_model.dart';
 import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/core/services/session_service.dart';
-import 'package:dentaguru/core/widgets/dental_ads_banner.dart';
-import 'package:dentaguru/core/widgets/whatsapp_chat_modal.dart';
 import 'package:dentaguru/features/admin/presentation/screens/admin_dashboard.dart';
-import 'package:dentaguru/features/clinic/presentation/screens/clinic_profile_screen.dart';
-import 'package:dentaguru/features/dentist/presentation/screens/doctor_profile_screen.dart';
+import 'package:dentaguru/features/admin/presentation/widgets/gs_health_district_reports_panel.dart';
+import 'package:dentaguru/features/admin/presentation/widgets/gs_health_patient_assignment_panel.dart';
+import 'package:dentaguru/features/admin_web/admin_web_portal_scope.dart';
+import 'package:dentaguru/features/patient/presentation/screens/doctor_profile_screen.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-
-  const secureChannel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+  GoogleFonts.config.allowRuntimeFetching = false;
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(secureChannel, (MethodCall call) async {
-      return null;
-    });
-    ApiService.debugAdminAppointmentsOverride = null;
-    ApiService.debugFetchAppointmentsOverride = null;
-    ApiService.debugFetchClinicsOverride = null;
-    ApiService.debugFetchDentistsOverride = null;
-    ApiService.debugFetchSubAdminsOverride = null;
-    ApiService.debugFetchConversationsOverride = null;
-    ApiService.debugFetchChatMessagesOverride = null;
-    ApiService.debugSendMessageOverride = null;
-    ApiService.debugToggleSubAdminStatusOverride = null;
-    await SessionService().clearSession();
-    await PatientProblemService().clearAllData();
+    FlutterSecureStorage.setMockInitialValues({});
+    SessionService().resetInMemoryCacheForTest();
+    ApiService().clearAuthToken();
+    ApiService.debugDeleteAdminPatientOverride = null;
+    ApiService.debugUpdateAdminDoctorStatusOverride = null;
+    PatientProblemService().clearSubAdminSession();
+    PatientProblemService().setAdminMode(true);
   });
 
   tearDown(() async {
-    ApiService.debugAdminAppointmentsOverride = null;
-    ApiService.debugFetchAppointmentsOverride = null;
-    ApiService.debugFetchClinicsOverride = null;
-    ApiService.debugFetchDentistsOverride = null;
-    ApiService.debugFetchSubAdminsOverride = null;
-    ApiService.debugFetchConversationsOverride = null;
-    ApiService.debugFetchChatMessagesOverride = null;
-    ApiService.debugSendMessageOverride = null;
-    ApiService.debugToggleSubAdminStatusOverride = null;
-    await SessionService().clearSession();
-    await PatientProblemService().clearAllData();
+    ApiService.debugDeleteAdminPatientOverride = null;
+    ApiService.debugUpdateAdminDoctorStatusOverride = null;
+    await SessionService().clearSession(notifyBackend: false);
+    ApiService().clearAuthToken();
   });
 
-  group('Admin Dashboard Complete Functionality Fixes', () {
-    testWidgets('1. Revenue section is completely removed while preserving core admin stats', (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
+  group('GS Health Admin Dashboard Confirmed Issue Fixes', () {
+    testWidgets(
+        '1. Patient Reviews, General Settings & Role & Permissions misleading sidebar items are removed while Coordinators remains intact',
+        (tester) async {
+      tester.view.physicalSize = const Size(1440, 2000);
       tester.view.devicePixelRatio = 1.0;
-      addTearDown(() => tester.view.resetPhysicalSize());
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
       await tester.pumpWidget(
         const ProviderScope(
-          child: MaterialApp(home: AdminDashboardScreen()),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 200));
-
-      expect(find.text('Revenue'), findsNothing);
-      expect(find.text('Revenue & Payments'), findsNothing);
-      expect(find.text('Revenue & Financials'), findsNothing);
-      expect(find.text('Overview'), findsWidgets);
-      expect(find.text('Clinics Directory'), findsWidgets);
-    });
-
-    testWidgets('2. Chats panel & WhatsAppChatModal support conversations, unread badge, sending & error feedback', (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() => tester.view.resetPhysicalSize());
-
-      final storedMessages = <Map<String, dynamic>>[
-        {
-          'id': 'm-1',
-          'room_id': 'CHAT_SATYA_ROHITHA',
-          'sender_id': 'pat-1',
-          'message': 'Good morning Doctor',
-          'type': 'patient',
-          'read': false,
-          'created_at': '2026-11-19T08:00:00Z',
-          'sender': {'id': 'pat-1', 'name': 'Satya', 'role': 'Patient'},
-        },
-      ];
-
-      ApiService.debugFetchConversationsOverride = () async => [
-            {
-              'roomId': 'CHAT_SATYA_ROHITHA',
-              'patientName': 'Satya',
-              'doctorName': 'Dr. Rohitha',
-              'lastMessage': 'Good morning Doctor',
-              'totalMessages': 1,
-              'unreadCount': 2,
-              'lastMessageTime': '2026-11-19T08:00:00Z',
-            },
-          ];
-      ApiService.debugFetchChatMessagesOverride = ({required String roomId}) async => List<dynamic>.from(storedMessages);
-      ApiService.debugSendMessageOverride = ({
-        required String senderId,
-        required String message,
-        required String roomId,
-        String? receiverId,
-        String? type,
-        String? senderRole,
-      }) async {
-        final newMsg = {
-          'id': 'm-${storedMessages.length + 1}',
-          'room_id': roomId,
-          'sender_id': senderId,
-          'message': message,
-          'type': type ?? 'text',
-          'read': false,
-          'created_at': DateTime.now().toIso8601String(),
-          'sender': {'id': senderId, 'name': 'Satya', 'role': senderRole ?? 'Patient'},
-        };
-        storedMessages.add(newMsg);
-        return {'success': true, 'chat': newMsg};
-      };
-
-      await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(home: AdminDashboardScreen(initialTab: 10)),
+          child: AdminWebPortalScope(
+            child: MaterialApp(
+              home: AdminDashboardScreen(initialTab: 0),
+            ),
+          ),
         ),
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 500));
 
-      expect(find.textContaining('Satya'), findsWidgets);
-      expect(find.text('2 unread'), findsOneWidget);
+      // Expand Patient Operations and System Settings accordion categories
+      await tester.ensureVisible(find.text('Patient Operations'));
+      await tester.tap(find.text('Patient Operations'));
+      await tester.pump(const Duration(milliseconds: 350));
 
-      // Test WhatsAppChatModal standalone send & persistence
+      await tester.ensureVisible(find.text('System Settings'));
+      await tester.tap(find.text('System Settings'));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Removed misleading / unimplemented items
+      expect(find.text('Patient Reviews'), findsNothing);
+      expect(find.text('General Settings'), findsNothing);
+      expect(find.text('Role & Permissions'), findsNothing);
+
+      // Legitimate modules remain present and functional
+      expect(find.text('Coordinators'), findsWidgets);
+      expect(find.text('Districts'), findsWidgets);
+      expect(find.text('Assignments & Audit'), findsWidgets);
+
+      final coordTile = find.widgetWithText(ListTile, 'Coordinators');
+      await tester.drag(find.byType(ListView).first, const Offset(0, -350));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.ensureVisible(coordTile);
+      await tester.tap(coordTile);
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.text('Coordinator Management & Permissions'), findsWidgets);
+
+      // Unmount AdminDashboardScreen and drain any 2s session-expiry debounce timers
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets(
+        '2. DoctorProfileScreen (Admin view) separates verification from profile editing and allows Main Admin Account Status update',
+        (tester) async {
+      tester.view.physicalSize = const Size(1440, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      PatientProblemService().clearSubAdminSession();
+      PatientProblemService().setAdminMode(true);
+      String? calledDocId;
+      String? calledStatus;
+      ApiService.debugUpdateAdminDoctorStatusOverride = (
+        doctorId, {
+        required String status,
+        String? reason,
+      }) async {
+        calledDocId = doctorId;
+        calledStatus = status;
+        return {
+          'success': true,
+          'accountStatus': status,
+          'message': 'Doctor account status updated to $status.',
+        };
+      };
+
+      final doc = DoctorModel(
+        id: 'doc-admin-1',
+        userId: 'doc-user-1',
+        name: 'Dr. Kavya',
+        specialty: 'Endodontics',
+        qualification: 'MDS',
+        experienceYears: 7,
+        rating: 4.8,
+        reviewCount: 0,
+        clinicName: 'Care Dental',
+        phone: '+919876543210',
+        email: 'kavya@example.com',
+        status: 'Available',
+        verificationStatus: 'APPROVED',
+        accountStatus: 'ACTIVE',
+        nextAvailableSlots: const ['10:00 AM'],
+        consultationFee: '₹500',
+      );
+
       await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(
-            home: Scaffold(
-              body: WhatsAppChatModal(
-                patientName: 'Satya',
-                doctorName: 'Dr. Rohitha',
-                currentUserRole: 'Patient',
-                patientId: 'pat-1',
-                doctorId: 'doc-1',
-                roomIdOverride: 'CHAT_SATYA_ROHITHA',
+        MaterialApp(
+          home: DoctorProfileScreen(
+            doctor: doc,
+            isAdminView: true,
+            onAdminEditDoctor: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final statusBtn = find.byKey(const Key('admin_doctor_account_status_button'));
+      expect(statusBtn, findsOneWidget);
+      await tester.ensureVisible(statusBtn);
+      await tester.tap(statusBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Doctor Account Status'), findsOneWidget);
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('SUSPENDED').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Save Account Status'));
+      await tester.pumpAndSettle();
+
+      expect(calledDocId, 'doc-admin-1');
+      expect(calledStatus, 'SUSPENDED');
+    });
+
+    testWidgets(
+        '3. Assignments & Audit gates Reassign Doctor strictly to eligible active requests and marks direct bookings read-only',
+        (tester) async {
+      final service = PatientProblemService();
+      service.setDoctorsForTesting([
+        DoctorModel(
+          id: 'doc-1',
+          name: 'Dr. First',
+          specialty: 'Cardiology',
+          qualification: 'MD',
+          experienceYears: 6,
+          rating: 4.8,
+          reviewCount: 10,
+          clinicName: 'City Care',
+          phone: '9000000011',
+          email: 'doc1@test.com',
+          status: 'Available',
+          verificationStatus: 'APPROVED',
+          nextAvailableSlots: const ['10:00 AM'],
+          consultationFee: '₹500',
+        ),
+        DoctorModel(
+          id: 'doc-2',
+          name: 'Dr. Second',
+          specialty: 'Cardiology',
+          qualification: 'MD',
+          experienceYears: 8,
+          rating: 4.9,
+          reviewCount: 20,
+          clinicName: 'Metro Heart Clinic',
+          phone: '9000000012',
+          email: 'doc2@test.com',
+          status: 'Available',
+          verificationStatus: 'APPROVED',
+          nextAvailableSlots: const ['11:00 AM'],
+          consultationFee: '₹600',
+        ),
+      ]);
+      service.setTestAssignmentHistory([
+        {
+          'id': 'hist-direct-1',
+          'patient_id': 'pat-1',
+          'patient_name': 'Direct Booking Patient',
+          'doctor_id': 'doc-1',
+          'doctor_name': 'Dr. First',
+          'assignment_source': 'PATIENT_DIRECT_BOOKING',
+          'status': 'ASSIGNED',
+          'request_id': null,
+          'district_name': 'Hyderabad',
+          'created_at': '2026-12-15T10:00:00Z',
+        },
+        {
+          'id': 'hist-req-1',
+          'patient_id': 'pat-2',
+          'patient_name': 'Ravi Kumar',
+          'patient_phone': '9876543210',
+          'doctor_id': 'doc-1',
+          'doctor_name': 'Dr. First',
+          'doctor_specialty': 'Cardiology',
+          'clinic_name': 'City Care',
+          'assignment_source': 'MAIN_ADMIN_ASSIGNMENT',
+          'status': 'ASSIGNED',
+          'request_id': 'req-ravi-1',
+          'request_status': 'DENTIST_ASSIGNED',
+          'problem_category': 'Chest Pain',
+          'district_name': 'Hyderabad',
+          'created_at': '2026-12-15T11:00:00Z',
+        },
+      ]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: GsHealthPatientAssignmentPanel(
+                problemService: service,
+                onRefresh: () {},
               ),
             ),
           ),
         ),
       );
-      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
 
-      expect(find.text('Good morning Doctor'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'I have mild rash since yesterday');
-      await tester.tap(find.byIcon(Icons.send_rounded));
-      await tester.pump(const Duration(milliseconds: 300));
+      // Direct booking without request_id is read-only (no fake request_id=null reassign)
+      expect(
+        find.text('Read-only History (Direct Patient Booking)'),
+        findsOneWidget,
+      );
+      // Only the linked active request exposes Reassign Doctor
+      expect(find.text('Reassign Doctor'), findsOneWidget);
 
-      expect(find.text('I have mild rash since yesterday'), findsOneWidget);
-      expect(storedMessages.length, 2);
+      await tester.ensureVisible(find.text('Reassign Doctor'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reassign Doctor'));
+      await tester.pumpAndSettle();
 
-      // Verify send failure shows error banner
-      ApiService.debugSendMessageOverride = ({
-        required String senderId,
-        required String message,
-        required String roomId,
-        String? receiverId,
-        String? type,
-        String? senderRole,
-      }) async =>
-          {'success': false, 'message': 'Permission denied for test'};
-
-      await tester.enterText(find.byType(TextField), 'Should fail');
-      await tester.tap(find.byIcon(Icons.send_rounded));
-      await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Permission denied for test'), findsWidgets);
+      expect(find.text('Patient: Ravi Kumar'), findsOneWidget);
+      final confirmBtn = tester.widget<ElevatedButton>(
+        find.widgetWithText(ElevatedButton, 'Confirm Reassignment'),
+      );
+      expect(confirmBtn.onPressed, isNull);
     });
 
-    testWidgets('3. Clinics modal shows Clinic ID, Email, Phone & real clinic doctors with availability', (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() => tester.view.resetPhysicalSize());
+    test('4. PatientService deleteAdminPatient calls DELETE /admin/patients/:id and Specialty Breakdown counts APPROVED & VERIFIED', () async {
+      String? deletedPatientId;
+      ApiService.debugDeleteAdminPatientOverride = (pid) async {
+        deletedPatientId = pid;
+        return {
+          'success': true,
+          'softDeleted': true,
+          'deactivated': true,
+          'message': 'Patient deactivated safely.',
+        };
+      };
 
       final service = PatientProblemService();
-      final clinicMap = {
-        'id': 'clinic-devi-1',
-        'clinic_name': 'Devi Multi-Specialty Clinic',
-        'location': 'Kompally, Hyderabad',
-        'phone': '8985732915',
-        'email': 'devi@clinic.test',
-        'services': ['Dermatology', 'Cardiology'],
-      };
-      final docMap = {
-        'id': 'doc-rohitha-1',
-        'user_id': 'u-rohitha-1',
-        'clinic_id': 'clinic-devi-1',
-        'name': 'Dr. Rohitha',
-        'specialty': 'Dermatology',
-        'qualification': 'MBBS, MD',
-        'experienceYears': 7,
-        'rating': 4.9,
-        'reviews_count': 18,
-        'clinicName': 'Devi Multi-Specialty Clinic',
-        'phone': '8986754323',
-        'email': 'rohitha@clinic.test',
-        'availability_status': 'Unavailable',
-        'consultation_fee': '₹600',
-      };
-      ApiService.debugFetchClinicsOverride = () async => [clinicMap];
-      ApiService.debugFetchDentistsOverride = ({
-        String? state,
-        String? city,
-        String? pincode,
-        String? specialty,
-        String? availability,
-        String? language,
-        List<String>? languages,
-        String? search,
-        bool includeUnavailable = false,
-      }) async => [docMap];
+      final res = await service.deleteAdminPatient('pat-uuid-99');
+      expect(deletedPatientId, 'pat-uuid-99');
+      expect(res['softDeleted'], isTrue);
 
-      service.addTestClinic(ClinicModel.fromJson(clinicMap));
-      service.addTestDoctor(DoctorModel.fromJson(docMap));
-
-      await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(home: AdminDashboardScreen(initialTab: 1)),
+      service.setSpecialtiesForTesting([
+        const MedicalSpecialtyModel(
+          id: 'spec-1',
+          code: 'ORTHO',
+          name: 'Orthodontics',
+          department: 'Dental',
+          description: 'Braces and alignment',
         ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      ]);
+      service.setDoctorsForTesting([
+        DoctorModel(
+          id: 'doc-app-1',
+          name: 'Dr. Approved',
+          specialty: 'Orthodontics',
+          qualification: 'MDS',
+          experienceYears: 5,
+          rating: 0,
+          reviewCount: 0,
+          clinicName: 'Clinic',
+          phone: '9999999991',
+          email: '',
+          status: 'Available',
+          verificationStatus: 'APPROVED',
+          nextAvailableSlots: const [],
+          consultationFee: '₹500',
+        ),
+        DoctorModel(
+          id: 'doc-ver-2',
+          name: 'Dr. Verified',
+          specialty: 'Orthodontics',
+          qualification: 'MDS',
+          experienceYears: 6,
+          rating: 0,
+          reviewCount: 0,
+          clinicName: 'Clinic',
+          phone: '9999999992',
+          email: '',
+          status: 'Available',
+          verificationStatus: 'VERIFIED',
+          nextAvailableSlots: const [],
+          consultationFee: '₹600',
+        ),
+      ]);
 
-      expect(find.text('Devi Multi-Specialty Clinic'), findsOneWidget);
-      await tester.tap(find.text('Devi Multi-Specialty Clinic'));
-      await tester.pump(const Duration(milliseconds: 300));
-
-      expect(find.textContaining('clinic-devi-1'), findsWidgets);
-      expect(find.textContaining('8985732915'), findsWidgets);
-      expect(find.textContaining('devi@clinic.test'), findsWidgets);
-      expect(find.text('Dr. Rohitha'), findsWidgets);
-      expect(find.text('Unavailable'), findsWidgets);
-      expect(find.text('ACTIVE'), findsNothing);
+      final stats = service.getSpecialtyAnalyticsBreakdown();
+      final ortho = stats.firstWhere((e) => e['name'] == 'Orthodontics');
+      expect(ortho['totalDoctors'], 2);
+      expect(ortho['verifiedDoctors'], 2);
     });
 
-    testWidgets('4. Zero hardcoded dummy clinic or doctor fallback strings on Doctor & Clinic profile screens', (tester) async {
-      await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(home: DoctorProfileScreen()),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 150));
-
-      expect(find.textContaining('Dr. Ananya Rao'), findsNothing);
-      expect(find.textContaining('Bandra West Dental Clinic'), findsNothing);
-      expect(find.textContaining('+919000000001'), findsNothing);
-
-      await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(home: ClinicProfileScreen()),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 150));
-
-      expect(find.textContaining('Bandra West Dental Clinic'), findsNothing);
-      expect(find.textContaining('Hill Road, Bandra West'), findsNothing);
-    });
-
-    testWidgets('5. Sub-Admin toggle respects backend persistence and reverts on error', (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() => tester.view.resetPhysicalSize());
-
-      final saMap = {
-        'id': 'sa-1',
-        'name': 'Nikhil SubAdmin',
-        'email': 'nikhil@gshealth.in',
-        'phone': '9063663181',
-        'status': 'ACTIVE',
-        'permissions': ['PATIENT_VIEW'],
-      };
-      ApiService.debugFetchSubAdminsOverride = () async => [saMap];
-      PatientProblemService().addTestSubAdminForTesting(saMap);
-
-      ApiService.debugToggleSubAdminStatusOverride = (id, {status, isActive}) async => false;
-
-      await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(home: AdminDashboardScreen(initialTab: 9)),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-
-      expect(find.text('Nikhil SubAdmin'), findsOneWidget);
-      expect(find.text('✓ Active'), findsOneWidget);
-
-      await tester.tap(find.byType(Switch).first);
-      await tester.pump(const Duration(milliseconds: 300));
-
-      // Because backend returned false, UI must revert back to Active and display failure banner
-      expect(find.text('✓ Active'), findsOneWidget);
-      expect(find.textContaining('Failed to update'), findsOneWidget);
-    });
-
-    testWidgets('5b. Sub-Admin toggle persists INACTIVE/ACTIVE without auto-reversal and prevents duplicate calls', (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() => tester.view.resetPhysicalSize());
-
-      final saState = {
-        'id': 'sa-persist-1',
-        'name': 'Surya SubAdmin',
-        'email': 'surya@gshealth.in',
-        'phone': '9492768737',
-        'status': 'ACTIVE',
-        'permissions': ['PATIENT_VIEW'],
-      };
-      int toggleCalls = 0;
-
-      ApiService.debugFetchSubAdminsOverride = () async => [Map<String, dynamic>.from(saState)];
-      PatientProblemService().addTestSubAdminForTesting(Map<String, dynamic>.from(saState));
-
-      ApiService.debugToggleSubAdminStatusOverride = (id, {status, isActive}) async {
-        toggleCalls++;
-        await Future.delayed(const Duration(milliseconds: 80));
-        saState['status'] = status ?? (isActive == true ? 'ACTIVE' : 'INACTIVE');
-        return true;
-      };
-
-      await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(home: AdminDashboardScreen(initialTab: 9)),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
-
-      expect(find.text('Surya SubAdmin'), findsOneWidget);
-      expect(find.text('✓ Active'), findsOneWidget);
-
-      // Tap switch twice quickly; in-flight lock must allow only 1 API request
-      await tester.tap(find.byType(Switch).first);
-      await tester.pump(const Duration(milliseconds: 20));
-      await tester.tap(find.byType(Switch).first, warnIfMissed: false);
-      await tester.pump(const Duration(milliseconds: 200));
-
-      expect(toggleCalls, 1);
-      expect(find.text('⛔ Deactivated'), findsOneWidget);
-      expect(find.text('✓ Active'), findsNothing);
-
-      // Toggle back to ACTIVE
-      await tester.tap(find.byType(Switch).first);
-      await tester.pump(const Duration(milliseconds: 250));
-
-      expect(toggleCalls, 2);
-      expect(find.text('✓ Active'), findsOneWidget);
-      expect(find.text('⛔ Deactivated'), findsNothing);
-    });
-
-    testWidgets('6. Devi clinic strictly shows only affiliated clinic doctors and no dummy ads/slots', (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() => tester.view.resetPhysicalSize());
-
-      expect(sponsoredAdsForAdmin(), isEmpty);
-
+    testWidgets(
+        '5. GsHealthDistrictReportsPanel renders authoritative server districtReports counts',
+        (tester) async {
       final service = PatientProblemService();
-      final deviClinicMap = {
-        'id': 'clinic-devi-uuid',
-        'user_id': 'user-devi-uuid',
-        'clinic_name': 'devi clinic',
-        'location': 'kompally',
-        'phone': '8985732915',
-        'email': 'devi@clinic.test',
-        'services': ['Dermatology'],
-      };
-      final docRohithaMap = {
-        'id': 'doc-rohitha',
-        'user_id': 'u-rohitha',
-        'clinic_id': 'clinic-devi-uuid',
-        'name': 'Dr. rohitha',
-        'specialty': 'Dermatology',
-        'clinicName': 'devi clinic',
-        'availability_status': 'Available',
-      };
-      final docSriMap = {
-        'id': 'doc-sri',
-        'user_id': 'u-sri',
-        'clinic_id': '',
-        'name': 'Dr. sri',
-        'specialty': 'General Dentistry',
-        'clinicName': '',
-        'availability_status': 'Available',
-      };
-      final docSuryaMap = {
-        'id': 'doc-surya',
-        'user_id': 'u-surya',
-        'clinic_id': '',
-        'name': 'Dr. surya',
-        'specialty': 'General Dentistry',
-        'clinicName': '',
-        'availability_status': 'Available',
-      };
-      final docOtherClinicMap = {
-        'id': 'doc-other',
-        'user_id': 'u-other',
-        'clinic_id': 'clinic-other-uuid',
-        'name': 'Dr. Other Clinic',
-        'specialty': 'Cardiology',
-        'clinicName': 'devi clinic',
-        'availability_status': 'Available',
-      };
-
-      ApiService.debugFetchClinicsOverride = () async => [deviClinicMap];
-      ApiService.debugFetchDentistsOverride = ({
-        String? state,
-        String? city,
-        String? pincode,
-        String? specialty,
-        String? availability,
-        String? language,
-        List<String>? languages,
-        String? search,
-        bool includeUnavailable = false,
-      }) async =>
-          [docRohithaMap, docSriMap, docSuryaMap, docOtherClinicMap];
-
-      final deviClinic = ClinicModel.fromJson(deviClinicMap);
-      service.addTestClinic(deviClinic);
-      service.addTestDoctor(DoctorModel.fromJson(docRohithaMap));
-      service.addTestDoctor(DoctorModel.fromJson(docSriMap));
-      service.addTestDoctor(DoctorModel.fromJson(docSuryaMap));
-      service.addTestDoctor(DoctorModel.fromJson(docOtherClinicMap));
-
-      expect(service.getDoctorsForClinic(deviClinic).map((d) => d.name).toList(), ['Dr. rohitha']);
-      expect(service.getClinicDoctors(''), isEmpty);
-      expect(service.getClinicDoctors('GS HEALTH Partner Clinic'), isEmpty);
-      expect(service.getClinicDoctors('devi clinic').map((d) => d.name).toList(), ['Dr. rohitha']);
+      service.setDistrictReportsForTesting([
+        {
+          'district_id': 'dist-hyd',
+          'district_name': 'Hyderabad',
+          'state': 'Telangana',
+          'total_patients': 42,
+          'total_doctors': 11,
+          'total_clinics': 5,
+          'total_assignments': 18,
+          'total_sub_admins': 2,
+        }
+      ]);
 
       await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(home: AdminDashboardScreen(initialTab: 1)),
+        MaterialApp(
+          home: Scaffold(
+            body: GsHealthDistrictReportsPanel(
+              problemService: service,
+              onRefresh: () {},
+            ),
+          ),
         ),
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
 
-      expect(find.text('1 Clinic Doctor: Dr. rohitha'), findsOneWidget);
-      expect(find.textContaining('Dr. sri'), findsNothing);
-      expect(find.textContaining('Dr. surya'), findsNothing);
-      expect(find.textContaining('Dr. Other Clinic'), findsNothing);
-      expect(find.text('09:00 AM - 05:00 PM (30m)'), findsNothing);
+      expect(find.text('Hyderabad'), findsOneWidget);
+      expect(find.text('42'), findsOneWidget);
+      expect(find.text('11'), findsOneWidget);
+      expect(find.text('5'), findsOneWidget);
+      expect(find.text('18'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
     });
   });
 }

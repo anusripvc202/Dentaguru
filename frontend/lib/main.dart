@@ -61,19 +61,31 @@ class _DentaGuruAppState extends State<DentaGuruApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      final session = SessionService().currentSession;
-      if (session != null && session.token.trim().isNotEmpty) {
-        final roleLower = session.role.trim().toLowerCase();
-        final isSubAdmin = roleLower.contains('sub-admin') ||
-            roleLower.contains('subadmin') ||
-            roleLower.contains('sub_admin') ||
-            roleLower.contains('coordinator');
-        if (!isSubAdmin) {
-          unawaited(SessionService().bindRealtimeSession(session));
-        }
-        // Reconcile notifications & OS app icon badge whenever app resumes from background
-        unawaited(PatientProblemService().syncNotificationsFromApi());
+      unawaited(_handleAppResumeNotifications());
+    }
+  }
+
+  Future<void> _handleAppResumeNotifications() async {
+    final session = await SessionService().ensureAuthenticatedSession();
+    if (session != null && !session.isExpired && session.token.trim().isNotEmpty) {
+      final roleLower = session.role.trim().toLowerCase();
+      final isSubAdmin = roleLower.contains('sub-admin') ||
+          roleLower.contains('subadmin') ||
+          roleLower.contains('sub_admin') ||
+          roleLower.contains('coordinator');
+      if (!isSubAdmin) {
+        await SessionService().bindRealtimeSession(session);
       }
+      final notifRole = roleLower.contains('patient')
+          ? 'Patient'
+          : (roleLower.contains('dentist') || roleLower.contains('doctor')
+              ? 'Dentist'
+              : (roleLower.contains('clinic') ? 'Clinic' : 'Admin'));
+      // Reconcile notifications & OS app icon badge whenever app resumes from background
+      await PatientProblemService().syncNotificationsFromApi(
+        role: notifRole,
+        userId: session.userId,
+      );
     }
   }
 

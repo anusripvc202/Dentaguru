@@ -340,12 +340,17 @@ class AdminAppointmentItem {
 // SHARED HELPERS (also used by the Sub-Admin dashboard)
 // =============================================================================
 
-/// A request is "awaiting a doctor" when it is still in the admin-review stage
-/// and no dentist has been assigned yet.
+/// A request is "awaiting a doctor" when it is still in the admin-review or
+/// coordinator-escalation stage and no dentist has been assigned yet.
 bool isWaitingForDoctor(PatientConsultationRequest r) {
-  final st = r.status.trim().toLowerCase();
-  final inReview =
-      st == 'pending admin review' || st == 'submitted' || st == 'admin review';
+  final st = r.status.trim().toLowerCase().replaceAll('_', ' ');
+  final inReview = st == 'pending admin review' ||
+      st == 'submitted' ||
+      st == 'admin review' ||
+      st == 'admin reviewed' ||
+      st == 'pending' ||
+      st == 'assigned' ||
+      st == 'contacting patient';
   final hasDoctor = (r.assignedDoctorName != null &&
           r.assignedDoctorName!.trim().isNotEmpty &&
           r.assignedDoctorName != 'null') ||
@@ -353,20 +358,21 @@ bool isWaitingForDoctor(PatientConsultationRequest r) {
   return inReview && !hasDoctor;
 }
 
-/// De-duplicates requests by patient + category (same intent as the existing
-/// admin panel) and returns only those awaiting a doctor.
+/// De-duplicates requests strictly by request UUID (never collapsing distinct
+/// same-category requests from the same patient) and returns those awaiting a doctor.
 List<PatientConsultationRequest> waitingConsultationRequests(
   List<PatientConsultationRequest> all,
 ) {
-  final map = <String, PatientConsultationRequest>{};
+  final seenIds = <String>{};
+  final unique = <PatientConsultationRequest>[];
   for (final r in all) {
-    final pKey = (r.patientId != null && r.patientId!.isNotEmpty)
-        ? r.patientId!.trim().toLowerCase()
-        : r.patientName.trim().toLowerCase();
-    final key = pKey.isEmpty ? r.id : '${pKey}_${r.problemCategory.trim().toLowerCase()}';
-    map.putIfAbsent(key, () => r);
+    final idKey = r.id.trim();
+    if (idKey.isNotEmpty) {
+      if (!seenIds.add(idKey)) continue;
+    }
+    unique.add(r);
   }
-  return map.values.where(isWaitingForDoctor).toList();
+  return unique.where(isWaitingForDoctor).toList();
 }
 
 /// Doctors whose profile still awaits admin verification.

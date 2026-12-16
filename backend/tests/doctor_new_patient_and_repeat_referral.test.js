@@ -355,6 +355,32 @@ test('Doctor Refer -> Specialist: existing patient, new unregistered patient, du
         assert.equal(patientFlowRes.status, 201, JSON.stringify(patientFlowRes.body));
         assert.equal(patientFlowRes.body.referral.referrerPatientId, IDS.patSelfReferrer);
         assert.equal(patientFlowRes.body.referral.referredPatientName, 'Meera Friend');
+        // 8. Synthetic ref_pat_ ID sent by a quick-select caller for a completed unregistered referral must NOT fail with 400 PATIENT_ACCOUNT_DELETED
+        const syntheticRepeatRes = await requestJson(server, {
+            method: 'POST',
+            path: '/api/v1/referrals',
+            token: docAToken,
+            body: {
+                referredPatientId: `ref_pat_${firstNewRefId}`,
+                referredPatientName: 'Vikram Unregistered',
+                referredPatientMobile: unregisteredMobile,
+                referredPatientAge: '45',
+                referredPatientGender: 'Male',
+                referredPatientCity: 'Hyderabad',
+                referredPatientPincode: '500034',
+                referredPatientLocation: 'Banjara Hills',
+                requiredSpecialist: 'General Medicine',
+                clinicalComplaint: 'Quick-select repeat referral after Completed',
+                doctorId: IDS.docBDentist,
+                autoCreateReferredPatient: false,
+            },
+        });
+        assert.equal(syntheticRepeatRes.status, 201, `Expected 201 when synthetic ref_pat_ ID is passed, got ${syntheticRepeatRes.status}: ${JSON.stringify(syntheticRepeatRes.body)}`);
+        assert.notEqual(syntheticRepeatRes.body.referral.id, firstNewRefId);
+        assert.notEqual(syntheticRepeatRes.body.referral.id, repeatRefId);
+        assert.equal(syntheticRepeatRes.body.referral.referredPatientName, 'Vikram Unregistered');
+        assert.equal(syntheticRepeatRes.body.referral.referredPatientMobile, unregisteredMobile);
+        assert.equal(syntheticRepeatRes.body.referral.referredPatientId || null, null);
     } finally {
         supabaseConfig.supabaseAdmin.from = origFrom;
         supabaseConfig.supabase.auth.getUser = origGetUser;

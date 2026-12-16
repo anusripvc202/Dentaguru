@@ -41,6 +41,7 @@ const dbState = {
             state: 'Telangana',
             pincode: '500034',
             phone: '9000200001',
+            verification_status: 'APPROVED',
             services: ['Cardiology', 'ECG'],
         },
         {
@@ -54,6 +55,7 @@ const dbState = {
             state: 'Karnataka',
             pincode: '560038',
             phone: '9000200002',
+            verification_status: 'APPROVED',
             services: ['Orthodontics', 'Dental Implants'],
         },
     ],
@@ -74,6 +76,7 @@ const dbState = {
             phone: '9000100001',
             status: 'Available',
             is_available: true,
+            verification_status: 'APPROVED',
         },
         {
             id: IDS.dent2,
@@ -91,6 +94,7 @@ const dbState = {
             phone: '9000100002',
             status: 'Available',
             is_available: true,
+            verification_status: 'APPROVED',
         },
     ],
     referrals: [],
@@ -365,6 +369,126 @@ test('Unified Refer a Friend search supports doctor name, speciality, clinic nam
         assert.equal(myRefs.body.referrals.length, 2);
         assert.equal(myRefs.body.referrals.some((r) => r.doctorId === IDS.dent1), true);
         assert.equal(myRefs.body.referrals.some((r) => r.clinicId === IDS.clinicBlr2 && !r.doctorId), true);
+    } finally {
+        await new Promise((resolve) => server.close(resolve));
+    }
+});
+
+test('Unified Refer a Friend search matches doctor mobile, clinic contact number, formatted +91/partial numbers, and excludes inactive/unapproved doctors', async () => {
+    const extraIds = {
+        docPhoneUser: '22222222-2222-4222-8222-222222222291',
+        docPhoneDent: '33333333-3333-4333-8333-333333333391',
+        docInactiveUser: '22222222-2222-4222-8222-222222222292',
+        docInactiveDent: '33333333-3333-4333-8333-333333333392',
+        docPendingUser: '22222222-2222-4222-8222-222222222293',
+        docPendingDent: '33333333-3333-4333-8333-333333333393',
+    };
+
+    dbState.users.push(
+        { id: extraIds.docPhoneUser, name: 'Dr. Ramesh Rao', email: 'ramesh@gshealth.test', phone: '8985732916', role: 'Dentist', status: 'ACTIVE' },
+        { id: extraIds.docInactiveUser, name: 'Dr. Inactive Hidden', email: 'inactive@gshealth.test', phone: '8985700001', role: 'Dentist', status: 'INACTIVE' },
+        { id: extraIds.docPendingUser, name: 'Dr. Pending Unapproved', email: 'pending@gshealth.test', phone: '8985700002', role: 'Dentist', status: 'ACTIVE' },
+    );
+    dbState.dentists.push(
+        {
+            id: extraIds.docPhoneDent,
+            user_id: extraIds.docPhoneUser,
+            name: 'Dr. Ramesh Rao',
+            specialty: 'General Medicine',
+            speciality: 'General Medicine',
+            qualification: 'MBBS, MD',
+            clinic_name: 'Rao Independent Practice',
+            clinic_address: 'Jubilee Hills',
+            city: 'Hyderabad',
+            state: 'Telangana',
+            pincode: '500033',
+            phone: '8985732916',
+            status: 'Available',
+            is_available: true,
+            verification_status: 'APPROVED',
+        },
+        {
+            id: extraIds.docInactiveDent,
+            user_id: extraIds.docInactiveUser,
+            name: 'Dr. Inactive Hidden',
+            specialty: 'Cardiology',
+            clinic_name: 'Hidden Clinic',
+            pincode: '500033',
+            phone: '8985700001',
+            clinic_phone: '8985700001',
+            status: 'Available',
+            is_available: true,
+            verification_status: 'APPROVED',
+        },
+        {
+            id: extraIds.docPendingDent,
+            user_id: extraIds.docPendingUser,
+            name: 'Dr. Pending Unapproved',
+            specialty: 'Cardiology',
+            clinic_name: 'Pending Clinic',
+            pincode: '500033',
+            phone: '8985700002',
+            clinic_phone: '8985700002',
+            status: 'Available',
+            is_available: true,
+            verification_status: 'PENDING_VERIFICATION',
+        },
+    );
+
+    const server = await new Promise((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+        const patientToken = makeToken(dbState.users[0]);
+
+        // 1. Exact doctor mobile search (registered phone fallback without exposing private phone in response)
+        const byDocPhone = await requestJson(server, {
+            method: 'GET',
+            path: '/api/v1/referrals/search?q=8985732916',
+            token: patientToken,
+        });
+        assert.equal(byDocPhone.status, 200);
+        assert.equal(byDocPhone.body.doctors.length, 1);
+        assert.equal(byDocPhone.body.doctors[0].id, extraIds.docPhoneDent);
+        assert.equal(byDocPhone.body.doctors[0].phone, '');
+        assert.equal(byDocPhone.body.doctors[0].personalPhone, undefined);
+
+        // 2. Formatted +91 and spaced doctor mobile search
+        const byFormattedDocPhone = await requestJson(server, {
+            method: 'GET',
+            path: `/api/v1/referrals/search?q=${encodeURIComponent('+91 89857 32916')}`,
+            token: patientToken,
+        });
+        assert.equal(byFormattedDocPhone.status, 200);
+        assert.equal(byFormattedDocPhone.body.doctors.length, 1);
+        assert.equal(byFormattedDocPhone.body.doctors[0].id, extraIds.docPhoneDent);
+
+        // 3. Clinic contact number search (exact, hyphenated, and partial digits)
+        const byClinicPhone = await requestJson(server, {
+            method: 'GET',
+            path: `/api/v1/referrals/search?q=${encodeURIComponent('+91 90002-00002')}`,
+            token: patientToken,
+        });
+        assert.equal(byClinicPhone.status, 200);
+        assert.equal(byClinicPhone.body.clinics.some((c) => c.id === IDS.clinicBlr2), true);
+
+        const byPartialClinicPhone = await requestJson(server, {
+            method: 'GET',
+            path: '/api/v1/referrals/search?q=900020',
+            token: patientToken,
+        });
+        assert.equal(byPartialClinicPhone.status, 200);
+        assert.equal(byPartialClinicPhone.body.clinics.length, 2);
+
+        // 4. Inactive and unapproved doctors must NEVER be returned even on exact mobile prefix search
+        const excludedCheck = await requestJson(server, {
+            method: 'GET',
+            path: '/api/v1/referrals/search?q=898570',
+            token: patientToken,
+        });
+        assert.equal(excludedCheck.status, 200);
+        assert.equal(excludedCheck.body.doctors.length, 0);
     } finally {
         supabaseConfig.supabaseAdmin.from = origSupabaseAdminFrom;
         supabaseConfig.supabase.auth.getUser = origGetUser;

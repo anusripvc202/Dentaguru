@@ -97,6 +97,11 @@ const isClinicRoleString = (role) => {
     return r === 'clinic' || r === 'clinic_admin';
 };
 
+const isSyntheticPatientId = (rawId) => {
+    const s = String(rawId || '').trim().toLowerCase();
+    return s.startsWith('assoc_') || s.startsWith('ref_pat_');
+};
+
 /**
  * Disable HTTP caching/ETag 304 reuse on sensitive user-scoped referral endpoints
  * so switching accounts in a browser never reuses another doctor's cached payload.
@@ -1513,7 +1518,7 @@ exports.createReferral = async (req, res) => {
                 return res.status(400).json({ success: false, message: 'Please select a destination clinic or doctor.' });
             }
 
-            if (explicitReferredPatientId && !explicitReferredPatientId.startsWith('assoc_')) {
+            if (explicitReferredPatientId && !isSyntheticPatientId(explicitReferredPatientId)) {
                 const explicitUserCheck = await User.findById(explicitReferredPatientId).catch(() => null);
                 if (!explicitUserCheck || isPatientAccountDeleted(explicitUserCheck)) {
                     return res.status(400).json({
@@ -1691,7 +1696,7 @@ exports.createReferral = async (req, res) => {
         const cleanMobile = normalizedMobile10 || referredPatientMobile;
 
         // STRICT DELETED PATIENT ACCOUNT VALIDATION (applies to ALL callers — Doctor, Clinic, Patient)
-        if (explicitReferredPatientId && !explicitReferredPatientId.startsWith('assoc_')) {
+        if (explicitReferredPatientId && !isSyntheticPatientId(explicitReferredPatientId)) {
             const explicitUser = await User.findById(explicitReferredPatientId).catch(() => null);
             if (!explicitUser || isPatientAccountDeleted(explicitUser)) {
                 return res.status(400).json({
@@ -1833,7 +1838,7 @@ exports.createReferral = async (req, res) => {
 
         if (existingPatientUser && existingPatientUser.id) {
             linkedPatientId = existingPatientUser.id;
-        } else if (callerIsDoctor && authorizedDoctorPatient?.id && !String(authorizedDoctorPatient.id).startsWith('assoc_')) {
+        } else if (callerIsDoctor && authorizedDoctorPatient?.id && !isSyntheticPatientId(authorizedDoctorPatient.id)) {
             linkedPatientId = authorizedDoctorPatient.id;
         } else if (!callerIsDoctor && !isFriendReferral && autoCreateReferredPatient !== false) {
             // Legacy clinical referral flow: register the referred patient into DB 'users' table
@@ -3170,10 +3175,33 @@ const VALID_REFERRAL_STATUSES = {
     declined: 'Rejected',
     contacted: 'Contacted',
     completed: 'Completed',
+    cancelled: 'Cancelled',
+    canceled: 'Cancelled',
+};
+
+const REFERRAL_TERMINAL_STATUSES = new Set([
+    'completed',
+    'consultation_completed',
+    'rejected',
+    'cancelled',
+    'canceled',
+    'expired',
+]);
+
+const ALLOWED_REFERRAL_TRANSITIONS = {
+    pending: new Set(['Accepted', 'Rejected', 'Contacted', 'Completed', 'Cancelled']),
+    accepted: new Set(['Contacted', 'Completed', 'Cancelled']),
+    consultation_booked: new Set(['Contacted', 'Completed', 'Cancelled']),
+    contacted: new Set(['Completed', 'Cancelled']),
 };
 
 /**
- * 7b. UPDATE REFERRAL STATUS (Supports Pending, Accepted, Rejected, Contacted, Completed)
+ * 7b. UPDATE REFERRAL STATUS
+ * Enforces explicit forward transition validation:
+ *   Pending -> Accepted | Rejected | Contacted | Completed | Cancelled
+ *   Accepted / Consultation_Booked -> Contacted | Completed | Cancelled
+ *   Contacted -> Completed | Cancelled
+ *   Terminal statuses (Completed, Consultation_Completed, Rejected, Cancelled, Expired) -> locked
  */
 exports.updateReferralStatus = async (req, res) => {
     try {
@@ -3183,7 +3211,7 @@ exports.updateReferralStatus = async (req, res) => {
         if (!normalizedStatus) {
             return res.status(400).json({
                 success: false,
-                message: 'Invalid referral status. Allowed values: Pending, Accepted, Rejected, Contacted, Completed.',
+                message: 'Invalid referral status. Allowed values: Pending, Accepted, Rejected, Contacted, Completed, Cancelled.',
             });
         }
 
@@ -3197,19 +3225,37 @@ exports.updateReferralStatus = async (req, res) => {
             return res.status(auth.status || 403).json({ success: false, message: auth.message });
         }
 
-        const currentRefStatus = String(ref.status || '').trim().toLowerCase();
-        if (currentRefStatus === 'completed' || currentRefStatus === 'rejected' || currentRefStatus === 'cancelled') {
+        const currentRefStatus = String(ref.status || 'Pending').trim().toLowerCase();
+        if (REFERRAL_TERMINAL_STATUSES.has(currentRefStatus)) {
             return res.status(409).json({
                 success: false,
                 code: 'REFERRAL_ALREADY_FINALIZED',
-                message: `Cannot accept a referral that is already ${ref.status}.`
+                message: `Cannot change status because referral is already finalized as '${ref.status}'.`
             });
         }
-        if (currentRefStatus === 'accepted') {
+        if (currentRefStatus === 'accepted' && normalizedStatus === 'Accepted') {
             return res.status(409).json({
                 success: false,
                 code: 'REFERRAL_ALREADY_ACCEPTED',
                 message: 'This referral has already been accepted.'
+            });
+        }
+        if (currentRefStatus === normalizedStatus.toLowerCase()) {
+            return res.status(409).json({
+                success: false,
+                code: 'REFERRAL_STATUS_UNCHANGED',
+                message: `Referral is already marked "${normalizedStatus}".`
+            });
+        }
+
+        const allowedNext = ALLOWED_REFERRAL_TRANSITIONS[currentRefStatus];
+        if (allowedNext && !allowedNext.has(normalizedStatus)) {
+            return res.status(409).json({
+                success: false,
+                code: 'INVALID_STATUS_TRANSITION',
+                fromStatus: ref.status,
+                toStatus: normalizedStatus,
+                message: `Invalid referral status transition from '${ref.status}' to '${normalizedStatus}'.`
             });
         }
 

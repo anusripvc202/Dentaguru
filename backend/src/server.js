@@ -209,6 +209,12 @@ function startServer() {
         if (isOnScreenOtpTestMode()) {
             console.log('🧪 [On-Screen OTP Testing Mode] ACTIVE — Real SMS hard-blocked; Supabase RPC storage enforced.');
         }
+        try {
+            const { District } = require('./models/Schemas');
+            if (District && typeof District.ensureHydrated === 'function') {
+                District.ensureHydrated().catch(() => { });
+            }
+        } catch (_) { }
 
         // Keep-Alive Auto-Ping Service (disabled in local dev and on Always-On Starter hosting)
         const keepAliveUrl = resolveKeepAliveUrl(process.env);

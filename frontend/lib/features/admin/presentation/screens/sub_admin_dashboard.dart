@@ -66,15 +66,26 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
       _isBackgroundSyncing = true;
       try {
         await _service.syncAllDataFromApi();
+        await _refreshOverviewAppointmentsQuietly();
       } finally {
         _isBackgroundSyncing = false;
       }
     });
 
     // Supabase Realtime Listener
+    unawaited(_initSubAdminRealtime());
+
+    _refreshOverviewData();
+  }
+
+  Future<void> _initSubAdminRealtime() async {
+    try {
+      await SessionService().bindRealtimeSession();
+    } catch (_) {}
+    if (!mounted) return;
     try {
       _realtimeChannel = Supabase.instance.client
-          .channel('sub_admin_realtime')
+          .channel('sub_admin_realtime_${DateTime.now().millisecondsSinceEpoch}')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
@@ -85,8 +96,51 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
           )
           .subscribe();
     } catch (_) {}
+  }
 
-    _refreshOverviewData();
+  Future<void> _refreshOverviewAppointmentsQuietly() async {
+    if (!_service.hasPermission(AppPermissions.appointmentView)) return;
+    try {
+      final items = await _loadScopedOverviewAppointments();
+      if (!mounted) return;
+      setState(() => _overviewAppointments = items);
+    } catch (_) {}
+  }
+
+  Future<List<AdminAppointmentItem>> _loadScopedOverviewAppointments() async {
+    final rows = await ApiService().fetchAllAppointmentsForAdmin();
+    final allowedRows = rows.whereType<Map>().where((r) {
+      final patObj = r['patient'] is Map
+          ? r['patient'] as Map
+          : (r['users'] is Map ? r['users'] as Map : const {});
+      final pid = (r['patient_id'] ?? r['patientId'] ?? patObj['id'] ?? '').toString();
+      final pPhone = (r['patient_phone'] ?? r['phone'] ?? patObj['phone'] ?? '').toString();
+      final pDistId = (r['patientDistrictId'] ?? r['patient_district_id'] ?? patObj['districtId'] ?? patObj['district_id'] ?? '').toString();
+      final pDist = (r['patientDistrict'] ?? r['patient_district'] ?? patObj['district'] ?? '').toString();
+      final pCity = (r['patientCity'] ?? r['patient_city'] ?? patObj['city'] ?? '').toString();
+      final pState = (r['patientState'] ?? r['patient_state'] ?? patObj['state'] ?? '').toString();
+      final pPin = (r['patientPincode'] ?? r['patient_pincode'] ?? patObj['pincode'] ?? '').toString();
+      return _service.isPatientRecordOrAppointmentAllowed(
+        patientId: pid,
+        patientPhone: pPhone,
+        districtId: pDistId,
+        district: pDist,
+        city: pCity,
+        state: pState,
+        pincode: pPin,
+      );
+    }).toList();
+    return deduplicateAdminAppointments(
+      allowedRows
+          .map(
+            (r) => AdminAppointmentItem.fromRow(
+              r,
+              patients: _service.getPatientsForCurrentRole(),
+              doctors: _service.allDoctors,
+            ),
+          )
+          .toList(),
+    );
   }
 
   Future<void> _refreshOverviewData() async {
@@ -102,39 +156,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
       await _service.syncAllDataFromApi(forceRefresh: true);
       List<AdminAppointmentItem> items = const [];
       if (_service.hasPermission(AppPermissions.appointmentView)) {
-        final rows = await ApiService().fetchAllAppointmentsForAdmin();
-        final allowedRows = rows.whereType<Map>().where((r) {
-          final patObj = r['patient'] is Map
-              ? r['patient'] as Map
-              : (r['users'] is Map ? r['users'] as Map : const {});
-          final pid = (r['patient_id'] ?? r['patientId'] ?? patObj['id'] ?? '').toString();
-          final pPhone = (r['patient_phone'] ?? r['phone'] ?? patObj['phone'] ?? '').toString();
-          final pDistId = (r['patientDistrictId'] ?? r['patient_district_id'] ?? patObj['districtId'] ?? patObj['district_id'] ?? '').toString();
-          final pDist = (r['patientDistrict'] ?? r['patient_district'] ?? patObj['district'] ?? '').toString();
-          final pCity = (r['patientCity'] ?? r['patient_city'] ?? patObj['city'] ?? '').toString();
-          final pState = (r['patientState'] ?? r['patient_state'] ?? patObj['state'] ?? '').toString();
-          final pPin = (r['patientPincode'] ?? r['patient_pincode'] ?? patObj['pincode'] ?? '').toString();
-          return _service.isPatientRecordOrAppointmentAllowed(
-            patientId: pid,
-            patientPhone: pPhone,
-            districtId: pDistId,
-            district: pDist,
-            city: pCity,
-            state: pState,
-            pincode: pPin,
-          );
-        }).toList();
-        items = deduplicateAdminAppointments(
-          allowedRows
-              .map(
-                (r) => AdminAppointmentItem.fromRow(
-                  r,
-                  patients: _service.getPatientsForCurrentRole(),
-                  doctors: _service.allDoctors,
-                ),
-              )
-              .toList(),
-        );
+        items = await _loadScopedOverviewAppointments();
       }
       if (!mounted) return;
       setState(() {
@@ -1096,11 +1118,15 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                   followUpNote: noteCtrl.text.trim(),
                 );
                 final ok = res['success'] == true;
-                if (dCtx.mounted) Navigator.of(dCtx).pop();
+                if (ok && dCtx.mounted) Navigator.of(dCtx).pop();
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(ok ? 'Status updated to $selectedStage' : 'Failed to update status'),
+                      content: Text(
+                        ok
+                            ? 'Status updated to $selectedStage'
+                            : (res['message']?.toString() ?? 'Failed to update status'),
+                      ),
                       backgroundColor: ok ? const Color(0xFF012A58) : const Color(0xFFFE3434),
                     ),
                   );
@@ -1650,19 +1676,49 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
     );
   }
 
+  static bool _isLockedAssignmentStatus(String rawStatus) {
+    final normalized = rawStatus.trim().toUpperCase().replaceAll(' ', '_');
+    return normalized == 'COMPLETED' ||
+        normalized == 'CLOSED' ||
+        normalized == 'CANCELLED' ||
+        normalized == 'CANCELED' ||
+        normalized == 'RESOLVED' ||
+        normalized == 'DENTIST_ACCEPTED' ||
+        normalized == 'CONFIRMED';
+  }
+
+  static bool _isDoctorEligibleForAssignment(DoctorModel d) {
+    if (d.isAccountDeleted) return false;
+    final v = d.verificationStatus.trim().toUpperCase();
+    return v == 'APPROVED' || v == 'VERIFIED';
+  }
+
   void _showAssignDoctorModal(BuildContext context, PatientConsultationRequest req) {
-    DoctorModel? selectedDoctor = _service.allDoctors.isNotEmpty ? _service.allDoctors.first : null;
+    if (_isLockedAssignmentStatus(req.status)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Cannot assign or reassign this request because its status is "${req.status}".'),
+          backgroundColor: const Color(0xFFFE3434),
+        ),
+      );
+      return;
+    }
+
+    final eligibleAllDoctors = _service.allDoctors.where(_isDoctorEligibleForAssignment).toList();
+    DoctorModel? selectedDoctor = eligibleAllDoctors.isNotEmpty ? eligibleAllDoctors.first : null;
     String searchKeyword = '';
     String pincodeFilter = req.getDisplayPincode(_service.allPatients);
+    final pincodeCtrl = TextEditingController(text: pincodeFilter);
     final notesCtrl = TextEditingController(text: 'Assigned for specialized medical evaluation.');
     bool isSubmitting = false;
+    bool confirmUnavailableChecked = false;
 
     showDialog(
       context: context,
       builder: (dialogCtx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
-            final doctors = _service.allDoctors.where((d) {
+            final doctors = eligibleAllDoctors.where((d) {
               final search = searchKeyword.toLowerCase();
               final matchesKeyword = search.isEmpty ||
                   d.name.toLowerCase().contains(search) ||
@@ -1677,12 +1733,13 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
 
             final displayCity = req.getDisplayCity(_service.allPatients);
             final displayPincode = req.getDisplayPincode(_service.allPatients);
+            final isSelectedDocUnavailable = selectedDoctor != null && !selectedDoctor!.isAvailable;
 
             return Dialog(
               backgroundColor: Colors.white,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
               child: Container(
-                constraints: const BoxConstraints(maxWidth: 520, maxHeight: 620),
+                constraints: const BoxConstraints(maxWidth: 520, maxHeight: 660),
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1719,7 +1776,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                         SizedBox(
                           width: 120,
                           child: TextField(
-                            controller: TextEditingController(text: pincodeFilter),
+                            controller: pincodeCtrl,
                             onChanged: (v) => setModalState(() => pincodeFilter = v),
                             style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w500),
                             cursorColor: AppTheme.primaryBlue,
@@ -1737,7 +1794,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                     const SizedBox(height: 10),
                     Expanded(
                       child: doctors.isEmpty
-                          ? const Center(child: Text('No matching doctors found.', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)))
+                          ? const Center(child: Text('No eligible verified doctors found.', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)))
                           : ListView.separated(
                               itemCount: doctors.length,
                               separatorBuilder: (_, __) => const SizedBox(height: 8),
@@ -1746,7 +1803,10 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                                 final isSelected = selectedDoctor?.id == doc.id;
                                 return InkWell(
                                   borderRadius: BorderRadius.circular(10),
-                                  onTap: () => setModalState(() => selectedDoctor = doc),
+                                  onTap: () => setModalState(() {
+                                    selectedDoctor = doc;
+                                    confirmUnavailableChecked = false;
+                                  }),
                                   child: Container(
                                     padding: const EdgeInsets.all(10),
                                     decoration: BoxDecoration(
@@ -1780,6 +1840,39 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                             ),
                     ),
                     const SizedBox(height: 10),
+                    if (isSelectedDocUnavailable) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBEB),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFF59E0B)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Warning: ${selectedDoctor!.name} is currently unavailable (${selectedDoctor!.status}).',
+                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                            ),
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              value: confirmUnavailableChecked,
+                              onChanged: isSubmitting
+                                  ? null
+                                  : (v) => setModalState(() => confirmUnavailableChecked = v == true),
+                              title: const Text(
+                                'Proceed despite unavailable status',
+                                style: TextStyle(fontSize: 11, color: Color(0xFF78350F), fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     TextField(
                       controller: notesCtrl,
                       style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w500),
@@ -1804,16 +1897,28 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                               padding: const EdgeInsets.symmetric(vertical: 11),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
-                            onPressed: (selectedDoctor == null || isSubmitting)
+                            onPressed: (selectedDoctor == null || isSubmitting || (isSelectedDocUnavailable && !confirmUnavailableChecked))
                                 ? null
                                 : () async {
                                     setModalState(() => isSubmitting = true);
-                                    await _service.assignDoctorToRequest(
+                                    final assignRes = await _service.assignDoctorToRequest(
                                       requestId: req.id,
                                       doctor: selectedDoctor!,
                                       adminNotes: notesCtrl.text.trim(),
+                                      confirmUnavailable: confirmUnavailableChecked,
                                     );
                                     setModalState(() => isSubmitting = false);
+                                    if (assignRes['success'] != true) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text((assignRes['message'] ?? 'Failed to assign doctor.').toString()),
+                                            backgroundColor: const Color(0xFFFE3434),
+                                          ),
+                                        );
+                                      }
+                                      return;
+                                    }
 
                                     String rawPhone = req.patientPhone.replaceAll(RegExp(r'[^0-9]'), '');
                                     if (rawPhone.startsWith('0') && rawPhone.length == 11) {
@@ -1854,16 +1959,28 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                               padding: const EdgeInsets.symmetric(vertical: 11),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
-                            onPressed: (selectedDoctor == null || isSubmitting)
+                            onPressed: (selectedDoctor == null || isSubmitting || (isSelectedDocUnavailable && !confirmUnavailableChecked))
                                 ? null
                                 : () async {
                                     setModalState(() => isSubmitting = true);
-                                    await _service.assignDoctorToRequest(
+                                    final assignRes = await _service.assignDoctorToRequest(
                                       requestId: req.id,
                                       doctor: selectedDoctor!,
                                       adminNotes: notesCtrl.text.trim(),
+                                      confirmUnavailable: confirmUnavailableChecked,
                                     );
                                     setModalState(() => isSubmitting = false);
+                                    if (assignRes['success'] != true) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text((assignRes['message'] ?? 'Failed to assign doctor.').toString()),
+                                            backgroundColor: const Color(0xFFFE3434),
+                                          ),
+                                        );
+                                      }
+                                      return;
+                                    }
 
                                     String rawPhone = req.patientPhone.replaceAll(RegExp(r'[^0-9]'), '');
                                     if (rawPhone.startsWith('0') && rawPhone.length == 11) {
@@ -1901,16 +2018,28 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                             padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                           ),
-                          onPressed: (selectedDoctor == null || isSubmitting)
+                          onPressed: (selectedDoctor == null || isSubmitting || (isSelectedDocUnavailable && !confirmUnavailableChecked))
                               ? null
                               : () async {
                                   setModalState(() => isSubmitting = true);
-                                  await _service.assignDoctorToRequest(
+                                  final assignRes = await _service.assignDoctorToRequest(
                                     requestId: req.id,
                                     doctor: selectedDoctor!,
                                     adminNotes: notesCtrl.text.trim(),
+                                    confirmUnavailable: confirmUnavailableChecked,
                                   );
                                   setModalState(() => isSubmitting = false);
+                                  if (assignRes['success'] != true) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text((assignRes['message'] ?? 'Failed to assign doctor.').toString()),
+                                          backgroundColor: const Color(0xFFFE3434),
+                                        ),
+                                      );
+                                    }
+                                    return;
+                                  }
                                   if (!dialogCtx.mounted) return;
                                   Navigator.of(dialogCtx).pop();
                                   if (context.mounted) {

@@ -51,6 +51,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
   String? _newTimeSlot;
   bool _isProcessing = false;
   String? _errorMessage;
+  List<Map<String, dynamic>> _assignmentTimeline = const [];
 
   static const List<String> _timeSlots = [
     '09:30 AM',
@@ -71,6 +72,27 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
     if (widget.appointment.confirmedTimeSlot != null && widget.appointment.confirmedTimeSlot!.isNotEmpty) {
       _newTimeSlot = widget.appointment.confirmedTimeSlot;
     }
+    if (widget.initialMode == AppointmentManagementMode.details) {
+      _loadAssignmentHistoryIfAvailable();
+    }
+  }
+
+  Future<void> _loadAssignmentHistoryIfAvailable() async {
+    final req = widget.appointment;
+    final pId = (req.patientId ?? _patientService.currentPatient.id).trim();
+    final uuidRe = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+    if (pId.isEmpty || !uuidRe.hasMatch(pId)) return;
+    final rows = await _patientService.fetchPatientAssignmentTimeline(pId);
+    if (!mounted || rows.isEmpty) return;
+    final reqId = req.id.trim();
+    final matched = uuidRe.hasMatch(reqId)
+        ? rows.where((r) => (r['request_id'] ?? '').toString().trim() == reqId).toList()
+        : rows;
+    final effective = matched.isNotEmpty ? matched : rows;
+    if (effective.length <= 1) return; // Show history section whenever there was a doctor change / timeline
+    setState(() {
+      _assignmentTimeline = effective;
+    });
   }
 
   String _formatDate(String? raw) {
@@ -236,11 +258,19 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      req.assignedDoctorName ?? 'Attending Specialist',
+                      req.displayDoctorName.isNotEmpty
+                          ? req.displayDoctorName
+                          : (req.assignedDoctorName?.trim().isNotEmpty == true
+                              ? req.assignedDoctorName!.trim()
+                              : 'Attending Specialist'),
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF012A58)),
                     ),
                     Text(
-                      req.assignedDoctorClinic ?? 'GS HEALTH Clinic',
+                      req.displayDoctorClinic.isNotEmpty
+                          ? req.displayDoctorClinic
+                          : (req.assignedDoctorClinic?.trim().isNotEmpty == true
+                              ? req.assignedDoctorClinic!.trim()
+                              : 'GS HEALTH Clinic'),
                       style: const TextStyle(fontSize: 11.5, color: Color(0xFF012A58)),
                     ),
                   ],
@@ -345,6 +375,98 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                     ),
                   ],
                 ),
+              ],
+            ),
+          ),
+        ],
+        if (_assignmentTimeline.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Container(
+            key: const Key('patient_assignment_history_section'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.history_rounded, size: 15, color: AppTheme.gsNavy),
+                    SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Doctor Assignment History',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ..._assignmentTimeline.asMap().entries.map((entry) {
+                  final idx = entry.key;
+                  final item = entry.value;
+                  final isLatest = idx == _assignmentTimeline.length - 1;
+                  final docName = (item['doctor_name'] ?? item['dentist_name'] ?? 'Assigned Doctor').toString();
+                  final prevDoc = (item['previous_doctor_name'] ?? item['previous_dentist_name'] ?? '').toString().trim();
+                  final reason = (item['assignment_reason'] ?? item['reason'] ?? '').toString().trim();
+                  return Padding(
+                    padding: EdgeInsets.only(bottom: isLatest ? 0 : 8),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          margin: const EdgeInsets.only(top: 4),
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: isLatest ? const Color(0xFF16A34A) : const Color(0xFF94A3B8),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                prevDoc.isNotEmpty ? '$prevDoc → $docName' : docName,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: isLatest ? FontWeight.w700 : FontWeight.w600,
+                                  color: AppTheme.textDark,
+                                ),
+                              ),
+                              if (reason.isNotEmpty)
+                                Text(
+                                  reason,
+                                  style: const TextStyle(fontSize: 11, color: AppTheme.textMedium),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: isLatest ? const Color(0xFFDCFCE7) : const Color(0xFFE2E8F0),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            isLatest ? 'Current' : 'Previous',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: isLatest ? const Color(0xFF15803D) : const Color(0xFF475569),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
               ],
             ),
           ),

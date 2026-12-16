@@ -574,15 +574,20 @@ const User = {
                     delete meta.revokedBefore;
                 }
 
-                await supabaseAdmin.from('users').update({ device_token: JSON.stringify(meta) }).eq('id', id);
+                const metaRes = await supabaseAdmin.from('users').update({ device_token: JSON.stringify(meta) }).eq('id', id).select().maybeSingle();
 
-                if (updatedData) {
+                if (updatedData && !metaRes.error) {
                     updatedData.device_token = JSON.stringify(meta);
+                } else if (!updatedData && !metaRes.error && metaRes.data && Object.keys(dbPayload).length === 0) {
+                    updatedData = metaRes.data;
                 }
             } catch (_) { }
         }
 
-        updatedData = _unpackUserRecord(updatedData || await this.findById(id));
+        if (!updatedData) {
+            return null;
+        }
+        updatedData = _unpackUserRecord(updatedData);
         if (updatedData) {
             if (updateData.status) updatedData.status = String(updateData.status).trim().toUpperCase();
             if (updateData.permissions) updatedData.permissions = updateData.permissions;
@@ -671,6 +676,23 @@ const _inMemoryDistricts = DEFAULT_DISTRICTS.map(d => ({
     updated_at: new Date().toISOString()
 }));
 
+let _districtsHydratedFromDb = false;
+let _districtsHydrationPromise = null;
+
+function _resetDistrictCacheForTest() {
+    _districtsHydratedFromDb = false;
+    _districtsHydrationPromise = null;
+    _inMemoryDistricts.length = 0;
+    for (const d of DEFAULT_DISTRICTS) {
+        _inMemoryDistricts.push({
+            ...d,
+            legacy_id: d.id,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+        });
+    }
+}
+
 function _syncDistrictToMemory(row) {
     if (!row || !row.name) return row;
     const idx = _inMemoryDistricts.findIndex(
@@ -686,19 +708,61 @@ function _syncDistrictToMemory(row) {
 }
 
 const District = {
-    async find(query = {}) {
-        try {
-            let req = supabaseAdmin.from('districts').select('*');
-            if (query.is_active !== undefined) req = req.eq('is_active', query.is_active);
-            if (query.state) req = req.eq('state', query.state);
-            req = req.order('name', { ascending: true });
-            const { data, error } = await req;
-            if (!error && data && data.length > 0) {
-                for (const row of data) {
-                    _syncDistrictToMemory(row);
+    async ensureHydrated({ forceRefresh = false } = {}) {
+        if (_districtsHydratedFromDb && !forceRefresh) {
+            return _inMemoryDistricts;
+        }
+        if (_districtsHydrationPromise) {
+            return _districtsHydrationPromise;
+        }
+        _districtsHydrationPromise = (async () => {
+            try {
+                const { data, error } = await supabaseAdmin
+                    .from('districts')
+                    .select('*')
+                    .order('name', { ascending: true });
+                if (!error && Array.isArray(data) && data.length > 0) {
+                    for (const row of data) {
+                        _syncDistrictToMemory(row);
+                    }
+                    _districtsHydratedFromDb = true;
                 }
+            } catch (_) {
+                // Preserve unhydrated flag on transient DB failure so later requests can recover
+            } finally {
+                _districtsHydrationPromise = null;
             }
-        } catch (_) { }
+            return _inMemoryDistricts;
+        })();
+        return _districtsHydrationPromise;
+    },
+
+    isCacheHydrated() {
+        return _districtsHydratedFromDb;
+    },
+
+    _resetCacheForTest() {
+        _resetDistrictCacheForTest();
+    },
+
+    async find(query = {}) {
+        const isUnfiltered = query.is_active === undefined && !query.state && !query.search;
+        if (isUnfiltered) {
+            await this.ensureHydrated({ forceRefresh: true });
+        } else {
+            try {
+                let req = supabaseAdmin.from('districts').select('*');
+                if (query.is_active !== undefined) req = req.eq('is_active', query.is_active);
+                if (query.state) req = req.eq('state', query.state);
+                req = req.order('name', { ascending: true });
+                const { data, error } = await req;
+                if (!error && data && data.length > 0) {
+                    for (const row of data) {
+                        _syncDistrictToMemory(row);
+                    }
+                }
+            } catch (_) { }
+        }
 
         // Return merged district list from synced memory store
         let list = [..._inMemoryDistricts];
@@ -1003,6 +1067,33 @@ const District = {
             pincode: patientOrRecord.pincode || patientOrRecord.postal_code || patientOrRecord.patientPincode || patientOrRecord.patient_pincode,
             device_token: patientOrRecord.device_token
         });
+    },
+
+    /**
+     * Async-safe district resolution for request handlers:
+     * 1. Hydrates canonical districts once via single-flight DB query on cold start.
+     * 2. Falls back to District.findById(uuid) if a valid UUID wasn't in the initial cache.
+     */
+    async resolvePatientDistrictStrictAsync(patientOrRecord = {}) {
+        await this.ensureHydrated();
+        let resolved = this.resolvePatientDistrictStrict(patientOrRecord);
+        const rawId = patientOrRecord && typeof patientOrRecord === 'object'
+            ? String(
+                patientOrRecord.districtId ||
+                patientOrRecord.district_id ||
+                patientOrRecord.patientDistrictId ||
+                patientOrRecord.patient_district_id ||
+                ''
+            ).trim()
+            : '';
+        const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if ((!resolved || !resolved.isVerified) && rawId && UUID_RE.test(rawId)) {
+            const fetched = await this.findById(rawId).catch(() => null);
+            if (fetched) {
+                resolved = this.resolvePatientDistrictStrict(patientOrRecord);
+            }
+        }
+        return resolved;
     }
 };
 
@@ -1683,38 +1774,62 @@ const Clinic = {
     async findByIdAndUpdate(id, updateData) {
         if (!id) return null;
         const payload = { ...updateData, updated_at: new Date().toISOString() };
-        try {
-            const { data, error } = await supabaseAdmin.from('clinics').update(payload).eq('id', id).select().maybeSingle();
-            if (!error && data) return _hydrateClinicRecord(data);
-            if (error) {
-                // Step 1 fallback: strip district/country/place_id if those columns are not yet migrated
-                const midPayload = { ...payload };
-                delete midPayload.district;
-                delete midPayload.country;
-                delete midPayload.place_id;
-                const mid = await supabaseAdmin.from('clinics').update(midPayload).eq('id', id).select().maybeSingle();
-                if (!mid.error && mid.data) {
-                    return _hydrateClinicRecord({ ...mid.data, ...updateData });
-                }
-                // Pre-Migration-06 schema fallback: strip unmigrated optional columns and retry
-                const safePayload = { ...midPayload };
-                delete safePayload.clinic_address;
-                delete safePayload.city;
-                delete safePayload.state;
-                delete safePayload.pincode;
-                delete safePayload.latitude;
-                delete safePayload.longitude;
-                delete safePayload.cover_image_url;
-                delete safePayload.is_featured;
-                delete safePayload.featured_plan;
-                delete safePayload.department_ids;
-                const fb = await supabaseAdmin.from('clinics').update(safePayload).eq('id', id).select().maybeSingle();
-                if (!fb.error && fb.data) {
-                    return _hydrateClinicRecord({ ...fb.data, ...updateData });
-                }
+        const { data, error } = await supabaseAdmin.from('clinics').update(payload).eq('id', id).select().maybeSingle();
+        if (!error && data) return _hydrateClinicRecord(data);
+        if (error) {
+            const errMsg = String(error.message || '').toLowerCase();
+            const isMissingCol = error.code === '42703' || error.code === 'PGRST204' ||
+                errMsg.includes('column') || errMsg.includes('schema cache');
+            if (!isMissingCol) {
+                throw new Error(error.message || 'Failed to update clinic record.');
             }
-        } catch (_) { }
-        return await this.findById(id);
+            // Step 1 fallback: strip district/country/place_id if those columns are not yet migrated
+            const midPayload = { ...payload };
+            delete midPayload.district;
+            delete midPayload.country;
+            delete midPayload.place_id;
+            const mid = await supabaseAdmin.from('clinics').update(midPayload).eq('id', id).select().maybeSingle();
+            if (!mid.error && mid.data) {
+                return _hydrateClinicRecord(mid.data);
+            }
+            const midMsg = String(mid.error?.message || '').toLowerCase();
+            const isMidMissingCol = !mid.error || mid.error.code === '42703' || mid.error.code === 'PGRST204' ||
+                midMsg.includes('column') || midMsg.includes('schema cache');
+            if (!isMidMissingCol) {
+                throw new Error(mid.error.message || 'Failed to update clinic record.');
+            }
+            // Step 2 fallback: keep city/pincode/latitude/longitude when present (as in Staging),
+            // stripping only unmigrated columns (clinic_address, state, cover_image_url, featured, department_ids).
+            const partialMigratedPayload = { ...midPayload };
+            delete partialMigratedPayload.clinic_address;
+            delete partialMigratedPayload.state;
+            delete partialMigratedPayload.cover_image_url;
+            delete partialMigratedPayload.is_featured;
+            delete partialMigratedPayload.featured_plan;
+            delete partialMigratedPayload.department_ids;
+            const partialRes = await supabaseAdmin.from('clinics').update(partialMigratedPayload).eq('id', id).select().maybeSingle();
+            if (!partialRes.error && partialRes.data) {
+                return _hydrateClinicRecord(partialRes.data);
+            }
+            const partialMsg = String(partialRes.error?.message || '').toLowerCase();
+            const isPartialMissingCol = !partialRes.error || partialRes.error.code === '42703' || partialRes.error.code === 'PGRST204' ||
+                partialMsg.includes('column') || partialMsg.includes('schema cache');
+            if (!isPartialMissingCol) {
+                throw new Error(partialRes.error.message || 'Failed to update clinic record.');
+            }
+            // Step 3 pre-Migration-06 minimal schema fallback
+            const safePayload = { ...partialMigratedPayload };
+            delete safePayload.city;
+            delete safePayload.pincode;
+            delete safePayload.latitude;
+            delete safePayload.longitude;
+            const fb = await supabaseAdmin.from('clinics').update(safePayload).eq('id', id).select().maybeSingle();
+            if (!fb.error && fb.data) {
+                return _hydrateClinicRecord(fb.data);
+            }
+            throw new Error(fb.error?.message || partialRes.error?.message || mid.error?.message || error.message || 'Failed to update clinic record.');
+        }
+        return null;
     }
 };
 
@@ -2400,7 +2515,7 @@ const Dentist = {
     async findOne(query) {
         if (!query) return null;
         try {
-            let req = supabaseAdmin.from('dentists').select('*, users(id, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)');
+            let req = supabaseAdmin.from('dentists').select('*, users(id, status, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)');
             if (query.$or && Array.isArray(query.$or)) {
                 const conds = [];
                 for (const item of query.$or) {
@@ -2457,7 +2572,7 @@ const Dentist = {
 
     async find(query = {}) {
         try {
-            let req = supabaseAdmin.from('dentists').select('*, users(id, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)');
+            let req = supabaseAdmin.from('dentists').select('*, users(id, status, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)');
             // Apply direct dentists table filters
             if (query.state) {
                 req = req.ilike('state', `%${query.state}%`);
@@ -2519,12 +2634,19 @@ const Dentist = {
                 return await this.findOne({ $or: [{ name: str }, { email: str }] });
             }
             const { data, error } = await supabaseAdmin.from('dentists')
-                .select('*, users(name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(clinic_name, location, latitude, longitude)')
+                .select('*, users(id, status, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(clinic_name, location, latitude, longitude)')
                 .or(`id.eq.${str},user_id.eq.${str}`)
                 .maybeSingle();
             if (error || !data) {
                 const simple = await supabaseAdmin.from('dentists').select('*').or(`id.eq.${str},user_id.eq.${str}`).maybeSingle();
-                return _hydrateDentistConsultationModes(simple.data || null);
+                const simpleData = simple.data || null;
+                if (simpleData && !simpleData.users && simpleData.user_id) {
+                    simpleData.users = await User.findById(simpleData.user_id).catch(() => null);
+                }
+                return _hydrateDentistConsultationModes(simpleData);
+            }
+            if (data.users) {
+                data.users = _unpackUserRecord(data.users);
             }
             return _hydrateDentistConsultationModes(data);
         } catch (_) {
@@ -3003,6 +3125,7 @@ const Appointment = {
             ...(appData.actual_end_at ? { actual_end_at: appData.actual_end_at } : {}),
             ...(appData.finished_early !== undefined ? { finished_early: Boolean(appData.finished_early) } : {}),
             ...(appData.released_slot_id ? { released_slot_id: appData.released_slot_id } : {}),
+            ...(appData.request_id ? { request_id: appData.request_id } : {}),
         };
 
         try {
@@ -3022,13 +3145,17 @@ const Appointment = {
                     dentist_id: dentistId,
                     clinic_id: clinicId,
                     appointment_date: apptDateTs,
+                    time_slot: timeSlot,
                     status: statusVal,
                     type: mode,
                     notes: treatmentName
                 };
                 const { data: d2, error: e2 } = await supabaseAdmin.from('appointments').insert(legacyPayload).select().single();
-                if (e2) throw e2;
-                return d2;
+                if (!e2 && d2) return d2;
+                const { time_slot: _omitTimeSlot, ...minimalLegacyPayload } = legacyPayload;
+                const { data: d3, error: e3 } = await supabaseAdmin.from('appointments').insert(minimalLegacyPayload).select().single();
+                if (e3) throw e3;
+                return d3;
             }
         } catch (err) {
             console.error('❌ Supabase Appointment Insert Error:', err.message);
@@ -4312,7 +4439,7 @@ const PatientProblemRequest = {
     async create(reqData) {
         const patientId = await resolveUserUuid(reqData.patient_id || reqData.patientId);
         const suggestedDentistId = reqData.suggested_dentist_id || reqData.suggestedDentistId ? await resolveDentistUuid(reqData.suggested_dentist_id || reqData.suggestedDentistId) : null;
-        const payload = {
+        const basePayload = {
             patient_id: patientId,
             patient_name: reqData.patient_name || reqData.patientName || null,
             patient_phone: reqData.patient_phone || reqData.patientPhone || null,
@@ -4328,29 +4455,42 @@ const PatientProblemRequest = {
             suggested_dentist_id: suggestedDentistId,
             admin_notes: reqData.admin_notes || reqData.adminNotes || null
         };
+        const rawDistId = reqData.district_id || reqData.districtId || null;
+        const richPayload = {
+            ...basePayload,
+            ...(reqData.specialty || reqData.speciality ? { specialty: String(reqData.specialty || reqData.speciality).trim() } : {}),
+            ...(reqData.district ? { district: String(reqData.district).trim() } : {}),
+            ...(rawDistId && isUUID(String(rawDistId).trim()) ? { district_id: String(rawDistId).trim() } : {}),
+        };
         try {
-            const { data, error } = await supabaseAdmin.from('patient_problem_requests').insert(payload).select().single();
+            const { data, error } = await supabaseAdmin.from('patient_problem_requests').insert(richPayload).select().single();
             if (error) throw error;
             return data;
-        } catch (err) {
-            // Fallback if some columns don't exist in schema
-            const safePayload = {
-                patient_id: patientId,
-                problem_category: reqData.problem_category || reqData.problemCategory || 'General Medical Consultation',
-                problem_description: reqData.problem_description || reqData.problemDescription || '',
-                symptoms: reqData.symptoms || '',
-                preferred_location: reqData.preferred_location || reqData.preferredLocation || null,
-                attachments: reqData.attachments || [],
-                status: reqData.status || (suggestedDentistId ? 'DENTIST_ASSIGNED' : 'PENDING_ADMIN_REVIEW'),
-                suggested_dentist_id: suggestedDentistId,
-                admin_notes: reqData.admin_notes || reqData.adminNotes || null
-            };
-            const { data, error } = await supabaseAdmin.from('patient_problem_requests').insert(safePayload).select().single();
-            if (error) {
-                console.error('❌ Supabase PatientProblemRequest Insert Error:', error.message);
-                throw error;
+        } catch (_richErr) {
+            try {
+                const { data, error } = await supabaseAdmin.from('patient_problem_requests').insert(basePayload).select().single();
+                if (error) throw error;
+                return data;
+            } catch (err) {
+                // Fallback if city/pincode/state columns don't exist in legacy schema
+                const safePayload = {
+                    patient_id: patientId,
+                    problem_category: reqData.problem_category || reqData.problemCategory || 'General Medical Consultation',
+                    problem_description: reqData.problem_description || reqData.problemDescription || '',
+                    symptoms: reqData.symptoms || '',
+                    preferred_location: reqData.preferred_location || reqData.preferredLocation || null,
+                    attachments: reqData.attachments || [],
+                    status: reqData.status || (suggestedDentistId ? 'DENTIST_ASSIGNED' : 'PENDING_ADMIN_REVIEW'),
+                    suggested_dentist_id: suggestedDentistId,
+                    admin_notes: reqData.admin_notes || reqData.adminNotes || null
+                };
+                const { data, error } = await supabaseAdmin.from('patient_problem_requests').insert(safePayload).select().single();
+                if (error) {
+                    console.error('❌ Supabase PatientProblemRequest Insert Error:', error.message);
+                    throw error;
+                }
+                return data;
             }
-            return data;
         }
     },
 
@@ -4394,23 +4534,10 @@ const PatientProblemRequest = {
             }
 
             if (dList.length > 0) {
-                let suggestedReqIds = [];
-                try {
-                    const conds = dList.map(id => `dentist_id.eq.${id}`).join(',');
-                    const { data: sData } = await supabaseAdmin.from('dentist_suggestions').select('request_id').or(conds);
-                    if (sData && sData.length > 0) {
-                        suggestedReqIds = sData.map(s => s.request_id).filter(Boolean);
-                    }
-                } catch (_) { }
-
-                const orParts = [];
-                for (const id of dList) {
-                    orParts.push(`suggested_dentist_id.eq.${id}`);
-                }
-                for (const rId of suggestedReqIds) {
-                    if (isUUID(rId)) orParts.push(`id.eq.${rId}`);
-                }
-
+                // Strictly filter by active assignment on patient_problem_requests.suggested_dentist_id
+                // so declined (suggested_dentist_id = null) and reassigned (suggested_dentist_id = newDoctorId)
+                // requests are NEVER leaked back to the previous doctor.
+                const orParts = dList.map(id => `suggested_dentist_id.eq.${id}`);
                 if (orParts.length > 0) {
                     req = req.or(orParts.join(','));
                 } else {
@@ -4446,6 +4573,71 @@ const PatientProblemRequest = {
         const { data, error } = await supabaseAdmin.from('patient_problem_requests').update(updateData).eq('id', id).select().single();
         if (error) throw error;
         return data;
+    },
+
+    /**
+     * Atomic compare-and-swap doctor assignment on `patient_problem_requests`.
+     * Uses a single conditional PostgreSQL UPDATE so concurrent Admins cannot
+     * simultaneously assign the same request: exactly one caller wins and receives
+     * the updated row; competing callers receive `null`.
+     */
+    async atomicAssignDoctor(id, {
+        expectedStatus = null,
+        expectedDentistId = null,
+        expectedUpdatedAt = null,
+        updateData = {},
+    } = {}) {
+        const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const sanitizePayload = (payload = {}) => {
+            const next = { ...payload };
+            if (Object.prototype.hasOwnProperty.call(next, 'district_id')) {
+                const rawDistId = next.district_id !== null && next.district_id !== undefined
+                    ? String(next.district_id).trim()
+                    : '';
+                next.district_id = rawDistId && UUID_RE.test(rawDistId) ? rawDistId : null;
+            }
+            return next;
+        };
+
+        const runUpdate = async (payload) => {
+            const safePayload = sanitizePayload(payload);
+            let q = supabaseAdmin
+                .from('patient_problem_requests')
+                .update(safePayload)
+                .eq('id', id);
+
+            if (expectedStatus !== null && expectedStatus !== undefined && String(expectedStatus).trim() !== '') {
+                q = q.eq('status', expectedStatus);
+            }
+            if (expectedDentistId === null || expectedDentistId === undefined || String(expectedDentistId).trim() === '') {
+                q = q.is('suggested_dentist_id', null);
+            } else {
+                q = q.eq('suggested_dentist_id', String(expectedDentistId).trim());
+            }
+            if (expectedUpdatedAt !== null && expectedUpdatedAt !== undefined && String(expectedUpdatedAt).trim() !== '') {
+                q = q.eq('updated_at', expectedUpdatedAt);
+            }
+
+            return q.select().maybeSingle();
+        };
+
+        let { data, error } = await runUpdate(updateData);
+        if (error) {
+            const msg = String(error.message || '').toLowerCase();
+            // Retry without optional columns if an older schema lacks district/district_id
+            if (msg.includes('column') && (msg.includes('district') || msg.includes('updated_at'))) {
+                const fallbackPayload = {
+                    status: updateData.status,
+                    suggested_dentist_id: updateData.suggested_dentist_id,
+                    admin_notes: updateData.admin_notes,
+                };
+                const retry = await runUpdate(fallbackPayload);
+                if (retry.error) throw retry.error;
+                return retry.data || null;
+            }
+            throw error;
+        }
+        return data || null;
     },
 
     async findByIdAndDelete(id) {
@@ -4498,6 +4690,22 @@ const DentistSuggestion = {
             req = req.eq('request_id', query.request_id || query.requestId);
         }
         const { data, error } = await req.order('created_at', { ascending: false });
+        if (error) throw error;
+        return data || [];
+    },
+
+    async markPreviousReassigned(requestId, { notes = null } = {}) {
+        if (!requestId) return [];
+        const updatePayload = {
+            status: 'REASSIGNED',
+            ...(notes ? { notes } : {}),
+        };
+        const { data, error } = await supabaseAdmin
+            .from('dentist_suggestions')
+            .update(updatePayload)
+            .eq('request_id', requestId)
+            .in('status', ['SUGGESTED', 'PENDING'])
+            .select();
         if (error) throw error;
         return data || [];
     }
@@ -4587,26 +4795,97 @@ const Notification = {
         return [];
     },
 
+    _perUserBroadcastReads: new Map(),
+
+    _isBroadcastTarget(n) {
+        const recUpper = String(n?.recipient_id || '').trim().toUpperCase();
+        return recUpper === 'ALL' || recUpper === 'ALL_ADMINS' || recUpper === 'ALL_CLINICS' || recUpper === 'ALL_COORDINATORS';
+    },
+
+    _isNotificationInDistrictScope(n, assignedDistrictIds = [], assignedDistrictNames = []) {
+        const idSet = new Set((assignedDistrictIds || []).map(v => String(v || '').trim().toLowerCase()).filter(Boolean));
+        const nameSet = new Set((assignedDistrictNames || []).map(v => String(v || '').trim().toLowerCase()).filter(Boolean));
+        if (idSet.size === 0 && nameSet.size === 0) return false;
+
+        const dataObj = n?.data && typeof n.data === 'object' ? n.data : {};
+        const nDistId = String(n?.district_id || n?.districtId || dataObj.district_id || dataObj.districtId || '').trim().toLowerCase();
+        if (nDistId && idSet.has(nDistId)) return true;
+
+        const nDistName = String(n?.district || n?.districtName || dataObj.district || dataObj.districtName || '').trim().toLowerCase();
+        if (nDistName && nameSet.has(nDistName)) return true;
+
+        const hay = `${n?.title || ''} ${n?.message || ''}`.toLowerCase();
+        for (const name of nameSet) {
+            if (name.length >= 3 && hay.includes(name)) return true;
+        }
+        return false;
+    },
+
+    async _getBroadcastReadsForUser(userId) {
+        const cleanUserId = String(userId || '').trim();
+        const readSet = new Set(this._perUserBroadcastReads.get(cleanUserId) || []);
+        if (cleanUserId && isUUID(cleanUserId)) {
+            try {
+                const { data, error } = await supabaseAdmin
+                    .from('notification_reads')
+                    .select('notification_id')
+                    .eq('user_id', cleanUserId);
+                if (!error && Array.isArray(data)) {
+                    for (const row of data) {
+                        if (row?.notification_id) readSet.add(String(row.notification_id));
+                    }
+                }
+            } catch (_) { }
+        }
+        return readSet;
+    },
+
+    async _recordBroadcastReads(userId, notificationIds = []) {
+        const cleanUserId = String(userId || '').trim();
+        const ids = Array.from(new Set((notificationIds || []).map(v => String(v || '').trim()).filter(Boolean)));
+        if (!cleanUserId || ids.length === 0) return;
+
+        const memSet = this._perUserBroadcastReads.get(cleanUserId) || new Set();
+        for (const id of ids) memSet.add(id);
+        this._perUserBroadcastReads.set(cleanUserId, memSet);
+
+        if (isUUID(cleanUserId)) {
+            try {
+                const rows = ids
+                    .filter(id => isUUID(id))
+                    .map(id => ({ notification_id: id, user_id: cleanUserId, read_at: new Date().toISOString() }));
+                if (rows.length > 0) {
+                    await supabaseAdmin.from('notification_reads').upsert(rows, { onConflict: 'notification_id,user_id' });
+                }
+            } catch (_) { }
+        }
+    },
+
     async findForUser(options = {}) {
-        const { role, userId } = /** @type {{ role?: string, userId?: string }} */ (options || {});
+        const {
+            role,
+            userId,
+            isSubAdmin = false,
+            assignedDistrictIds = [],
+            assignedDistrictNames = [],
+        } = /** @type {{ role?: string, userId?: string, isSubAdmin?: boolean, assignedDistrictIds?: string[], assignedDistrictNames?: string[] }} */ (options || {});
         try {
             const normRole = (role || '').toString().trim().toLowerCase();
             const rawUserId = (userId || '').toString().trim();
 
-            const { data: allRows, error } = await supabaseAdmin
-                .from('notifications')
-                .select('*')
-                .order('created_at', { ascending: false })
-                .limit(300);
-            if (error || !Array.isArray(allRows)) return [];
-
             let candidateUserIds = new Set();
             if (rawUserId) candidateUserIds.add(rawUserId);
 
-            const isAdminRole = normRole === 'admin' || normRole === 'sub-admin' || normRole === 'subadmin' || normRole === 'primaryadmin' || normRole === 'superadmin';
+            const isCoordinatorRole = ['sub-admin', 'subadmin', 'sub_admin', 'coordinator', 'district_coordinator'].includes(normRole);
+            const isMainAdminRole = ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin', 'main_admin', 'mainadmin'].includes(normRole);
+            const isAdminRole = isMainAdminRole || isCoordinatorRole;
             const isDoctorRole = normRole === 'dentist' || normRole === 'doctor';
-            const isClinicRole = normRole === 'clinic' || normRole === 'clinic_admin';
+            const isClinicRole = normRole === 'clinic' || normRole === 'clinic_admin' || normRole === 'clinic_manager';
             const isPatientRole = normRole === 'patient';
+
+            if (isPatientRole && (!rawUserId || rawUserId.toUpperCase() === 'ALL')) {
+                return [];
+            }
 
             if (isDoctorRole && rawUserId) {
                 const { dentistTableId, userTableId, allIds } = await resolveDentistIds(rawUserId);
@@ -4623,19 +4902,57 @@ const Notification = {
                 if (resolvedP) candidateUserIds.add(String(resolvedP));
             }
 
+            let req = supabaseAdmin.from('notifications').select('*');
+            const safeIds = Array.from(candidateUserIds).filter(id => /^[a-zA-Z0-9_-]+$/.test(id));
+            const supportsSqlScoping = typeof req.in === 'function' && typeof req.or === 'function';
+            if (supportsSqlScoping) {
+                if (isPatientRole && safeIds.length > 0) {
+                    req = req.in('recipient_id', safeIds);
+                } else if (isDoctorRole && safeIds.length > 0) {
+                    req = req.in('recipient_id', [...safeIds, 'ALL']);
+                } else if (isClinicRole && safeIds.length > 0) {
+                    req = req.in('recipient_id', [...safeIds, 'ALL_CLINICS']);
+                } else if (isAdminRole) {
+                    const adminRecIds = [...safeIds, 'ALL_ADMINS', 'ALL', 'ALL_COORDINATORS'];
+                    req = req.or(`recipient_id.in.(${adminRecIds.join(',')}),recipient_role.in.(Admin,Sub-Admin,Coordinator)`);
+                } else if (safeIds.length > 0) {
+                    req = req.in('recipient_id', safeIds);
+                }
+            }
+
+            const { data: allRows, error } = await req
+                .order('created_at', { ascending: false })
+                .limit(supportsSqlScoping ? 200 : 300);
+            if (error || !Array.isArray(allRows)) return [];
+
+            const scopedSubAdmin = Boolean(isSubAdmin || isCoordinatorRole);
+
             const filtered = allRows.filter(n => {
                 const nRole = (n.recipient_role || '').toString().trim().toLowerCase();
                 const nRecId = (n.recipient_id || '').toString().trim();
                 const nRecUpper = nRecId.toUpperCase();
 
                 if (isAdminRole) {
-                    if (nRole === 'admin' || nRole === 'sub-admin' || nRole === 'subadmin') {
+                    if (rawUserId && candidateUserIds.has(nRecId)) return true;
+                    const adminOrCoordRole = nRole === 'admin' ||
+                        nRole === 'sub-admin' ||
+                        nRole === 'subadmin' ||
+                        nRole === 'sub_admin' ||
+                        nRole === 'coordinator' ||
+                        nRole === 'district_coordinator';
+                    if (scopedSubAdmin) {
+                        if (nRecUpper === 'ALL_COORDINATORS' && adminOrCoordRole) return true;
+                        if ((nRecUpper === 'ALL_ADMINS' || nRecUpper === 'ALL') && adminOrCoordRole) {
+                            return this._isNotificationInDistrictScope(n, assignedDistrictIds, assignedDistrictNames);
+                        }
+                        return false;
+                    }
+                    if (adminOrCoordRole) {
                         if (!rawUserId || nRecUpper === 'ALL' || nRecUpper === 'ALL_ADMINS' || candidateUserIds.has(nRecId)) {
                             return true;
                         }
                     }
                     if (nRecUpper === 'ALL_ADMINS') return true;
-                    if (rawUserId && candidateUserIds.has(nRecId)) return true;
                     return false;
                 }
 
@@ -4651,7 +4968,7 @@ const Notification = {
                 }
 
                 if (isClinicRole) {
-                    const roleMatches = nRole === 'clinic' || nRole === 'clinic_admin' || nRole === 'all';
+                    const roleMatches = nRole === 'clinic' || nRole === 'clinic_admin' || nRole === 'clinic_manager' || nRole === 'all';
                     if (rawUserId && roleMatches && candidateUserIds.has(nRecId)) return true;
                     if (rawUserId && nRole === 'clinic' && candidateUserIds.has(nRecId)) return true;
                     if (roleMatches && nRecUpper === 'ALL_CLINICS') return true;
@@ -4671,6 +4988,8 @@ const Notification = {
                 return false;
             });
 
+            const perUserReadSet = rawUserId ? await this._getBroadcastReadsForUser(rawUserId) : new Set();
+
             // Deduplicate identical notifications (same recipient_id + title + message within same minute)
             const seenKeys = new Set();
             const deduped = [];
@@ -4679,7 +4998,11 @@ const Notification = {
                 const key = `${n.recipient_role}|${n.recipient_id}|${n.title}|${n.message}|${minuteBucket}`;
                 if (seenKeys.has(key)) continue;
                 seenKeys.add(key);
-                deduped.push(n);
+                if (this._isBroadcastTarget(n) && perUserReadSet.has(String(n.id || ''))) {
+                    deduped.push({ ...n, read: true, is_read: true });
+                } else {
+                    deduped.push(n);
+                }
             }
             return deduped;
         } catch (e) {
@@ -4711,8 +5034,14 @@ const Notification = {
         return null;
     },
 
-    async markAsRead(id) {
+    async markAsRead(id, options = {}) {
+        const { userId = null, existing = null } = options || {};
         try {
+            const targetRow = existing || await this.findById(id);
+            if (targetRow && this._isBroadcastTarget(targetRow) && userId) {
+                await this._recordBroadcastReads(userId, [id]);
+                return { ...targetRow, read: true, is_read: true };
+            }
             const { data, error } = await supabaseAdmin.from('notifications').update({ read: true }).eq('id', id).select().single();
             if (error) throw error;
             return data;
@@ -4722,17 +5051,45 @@ const Notification = {
     },
 
     async markAllAsReadForUser(options = {}) {
-        const { role, userId } = /** @type {{ role?: string, userId?: string }} */ (options || {});
+        const {
+            role,
+            userId,
+            isSubAdmin = false,
+            assignedDistrictIds = [],
+            assignedDistrictNames = [],
+        } = /** @type {{ role?: string, userId?: string, isSubAdmin?: boolean, assignedDistrictIds?: string[], assignedDistrictNames?: string[] }} */ (options || {});
         try {
-            const matching = await this.findForUser({ role, userId });
-            const unreadIds = matching.filter(n => !n.read && n.id).map(n => n.id);
-            if (unreadIds.length === 0) return 0;
-            const { error } = await supabaseAdmin
-                .from('notifications')
-                .update({ read: true })
-                .in('id', unreadIds);
-            if (error) throw error;
-            return unreadIds.length;
+            const matching = await this.findForUser({
+                role,
+                userId,
+                isSubAdmin,
+                assignedDistrictIds,
+                assignedDistrictNames,
+            });
+            const unreadRows = matching.filter(n => !(n.read === true || n.is_read === true) && n.id);
+            if (unreadRows.length === 0) return 0;
+
+            const directIds = [];
+            const broadcastIds = [];
+            for (const n of unreadRows) {
+                if (this._isBroadcastTarget(n) && userId) {
+                    broadcastIds.push(n.id);
+                } else {
+                    directIds.push(n.id);
+                }
+            }
+
+            if (directIds.length > 0) {
+                const { error } = await supabaseAdmin
+                    .from('notifications')
+                    .update({ read: true })
+                    .in('id', directIds);
+                if (error) throw error;
+            }
+            if (broadcastIds.length > 0 && userId) {
+                await this._recordBroadcastReads(userId, broadcastIds);
+            }
+            return directIds.length + broadcastIds.length;
         } catch (e) {
             console.warn('⚠️ Notification.markAllAsReadForUser warning:', e.message);
             return 0;
@@ -5093,7 +5450,7 @@ const Referral = {
         const targetMobile10 = canonicalPhone10(referredPatientMobile) || String(referredPatientMobile).trim();
         const cleanDocId = doctorId ? String(doctorId).trim() : '';
         const cleanClinicId = clinicId ? String(clinicId).trim() : '';
-        const TERMINAL_STATUSES = new Set(['completed', 'rejected', 'cancelled', 'canceled', 'expired']);
+        const TERMINAL_STATUSES = new Set(['completed', 'consultation_completed', 'rejected', 'cancelled', 'canceled', 'expired']);
         const isActiveStatus = (rawStatus) => {
             const st = String(rawStatus || 'Pending').trim().toLowerCase();
             return !TERMINAL_STATUSES.has(st);
@@ -5117,17 +5474,11 @@ const Referral = {
 
         try {
             const safeRefId = String(referrerPatientId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
-            let q = supabaseAdmin
+            const { data, error } = await supabaseAdmin
                 .from('referrals')
                 .select('*')
-                .or(`referrer_patient_id.eq.${safeRefId},referrer_id.eq.${safeRefId}`);
-            if (cleanDocId) {
-                const safeDocId = String(cleanDocId).trim().replace(/[^a-zA-Z0-9_-]/g, '');
-                q = q.or(`doctor_id.eq.${safeDocId},assigned_doctor_id.eq.${safeDocId}`);
-            } else if (cleanClinicId) {
-                q = q.eq('clinic_id', cleanClinicId);
-            }
-            const { data, error } = await q.limit(100);
+                .or(`referrer_patient_id.eq.${safeRefId},referrer_id.eq.${safeRefId}`)
+                .limit(200);
             if (!error && Array.isArray(data)) {
                 const dup = data.find(r =>
                     matchesMobile(r.referred_patient_mobile) &&
@@ -5147,32 +5498,63 @@ const Referral = {
     },
 
     async updateStatusForReferredUser(referredUserId, newStatus, extra = {}) {
-        const TERMINAL_STATUSES = new Set(['completed', 'rejected', 'cancelled', 'canceled', 'expired']);
+        const TERMINAL_STATUSES = new Set(['completed', 'consultation_completed', 'rejected', 'cancelled', 'canceled', 'expired']);
+        const { matchDoctorIds, ...persistExtra } = extra || {};
+        const docIdSet = Array.isArray(matchDoctorIds) && matchDoctorIds.length > 0
+            ? new Set(matchDoctorIds.map((v) => String(v || '').trim()).filter(Boolean))
+            : null;
+        const targetApptId = persistExtra.appointment_id ? String(persistExtra.appointment_id).trim() : '';
+
+        const matchesReferralLink = (item) => {
+            if (!item) return false;
+            const stLower = String(item.status || 'Pending').trim().toLowerCase();
+            if (TERMINAL_STATUSES.has(stLower)) return false;
+            const sameReferred = String(item.referred_patient_id || '').trim() === String(referredUserId) ||
+                String(item.referred_user_id || '').trim() === String(referredUserId);
+            if (!sameReferred) return false;
+
+            const itemApptId = String(item.appointment_id || '').trim();
+            if (targetApptId && itemApptId) {
+                return itemApptId === targetApptId;
+            }
+            if (docIdSet) {
+                const refDocId = String(item.assigned_doctor_id || item.doctor_id || '').trim();
+                return !refDocId || docIdSet.has(refDocId);
+            }
+            return true;
+        };
+
         const payload = {
             status: newStatus,
             updated_at: new Date().toISOString(),
-            ...extra
+            ...persistExtra
         };
 
         try {
             const safeRefUser = String(referredUserId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
-            const { data, error } = await supabaseAdmin
+            const { data: candidates, error: fetchErr } = await supabaseAdmin
                 .from('referrals')
-                .update(payload)
-                .or(`referred_patient_id.eq.${safeRefUser},referred_user_id.eq.${safeRefUser}`)
-                .not('status', 'in', '("Completed","Rejected","Cancelled","Canceled","Expired")')
-                .select();
-            if (!error && data && data.length > 0) {
-                return data[0];
+                .select('*')
+                .or(`referred_patient_id.eq.${safeRefUser},referred_user_id.eq.${safeRefUser}`);
+            if (!fetchErr && Array.isArray(candidates)) {
+                const matched = candidates.find(matchesReferralLink);
+                if (matched?.id) {
+                    const { data: updated, error: updErr } = await supabaseAdmin
+                        .from('referrals')
+                        .update(payload)
+                        .eq('id', matched.id)
+                        .select()
+                        .single();
+                    if (!updErr && updated) {
+                        return updated;
+                    }
+                }
+                return null;
             }
         } catch (_) { }
 
         for (const item of _inMemoryReferrals) {
-            const stLower = String(item.status || 'Pending').trim().toLowerCase();
-            if (
-                (item.referred_patient_id === referredUserId || item.referred_user_id === referredUserId) &&
-                !TERMINAL_STATUSES.has(stLower)
-            ) {
+            if (matchesReferralLink(item)) {
                 Object.assign(item, payload);
                 return item;
             }
@@ -6852,6 +7234,15 @@ const AppointmentSlotLock = {
                     p_ttl_seconds: safeTtl,
                 });
                 if (!error && data && typeof data === 'object') {
+                    if (data.success && data.appointment?.id && requestId && !data.appointment.request_id) {
+                        try {
+                            await supabaseAdmin
+                                .from('appointments')
+                                .update({ request_id: requestId })
+                                .eq('id', data.appointment.id);
+                            data.appointment.request_id = requestId;
+                        } catch (_) { }
+                    }
                     return data;
                 }
             } catch (_) { }
@@ -6981,6 +7372,15 @@ const AppointmentSlotLock = {
                     p_patient_id: patientId,
                 });
                 if (!error && data && typeof data === 'object') {
+                    if (data.success && data.appointment?.id && requestId && !data.appointment.request_id) {
+                        try {
+                            await supabaseAdmin
+                                .from('appointments')
+                                .update({ request_id: requestId })
+                                .eq('id', data.appointment.id);
+                            data.appointment.request_id = requestId;
+                        } catch (_) { }
+                    }
                     return data;
                 }
             } catch (_) { }
@@ -7013,6 +7413,7 @@ const AppointmentSlotLock = {
         patientId,
         dentistId,
         clinicId = null,
+        requestId = null,
         date,
         timeSlot,
         startMin,
@@ -7068,6 +7469,15 @@ const AppointmentSlotLock = {
                     p_released_slot_id: releasedSlotId || null,
                 });
                 if (!error && data && typeof data === 'object') {
+                    if (data.success && data.appointment?.id && requestId && !data.appointment.request_id) {
+                        try {
+                            await supabaseAdmin
+                                .from('appointments')
+                                .update({ request_id: requestId })
+                                .eq('id', data.appointment.id);
+                            data.appointment.request_id = requestId;
+                        } catch (_) { }
+                    }
                     return data;
                 }
             } catch (_) { }
@@ -7159,6 +7569,7 @@ const AppointmentSlotLock = {
             patient_id: patientId,
             dentist_id: effectiveDentistId,
             clinic_id: clinicId,
+            request_id: requestId || null,
             date: `${cleanDate}T00:00:00.000Z`,
             appointment_date: cleanDate,
             time_slot: String(timeSlot).trim(),

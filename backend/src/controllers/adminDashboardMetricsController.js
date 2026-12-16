@@ -77,7 +77,9 @@ function isRequestAwaitingDoctor(reqRow) {
         st === 'PENDING_ADMIN_REVIEW' ||
         st === 'ADMIN_REVIEWED' ||
         st === 'ADMIN_REVIEW' ||
-        st === 'PENDING'
+        st === 'PENDING' ||
+        st === 'ASSIGNED' ||
+        st === 'CONTACTING_PATIENT'
     );
 }
 

@@ -208,9 +208,79 @@ function matchesDoctorSearchQuery(doc, rawQuery, options = {}) {
     });
 }
 
+function extractSearchableClinicPhoneDigits(clinic) {
+    const candidates = new Set();
+    if (!clinic || typeof clinic !== 'object') return candidates;
+
+    const cc = clinic.clinicPhoneCountryCode || clinic.clinic_phone_country_code || '+91';
+    addPhoneDigitVariants(candidates, clinic.phone, cc);
+    addPhoneDigitVariants(candidates, clinic.clinicPhone, cc);
+    addPhoneDigitVariants(candidates, clinic.clinic_phone, cc);
+    addPhoneDigitVariants(candidates, clinic.contact, cc);
+
+    const userObj = Array.isArray(clinic.users) ? (clinic.users[0] || {}) : (clinic.users || clinic.user || {});
+    if (userObj && userObj.phone) {
+        addPhoneDigitVariants(candidates, userObj.phone, cc);
+    }
+    return candidates;
+}
+
+function clinicMatchesTextToken(clinic, tokenLower) {
+    if (!tokenLower) return true;
+    return (
+        (clinic.clinicName || clinic.clinic_name || '').toLowerCase().includes(tokenLower) ||
+        (clinic.clinicAddress || clinic.clinic_address || '').toLowerCase().includes(tokenLower) ||
+        (clinic.location || '').toLowerCase().includes(tokenLower) ||
+        (clinic.city || '').toLowerCase().includes(tokenLower) ||
+        (clinic.district || '').toLowerCase().includes(tokenLower) ||
+        (clinic.state || '').toLowerCase().includes(tokenLower) ||
+        (clinic.pincode || '').toLowerCase().includes(tokenLower) ||
+        (clinic.services || []).some((s) => String(s || '').toLowerCase().includes(tokenLower)) ||
+        (clinic.associatedDoctors || []).some((d) =>
+            `${d?.name || ''} ${d?.specialty || d?.speciality || ''}`.toLowerCase().includes(tokenLower)
+        )
+    );
+}
+
+function matchesClinicSearchQuery(clinic, rawQuery, options = {}) {
+    const trimmed = String(rawQuery || '').trim();
+    if (!trimmed) return true;
+
+    const minPhoneDigits = Number.isInteger(options.minPhoneDigits) && options.minPhoneDigits > 0
+        ? options.minPhoneDigits
+        : 3;
+
+    if (clinicMatchesTextToken(clinic, trimmed.toLowerCase())) {
+        return true;
+    }
+
+    const phoneCandidates = extractSearchableClinicPhoneDigits(clinic);
+    const isPurePhoneLike = !/[a-zA-Z]/.test(trimmed) && /\d/.test(trimmed);
+    if (isPurePhoneLike) {
+        return doctorMatchesPhoneToken(phoneCandidates, trimmed, minPhoneDigits);
+    }
+
+    const tokens = tokenizeDoctorSearchQuery(trimmed);
+    if (tokens.length <= 1) {
+        return false;
+    }
+
+    return tokens.every((tok) => {
+        if (clinicMatchesTextToken(clinic, tok.toLowerCase())) {
+            return true;
+        }
+        if (!/[a-zA-Z]/.test(tok) && /\d/.test(tok)) {
+            return doctorMatchesPhoneToken(phoneCandidates, tok, minPhoneDigits);
+        }
+        return false;
+    });
+}
+
 module.exports = {
     normalizePhoneDigitsForSearch,
     extractSearchableDoctorPhoneDigits,
+    extractSearchableClinicPhoneDigits,
     tokenizeDoctorSearchQuery,
     matchesDoctorSearchQuery,
+    matchesClinicSearchQuery,
 };

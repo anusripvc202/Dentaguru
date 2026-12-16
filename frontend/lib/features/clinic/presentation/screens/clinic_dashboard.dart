@@ -214,9 +214,20 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     }
     _problemService.addListener(_onServiceUpdate);
     _loadSavedProcedurePrices();
+    _problemService.syncAppointmentsFromApi();
+    _problemService.syncClinicReferralsFromApi();
+    _problemService.syncNotificationsFromApi(role: 'Clinic');
     _problemService.syncAllDataFromApi();
 
     // Debounced Supabase Realtime listener for live bookings, referrals, shared records, doctors, clinics & notifications
+    unawaited(_initClinicRealtime());
+  }
+
+  Future<void> _initClinicRealtime() async {
+    try {
+      await SessionService().bindRealtimeSession();
+    } catch (_) {}
+    if (!mounted) return;
     final sbClient = SupabaseService.safeClient;
     if (sbClient != null) {
       try {
@@ -550,7 +561,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
           List<String> departmentIds = const [],
           List<String> departmentNames = const [],
         }) async {
-          await _problemService.updateClinicDetails(
+          final res = await _problemService.updateClinicDetails(
             clinicId: clinicId,
             clinicName: name,
             location: location,
@@ -561,6 +572,14 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
             departmentIds: departmentIds,
             departments: departmentNames,
           );
+          if (res['success'] != true && mounted) {
+            ScaffoldMessenger.of(this.context).showSnackBar(
+              SnackBar(
+                content: Text((res['message'] ?? 'Failed to save clinic details.').toString()),
+                backgroundColor: const Color(0xFFFE3434),
+              ),
+            );
+          }
         },
         onSaveWithLocation: ({
           required String name,
@@ -579,7 +598,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
           List<String> departmentIds = const [],
           List<String> departmentNames = const [],
         }) async {
-          await _problemService.updateClinicDetails(
+          final res = await _problemService.updateClinicDetails(
             clinicId: clinicId,
             clinicName: name,
             location: location,
@@ -598,6 +617,17 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
             departmentIds: departmentIds,
             departments: departmentNames,
           );
+          if (res['success'] != true) {
+            if (mounted) {
+              ScaffoldMessenger.of(this.context).showSnackBar(
+                SnackBar(
+                  content: Text((res['message'] ?? 'Failed to save clinic details.').toString()),
+                  backgroundColor: const Color(0xFFFE3434),
+                ),
+              );
+            }
+            return;
+          }
           if (SessionService().currentSession?.role.toLowerCase().contains('clinic') == true) {
             await SessionService().updateSessionUser(
               name: name,
@@ -638,7 +668,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
         currentIsFeatured: isFeatured,
         currentPlan: featuredPlan,
         onUpdatePlan: (featured, plan) async {
-          await _problemService.updateClinicDetails(
+          final res = await _problemService.updateClinicDetails(
             clinicId: clinicId,
             clinicName: clinicName.isNotEmpty ? clinicName : 'Clinic Workspace',
             location: clinicLocation,
@@ -647,14 +677,17 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
             featuredPlan: plan,
           );
           if (mounted) {
+            final ok = res['success'] == true;
             ScaffoldMessenger.of(this.context).showSnackBar(
               SnackBar(
                 content: Text(
-                  featured
-                      ? 'Featured clinic plan active ($plan).'
-                      : 'Featured clinic plan paused.',
+                  ok
+                      ? (featured
+                          ? 'Featured clinic plan active ($plan).'
+                          : 'Featured clinic plan paused.')
+                      : (res['message'] ?? 'Failed to update featured clinic plan.').toString(),
                 ),
-                backgroundColor: AppTheme.gsNavy,
+                backgroundColor: ok ? AppTheme.gsNavy : const Color(0xFFFE3434),
               ),
             );
           }
@@ -1583,16 +1616,21 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     final isActive = doc.status.toLowerCase() != 'offline' &&
         doc.status.toLowerCase() != 'inactive';
     final nextStatus = isActive ? 'Inactive' : 'Available';
-    await _problemService.updateDoctorProfessionalProfile(
+    final res = await _problemService.updateDoctorProfessionalProfile(
       doctorId: doc.id,
       status: nextStatus,
     );
     if (mounted) {
       setState(() {});
+      final ok = res['success'] == true;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('${doc.name} is now ${isActive ? 'Inactive' : 'Active'}.'),
-          backgroundColor: AppTheme.gsNavy,
+          content: Text(
+            ok
+                ? '${doc.name} is now ${isActive ? 'Inactive' : 'Active'}.'
+                : (res['message'] ?? 'Failed to update doctor status.').toString(),
+          ),
+          backgroundColor: ok ? AppTheme.gsNavy : const Color(0xFFFE3434),
         ),
       );
     }
@@ -2129,14 +2167,22 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                     borderRadius: BorderRadius.circular(8),
                     onTap: () async {
                       final newStatus = isAvailable ? 'Inactive' : 'Available';
-                      await _problemService.updateDoctorProfessionalProfile(
+                      final res = await _problemService.updateDoctorProfessionalProfile(
                         doctorId: doc.id,
                         status: newStatus,
                       );
                       setState(() {});
                       if (mounted) {
+                        final ok = res['success'] == true;
                         ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('${doc.displayFullName} status updated to $newStatus')),
+                          SnackBar(
+                            content: Text(
+                              ok
+                                  ? '${doc.displayFullName} status updated to $newStatus'
+                                  : (res['message'] ?? 'Failed to update doctor status.').toString(),
+                            ),
+                            backgroundColor: ok ? AppTheme.gsNavy : const Color(0xFFFE3434),
+                          ),
                         );
                       }
                     },
@@ -2582,12 +2628,12 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
   }
 
   final Map<String, String> _procedurePrices = {
-    'General Consultation & Checkup': '\$75',
-    'Tooth Decay / Cavity Filling': '\$85',
-    'Periodontics & Gum Care': '\$95',
-    'Tooth Extraction Surgery': '\$110',
-    'Root Canal Therapy (RCT)': '\$180',
-    'Orthodontic Consultation & Braces': '\$200',
+    'General Consultation & Checkup': '',
+    'Tooth Decay / Cavity Filling': '',
+    'Periodontics & Gum Care': '',
+    'Tooth Extraction Surgery': '',
+    'Root Canal Therapy (RCT)': '',
+    'Orthodontic Consultation & Braces': '',
   };
 
   void _showAddDoctorDialog(BuildContext context) {
@@ -3057,7 +3103,8 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                                         isSaving = true;
                                         saveError = null;
                                       });
-                                      await _problemService.associateDoctorWithClinic(
+                                      final res = await _problemService.associateDoctorWithClinicWithResult(
+                                        clinicId: _resolvedClinic?.id ?? '',
                                         doctorId: detectedExistingDoctor!.id,
                                         clinicName: _displayClinicName.isNotEmpty
                                             ? _displayClinicName
@@ -3068,6 +3115,13 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                                         availableSlots: selectedSlots,
                                       );
                                       if (!dialogCtx.mounted) return;
+                                      if (res['success'] != true) {
+                                        setModalState(() {
+                                          isSaving = false;
+                                          saveError = (res['message'] ?? 'Failed to associate doctor with clinic.').toString();
+                                        });
+                                        return;
+                                      }
                                       Navigator.of(dialogCtx).pop();
                                       if (!mounted) return;
                                       setState(() {});
@@ -3299,7 +3353,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                   style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF012A58)),
                   onPressed: () async {
                     final expYears = int.tryParse(expCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? doc.experienceYears;
-                    await _problemService.updateDoctorProfessionalProfile(
+                    final res = await _problemService.updateDoctorProfessionalProfile(
                       doctorId: doc.id,
                       name: nameCtrl.text.trim().isNotEmpty ? nameCtrl.text.trim() : doc.name,
                       specialty: selectedSpecialty,
@@ -3310,6 +3364,17 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                       bio: bioCtrl.text.trim().isNotEmpty ? bioCtrl.text.trim() : doc.bio,
                       status: selectedStatus,
                     );
+                    if (res['success'] != true) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(this.context).showSnackBar(
+                          SnackBar(
+                            content: Text((res['message'] ?? 'Failed to update doctor details.').toString()),
+                            backgroundColor: const Color(0xFFFE3434),
+                          ),
+                        );
+                      }
+                      return;
+                    }
                     if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
                     if (!mounted) return;
                     setState(() {});
@@ -3361,17 +3426,23 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
               foregroundColor: Colors.white,
             ),
             onPressed: () async {
-              await _problemService.removeDoctorFromClinic(
+              final res = await _problemService.removeDoctorFromClinicWithResult(
+                clinicId: _resolvedClinic?.id ?? '',
                 doctorId: doc.id,
                 clinicName: _currentClinicName,
               );
               if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
               if (!mounted) return;
               setState(() {});
+              final ok = res['success'] == true;
               ScaffoldMessenger.of(this.context).showSnackBar(
                 SnackBar(
-                  content: Text('${doc.displayFullName} was removed from $_currentClinicName. Global account preserved.'),
-                  backgroundColor: const Color(0xFFFE3434),
+                  content: Text(
+                    ok
+                        ? '${doc.displayFullName} was removed from $_currentClinicName. Global account preserved.'
+                        : (res['message'] ?? 'Failed to remove doctor from clinic.').toString(),
+                  ),
+                  backgroundColor: ok ? const Color(0xFFFE3434) : const Color(0xFF991B1B),
                 ),
               );
             },

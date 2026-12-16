@@ -54,15 +54,21 @@ function isAutoCreatedEmptyPatientStub(userRecord) {
     return !hasPersonalDetails;
 }
 
-// Helper: Generate JWT tokens (embeds `sid` + unique `jti` for multi-device sessions)
+// Helper: Generate JWT tokens (embeds unique `jti` on every token + optional `sid` for multi-device sessions)
 const generateTokens = (user, { sessionId = null } = {}) => {
-    const accessPayload = { id: user.id, role: user.role };
-    const refreshPayload = { id: user.id };
+    const accessPayload = {
+        id: user.id,
+        role: user.role,
+        jti: crypto.randomBytes(16).toString('hex'),
+    };
+    const refreshPayload = {
+        id: user.id,
+        jti: crypto.randomBytes(16).toString('hex'),
+    };
     if (sessionId && String(sessionId).trim()) {
         const cleanSid = String(sessionId).trim();
         accessPayload.sid = cleanSid;
         refreshPayload.sid = cleanSid;
-        refreshPayload.jti = crypto.randomBytes(16).toString('hex');
     }
     const accessToken = jwt.sign(
         accessPayload,
@@ -1718,7 +1724,7 @@ exports.login = async (req, res) => {
                     longitude: parsedDocLng,
                     licenseNumber: docRec?.license_number || docRec?.licenseNumber || tokenMeta.licenseNumber || 'MED-LIC-REG',
                     languages: docLanguages,
-                    verificationStatus: docRec?.verification_status || 'VERIFIED',
+                    verificationStatus: docRec?.verification_status || 'PENDING_VERIFICATION',
                     availability_status: docRec?.availability_status || 'Available',
                     isAvailable: docRec ? isDoctorRecordAvailable(docRec) : true,
                     personalPhone: docContactFields.personalPhone || '',
@@ -1924,9 +1930,9 @@ exports.refreshToken = async (req, res) => {
             const existingList = Array.isArray(user.refresh_tokens) ? user.refresh_tokens : [];
             const rotatedList = existingList.filter(t => t && t !== token);
             rotatedList.push(newRefreshToken);
-            // Keep most recent 10 refresh tokens per user
+            // Keep most recent 20 refresh tokens per user (aligned with login/verifyOTP storage window)
             await User.findByIdAndUpdate(user.id, {
-                refresh_tokens: rotatedList.slice(-10)
+                refresh_tokens: rotatedList.slice(-20)
             });
         } catch (_) { }
         const rtBundle = isSubAdmin
@@ -2032,11 +2038,40 @@ const computeTruthfulPatientStatus = ({ userRow, appointments = [], problemReque
     });
     if (pendingReviewReq) return 'Pending Review';
 
-    const hasCompleted = appointments.some((a) => String(a?.status || '').trim().toUpperCase() === 'COMPLETED')
-        || problemRequests.some((r) => String(r?.status || '').trim().toUpperCase() === 'COMPLETED');
+    const TERMINAL_REQ_STATUSES = new Set(['COMPLETED', 'CLOSED', 'CANCELLED', 'CANCELED', 'REJECTED', 'RESOLVED']);
+    const ACTIVE_ASSIGNED_REQ_STATUSES = new Set([
+        'DENTIST_ASSIGNED',
+        'DENTIST_SUGGESTED',
+        'SUGGESTED',
+        'ASSIGNED',
+        'DENTIST_ACCEPTED',
+        'ACCEPTED',
+        'CONTACTING_PATIENT',
+        'ADMIN_REVIEWED',
+    ]);
+    const completedApptTimestamps = appointments
+        .filter((a) => String(a?.status || '').trim().toUpperCase() === 'COMPLETED')
+        .map((a) => new Date(a?.actualEndAt || a?.actual_end_at || a?.updatedAt || a?.updated_at || a?.date || a?.createdAt || a?.created_at || 0).getTime() || 0);
+    const completedReqTimestamps = problemRequests
+        .filter((r) => String(r?.status || '').trim().toUpperCase() === 'COMPLETED')
+        .map((r) => new Date(r?.updatedAt || r?.updated_at || r?.createdAt || r?.created_at || 0).getTime() || 0);
+    const latestCompletedTs = Math.max(0, ...completedApptTimestamps, ...completedReqTimestamps);
+    const hasCompleted = completedApptTimestamps.length > 0 || completedReqTimestamps.length > 0;
+
+    const hasNewerActiveAssignedReq = problemRequests.some((r) => {
+        const s = String(r?.status || '').trim().toUpperCase();
+        if (TERMINAL_REQ_STATUSES.has(s)) return false;
+        const isAssigned = ACTIVE_ASSIGNED_REQ_STATUSES.has(s) || Boolean(r?.suggested_dentist_id || r?.assignedDoctorId);
+        if (!isAssigned) return false;
+        if (!hasCompleted) return true;
+        const reqTs = new Date(r?.updatedAt || r?.updated_at || r?.createdAt || r?.created_at || 0).getTime() || 0;
+        return reqTs > latestCompletedTs;
+    });
+    if (hasNewerActiveAssignedReq) return 'Assigned';
+
     if (hasCompleted) return 'Completed';
 
-    const hasAssignment = assignments.length > 0 || problemRequests.some((r) => Boolean(r?.suggested_dentist_id));
+    const hasAssignment = assignments.length > 0 || problemRequests.some((r) => Boolean(r?.suggested_dentist_id || r?.assignedDoctorId));
     if (hasAssignment) return 'Assigned';
 
     return 'Registered';
@@ -2314,13 +2349,17 @@ exports.getPatients = async (req, res) => {
             if (targetNameLower === 'unverified' || targetIdLower === 'unverified') {
                 resultList = resultList.filter(p => !p.districtId);
             } else {
-                const resolvedFilter = !targetIdLower && targetNameLower
-                    ? District.resolveDistrictFromLocation({ district: reqDistrictName })
-                    : null;
-                const effectiveIdLower = targetIdLower || (resolvedFilter?.districtId ? String(resolvedFilter.districtId).toLowerCase() : '');
+                const resolvedFilter = District.resolveDistrictFromLocation({
+                    districtId: reqDistrictId,
+                    district: reqDistrictName
+                });
+                const canonicalIdLower = resolvedFilter?.districtId ? String(resolvedFilter.districtId).toLowerCase() : '';
+                const canonicalNameLower = (resolvedFilter?.districtName || resolvedFilter?.district || targetNameLower || '').toLowerCase();
                 resultList = resultList.filter(p => {
-                    if (effectiveIdLower && p.districtId && String(p.districtId).toLowerCase() === effectiveIdLower) return true;
-                    if (!effectiveIdLower && targetNameLower && String(p.district || '').toLowerCase() === targetNameLower) return true;
+                    const pId = String(p.districtId || '').toLowerCase();
+                    if (targetIdLower && pId && pId === targetIdLower) return true;
+                    if (canonicalIdLower && pId && pId === canonicalIdLower) return true;
+                    if (canonicalNameLower && String(p.district || '').toLowerCase() === canonicalNameLower) return true;
                     return false;
                 });
             }
@@ -3734,34 +3773,119 @@ exports.deleteMyAccount = async (req, res) => {
     }
 };
 
-// 12a-3. ADMIN PERMANENT PATIENT ACCOUNT DELETION
+// 12a-3. ADMIN SAFE PATIENT DEACTIVATION / DELETION (Clinical Record Safe)
+// Preserves all medical_records, appointments, problem requests, referrals, and audit history
+// whenever clinical dependencies exist; uses safe soft-deactivation (`DEACTIVATED` + `is_deleted`)
+// by default, and supports permanent purge ONLY when zero clinical data exists & `permanent=true`.
 exports.deletePatientAccount = async (req, res) => {
     try {
         const { id } = req.params;
-        if (!id || !String(id).trim()) {
+        const cleanId = String(id || '').trim();
+        if (!cleanId) {
             return res.status(400).json({ success: false, message: 'Patient ID is required.' });
         }
-        const target = await User.findById(id).catch(() => null);
-        if (target && isMainAdminRole(target.role)) {
+        const target = await User.findById(cleanId).catch(() => null);
+        if (!target) {
+            return res.status(404).json({ success: false, code: 'PATIENT_NOT_FOUND', message: 'Patient account not found.' });
+        }
+        if (isMainAdminRole(target.role)) {
             return res.status(403).json({ success: false, message: 'Cannot delete the Primary Admin account.' });
         }
-        const { supabaseAdmin } = require('../config/supabase');
-        const { purgeAccountCompletely } = require('../utils/accountPurgeHelper');
-        const result = await purgeAccountCompletely(supabaseAdmin, {
-            userId: String(id).trim(),
-            email: target?.email || null,
-            phone: target?.phone || null,
-            roleHint: 'Patient'
+        const roleLower = String(target.role || '').trim().toLowerCase();
+        if (roleLower && roleLower !== 'patient' && roleLower !== 'user') {
+            return res.status(400).json({
+                success: false,
+                code: 'NOT_A_PATIENT_ACCOUNT',
+                message: 'This endpoint only manages Patient accounts.'
+            });
+        }
+
+        const { Appointment, MedicalRecord, Referral, PatientAssignmentHistory, AuditLog } = require('../models/Schemas');
+        const [appts, prs, recs, refs, hist] = await Promise.all([
+            Appointment.find({ patientId: cleanId }).catch(() => []),
+            PatientProblemRequest.find({ patient_id: cleanId }).catch(() => []),
+            MedicalRecord.find({ patient_id: cleanId }).catch(() => []),
+            Referral.find({ referred_patient_id: cleanId }).catch(() => []),
+            PatientAssignmentHistory.getHistory({ patientId: cleanId }).catch(() => []),
+        ]);
+
+        const dependencyCounts = {
+            appointments: Array.isArray(appts) ? appts.length : 0,
+            problemRequests: Array.isArray(prs) ? prs.length : 0,
+            medicalRecords: Array.isArray(recs) ? recs.length : 0,
+            referrals: Array.isArray(refs) ? refs.length : 0,
+            assignmentHistory: Array.isArray(hist) ? hist.length : 0,
+        };
+        const totalDependencies = Object.values(dependencyCounts).reduce((a, b) => a + b, 0);
+        const permanentRequested = String(req.query?.permanent || req.body?.permanent || '').trim().toLowerCase() === 'true';
+
+        if (totalDependencies > 0 && permanentRequested) {
+            return res.status(409).json({
+                success: false,
+                code: 'PATIENT_HAS_CLINICAL_RECORDS',
+                dependencyCounts,
+                message: 'Cannot permanently purge patient with existing appointments, requests, medical records, referrals, or audit history. Deactivate safely instead.'
+            });
+        }
+
+        if (permanentRequested && totalDependencies === 0) {
+            const { supabaseAdmin } = require('../config/supabase');
+            const { purgeAccountCompletely } = require('../utils/accountPurgeHelper');
+            const result = await purgeAccountCompletely(supabaseAdmin, {
+                userId: cleanId,
+                email: target.email || null,
+                phone: target.phone || null,
+                roleHint: 'Patient'
+            });
+            return res.status(200).json({
+                success: true,
+                deleted: true,
+                softDeleted: false,
+                dependencyCounts,
+                message: 'Patient account with no clinical history has been permanently deleted.',
+                ...result
+            });
+        }
+
+        // Safe soft-deactivation: keeps medical_records, appointments, referrals & audit logs intact
+        const nowIso = new Date().toISOString();
+        await User.findByIdAndUpdate(cleanId, {
+            status: 'DEACTIVATED',
+            is_deleted: true,
+            deleted_at: nowIso,
+            refresh_tokens: [],
         });
+
+        try {
+            if (AuditLog && typeof AuditLog.create === 'function') {
+                await AuditLog.create({
+                    actor_id: req.user?.id || null,
+                    actor_role: req.user?.role || 'ADMIN',
+                    action: 'PATIENT_DEACTIVATED_BY_ADMIN',
+                    target_id: cleanId,
+                    target_type: 'patient',
+                    details: {
+                        patientName: target.name || 'Patient',
+                        dependencyCounts,
+                    },
+                });
+            }
+        } catch (_) {}
+
         return res.status(200).json({
             success: true,
-            deleted: true,
-            message: 'Patient account and all associated records have been permanently deleted.',
-            ...result
+            deleted: false,
+            softDeleted: true,
+            deactivated: true,
+            preservedClinicalRecords: totalDependencies,
+            dependencyCounts,
+            message: totalDependencies > 0
+                ? `Patient deactivated safely. ${totalDependencies} clinical/audit record(s) preserved.`
+                : 'Patient account deactivated safely and removed from active directory.',
         });
     } catch (err) {
         console.error('Delete Patient Account Error:', err.message);
-        return res.status(500).json({ success: false, message: 'Failed to delete patient account.' });
+        return res.status(500).json({ success: false, message: 'Failed to deactivate patient account.' });
     }
 };
 
@@ -4272,7 +4396,7 @@ exports.verifyOTP = async (req, res) => {
                         clinicName: docRec?.clinics?.clinic_name || docRec?.clinicName || tokenMeta.clinicName || '',
                         licenseNumber: docRec?.license_number || docRec?.licenseNumber || tokenMeta.licenseNumber || 'MED-LIC-REG',
                         languages: docLanguages,
-                        verificationStatus: docRec?.verification_status || 'VERIFIED',
+                        verificationStatus: docRec?.verification_status || 'PENDING_VERIFICATION',
                         availability_status: docRec?.availability_status || 'Available',
                         isAvailable: docRec ? isDoctorRecordAvailable(docRec) : true,
                         personalPhone: docContactFields.personalPhone || '',
@@ -4552,6 +4676,19 @@ exports.updatePatientProfile = async (req, res) => {
         const incomingPhoto = profilePhoto !== undefined && profilePhoto !== null
             ? String(profilePhoto).trim()
             : '';
+        if (incomingPhoto.length > 0 && incomingPhoto.toLowerCase() !== 'null') {
+            const photoResolution = await resolveAndUploadProfilePhoto(incomingPhoto, {
+                roleFolder: 'patients',
+                storageService: null
+            });
+            if (!photoResolution.ok) {
+                return res.status(photoResolution.status || 400).json({
+                    success: false,
+                    code: photoResolution.code || 'PROFILE_IMAGE_ERROR',
+                    message: photoResolution.message || 'Failed to process profile image.'
+                });
+            }
+        }
         const nextPhoto = incomingPhoto.length > 0
             ? incomingPhoto
             : String(existingUser.biometric_token || existingMeta.profilePhoto || '').trim();
@@ -4691,13 +4828,24 @@ exports.updatePatientProfile = async (req, res) => {
                 ...updatePayload,
                 ...(resolvedDist.districtId ? { district_id: resolvedDist.districtId, district: resolvedDist.districtName } : {})
             });
-        } catch (_) {
-            updatedUser = await User.findByIdAndUpdate(existingUser.id, updatePayload);
+        } catch (primaryUpdateErr) {
+            const msg = String(primaryUpdateErr?.message || '').toLowerCase();
+            if (msg.includes('column') || msg.includes('schema cache') || msg.includes('district')) {
+                updatedUser = await User.findByIdAndUpdate(existingUser.id, updatePayload);
+            } else {
+                throw primaryUpdateErr;
+            }
+        }
+        if (!updatedUser) {
+            return res.status(500).json({
+                success: false,
+                message: 'Failed to persist patient profile changes.'
+            });
         }
         return res.json({
             success: true,
             message: 'Patient profile saved successfully.',
-            user: buildPatientUserPayload(updatedUser || { ...existingUser, ...updatePayload })
+            user: buildPatientUserPayload(updatedUser)
         });
     } catch (err) {
         console.error('Update Patient Profile Error:', err.message);

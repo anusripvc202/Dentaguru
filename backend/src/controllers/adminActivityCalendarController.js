@@ -349,8 +349,20 @@ async function loadPlatformDatasets(allowedDistrictKeys) {
         : appointments;
     const scopedReferrals = allowedDistrictKeys
         ? referrals.filter((r) => {
-            const p = userById.get(normalizeText(r.patient_id));
-            return matchesSubAdminDistrict(r, allowedDistrictKeys) || matchesSubAdminDistrict(p, allowedDistrictKeys);
+            const referredId = r.referred_patient_id || r.referred_user_id || r.patient_id;
+            const referrerId = r.referrer_patient_id || r.referrer_id;
+            const referredUser = referredId ? userById.get(normalizeText(referredId)) : null;
+            const referrerUser = referrerId ? userById.get(normalizeText(referrerId)) : null;
+            const referralLocPayload = {
+                district_id: referredUser?.district_id || r.referred_patient_district_id || r.district_id || null,
+                district: referredUser?.district || r.referred_patient_district || r.district || null,
+                city: referredUser?.city || r.referred_patient_city || r.city || null,
+                state: referredUser?.state || r.referred_patient_state || r.state || null,
+            };
+            const isPatientReferrer = referrerUser && String(referrerUser.role || '').trim().toLowerCase() === 'patient';
+            return matchesSubAdminDistrict(referralLocPayload, allowedDistrictKeys) ||
+                matchesSubAdminDistrict(referredUser, allowedDistrictKeys) ||
+                (isPatientReferrer && matchesSubAdminDistrict(referrerUser, allowedDistrictKeys));
         })
         : referrals;
     const scopedProblemRequests = allowedDistrictKeys

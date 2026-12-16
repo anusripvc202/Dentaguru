@@ -47,7 +47,7 @@ const {
     sanitizeNestedDoctorUserForViewer,
     buildStoredDoctorContactsObject,
 } = require('../utils/doctorContactPrivacyHelper');
-const { matchesDoctorSearchQuery } = require('../utils/doctorSearchHelper');
+const { matchesDoctorSearchQuery, matchesClinicSearchQuery } = require('../utils/doctorSearchHelper');
 
 function isAdminFeeViewer(req) {
     const role = (req?.user?.role || '').toString().trim().toLowerCase();
@@ -235,6 +235,26 @@ function resolveDoctorFullName(d = {}, uObjInput = null) {
     return normalizeDoctorDisplayName(best || 'Doctor');
 }
 
+function resolveDoctorAccountStatus(d = {}, userLookup = null) {
+    const uObj = Array.isArray(d.users) ? (d.users[0] || {}) : (d.users || d.user || {});
+    const matchedUser = (d.user_id && userLookup && typeof userLookup.get === 'function')
+        ? (userLookup.get(String(d.user_id).trim()) || {})
+        : {};
+    const raw = String(
+        d.accountStatus ??
+        d.account_status ??
+        uObj.status ??
+        matchedUser.status ??
+        'ACTIVE'
+    ).trim().toUpperCase();
+    return raw || 'ACTIVE';
+}
+
+function isDoctorAccountActiveStatus(d = {}, userLookup = null) {
+    const st = resolveDoctorAccountStatus(d, userLookup);
+    return st === 'ACTIVE';
+}
+
 function formatDentistRecord(d, options = {}) {
     const includeFees = Boolean(options?.includeFees);
     const canViewPersonal = Boolean(options?.canViewPersonal);
@@ -250,7 +270,9 @@ function formatDentistRecord(d, options = {}) {
     const resolvedSpec = d.speciality || d.specialty || d.medical_specialties?.name || 'General Medicine';
     const resolvedQual = d.qualifications || d.qualification || getDefaultQualificationForSpecialty(resolvedSpec);
     const availabilityStatus = d.availability_status || d.status || 'Available';
-    const isAvailable = isDoctorRecordAvailable(d);
+    const rawAccountStatus = resolveDoctorAccountStatus(d);
+    const isAccountActive = rawAccountStatus === 'ACTIVE';
+    const isAvailable = isAccountActive && isDoctorRecordAvailable(d);
     const normStatusLower = String(availabilityStatus || '').trim().toLowerCase();
     let metaOnline = '';
     if (uObj.device_token && typeof uObj.device_token === 'string' && uObj.device_token.trim().startsWith('{')) {
@@ -316,10 +338,12 @@ function formatDentistRecord(d, options = {}) {
         languages: doctorLangs,
         latitude: resolvedLat,
         longitude: resolvedLng,
-        availability_status: availabilityStatus,
-        status: availabilityStatus,
-        onlineStatus: resolvedOnlineStatus,
-        liveStatus: resolvedOnlineStatus,
+        availability_status: isAccountActive ? availabilityStatus : 'Unavailable',
+        status: isAccountActive ? availabilityStatus : 'Unavailable',
+        accountStatus: rawAccountStatus,
+        account_status: rawAccountStatus,
+        onlineStatus: isAccountActive ? resolvedOnlineStatus : 'Unavailable',
+        liveStatus: isAccountActive ? resolvedOnlineStatus : 'Unavailable',
         isAvailable,
         isOnline,
         online_consultation_enabled: consultModes.onlineConsultationEnabled,
@@ -1053,6 +1077,7 @@ exports.getAllDentists = async (req, res) => {
         const rawApprovedFormatted = dentists
             .filter((d) => {
                 if (isAdminCaller) return true;
+                if (!isDoctorAccountActiveStatus(d, userLookup)) return false;
                 if (isDoctorPubliclyApproved(d)) return true;
                 if (isDoctorRoleCaller && callerId && (callerId === String(d.user_id || '').trim() || callerId === String(d.id || '').trim())) {
                     return true;
@@ -1929,9 +1954,14 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
         const doctorsByClinicId = new Map();
         const doctorsByClinicName = new Map();
         const allAvailableDoctors = [];
+        // Server-side-only registered phone fallback for doctors without a public clinic_phone
+        // (never serialized onto public doctor objects).
+        const fallbackRegisteredPhonesByKey = new Map();
+        const doctorClinicRefByKey = new Map();
 
         for (const d of (rawDentists || [])) {
             if (isDoctorRowDeletedWithUsers(d, userLookup)) continue;
+            if (!isDoctorAccountActiveStatus(d, userLookup)) continue;
             if (!isDoctorPubliclyApproved(d)) continue;
             if (!isDoctorRecordAvailable(d)) continue;
             const cObj = (d.clinic_id && clinicById.get(String(d.clinic_id).trim()))
@@ -1939,7 +1969,10 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
                 || (d.clinic_name && clinicByName.get(String(d.clinic_name).trim().toLowerCase()))
                 || null;
 
-            const uObj = d.users && typeof d.users === 'object' ? d.users : {};
+            const dUserId = String(d.user_id || '').trim();
+            const uObj = (d.users && typeof d.users === 'object' ? d.users : null)
+                || (dUserId ? userLookup?.byId?.get(dUserId) : null)
+                || {};
             const name = String(d.name || uObj.name || '').trim();
             if (!name) continue;
             const specialty = String(d.specialty || d.speciality || 'General Physician / MBBS').trim();
@@ -1947,6 +1980,7 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
             const clinicName = String(d.clinic_name || d.clinics?.clinic_name || cObj?.clinicName || '').trim();
             const clinicAddress = String(d.clinic_address || d.location || cObj?.clinicAddress || cObj?.location || '').trim();
             const city = String(d.city || cObj?.city || uObj.city || '').trim();
+            const district = String(d.district || cObj?.district || uObj.district || '').trim();
             const state = String(d.state || cObj?.state || uObj.state || '').trim();
             const pincode = String(d.pincode || cObj?.pincode || uObj.pincode || '').trim();
             const docContactInfo = extractDoctorContactInfo(d);
@@ -1955,7 +1989,7 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
 
             const docItem = {
                 id: String(d.id || d.user_id || '').trim(),
-                userId: String(d.user_id || '').trim(),
+                userId: dUserId,
                 clinicId,
                 name,
                 specialty,
@@ -1965,6 +1999,7 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
                 clinicAddress,
                 location: clinicAddress || city,
                 city,
+                district,
                 state,
                 pincode,
                 phone,
@@ -1978,6 +2013,19 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
                 resultType: 'doctor',
             };
             allAvailableDoctors.push(docItem);
+
+            if (docItem.id && cObj?.phone) {
+                doctorClinicRefByKey.set(docItem.id, cObj.phone);
+            }
+            const hasPublicClinicNumber = Boolean(docContactInfo.clinicPhone || cObj?.phone);
+            if (!hasPublicClinicNumber && docItem.id) {
+                const fallbackPhones = [docContactInfo.personalPhone, uObj?.phone, d.phone]
+                    .map((v) => String(v || '').trim())
+                    .filter(Boolean);
+                if (fallbackPhones.length > 0) {
+                    fallbackRegisteredPhonesByKey.set(docItem.id, fallbackPhones);
+                }
+            }
 
             const docSummary = { id: docItem.id, userId: docItem.userId, name: docItem.name, specialty: docItem.specialty };
             if (clinicId) {
@@ -1993,25 +2041,25 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
             }
         }
 
-        // Filter Doctors by specialty + search query (name, specialty, clinic name, pincode, address)
+        // Filter Doctors by specialty + search query (name, specialty, clinic name, pincode, address, & privacy-safe mobile/clinic phone)
         let matchedDoctors = allAvailableDoctors;
         if (filterSpecialty) {
             matchedDoctors = matchedDoctors.filter((d) => matchesSpecialtyQuery(d.specialty, filterSpecialty));
         }
         if (searchKw) {
+            const minPhoneDigits = req.user ? 3 : 4;
+            const extraPhoneMinDigits = req.user ? 4 : 6;
             matchedDoctors = matchedDoctors.filter((d) => {
-                const hay = [
-                    d.name,
-                    d.specialty,
-                    d.qualification,
-                    d.clinicName,
-                    d.clinicAddress,
-                    d.location,
-                    d.city,
-                    d.state,
-                    d.pincode,
-                ].join(' ').toLowerCase();
-                return hay.includes(searchKw);
+                const extraPhoneNumbers = d.id ? fallbackRegisteredPhonesByKey.get(d.id) : undefined;
+                const assocClinicPhone = d.id ? doctorClinicRefByKey.get(d.id) : undefined;
+                const searchTarget = assocClinicPhone
+                    ? { ...d, clinics: { phone: assocClinicPhone } }
+                    : d;
+                return matchesDoctorSearchQuery(searchTarget, rawQuery, {
+                    minPhoneDigits,
+                    extraPhoneNumbers,
+                    extraPhoneMinDigits,
+                });
             });
         }
 
@@ -2041,20 +2089,10 @@ exports.searchDoctorsAndClinicsForReferral = async (req, res) => {
         }
 
         if (searchKw) {
-            matchedClinics = matchedClinics.filter((c) => {
-                const hay = [
-                    c.clinicName,
-                    c.clinicAddress,
-                    c.location,
-                    c.city,
-                    c.district,
-                    c.state,
-                    c.pincode,
-                    ...(c.services || []),
-                    ...(c.associatedDoctors || []).map((d) => `${d.name} ${d.specialty}`),
-                ].join(' ').toLowerCase();
-                return hay.includes(searchKw);
-            });
+            const minPhoneDigits = req.user ? 3 : 4;
+            matchedClinics = matchedClinics.filter((c) =>
+                matchesClinicSearchQuery(c, rawQuery, { minPhoneDigits })
+            );
         }
 
         res.json({
@@ -3033,6 +3071,109 @@ exports.deleteDentist = async (req, res) => {
     } catch (err) {
         console.error('Delete Dentist Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to delete doctor.' });
+    }
+};
+
+// 8b. MAIN ADMIN: ACTIVATE / DEACTIVATE / SUSPEND DOCTOR ACCOUNT
+// Never modifies or bypasses `dentists.verification_status` (Certificate Verification remains strict).
+exports.updateDoctorAccountStatus = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const cleanId = String(id || '').trim();
+        if (!cleanId) {
+            return res.status(400).json({ success: false, message: 'Doctor ID is required.' });
+        }
+
+        const rawStatus = String(req.body?.status || '').trim().toUpperCase();
+        const normalizedStatus = (rawStatus === 'INACTIVE' || rawStatus === 'DISABLED')
+            ? 'DEACTIVATED'
+            : rawStatus;
+        if (!['ACTIVE', 'DEACTIVATED', 'SUSPENDED'].includes(normalizedStatus)) {
+            return res.status(400).json({
+                success: false,
+                code: 'INVALID_ACCOUNT_STATUS',
+                message: 'Invalid doctor status. Allowed values: ACTIVE, DEACTIVATED, SUSPENDED.'
+            });
+        }
+
+        let dentist = await Dentist.findById(cleanId).catch(() => null);
+        if (!dentist) {
+            dentist = await Dentist.findOne({ $or: [{ id: cleanId }, { user_id: cleanId }, { _id: cleanId }] }).catch(() => null);
+        }
+        if (!dentist) {
+            return res.status(404).json({ success: false, code: 'DOCTOR_NOT_FOUND', message: 'Doctor record not found.' });
+        }
+        if (isRecordDeleted(dentist)) {
+            return res.status(409).json({ success: false, code: 'DOCTOR_DELETED', message: 'Deleted doctor accounts cannot be modified.' });
+        }
+
+        const { User, Notification, AuditLog } = require('../models/Schemas');
+        const userId = String(dentist.user_id || dentist.id || '').trim();
+        let targetUser = userId ? await User.findById(userId).catch(() => null) : null;
+        if (targetUser && isRecordDeleted(targetUser)) {
+            return res.status(409).json({ success: false, code: 'DOCTOR_DELETED', message: 'Deleted doctor accounts cannot be modified.' });
+        }
+
+        const prevUserStatus = String(targetUser?.status || 'ACTIVE').trim().toUpperCase();
+        if (targetUser) {
+            const userPatch = {
+                status: normalizedStatus,
+                ...(normalizedStatus !== 'ACTIVE' ? { refresh_tokens: [] } : {}),
+            };
+            targetUser = await User.findByIdAndUpdate(targetUser.id, userPatch);
+        }
+
+        const nextAvailability = normalizedStatus === 'ACTIVE' ? 'Available' : 'Unavailable';
+        const updatedDentist = await Dentist.findByIdAndUpdate(dentist.id, {
+            availability_status: nextAvailability,
+            is_available: normalizedStatus === 'ACTIVE',
+        }).catch(() => dentist);
+
+        const reason = String(req.body?.reason || '').trim();
+        if (userId) {
+            await Notification.create({
+                recipient_role: 'Dentist',
+                recipient_id: userId,
+                title: normalizedStatus === 'ACTIVE'
+                    ? '✅ Doctor Account Activated'
+                    : (normalizedStatus === 'SUSPENDED' ? '⛔ Doctor Account Suspended' : '⏸️ Doctor Account Deactivated'),
+                message: normalizedStatus === 'ACTIVE'
+                    ? 'Your GS Health doctor account has been reactivated by Main Admin.'
+                    : `Your GS Health doctor account has been marked ${normalizedStatus}${reason ? `: ${reason}` : '.'}`,
+                type: 'account_status_updated',
+            }).catch(() => null);
+        }
+
+        try {
+            if (AuditLog && typeof AuditLog.create === 'function') {
+                await AuditLog.create({
+                    actor_id: req.user?.id || null,
+                    actor_role: req.user?.role || 'ADMIN',
+                    action: 'DOCTOR_ACCOUNT_STATUS_UPDATED',
+                    target_id: dentist.id,
+                    target_type: 'doctor',
+                    details: {
+                        userId,
+                        previousStatus: prevUserStatus,
+                        newStatus: normalizedStatus,
+                        reason,
+                    },
+                });
+            }
+        } catch (_) {}
+
+        return res.status(200).json({
+            success: true,
+            status: normalizedStatus,
+            accountStatus: normalizedStatus,
+            doctorId: dentist.id,
+            userId,
+            verificationStatus: dentist.verification_status || updatedDentist?.verification_status || 'PENDING_VERIFICATION',
+            message: `Doctor account status updated to ${normalizedStatus}.`,
+        });
+    } catch (err) {
+        console.error('Update Doctor Account Status Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to update doctor account status.' });
     }
 };
 
@@ -4024,10 +4165,22 @@ exports.updateClinicDepartments = async (req, res) => {
         let clinic = null;
         if (id && id !== 'default') {
             clinic = await Clinic.findByIdAndUpdate(id, updatePayload);
+            if (!clinic) {
+                return res.status(404).json({
+                    success: false,
+                    message: 'Clinic record not found.'
+                });
+            }
         } else if (clinicName) {
             const existing = await Clinic.findOne({ clinic_name: String(clinicName).trim() });
             if (existing) {
                 clinic = await Clinic.findByIdAndUpdate(existing.id, updatePayload);
+                if (!clinic) {
+                    return res.status(404).json({
+                        success: false,
+                        message: 'Clinic record not found.'
+                    });
+                }
             } else {
                 clinic = await Clinic.create({
                     clinic_name: String(clinicName).trim(),
@@ -4584,7 +4737,13 @@ exports.removeDoctorFromClinic = async (req, res) => {
 
         const existingDoc = await Dentist.findById(doctorId).catch(() => null)
             || await Dentist.findOne({ user_id: doctorId }).catch(() => null);
-        const canonicalDocId = existingDoc?.id || doctorId;
+        if (!existingDoc) {
+            return res.status(404).json({
+                success: false,
+                message: 'Doctor record not found.'
+            });
+        }
+        const canonicalDocId = existingDoc.id;
 
         await ClinicDoctor.remove(clinicId, canonicalDocId).catch(() => false);
 
@@ -4592,11 +4751,17 @@ exports.removeDoctorFromClinic = async (req, res) => {
         const updated = await Dentist.findByIdAndUpdate(canonicalDocId, {
             clinic_id: null
         });
+        if (!updated) {
+            return res.status(500).json({
+                success: false,
+                message: 'Failed to remove doctor association from clinic.'
+            });
+        }
 
         res.json({
             success: true,
             message: 'Doctor association removed from clinic. Doctor account and patient records preserved.',
-            doctor: updated ? formatDentistRecord(updated) : null
+            doctor: formatDentistRecord(updated)
         });
     } catch (err) {
         console.error('Remove Doctor From Clinic Error:', err.message);

@@ -149,7 +149,7 @@ const List<DentalAd> _dentistAds = [
   DentalAd(
     brand: 'Henry Schein Dental',
     tagline: 'Your Complete Supply Partner',
-    description: 'Everything from composites to PPE delivered next-day. Special pricing for registered practices. 800,000+ products.',
+    description: 'Everything from composites to PPE delivered next-day. Dedicated support for registered practices. 800,000+ products.',
     badgeLabel: 'Next-Day Delivery',
     website: 'https://www.henryschein.com/dental',
     ctaText: 'Order Supplies',
@@ -1540,7 +1540,6 @@ class _GsCoursesSheet extends StatelessWidget {
       'color': Color(0xFF012A58),
       'icon': Icons.school_rounded,
       'cme': '24 CME Credit Points',
-      'fee': '₹35,000',
       'highlights': [
         'Live Patient Surgeries',
         'Typodont Drilling & Torque Kit Included',
@@ -1561,7 +1560,6 @@ class _GsCoursesSheet extends StatelessWidget {
       'color': Color(0xFF012A58),
       'icon': Icons.hub_rounded,
       'cme': '18 CME Credit Points',
-      'fee': '₹28,000',
       'highlights': [
         'Digital Intraoral Scanning',
         'Multi-Unit Abutment Protocols',
@@ -1581,7 +1579,6 @@ class _GsCoursesSheet extends StatelessWidget {
       'color': Color(0xFFFE3434),
       'icon': Icons.science_rounded,
       'cme': '12 CME Credit Points',
-      'fee': '₹15,000',
       'highlights': [
         'D1–D4 Bone Density Drilling',
         'ISQ & Insertion Torque Calibration',

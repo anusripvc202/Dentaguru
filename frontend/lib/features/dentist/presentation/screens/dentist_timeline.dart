@@ -74,6 +74,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
   // ── Assigned Requests / Incoming Referrals Tab State ──
   final Set<String> _acceptingRequestIds = {};
+  final Set<String> _completingAppointmentIds = {};
   final TextEditingController _referralSearchCtrl = TextEditingController();
   String _referralSearchQuery = '';
   String _referralStatusFilter = 'All';
@@ -140,6 +141,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       }
       if (tables.contains('notifications') || tables.isNotEmpty) {
         _patientService.syncNotificationsFromApi(role: 'Dentist');
+        if (tables.contains('notifications')) {
+          _patientService.syncDentistAssignedRequestsFromApi();
+          _patientService.syncProblemRequestsFromApi();
+        }
       }
     });
   }
@@ -190,6 +195,26 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     });
 
     // ⚡ Debounced Supabase Realtime Postgres Changes listener for instant dentist dashboard updates
+    unawaited(_initDentistRealtime());
+
+    _entryController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    );
+
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1600),
+    )..repeat(reverse: true);
+
+    _entryController.forward();
+  }
+
+  Future<void> _initDentistRealtime() async {
+    try {
+      await SessionService().bindRealtimeSession();
+    } catch (_) {}
+    if (!mounted) return;
     try {
       _realtimeChannel = Supabase.instance.client
           .channel('dentist_dashboard_${DateTime.now().millisecondsSinceEpoch}')
@@ -251,18 +276,6 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     } catch (e) {
       debugPrint('Dentist Realtime Channel Notice: $e');
     }
-
-    _entryController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
-
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1600),
-    )..repeat(reverse: true);
-
-    _entryController.forward();
   }
 
   Future<void> _setDoctorPresenceState(String presenceState) async {
@@ -2944,6 +2957,74 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
   }
 
+  Future<void> _handleCompleteTimelineAppointment(PatientConsultationRequest req, String patientName) async {
+    if (_completingAppointmentIds.contains(req.id)) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          'Mark Consultation Completed',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+        ),
+        content: const Text(
+          'Are you sure you want to mark this consultation as completed?',
+          style: TextStyle(fontSize: 13.5, color: Color(0xFF475569), height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            key: Key('cancel_complete_appt_dialog_${req.id}'),
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF475569))),
+          ),
+          ElevatedButton(
+            key: Key('confirm_complete_appt_dialog_${req.id}'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF047857),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text('Mark as Completed', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _completingAppointmentIds.contains(req.id)) return;
+
+    setState(() => _completingAppointmentIds.add(req.id));
+    try {
+      final res = await _patientService.completeConsultationLifecycle(req.id);
+      if (!mounted) return;
+      final ok = res['success'] == true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? (res['message']?.toString() ?? 'Consultation marked as completed for $patientName.')
+                : (res['message']?.toString() ?? 'Could not mark consultation as completed.'),
+          ),
+          backgroundColor: ok ? const Color(0xFF047857) : const Color(0xFFFE3434),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not mark consultation as completed: $e'),
+          backgroundColor: const Color(0xFFFE3434),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _completingAppointmentIds.remove(req.id));
+      }
+    }
+  }
+
   Future<void> _handleLifecycleAction(
     Future<Map<String, dynamic>> Function() actionFn,
     String fallbackMessage,
@@ -3109,6 +3190,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final bool isCancelledOrRejected = statusUpper == 'CANCELLED' || statusUpper == 'REJECTED';
     final bool isPendingAcceptance = !isConfirmedOrAccepted && !isInProgress && !isDelayed && !isNoShow && !isCompleted && !isCancelledOrRejected;
     final bool isAccepting = _acceptingRequestIds.contains(req.id);
+    final bool isCompleting = _completingAppointmentIds.contains(req.id);
     final String consultModeLabel = req.displayConsultationMode;
     final bool isOnlineMode = consultModeLabel == 'Online';
 
@@ -3210,9 +3292,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     key: Key('doctor_appointment_status_badge_${req.id}'),
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: statusLabel == 'Confirmed'
-                          ? const Color(0x14012A58)
-                          : (req.severity == 'Severe' ? const Color(0x14FE3434) : const Color(0x14FE3434)),
+                      color: statusLabel == 'Completed'
+                          ? const Color(0xFFDCFCE7)
+                          : (statusLabel == 'Confirmed'
+                              ? const Color(0x14012A58)
+                              : const Color(0x14FE3434)),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
@@ -3220,9 +3304,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.bold,
-                        color: statusLabel == 'Confirmed'
-                            ? const Color(0xFF012A58)
-                            : (req.severity == 'Severe' ? const Color(0xFFFE3434) : const Color(0xFFFE3434)),
+                        color: statusLabel == 'Completed'
+                            ? const Color(0xFF15803D)
+                            : (statusLabel == 'Confirmed'
+                                ? const Color(0xFF012A58)
+                                : const Color(0xFFFE3434)),
                       ),
                     ),
                   ),
@@ -3637,11 +3723,34 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   ],
                 ),
               ),
-            // Lifecycle Controls: Cancel only (Start, Complete, Mark Delayed, and No-Show removed per workflow update)
+            // Lifecycle Controls: Mark as Completed & Cancel
             Wrap(
-              spacing: 6,
+              spacing: 8,
               runSpacing: 6,
               children: [
+                ElevatedButton.icon(
+                  key: Key('doctor_mark_completed_appointment_btn_${req.id}'),
+                  icon: isCompleting
+                      ? const SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.task_alt_rounded, size: 15),
+                  label: Text(
+                    isCompleting ? 'Completing...' : 'Mark as Completed',
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF047857),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: isCompleting ? null : () => _handleCompleteTimelineAppointment(req, patientName),
+                ),
                 OutlinedButton.icon(
                   key: Key('doctor_cancel_consultation_btn_${req.id}'),
                   icon: const Icon(Icons.cancel_outlined, size: 14),
@@ -3649,12 +3758,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   style: OutlinedButton.styleFrom(
                     foregroundColor: const Color(0xFFFE3434),
                     side: const BorderSide(color: Color(0x40FE3434)),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
-                  onPressed: () => _handleLifecycleAction(
-                    () => _patientService.cancelAppointment(req.id),
-                    'Consultation cancelled',
-                  ),
+                  onPressed: isCompleting
+                      ? null
+                      : () => _handleLifecycleAction(
+                            () => _patientService.cancelAppointment(req.id),
+                            'Consultation cancelled',
+                          ),
                 ),
               ],
             ),
@@ -5729,52 +5840,81 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
           const SizedBox(height: 14),
 
-          // Accept Case Button
-          SizedBox(
-            width: double.infinity,
-            height: 46,
-            child: ElevatedButton.icon(
-              key: Key('accept_case_button_${req.id}'),
-              onPressed: (isAccepted || isAccepting)
-                  ? null
-                  : () => _handleAcceptAssignedRequest(req),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.gsNavy,
-                disabledBackgroundColor: isAccepted
-                    ? AppTheme.gsNavy.withValues(alpha: 0.55)
-                    : AppTheme.gsNavy.withValues(alpha: 0.4),
-                foregroundColor: Colors.white,
-                disabledForegroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
-              icon: isAccepting
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
+          // Accept & Decline Case Buttons
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 46,
+                  child: ElevatedButton.icon(
+                    key: Key('accept_case_button_${req.id}'),
+                    onPressed: (isAccepted || isAccepting)
+                        ? null
+                        : () => _handleAcceptAssignedRequest(req),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.gsNavy,
+                      disabledBackgroundColor: isAccepted
+                          ? AppTheme.gsNavy.withValues(alpha: 0.55)
+                          : AppTheme.gsNavy.withValues(alpha: 0.4),
+                      foregroundColor: Colors.white,
+                      disabledForegroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: isAccepting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Icon(
+                            isAccepted ? Icons.check_circle_outline_rounded : Icons.check_rounded,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                    label: Text(
+                      isAccepting
+                          ? 'Accepting...'
+                          : (isAccepted ? 'Case accepted' : 'Accept case'),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
                         color: Colors.white,
                       ),
-                    )
-                  : Icon(
-                      isAccepted ? Icons.check_circle_outline_rounded : Icons.check_rounded,
-                      size: 18,
-                      color: Colors.white,
+                      overflow: TextOverflow.ellipsis,
                     ),
-              label: Text(
-                isAccepting
-                    ? 'Accepting...'
-                    : (isAccepted ? 'Case accepted' : 'Accept case'),
-                style: const TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  ),
                 ),
               ),
-            ),
+              if (!isAccepted) ...[
+                const SizedBox(width: 10),
+                SizedBox(
+                  height: 46,
+                  child: OutlinedButton.icon(
+                    key: Key('decline_case_button_${req.id}'),
+                    onPressed: isAccepting ? null : () => _handleDeclineAssignedRequest(req),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFB91C1C),
+                      side: const BorderSide(color: Color(0xFFFCA5A5)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                    ),
+                    icon: const Icon(Icons.close_rounded, size: 17),
+                    label: const Text(
+                      'Decline',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
         ],
       ),
@@ -5809,7 +5949,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       final targetDate = _baseCalendarDate.add(Duration(days: _selectedDateIndex));
       final dateStr =
           '${targetDate.year.toString().padLeft(4, '0')}-${targetDate.month.toString().padLeft(2, '0')}-${targetDate.day.toString().padLeft(2, '0')}';
-      await _patientService.acceptReferralByDentist(
+      final res = await _patientService.acceptReferralByDentist(
         req.id,
         timeSlot: (req.confirmedTimeSlot != null && req.confirmedTimeSlot!.trim().isNotEmpty)
             ? req.confirmedTimeSlot!
@@ -5817,12 +5957,86 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         date: dateStr,
       );
       if (!mounted) return;
+      final ok = res['success'] == true;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Accepted case for ${req.patientName}. Added to your schedule.'),
-          backgroundColor: AppTheme.gsNavy,
+          content: Text(
+            ok
+                ? 'Accepted case for ${req.patientName}. Added to your schedule.'
+                : (res['message']?.toString() ?? 'Failed to accept case.'),
+          ),
+          backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
           behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 2),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _acceptingRequestIds.remove(req.id));
+      }
+    }
+  }
+
+  Future<void> _handleDeclineAssignedRequest(PatientConsultationRequest req) async {
+    if (_acceptingRequestIds.contains(req.id)) return;
+    final reasonCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text('Decline Assigned Request?', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Return ${req.patientName}\'s consultation request to the Admin assignment pool?',
+              style: const TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: reasonCtrl,
+              maxLines: 2,
+              decoration: InputDecoration(
+                labelText: 'Reason (optional)',
+                hintText: 'e.g., Unavailable slot / Requires another specialist',
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(dialogCtx).pop(false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFB91C1C), foregroundColor: Colors.white),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Decline Case'),
+          ),
+        ],
+      ),
+    );
+    final reasonText = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _acceptingRequestIds.add(req.id));
+    try {
+      final res = await _patientService.declineReferralByDentist(
+        req.id,
+        reason: reasonText.isNotEmpty ? reasonText : null,
+      );
+      if (!mounted) return;
+      final ok = res['success'] == true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Case declined and returned to Admin pool.'
+                : (res['message']?.toString() ?? 'Failed to decline case.'),
+          ),
+          backgroundColor: ok ? AppTheme.gsNavy : AppTheme.gsRed,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
         ),
       );
     } finally {
@@ -7720,9 +7934,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   ? targetClinic.services.first
                   : 'Specialist Evaluation'));
 
+      final rawSelectedPatientId = matchedOwnPatient?.id.trim() ?? '';
+      final isSyntheticSelectedPatient = PatientProblemService.isSyntheticPatientId(rawSelectedPatientId);
+      final effectiveReferredPatientId =
+          (rawSelectedPatientId.isEmpty || isSyntheticSelectedPatient) ? null : rawSelectedPatientId;
+
       final res = await _patientService.submitPatientReferral(
         referrerPatientId: referrerUserId,
-        referredPatientId: matchedOwnPatient?.id,
+        referredPatientId: effectiveReferredPatientId,
         referredPatientName: pName,
         referredPatientMobile: pPhone,
         referredPatientAge: pAge,
@@ -7746,7 +7965,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         doctorCity: targetDoc?.city ?? '',
         doctorPincode: targetDoc?.pincode ?? '',
         doctorPhone: targetDoc?.phone ?? '',
-        autoCreateReferredPatient: !_isNewReferPatientMode,
+        autoCreateReferredPatient: !_isNewReferPatientMode && !isSyntheticSelectedPatient,
       );
 
       if (!mounted) return;

@@ -6,6 +6,7 @@ import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/patient_problem_service.dart';
+import '../../../../core/services/session_service.dart';
 import '../../../../core/models/doctor_availability.dart';
 import '../../../../core/models/specialty_clinical_config.dart';
 
@@ -170,6 +171,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
   }
 
   void _setupLiveAvailabilitySync() {
+    unawaited(SessionService().bindRealtimeSession());
     try {
       final channelName = 'booking_avail_${DateTime.now().microsecondsSinceEpoch}';
       _availabilityRealtimeChannel = Supabase.instance.client
@@ -2091,7 +2093,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
     try {
       final res = await _patientService.bookAppointment(
         dentistId: docId,
-        clinicId: '',
+        clinicId: _selectedDoctor!.clinicId,
         date: dateStr,
         timeSlot: _selectedTimeSlot!,
         treatment: _selectedCategory,

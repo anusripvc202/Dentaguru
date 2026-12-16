@@ -120,6 +120,43 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     });
 
     // ⚡ Supabase Realtime Postgres Changes listener for instant multi-device sync
+    unawaited(_initAdminRealtimeSubscription());
+
+    _entryController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    );
+
+    _fadeAnimation = CurvedAnimation(
+      parent: _entryController,
+      curve: Curves.easeOut,
+    );
+
+    _slideAnimation = Tween<Offset>(
+      begin: const Offset(0, 0.12),
+      end: Offset.zero,
+    ).animate(CurvedAnimation(
+      parent: _entryController,
+      curve: Curves.easeOutCubic,
+    ));
+
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1600),
+    )..repeat(reverse: true);
+
+    _pulseScaleAnimation = Tween<double>(begin: 0.94, end: 1.06).animate(
+      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
+    );
+
+    _entryController.forward();
+  }
+
+  Future<void> _initAdminRealtimeSubscription() async {
+    try {
+      await SessionService().bindRealtimeSession();
+    } catch (_) {}
+    if (!mounted) return;
     try {
       _realtimeChannel = Supabase.instance.client
           .channel('admin_dashboard_${DateTime.now().millisecondsSinceEpoch}')
@@ -190,35 +227,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     } catch (e) {
       debugPrint('Admin Realtime Channel Subscription Notice: $e');
     }
-
-    _entryController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
-
-    _fadeAnimation = CurvedAnimation(
-      parent: _entryController,
-      curve: Curves.easeOut,
-    );
-
-    _slideAnimation = Tween<Offset>(
-      begin: const Offset(0, 0.12),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(
-      parent: _entryController,
-      curve: Curves.easeOutCubic,
-    ));
-
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1600),
-    )..repeat(reverse: true);
-
-    _pulseScaleAnimation = Tween<double>(begin: 0.94, end: 1.06).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
-
-    _entryController.forward();
   }
 
   @override
@@ -361,21 +369,54 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     if (mounted) setState(() {});
   }
 
+  static bool _isLockedAssignmentStatus(String rawStatus) {
+    final normalized = rawStatus.trim().toUpperCase().replaceAll(' ', '_');
+    return normalized == 'COMPLETED' ||
+        normalized == 'CLOSED' ||
+        normalized == 'CANCELLED' ||
+        normalized == 'CANCELED' ||
+        normalized == 'RESOLVED' ||
+        normalized == 'DENTIST_ACCEPTED' ||
+        normalized == 'CONFIRMED';
+  }
+
+  static bool _isDoctorEligibleForAssignment(DoctorModel d) {
+    final v = d.verificationStatus.trim().toUpperCase();
+    return v == 'APPROVED' || v == 'VERIFIED';
+  }
+
   void _showAssignDoctorDialog(BuildContext context, PatientConsultationRequest req, {DoctorModel? preSelectedDoctor}) {
+    if (_isLockedAssignmentStatus(req.status)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Cannot assign or reassign this request because its status is "${req.status}".'),
+          backgroundColor: AppTheme.gsRed,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+
     // 🌐 Automatically mark request as Admin Reviewed in Database & Backend API
     _problemService.markAdminReviewed(req.id);
 
+    final eligibleAllDoctors = _problemService.allDoctors
+        .where(_isDoctorEligibleForAssignment)
+        .toList();
+
     int currentStep = 1; // 1: Patient Problem, 2: Select Doctor, 3: Review & Send
-    DoctorModel? initialDoc = preSelectedDoctor;
+    DoctorModel? initialDoc = (preSelectedDoctor != null && _isDoctorEligibleForAssignment(preSelectedDoctor))
+        ? preSelectedDoctor
+        : null;
     if (initialDoc == null && req.preferredDoctorName != null && req.preferredDoctorName!.isNotEmpty) {
       final pName = req.preferredDoctorName!.toLowerCase();
       try {
-        initialDoc = _problemService.allDoctors.firstWhere(
+        initialDoc = eligibleAllDoctors.firstWhere(
           (d) => d.name.toLowerCase().contains(pName) || pName.contains(d.name.toLowerCase()),
         );
       } catch (_) {}
     }
-    DoctorModel? selectedDoctor = initialDoc ?? (_problemService.allDoctors.isNotEmpty ? _problemService.allDoctors.first : null);
+    DoctorModel? selectedDoctor = initialDoc ?? (eligibleAllDoctors.isNotEmpty ? eligibleAllDoctors.first : null);
     String searchKeyword = '';
     String selectedSpecialtyFilter = 'All';
     String selectedAvailabilityFilter = 'All';
@@ -384,6 +425,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     final pincodeFilterController = TextEditingController();
     List<DoctorModel>? remoteFilteredDoctors;
     bool isFilteringApi = false;
+    bool isAssigning = false;
+    bool confirmUnavailableChecked = false;
     final defaultNote = (req.preferredDoctorName != null && req.preferredDoctorName!.isNotEmpty)
         ? 'Patient-referred specialist request to ${req.preferredDoctorName} reviewed and clinically approved for consultation.'
         : 'Recommended for specialized clinical evaluation and care.';
@@ -394,7 +437,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setModalState) {
-            final sourceDoctors = remoteFilteredDoctors ?? _problemService.allDoctors;
+            final sourceDoctors = (remoteFilteredDoctors ?? _problemService.allDoctors)
+                .where(_isDoctorEligibleForAssignment)
+                .toList();
             final searchTrim = searchKeyword.trim().toLowerCase();
 
             // 1. Filter doctors matching Search (name, specialty, clinic, city, pincode, state, address) + filters
@@ -1005,7 +1050,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                    .where((d) => d.id == val)
                                                    .firstOrNull;
                                                if (match != null) {
-                                                 setModalState(() => selectedDoctor = match);
+                                                 setModalState(() {
+                                                   selectedDoctor = match;
+                                                   confirmUnavailableChecked = false;
+                                                 });
                                                }
                                              },
                                              child: ListView.builder(
@@ -1034,7 +1082,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                }
 
                                                return GestureDetector(
-                                                 onTap: () => setModalState(() => selectedDoctor = doc),
+                                                 onTap: () => setModalState(() {
+                                                   selectedDoctor = doc;
+                                                   confirmUnavailableChecked = false;
+                                                 }),
                                                  child: Container(
                                                    margin: const EdgeInsets.only(bottom: 8),
                                                    padding: const EdgeInsets.all(10),
@@ -1318,161 +1369,260 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                               const SizedBox(height: 16),
 
                               // Action buttons: Back, WhatsApp, SMS
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Row(
+                              Builder(
+                                builder: (actionCtx) {
+                                  final isSelectedDocUnavailable =
+                                      selectedDoctor != null && !selectedDoctor!.isAvailable;
+
+                                  Future<bool> performVerifiedAssignment() async {
+                                    if (selectedDoctor == null || isAssigning) return false;
+                                    if (isSelectedDocUnavailable && !confirmUnavailableChecked) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            '${selectedDoctor!.name} is currently unavailable. Tick the confirmation box above to proceed.',
+                                          ),
+                                          backgroundColor: const Color(0xFFB45309),
+                                          duration: const Duration(seconds: 3),
+                                        ),
+                                      );
+                                      return false;
+                                    }
+                                    setModalState(() => isAssigning = true);
+                                    final res = await _problemService.assignDoctorToRequest(
+                                      requestId: req.id,
+                                      doctor: selectedDoctor!,
+                                      adminNotes: adminNotesController.text.trim(),
+                                      confirmUnavailable: confirmUnavailableChecked,
+                                    );
+                                    if (dialogContext.mounted) {
+                                      setModalState(() => isAssigning = false);
+                                    }
+                                    if (res['success'] != true) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              (res['message'] ?? 'Failed to assign doctor. Please try again.').toString(),
+                                            ),
+                                            backgroundColor: AppTheme.gsRed,
+                                            duration: const Duration(seconds: 4),
+                                          ),
+                                        );
+                                      }
+                                      return false;
+                                    }
+                                    if (_isAdminWebPortal) {
+                                      _adminWebMetrics.scheduleDebouncedRefresh(
+                                        delay: const Duration(milliseconds: 150),
+                                        force: true,
+                                      );
+                                    }
+                                    return true;
+                                  }
+
+                                  return Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
                                     children: [
-                                      Expanded(
-                                        child: ElevatedButton.icon(
-                                          icon: const Icon(Icons.chat_rounded, size: 16),
-                                          label: const Text(
-                                            'Send WhatsApp',
-                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
-                                            overflow: TextOverflow.ellipsis,
-                                            maxLines: 1,
+                                      if (isSelectedDocUnavailable) ...[
+                                        Container(
+                                          margin: const EdgeInsets.only(bottom: 12),
+                                          padding: const EdgeInsets.all(10),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFFFFBEB),
+                                            borderRadius: BorderRadius.circular(10),
+                                            border: Border.all(color: const Color(0xFFF59E0B)),
                                           ),
-                                          style: ElevatedButton.styleFrom(
-                                            backgroundColor: const Color(0xFF012A58),
-                                            foregroundColor: Colors.white,
-                                            padding: const EdgeInsets.symmetric(vertical: 12),
-                                            elevation: 2,
-                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                          ),
-                                          onPressed: () async {
-                                            if (selectedDoctor == null) return;
-                                            await _problemService.assignDoctorToRequest(
-                                              requestId: req.id,
-                                              doctor: selectedDoctor!,
-                                              adminNotes: adminNotesController.text.trim(),
-                                            );
-
-                                            String rawPhone = req.patientPhone.replaceAll(RegExp(r'[^0-9]'), '');
-                                            if (rawPhone.startsWith('0') && rawPhone.length == 11) {
-                                              rawPhone = '91${rawPhone.substring(1)}';
-                                            } else if (rawPhone.length == 10) {
-                                              rawPhone = '91$rawPhone';
-                                            }
-
-                                            final waUrl = Uri.parse(rawPhone.isNotEmpty
-                                                ? "https://wa.me/$rawPhone?text=${Uri.encodeComponent(waText)}"
-                                                : "https://wa.me/?text=${Uri.encodeComponent(waText)}");
-                                            try {
-                                              await launchUrl(waUrl, mode: LaunchMode.externalApplication);
-                                            } catch (e) {
-                                              debugPrint('WhatsApp launcher info: $e');
-                                            }
-
-                                            if (!context.mounted) return;
-                                            Navigator.of(dialogContext).pop();
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(
-                                                content: Text('📱 Recommendation sent via WhatsApp to ${req.patientName}!'),
-                                                backgroundColor: const Color(0xFF012A58),
-                                                duration: const Duration(seconds: 3),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                children: [
+                                                  const Icon(Icons.warning_amber_rounded, color: Color(0xFFB45309), size: 18),
+                                                  const SizedBox(width: 8),
+                                                  Expanded(
+                                                    child: Text(
+                                                      'Warning: ${selectedDoctor!.name} is currently marked unavailable (${selectedDoctor!.status}).',
+                                                      style: const TextStyle(
+                                                        fontSize: 11.5,
+                                                        fontWeight: FontWeight.w700,
+                                                        color: Color(0xFF92400E),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
-                                            );
-                                          },
+                                              const SizedBox(height: 4),
+                                              CheckboxListTile(
+                                                dense: true,
+                                                contentPadding: EdgeInsets.zero,
+                                                controlAffinity: ListTileControlAffinity.leading,
+                                                value: confirmUnavailableChecked,
+                                                onChanged: isAssigning
+                                                    ? null
+                                                    : (v) => setModalState(() => confirmUnavailableChecked = v == true),
+                                                title: const Text(
+                                                  'I understand this doctor is unavailable and still want to assign.',
+                                                  style: TextStyle(fontSize: 11, color: Color(0xFF78350F), fontWeight: FontWeight.w600),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
+                                      ],
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: ElevatedButton.icon(
+                                              icon: const Icon(Icons.chat_rounded, size: 16),
+                                              label: const Text(
+                                                'Send WhatsApp',
+                                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                                overflow: TextOverflow.ellipsis,
+                                                maxLines: 1,
+                                              ),
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor: const Color(0xFF012A58),
+                                                foregroundColor: Colors.white,
+                                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                                elevation: 2,
+                                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                              ),
+                                              onPressed: isAssigning
+                                                  ? null
+                                                  : () async {
+                                                      final ok = await performVerifiedAssignment();
+                                                      if (!ok) return;
+
+                                                      String rawPhone = req.patientPhone.replaceAll(RegExp(r'[^0-9]'), '');
+                                                      if (rawPhone.startsWith('0') && rawPhone.length == 11) {
+                                                        rawPhone = '91${rawPhone.substring(1)}';
+                                                      } else if (rawPhone.length == 10) {
+                                                        rawPhone = '91$rawPhone';
+                                                      }
+
+                                                      final waUrl = Uri.parse(rawPhone.isNotEmpty
+                                                          ? "https://wa.me/$rawPhone?text=${Uri.encodeComponent(waText)}"
+                                                          : "https://wa.me/?text=${Uri.encodeComponent(waText)}");
+                                                      try {
+                                                        await launchUrl(waUrl, mode: LaunchMode.externalApplication);
+                                                      } catch (e) {
+                                                        debugPrint('WhatsApp launcher info: $e');
+                                                      }
+
+                                                      if (!context.mounted) return;
+                                                      if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+                                                      ScaffoldMessenger.of(context).showSnackBar(
+                                                        SnackBar(
+                                                          content: Text('📱 Recommendation sent via WhatsApp to ${req.patientName}!'),
+                                                          backgroundColor: const Color(0xFF012A58),
+                                                          duration: const Duration(seconds: 3),
+                                                        ),
+                                                      );
+                                                    },
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: ElevatedButton.icon(
+                                              icon: const Icon(Icons.sms_rounded, size: 16),
+                                              label: const Text(
+                                                'Send via SMS',
+                                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                                overflow: TextOverflow.ellipsis,
+                                                maxLines: 1,
+                                              ),
+                                              style: ElevatedButton.styleFrom(
+                                                backgroundColor: const Color(0xFF012A58),
+                                                foregroundColor: Colors.white,
+                                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                                elevation: 2,
+                                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                              ),
+                                              onPressed: isAssigning
+                                                  ? null
+                                                  : () async {
+                                                      final ok = await performVerifiedAssignment();
+                                                      if (!ok) return;
+
+                                                      String rawPhone = req.patientPhone.replaceAll(RegExp(r'[^0-9]'), '');
+                                                      if (rawPhone.startsWith('0') && rawPhone.length == 11) {
+                                                        rawPhone = '91${rawPhone.substring(1)}';
+                                                      } else if (rawPhone.length == 10) {
+                                                        rawPhone = '91$rawPhone';
+                                                      }
+
+                                                      final smsUrl = Uri.parse(rawPhone.isNotEmpty
+                                                          ? "sms:$rawPhone?body=${Uri.encodeComponent(waText)}"
+                                                          : "sms:?body=${Uri.encodeComponent(waText)}");
+                                                      try {
+                                                        await launchUrl(smsUrl, mode: LaunchMode.externalApplication);
+                                                      } catch (e) {
+                                                        debugPrint('SMS launcher info: $e');
+                                                      }
+
+                                                      if (!context.mounted) return;
+                                                      if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+                                                      ScaffoldMessenger.of(context).showSnackBar(
+                                                        SnackBar(
+                                                          content: Text('✉️ Recommendation opened in SMS for ${req.patientName}!'),
+                                                          backgroundColor: const Color(0xFF012A58),
+                                                          duration: const Duration(seconds: 3),
+                                                        ),
+                                                      );
+                                                    },
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: ElevatedButton.icon(
-                                          icon: const Icon(Icons.sms_rounded, size: 16),
-                                          label: const Text(
-                                            'Send via SMS',
-                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
-                                            overflow: TextOverflow.ellipsis,
-                                            maxLines: 1,
-                                          ),
-                                          style: ElevatedButton.styleFrom(
-                                            backgroundColor: const Color(0xFF012A58),
-                                            foregroundColor: Colors.white,
-                                            padding: const EdgeInsets.symmetric(vertical: 12),
-                                            elevation: 2,
-                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                          ),
-                                          onPressed: () async {
-                                            if (selectedDoctor == null) return;
-                                            await _problemService.assignDoctorToRequest(
-                                              requestId: req.id,
-                                              doctor: selectedDoctor!,
-                                              adminNotes: adminNotesController.text.trim(),
-                                            );
-
-                                            String rawPhone = req.patientPhone.replaceAll(RegExp(r'[^0-9]'), '');
-                                            if (rawPhone.startsWith('0') && rawPhone.length == 11) {
-                                              rawPhone = '91${rawPhone.substring(1)}';
-                                            } else if (rawPhone.length == 10) {
-                                              rawPhone = '91$rawPhone';
-                                            }
-
-                                            final smsUrl = Uri.parse(rawPhone.isNotEmpty
-                                                ? "sms:$rawPhone?body=${Uri.encodeComponent(waText)}"
-                                                : "sms:?body=${Uri.encodeComponent(waText)}");
-                                            try {
-                                              await launchUrl(smsUrl, mode: LaunchMode.externalApplication);
-                                            } catch (e) {
-                                              debugPrint('SMS launcher info: $e');
-                                            }
-
-                                            if (!context.mounted) return;
-                                            Navigator.of(dialogContext).pop();
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(
-                                                content: Text('✉️ Recommendation opened in SMS for ${req.patientName}!'),
-                                                backgroundColor: const Color(0xFF012A58),
-                                                duration: const Duration(seconds: 3),
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: OutlinedButton(
+                                              onPressed: isAssigning ? null : () => setModalState(() => currentStep = 2),
+                                              style: OutlinedButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                               ),
-                                            );
-                                          },
-                                        ),
+                                              child: const Text('Back'),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextButton.icon(
+                                              icon: isAssigning
+                                                  ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                                                  : const Icon(Icons.check_circle_outline_rounded, size: 16),
+                                              label: Text(
+                                                isAssigning ? 'Assigning...' : 'Assign Only (No Message)',
+                                                style: const TextStyle(fontSize: 11.5),
+                                              ),
+                                              style: TextButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                              ),
+                                              onPressed: isAssigning
+                                                  ? null
+                                                  : () async {
+                                                      final ok = await performVerifiedAssignment();
+                                                      if (!ok) return;
+                                                      if (!context.mounted) return;
+                                                      if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+                                                      ScaffoldMessenger.of(context).showSnackBar(
+                                                        SnackBar(
+                                                          content: Text('✅ Doctor ${selectedDoctor?.name} assigned to ${req.patientName}!'),
+                                                          backgroundColor: const Color(0xFF012A58),
+                                                          duration: const Duration(seconds: 3),
+                                                        ),
+                                                      );
+                                                    },
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: OutlinedButton(
-                                          onPressed: () => setModalState(() => currentStep = 2),
-                                          style: OutlinedButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(vertical: 10),
-                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                          ),
-                                          child: const Text('Back'),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: TextButton.icon(
-                                          icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
-                                          label: const Text('Assign Only (No Message)', style: TextStyle(fontSize: 11.5)),
-                                          style: TextButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(vertical: 10),
-                                          ),
-                                          onPressed: () async {
-                                            if (selectedDoctor == null) return;
-                                            await _problemService.assignDoctorToRequest(
-                                              requestId: req.id,
-                                              doctor: selectedDoctor!,
-                                              adminNotes: adminNotesController.text.trim(),
-                                            );
-                                            if (!context.mounted) return;
-                                            Navigator.of(dialogContext).pop();
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(
-                                                content: Text('✅ Doctor ${selectedDoctor?.name} assigned to ${req.patientName}!'),
-                                                backgroundColor: const Color(0xFF012A58),
-                                                duration: const Duration(seconds: 3),
-                                              ),
-                                            );
-                                          },
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
+                                  );
+                                },
                               ),
                             ],
                           ),
@@ -2122,6 +2272,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         return 'Patients Directory';
       case 4:
         return 'Appointments Schedule';
+      case 5:
+        return 'Specialty Reporting';
       case 6:
         return 'Reports & Specialty Analytics';
       case 7:
@@ -2130,6 +2282,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         return 'System Settings';
       case 9:
         return 'Coordinator Management';
+        return 'Coordinator Management & Permissions';
       case 10:
         return 'Patient-Doctor Chats';
       case 11:
@@ -2157,7 +2310,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   // SIDEBAR WITH ACCORDION DROPDOWN CATEGORIES
   // ==========================================
   Widget _buildSidebarContent() {
-    final pendingCount = _problemService.requests.where((r) => r.status == "Pending Admin Review").length;
+    final pendingCount = waitingConsultationRequests(_problemService.requests).length;
 
     return Column(
       children: [
@@ -8826,9 +8979,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                               }
 
                               setModalState(() => isSubmitting = true);
+                              final messenger = ScaffoldMessenger.of(context);
 
                               final expYears = int.tryParse(expCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 5;
-                              final doctor = _problemService.registerDoctor(
+                              final res = await _problemService.registerDoctorWithPersistence(
                                 name: name,
                                 email: email,
                                 phone: phone,
@@ -8848,14 +9002,34 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 setAsCurrentDoctor: false,
                               );
 
-                              Navigator.of(dialogContext).pop();
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('🎉 Registered ${doctor.name} successfully! Doctor can now sign in using Mobile OTP.'),
-                                  backgroundColor: const Color(0xFF012A58),
-                                  duration: const Duration(seconds: 4),
-                                ),
-                              );
+                              if (res['success'] != true) {
+                                if (dialogContext.mounted) {
+                                  setModalState(() => isSubmitting = false);
+                                }
+                                if (mounted) {
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                      content: Text((res['message'] ?? 'Failed to register doctor.').toString()),
+                                      backgroundColor: const Color(0xFF991B1B),
+                                    ),
+                                  );
+                                }
+                                return;
+                              }
+
+                              final doctor = res['doctor'] as DoctorModel;
+                              if (dialogContext.mounted) {
+                                Navigator.of(dialogContext).pop();
+                              }
+                              if (mounted) {
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    content: Text('🎉 Registered ${doctor.name} successfully! Doctor can now sign in using Mobile OTP.'),
+                                    backgroundColor: const Color(0xFF012A58),
+                                    duration: const Duration(seconds: 4),
+                                  ),
+                                );
+                              }
                             },
                     ),
                   ],
@@ -8869,7 +9043,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   void _showEditDoctorFeeAndSlotsDialog(BuildContext context, DoctorModel doc) {
-    final feeCtrl = TextEditingController(text: doc.consultationFee);
     final slotCtrl = TextEditingController(text: doc.nextAvailableSlots.isNotEmpty ? doc.nextAvailableSlots.first : '');
     final qualCtrl = TextEditingController(text: doc.qualification);
     final clinicCtrl = TextEditingController(text: doc.clinicName);
@@ -8882,7 +9055,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       doc.specialty,
     }.where((s) => s.isNotEmpty).toList();
     String selectedSpecialty = specOptions.contains(doc.specialty) ? doc.specialty : specOptions.first;
-    String selectedVerification = doc.status == 'Suspended' ? 'SUSPENDED' : 'VERIFIED';
 
     showDialog(
       context: context,
@@ -8891,7 +9063,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           builder: (ctx, setModalState) {
             return AlertDialog(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-              title: Text('Manage Profile, Verification & Slots • ${doc.name}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+              title: Text('Edit Profile & Slots • ${doc.name}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -8941,37 +9113,25 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                       ),
                     ),
                     const SizedBox(height: 10),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedVerification,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: 'Doctor Verification Status',
-                        prefixIcon: const Icon(Icons.verified_user_outlined),
-                        filled: true,
-                        fillColor: const Color(0xFFF8FAFC),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFCBD5E1)),
                       ),
-                      items: const [
-                        DropdownMenuItem(value: 'VERIFIED', child: Text('Verified & Approved', style: TextStyle(fontSize: 12))),
-                        DropdownMenuItem(value: 'PENDING_VERIFICATION', child: Text('Pending Verification', style: TextStyle(fontSize: 12))),
-                        DropdownMenuItem(value: 'SUSPENDED', child: Text('Suspended', style: TextStyle(fontSize: 12))),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setModalState(() => selectedVerification = v);
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: feeCtrl,
-                      style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w500),
-                      cursorColor: AppTheme.primaryBlue,
-                      decoration: InputDecoration(
-                        labelText: 'Standard Consultation Fee',
-                        hintText: 'e.g. \$85',
-                        prefixIcon: const Icon(Icons.payments_outlined),
-                        filled: true,
-                        fillColor: const Color(0xFFF8FAFC),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.verified_user_outlined, size: 18, color: AppTheme.gsNavy),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Verification: ${doc.verificationStatus} (managed exclusively in Certificate Verification)',
+                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -9002,24 +9162,34 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                   ),
                   onPressed: () async {
                     final messenger = ScaffoldMessenger.of(context);
-                    await _problemService.updateDoctorProfessionalProfile(
+                    final res = await _problemService.updateDoctorProfessionalProfile(
                       doctorId: doc.id,
                       specialty: selectedSpecialty,
                       qualification: qualCtrl.text.trim(),
                       clinicName: clinicCtrl.text.trim(),
-                      consultationFee: feeCtrl.text.trim(),
-                      verificationStatus: selectedVerification,
+                      consultationFee: doc.consultationFee,
                     );
+                    if (res['success'] != true) {
+                      if (mounted) {
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text((res['message'] ?? 'Failed to update doctor profile.').toString()),
+                            backgroundColor: const Color(0xFF991B1B),
+                          ),
+                        );
+                      }
+                      return;
+                    }
                     _problemService.updateDoctorFeeAndSlots(
                       doctorId: doc.id,
-                      consultationFee: feeCtrl.text.trim(),
+                      consultationFee: doc.consultationFee,
                       availableSlot: slotCtrl.text.trim(),
                     );
                     if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
                     if (mounted) {
                       messenger.showSnackBar(
                         SnackBar(
-                          content: Text('⚡ Updated ${doc.name} ($selectedSpecialty) profile, verification & slots!'),
+                          content: Text('⚡ Updated ${doc.name} ($selectedSpecialty) profile & slots!'),
                           backgroundColor: const Color(0xFF012A58),
                         ),
                       );
@@ -9400,7 +9570,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                             title: Text(doc.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
                             subtitle: Text('${doc.specialty} · ${doc.verificationStatus}', style: const TextStyle(fontSize: 11.5)),
                             trailing: TextButton(
-                              onPressed: () => _showEditDoctorFeeAndSlotsDialog(context, doc),
+                              onPressed: () => setState(() => _selectedNavIndex = 17),
                               child: const Text('Verify'),
                             ),
                           ),
@@ -9543,15 +9713,40 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 child: GestureDetector(
                   key: Key('admin_doctor_name_${doc.id}'),
                   onTap: () => _openAdminDoctorProfilePage(doc, pendingRequest),
-                  child: Text(
-                    displayName,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 15,
-                      color: AppTheme.textDark,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          displayName,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                            color: AppTheme.textDark,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (doc.accountStatus.trim().toUpperCase() != 'ACTIVE') ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEF2F2),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFFECACA)),
+                          ),
+                          child: Text(
+                            doc.accountStatus.trim().toUpperCase(),
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF991B1B),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),
@@ -9725,52 +9920,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   // PANEL 1: ADMIN DASHBOARD (RESPONSIVE & OVERFLOW FREE)
   // ==========================================
   Widget _buildDashboardPanel() {
+    // Deduplicate strictly by request UUID so distinct same-category requests from the same patient remain visible.
     final Map<String, PatientConsultationRequest> uniqueMap = {};
     for (final r in _problemService.requests) {
-      final pKey = (r.patientId != null && r.patientId!.isNotEmpty && !r.patientId!.startsWith('USR-'))
-          ? r.patientId!.trim().toLowerCase()
-          : (r.patientName.isNotEmpty && r.patientName.toLowerCase() != 'patient' && r.patientName != 'Patient Consultation' ? r.patientName.trim().toLowerCase() : '');
-      final catKey = r.problemCategory.trim().toLowerCase();
-      final key = (pKey.isNotEmpty && catKey.isNotEmpty) ? '${pKey}_$catKey' : r.id;
-
-      if (!uniqueMap.containsKey(key)) {
-        uniqueMap[key] = r;
-      } else {
-        final existing = uniqueMap[key]!;
-        final hasRealUuid = r.id.isNotEmpty && !r.id.startsWith('PR-') && !r.id.startsWith('REQ-');
-        final hasAssignedDoctor = (r.assignedDoctorName != null && r.assignedDoctorName!.isNotEmpty && r.assignedDoctorName != 'null');
-        final isConfirmed = (r.status == 'Confirmed' || r.status == 'Accepted' || r.status == 'Doctor Assigned');
-
-        uniqueMap[key] = PatientConsultationRequest(
-          id: hasRealUuid ? r.id : existing.id,
-          patientId: (r.patientId != null && r.patientId!.isNotEmpty) ? r.patientId : existing.patientId,
-          patientName: (r.patientName.isNotEmpty && r.patientName != 'Patient' && r.patientName != 'Patient Consultation') ? r.patientName : existing.patientName,
-          patientPhone: r.patientPhone.isNotEmpty ? r.patientPhone : existing.patientPhone,
-          problemCategory: r.problemCategory.isNotEmpty ? r.problemCategory : existing.problemCategory,
-          problemDescription: (r.problemDescription.isNotEmpty && r.problemDescription != 'Scheduled dental consultation') ? r.problemDescription : existing.problemDescription,
-          symptoms: r.symptoms.isNotEmpty ? r.symptoms : existing.symptoms,
-          preferredLocation: r.preferredLocation.isNotEmpty ? r.preferredLocation : existing.preferredLocation,
-          severity: r.severity.isNotEmpty ? r.severity : existing.severity,
-          submittedAt: r.submittedAt,
-          status: (isConfirmed || r.status.isNotEmpty) ? r.status : existing.status,
-          adminNotes: (r.adminNotes != null && r.adminNotes!.isNotEmpty) ? r.adminNotes : existing.adminNotes,
-          assignedDoctorId: (r.assignedDoctorId != null && r.assignedDoctorId!.isNotEmpty) ? r.assignedDoctorId : existing.assignedDoctorId,
-          assignedDoctorName: hasAssignedDoctor ? r.assignedDoctorName : existing.assignedDoctorName,
-          assignedDoctorSpecialty: (r.assignedDoctorSpecialty != null && r.assignedDoctorSpecialty!.isNotEmpty) ? r.assignedDoctorSpecialty : existing.assignedDoctorSpecialty,
-          assignedDoctorClinic: (r.assignedDoctorClinic != null && r.assignedDoctorClinic!.isNotEmpty) ? r.assignedDoctorClinic : existing.assignedDoctorClinic,
-          confirmedTimeSlot: (r.confirmedTimeSlot != null && r.confirmedTimeSlot!.isNotEmpty) ? r.confirmedTimeSlot : existing.confirmedTimeSlot,
-          city: r.city.isNotEmpty ? r.city : existing.city,
-          pincode: r.pincode.isNotEmpty ? r.pincode : existing.pincode,
-          state: r.state.isNotEmpty ? r.state : existing.state,
-        );
-      }
+      final key = r.id.trim().isNotEmpty
+          ? r.id.trim()
+          : '${r.patientId ?? r.patientName}_${r.submittedAt.microsecondsSinceEpoch}';
+      uniqueMap.putIfAbsent(key, () => r);
     }
     final requests = uniqueMap.values.toList()
       ..sort((a, b) => b.submittedAt.compareTo(a.submittedAt));
-    final pendingCount = requests.where((r) {
-      final st = r.status.trim().toLowerCase();
-      return st == 'pending admin review' || st == 'submitted' || st == 'admin review' || st.contains('pending');
-    }).length;
+    final pendingCount = requests.where(isWaitingForDoctor).length;
     final requestTypes = <String>{
       'All',
       ...requests.map((r) => r.problemCategory.trim()).where((c) => c.isNotEmpty),
@@ -9780,7 +9940,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         final st = r.status.trim().toLowerCase();
         final filterLower = _adminRequestStatusFilter.toLowerCase();
         if (filterLower == 'pending') {
-          if (!st.contains('pending') && st != 'submitted' && st != 'admin review') return false;
+          if (!isWaitingForDoctor(r) && !st.contains('pending')) return false;
         } else if (filterLower == 'assigned') {
           if (!st.contains('assign') && !st.contains('suggest')) return false;
         } else if (filterLower == 'confirmed') {
@@ -10493,11 +10653,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                   docLocation = docAddress;
                                                 }
 
-                                                final docFee = (assignedDoc?.consultationFee.trim().isNotEmpty == true &&
-                                                        assignedDoc!.consultationFee.trim() != '\$75' &&
-                                                        assignedDoc.consultationFee.trim() != '75')
-                                                    ? assignedDoc.consultationFee.trim()
-                                                    : '';
                                                 final docLanguages = (assignedDoc?.languages != null && assignedDoc!.languages.isNotEmpty)
                                                     ? assignedDoc.languages.join(', ')
                                                     : '';
@@ -10693,29 +10848,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                       ],
 
                                                       // Real Metadata Chips (Only if present in DB)
-                                                      if (docFee.isNotEmpty || docLanguages.isNotEmpty || docRating.isNotEmpty || timeSlot.isNotEmpty) ...[
+                                                      if (docLanguages.isNotEmpty || docRating.isNotEmpty || timeSlot.isNotEmpty) ...[
                                                         const SizedBox(height: 6),
                                                         Wrap(
                                                           spacing: 6,
                                                           runSpacing: 5,
                                                           children: [
-                                                            if (docFee.isNotEmpty)
-                                                              Container(
-                                                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                                                decoration: BoxDecoration(
-                                                                  color: Colors.white,
-                                                                  borderRadius: BorderRadius.circular(6),
-                                                                  border: Border.all(color: const Color(0x40012A58)),
-                                                                ),
-                                                                child: Row(
-                                                                  mainAxisSize: MainAxisSize.min,
-                                                                  children: [
-                                                                    const Icon(Icons.payments_outlined, size: 11, color: Color(0xFF012A58)),
-                                                                    const SizedBox(width: 4),
-                                                                    Text('Fee: $docFee', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFF012A58))),
-                                                                  ],
-                                                                ),
-                                                              ),
                                                             if (docLanguages.isNotEmpty)
                                                               Container(
                                                                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -10784,7 +10922,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                             children: [
                                               Expanded(
                                                 child: ElevatedButton(
-                                                  onPressed: () => _showAssignDoctorDialog(context, req),
+                                                  onPressed: _isLockedAssignmentStatus(req.status)
+                                                      ? null
+                                                      : () => _showAssignDoctorDialog(context, req),
                                                   style: ElevatedButton.styleFrom(
                                                     backgroundColor: isPending ? const Color(0xFF012A58) : const Color(0xFF012A58),
                                                     foregroundColor: Colors.white,
@@ -10797,14 +10937,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                                     mainAxisAlignment: MainAxisAlignment.center,
                                                     children: [
                                                       Icon(
-                                                        isPending ? Icons.person_search_rounded : Icons.mark_chat_read_rounded,
+                                                        _isLockedAssignmentStatus(req.status)
+                                                            ? Icons.lock_outline_rounded
+                                                            : (isPending ? Icons.person_search_rounded : Icons.mark_chat_read_rounded),
                                                         size: 15,
                                                         color: Colors.white,
                                                       ),
                                                       const SizedBox(width: 6),
                                                       Flexible(
                                                         child: Text(
-                                                          isPending ? 'Suggest Doctor & WhatsApp' : 'Resend WhatsApp Link',
+                                                          _isLockedAssignmentStatus(req.status)
+                                                              ? 'Assignment Locked (${req.status})'
+                                                              : (isPending ? 'Suggest Doctor & WhatsApp' : 'Reassign / Resend WhatsApp'),
                                                           style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, letterSpacing: 0.1),
                                                           overflow: TextOverflow.ellipsis,
                                                         ),
@@ -12408,52 +12552,121 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       problemService: _problemService,
       onAddPatient: _showAddPatientDialog,
       onOpenPatient: _navigateToPatientDetails,
-      onRemovePatient: (patient, displayName) => _confirmRemovePatient(context, patient.email, displayName),
+      onRemovePatient: (patient, displayName) => _confirmRemovePatient(context, patient, displayName),
       onRefresh: () => _problemService.syncPatientsFromApi(),
     );
   }
 
-  void _confirmRemovePatient(BuildContext context, String email, String name) {
+  void _confirmRemovePatient(BuildContext context, PatientProfile patient, String name) {
+    bool isDeleting = false;
+    String? errorMessage;
+
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (dialogCtx) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded, color: Color(0xFFFE3434), size: 24),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Remove $name?',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-          content: Text('Are you sure you want to remove patient $name from the directory?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(dialogCtx).pop(), child: const Text('Cancel')),
-            ElevatedButton.icon(
-              icon: const Icon(Icons.delete_forever_rounded, size: 16),
-              label: const Text('Remove Patient', style: TextStyle(fontWeight: FontWeight.bold)),
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
-              onPressed: () {
-                setState(() {
-                  _adminPatientsList.removeWhere((p) => p['email'] == email || p['name'] == name);
-                });
-                _problemService.removePatient(email);
-                Navigator.of(dialogCtx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('🗑️ Patient $name removed from directory.'),
-                    backgroundColor: const Color(0xFFFE3434),
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              title: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, color: Color(0xFFFE3434), size: 24),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Deactivate / Remove $name?',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                );
-              },
-            ),
-          ],
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Are you sure you want to remove $name from the active directory? Any existing clinical records, appointments, referrals, and audit history are preserved safely.',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  if (errorMessage != null && errorMessage!.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFFECACA)),
+                      ),
+                      child: Text(
+                        errorMessage!,
+                        style: const TextStyle(fontSize: 12, color: Color(0xFF991B1B)),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isDeleting ? null : () => Navigator.of(dialogCtx).pop(),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton.icon(
+                  icon: isDeleting
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.delete_forever_rounded, size: 16),
+                  label: Text(
+                    isDeleting ? 'Removing...' : 'Remove Patient',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFE3434),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: isDeleting
+                      ? null
+                      : () async {
+                          setDialogState(() {
+                            isDeleting = true;
+                            errorMessage = null;
+                          });
+                          final messenger = ScaffoldMessenger.of(context);
+                          final res = await _problemService.deleteAdminPatient(patient.id);
+                          if (res['success'] == true) {
+                            if (mounted) {
+                              setState(() {
+                                _adminPatientsList.removeWhere((p) =>
+                                    p['id']?.toString() == patient.id ||
+                                    (patient.email.isNotEmpty && p['email'] == patient.email));
+                              });
+                            }
+                            if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+                            if (mounted) {
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    res['message']?.toString() ?? '✓ Patient $name removed from active directory.',
+                                  ),
+                                  backgroundColor: const Color(0xFF012A58),
+                                ),
+                              );
+                            }
+                          } else {
+                            setDialogState(() {
+                              isDeleting = false;
+                              errorMessage = res['message']?.toString() ?? 'Failed to remove patient.';
+                            });
+                          }
+                        },
+                ),
+              ],
+            );
+          },
         );
       },
     );

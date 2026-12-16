@@ -33,6 +33,11 @@ const normalizePhone10 = (raw) => {
     return digits.length >= 10 ? digits.slice(-10) : digits;
 };
 
+const isSyntheticPatientId = (rawId) => {
+    const s = String(rawId || '').trim().toLowerCase();
+    return s.startsWith('assoc_') || s.startsWith('ref_pat_');
+};
+
 const isDoctorRole = (role) => {
     const r = String(role || '').trim().toLowerCase();
     return r === 'doctor' || r === 'dentist';
@@ -481,7 +486,7 @@ async function isPatientAuthorizedForDoctor(doctorOrUserId, { patientId = '', mo
 
     // Resolve target user from DB if present so we can verify both ID, phone, and account deletion status safely
     let targetUser = null;
-    if (cleanPid && !cleanPid.startsWith('assoc_')) {
+    if (cleanPid && !isSyntheticPatientId(cleanPid)) {
         targetUser = await User.findById(cleanPid).catch(() => null);
     }
     if (!targetUser && cleanPhone10.length >= 10) {
@@ -499,9 +504,9 @@ async function isPatientAuthorizedForDoctor(doctorOrUserId, { patientId = '', mo
         };
     }
 
-    // If an explicit registered patientId was provided (not an assoc_* fallback) and does not exist in users,
+    // If an explicit registered patientId was provided (not an assoc_* / ref_pat_* fallback) and does not exist in users,
     // treat as permanently deleted if it existed in doctor's historical relationships (or reject outright).
-    if (cleanPid && !cleanPid.startsWith('assoc_') && !targetUser) {
+    if (cleanPid && !isSyntheticPatientId(cleanPid) && !targetUser) {
         return {
             authorized: false,
             deleted: true,
@@ -551,7 +556,7 @@ async function isPatientAuthorizedForDoctor(doctorOrUserId, { patientId = '', mo
     );
     // If the historical relationship record had a real patient_id UUID but no user row exists anymore,
     // that registered patient account was permanently deleted -> block referral!
-    if (legacyMatch && legacyMatch.id && !String(legacyMatch.id).startsWith('assoc_') && !targetUser) {
+    if (legacyMatch && legacyMatch.id && !isSyntheticPatientId(legacyMatch.id) && !targetUser) {
         return {
             authorized: false,
             deleted: true,

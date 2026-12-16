@@ -63,8 +63,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   final PatientProblemService _patientService = PatientProblemService();
   RealtimeChannel? _realtimeChannel;
   Timer? _realtimeDebounceTimer;
+  Timer? _realtimeReconnectTimer;
   final Set<String> _pendingRealtimeTables = <String>{};
   bool _realtimeDisconnected = false;
+  int _realtimeReconnectAttempts = 0;
 
   late AnimationController _entryController;
   late AnimationController _pulseController;
@@ -79,8 +81,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     SessionService().remoteRevocationMessage.addListener(_onRemoteSessionRevoked);
     _currentIndex = widget.initialTabIndex.clamp(0, 4);
     _patientService.addListener(_onServiceUpdate);
-    _patientService.syncAllDataFromApi();
-    _subscribePatientRealtime();
+    unawaited(_initializePatientNotificationsAndRealtime());
+    unawaited(_patientService.syncCurrentPatientProfileFromApi());
 
     // Automatically restore the logged-in patient's preferred communication language
     final sess = SessionService().currentSession;
@@ -154,25 +156,90 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       if (tables.contains('referrals')) {
         _patientService.syncReferralsFromApi();
       }
-      if (tables.contains('patient_problem_requests')) {
+      if (tables.contains('patient_problem_requests') || tables.contains('notifications')) {
         _patientService.syncProblemRequestsFromApi();
       }
       if (tables.contains('dentists')) {
         _patientService.syncDoctorsFromApi();
       }
       if (tables.contains('notifications') || tables.isNotEmpty) {
-        _patientService.syncNotificationsFromApi(role: 'Patient');
+        _patientService.syncNotificationsFromApi(role: 'Patient', forceRefresh: true);
       }
     });
   }
 
-  void _subscribePatientRealtime() {
+  Future<void> _initializePatientNotificationsAndRealtime() async {
+    try {
+      final session = await SessionService().ensureAuthenticatedSession();
+      if (!mounted) return;
+      if (session != null && !session.isExpired) {
+        final uid = session.userId.trim();
+        // Immediately fetch existing notifications for the restored user so the bell badge updates on startup
+        unawaited(_patientService.syncNotificationsFromApi(role: 'Patient', userId: uid));
+        // Ensure Realtime JWT is bound BEFORE subscribing to user-scoped notification events
+        await SessionService().bindRealtimeSession(session);
+        if (!mounted) return;
+        await _subscribePatientRealtime(userIdOverride: uid);
+      } else {
+        unawaited(_patientService.syncNotificationsFromApi(role: 'Patient'));
+      }
+      if (mounted) {
+        unawaited(_patientService.syncAllDataFromApi());
+      }
+    } catch (e) {
+      debugPrint('⚠️ Patient notification/realtime startup notice: $e');
+      if (mounted) {
+        unawaited(_patientService.syncNotificationsFromApi(role: 'Patient'));
+        unawaited(_patientService.syncAllDataFromApi());
+      }
+    }
+  }
+
+  void _scheduleRealtimeReconnect() {
+    if (!mounted) return;
+    _realtimeReconnectTimer?.cancel();
+    if (_realtimeReconnectAttempts >= 5) return;
+    _realtimeReconnectAttempts += 1;
+    final delaySeconds = (_realtimeReconnectAttempts * 3).clamp(3, 15);
+    _realtimeReconnectTimer = Timer(Duration(seconds: delaySeconds), () async {
+      if (!mounted) return;
+      final session = await SessionService().ensureAuthenticatedSession();
+      if (!mounted || session == null || session.isExpired) return;
+      await SessionService().bindRealtimeSession(session);
+      if (!mounted) return;
+      await _subscribePatientRealtime(userIdOverride: session.userId.trim());
+      if (mounted) {
+        unawaited(_patientService.syncNotificationsFromApi(role: 'Patient', userId: session.userId.trim()));
+      }
+    });
+  }
+
+  Future<void> _subscribePatientRealtime({String? userIdOverride}) async {
     final client = SupabaseService.safeClient;
     if (client == null) return;
+    // Remove any existing channel first so reconnects/resumes never create duplicate subscriptions
+    if (_realtimeChannel != null) {
+      try {
+        await client.removeChannel(_realtimeChannel!);
+      } catch (_) {}
+      _realtimeChannel = null;
+    }
+    if (!mounted) return;
     try {
-      final uid = (SessionService().currentSession?.userId ?? 'anon').trim();
+      final uid = (userIdOverride ??
+              SessionService().currentSession?.userId ??
+              _patientService.currentPatient.id)
+          .trim();
+      final channelName = 'patient_dashboard_${uid.isNotEmpty ? uid : 'anon'}_${DateTime.now().millisecondsSinceEpoch}';
+      final notifFilter = uid.isNotEmpty
+          ? PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'recipient_id',
+              value: uid,
+            )
+          : null;
       _realtimeChannel = client
-          .channel('patient_dashboard_${uid}_${DateTime.now().millisecondsSinceEpoch}')
+          .channel(channelName)
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
@@ -201,6 +268,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'notifications',
+            filter: notifFilter,
             callback: (_) => _scheduleRealtimeRefresh('notifications'),
           )
           .onPostgresChanges(
@@ -215,10 +283,15 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 status == RealtimeSubscribeStatus.closed) {
               _realtimeDisconnected = true;
               debugPrint('⚠️ Patient Realtime status: $status ($err)');
-            } else if (status == RealtimeSubscribeStatus.subscribed && _realtimeDisconnected) {
+              _scheduleRealtimeReconnect();
+            } else if (status == RealtimeSubscribeStatus.subscribed) {
+              final wasDisconnected = _realtimeDisconnected;
               _realtimeDisconnected = false;
-              if (mounted) {
-                _patientService.syncAllDataFromApi(forceRefresh: true);
+              _realtimeReconnectAttempts = 0;
+              _realtimeReconnectTimer?.cancel();
+              if (wasDisconnected && mounted) {
+                unawaited(_patientService.syncNotificationsFromApi(role: 'Patient', userId: uid));
+                unawaited(_patientService.syncAllDataFromApi(forceRefresh: true));
               }
             }
           });
@@ -230,7 +303,23 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
-      _patientService.syncAllDataFromApi(forceRefresh: true);
+      unawaited(_handleAppResumed());
+    }
+  }
+
+  Future<void> _handleAppResumed() async {
+    final session = await SessionService().ensureAuthenticatedSession();
+    if (!mounted || session == null || session.isExpired) return;
+    final uid = session.userId.trim();
+    unawaited(_patientService.syncNotificationsFromApi(role: 'Patient', userId: uid, forceRefresh: true));
+    await SessionService().bindRealtimeSession(session);
+    if (!mounted) return;
+    if (_realtimeChannel == null || _realtimeDisconnected) {
+      _realtimeReconnectAttempts = 0;
+      await _subscribePatientRealtime(userIdOverride: uid);
+    }
+    if (mounted) {
+      unawaited(_patientService.syncAllDataFromApi(forceRefresh: true));
     }
   }
 
@@ -255,6 +344,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     WidgetsBinding.instance.removeObserver(this);
     SessionService().remoteRevocationMessage.removeListener(_onRemoteSessionRevoked);
     _realtimeDebounceTimer?.cancel();
+    _realtimeReconnectTimer?.cancel();
     if (_realtimeChannel != null) {
       try {
         SupabaseService.safeClient?.removeChannel(_realtimeChannel!);
@@ -693,7 +783,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                 }
                                 setModalState(() => isSubmitting = true);
                                 try {
-                                  await _patientService.submitProblem(
+                                  final submitRes = await _patientService.submitProblem(
                                     problemCategory: selectedCategory,
                                     problemDescription: descriptionController.text.trim(),
                                     severity: selectedSeverity,
@@ -701,6 +791,19 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                     preferredDoctorName: preselectedDoctor?.name,
                                     preferredDoctorClinic: preselectedDoctor?.clinicName,
                                   );
+
+                                  if (submitRes['success'] != true) {
+                                    setModalState(() => isSubmitting = false);
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(submitRes['message']?.toString() ?? 'Failed to submit health concern.'),
+                                          backgroundColor: const Color(0xFFFE3434),
+                                        ),
+                                      );
+                                    }
+                                    return;
+                                  }
 
                                   if (dialogContext.mounted) {
                                     Navigator.of(dialogContext).pop();
@@ -784,17 +887,24 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   }
 
   void _showNotificationsModal(BuildContext context, String role) {
-    _patientService.syncNotificationsFromApi(role: role);
+    final activeUid = (SessionService().currentSession?.userId ?? _patientService.currentPatient.id).trim();
+    _patientService.syncNotificationsFromApi(
+      role: role,
+      userId: activeUid.isNotEmpty ? activeUid : null,
+    );
 
     showDialog(
       context: context,
       builder: (dialogCtx) {
         return PatientLocaleScope(
-          child: StatefulBuilder(
-          builder: (context, setModalState) {
-            final l10n = context.pl10n;
-            final notifs = _patientService.getNotificationsForRole(role);
-            final unreadCount = notifs.where((n) => !n.isRead).length;
+          child: ListenableBuilder(
+            listenable: _patientService,
+            builder: (context, _) {
+              return StatefulBuilder(
+                builder: (context, setModalState) {
+                  final l10n = context.pl10n;
+                  final notifs = _patientService.getNotificationsForRole(role);
+                  final unreadCount = notifs.where((n) => !n.isRead).length;
 
             return Dialog(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -933,8 +1043,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 ),
               ),
             );
-          },
-        ),
+                },
+              );
+            },
+          ),
         );
       },
     );
@@ -9198,6 +9310,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     String selectedBloodGroup = _resolvePatientBloodGroup(patient);
     final List<String> selectedEditLanguages = List<String>.from(patient.cleanLanguages);
     String? errorMsg;
+    bool isSavingProfile = false;
 
     showModalBottomSheet(
       context: context,
@@ -9436,46 +9549,64 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       const SizedBox(height: 18),
                       ElevatedButton(
                         key: const Key('save_profile_changes_button'),
-                        onPressed: () {
-                          final newName = nameCtrl.text.trim();
-                          final newPhone = phoneCtrl.text.trim();
-                          if (newName.isEmpty) {
-                            setModalState(() {
-                              errorMsg = l10n.t('required_field_error');
-                            });
-                            return;
-                          }
-                          _patientService.updatePatientProfile(
-                            id: patient.id,
-                            name: newName,
-                            email: emailCtrl.text.trim().isNotEmpty
-                                ? emailCtrl.text.trim()
-                                : patient.email,
-                            phone: newPhone.isNotEmpty ? newPhone : patient.phone,
-                            age: ageCtrl.text.trim(),
-                            gender: selectedGender,
-                            bloodGroup: selectedBloodGroup,
-                            emergencyContact: emergencyCtrl.text.trim().isNotEmpty
-                                ? emergencyCtrl.text.trim()
-                                : newPhone,
-                            address: patient.address,
-                            city: cityCtrl.text.trim(),
-                            pincode: pincodeCtrl.text.trim(),
-                            state: patient.state,
-                            languages: List<String>.from(selectedEditLanguages),
-                            photoBytes: patient.photoBytes,
-                          );
-                          Navigator.of(sheetCtx).pop();
-                          if (mounted) {
-                            setState(() {});
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(l10n.t('profile_updated_success')),
-                                backgroundColor: AppTheme.gsNavy,
-                              ),
-                            );
-                          }
-                        },
+                        onPressed: isSavingProfile
+                            ? null
+                            : () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                final newName = nameCtrl.text.trim();
+                                final newPhone = phoneCtrl.text.trim();
+                                if (newName.isEmpty) {
+                                  setModalState(() {
+                                    errorMsg = l10n.t('required_field_error');
+                                  });
+                                  return;
+                                }
+                                setModalState(() {
+                                  isSavingProfile = true;
+                                  errorMsg = null;
+                                });
+                                final res = await _patientService.persistPatientProfile(
+                                  id: patient.id,
+                                  name: newName,
+                                  email: emailCtrl.text.trim().isNotEmpty
+                                      ? emailCtrl.text.trim()
+                                      : patient.email,
+                                  phone: newPhone.isNotEmpty ? newPhone : patient.phone,
+                                  age: ageCtrl.text.trim(),
+                                  gender: selectedGender,
+                                  bloodGroup: selectedBloodGroup,
+                                  emergencyContact: emergencyCtrl.text.trim().isNotEmpty
+                                      ? emergencyCtrl.text.trim()
+                                      : newPhone,
+                                  address: patient.address,
+                                  city: cityCtrl.text.trim(),
+                                  pincode: pincodeCtrl.text.trim(),
+                                  state: patient.state,
+                                  languages: List<String>.from(selectedEditLanguages),
+                                  photoBytes: patient.photoBytes,
+                                );
+                                if (res['success'] != true) {
+                                  if (ctx.mounted) {
+                                    setModalState(() {
+                                      isSavingProfile = false;
+                                      errorMsg = (res['message'] ?? 'Failed to save profile. Please try again.').toString();
+                                    });
+                                  }
+                                  return;
+                                }
+                                if (sheetCtx.mounted) {
+                                  Navigator.of(sheetCtx).pop();
+                                }
+                                if (mounted) {
+                                  setState(() {});
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                      content: Text(l10n.t('profile_updated_success')),
+                                      backgroundColor: AppTheme.gsNavy,
+                                    ),
+                                  );
+                                }
+                              },
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppTheme.gsNavy,
                           foregroundColor: Colors.white,
@@ -9484,13 +9615,22 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             borderRadius: BorderRadius.circular(14),
                           ),
                         ),
-                        child: Text(
-                          l10n.t('save_changes'),
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                        child: isSavingProfile
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : Text(
+                                l10n.t('save_changes'),
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                       ),
                     ],
                   ),
