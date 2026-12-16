@@ -4405,6 +4405,9 @@ exports.verifyOTP = async (req, res) => {
                 } catch (_) { }
             }
 
+            if (req.body?.fcmToken) {
+                User.updateFcmToken(user.id, req.body.fcmToken).catch(() => { });
+            }
             const otpTokenBundle = await issueTokensWithOptionalDeviceSession({
                 user: { ...user, permissions: resolvedPermissions },
                 req,
@@ -5321,31 +5324,43 @@ exports.logoutCurrentDevice = async (req, res) => {
         if (!req.user || !req.user.id) {
             return res.status(401).json({ success: false, message: 'Authentication required.' });
         }
+        const bodyFcm = typeof req.body?.fcmToken === 'string'
+            ? req.body.fcmToken.trim()
+            : (typeof req.headers?.['x-fcm-token'] === 'string' ? req.headers['x-fcm-token'].trim() : '');
         const targetSid = String(req.user.sessionId || '').trim();
-        if (!targetSid) {
-            return res.json({
-                success: true,
-                revoked: false,
-                message: 'Logged out from current device.',
+        let revokedFcmToken = null;
+        let revoked = false;
+
+        if (targetSid) {
+            const result = await deviceSessionService.revokeSession({
+                sessionId: targetSid,
+                userId: req.user.id,
+                reason: 'LOGOUT',
             });
+            if (!result.ok && !result.tableMissing && result.status !== 404) {
+                return res.status(result.status).json({
+                    success: false,
+                    code: result.code,
+                    message: result.message,
+                });
+            }
+            revoked = Boolean(result.ok);
+            revokedFcmToken = result?.revokedFcmToken || null;
         }
-        const result = await deviceSessionService.revokeSession({
-            sessionId: targetSid,
-            userId: req.user.id,
-            reason: 'LOGOUT',
-        });
-        if (!result.ok) {
-            return res.status(result.status).json({
-                success: false,
-                code: result.code,
-                message: result.message,
-            });
+
+        const fcmToDetach = bodyFcm || revokedFcmToken;
+        if (fcmToDetach) {
+            await User.removeFcmToken(req.user.id, fcmToDetach).catch(() => {});
         }
+
         return res.json({
             success: true,
-            revoked: true,
-            sessionId: targetSid,
-            message: 'Logged out from current device successfully.',
+            revoked,
+            fcmDetached: Boolean(fcmToDetach),
+            ...(targetSid ? { sessionId: targetSid } : {}),
+            message: targetSid
+                ? 'Logged out from current device successfully.'
+                : 'Logged out from current device.',
         });
     } catch (_) {
         return res.status(500).json({ success: false, message: 'Failed to log out current device.' });
@@ -5374,6 +5389,9 @@ exports.revokeDeviceSession = async (req, res) => {
                 code: result.code,
                 message: result.message,
             });
+        }
+        if (result.revokedFcmToken) {
+            await User.removeFcmToken(req.user.id, result.revokedFcmToken).catch(() => {});
         }
         return res.json({
             success: true,
@@ -5404,6 +5422,9 @@ exports.logoutAllDevices = async (req, res) => {
                 code: result.code,
                 message: result.message,
             });
+        }
+        if (!keepCurrent) {
+            await User.clearAllFcmTokens(req.user.id).catch(() => {});
         }
         return res.json({
             success: true,

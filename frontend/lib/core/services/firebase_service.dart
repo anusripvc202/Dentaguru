@@ -291,6 +291,11 @@ class FirebaseService {
         action: 'foreground_received',
       );
       final session = SessionService().currentSession;
+      // Update badge & show local notification only if active user matches recipientId (when provided)
+      if (!_isPayloadForActiveSession(message.data)) {
+        debugPrint('⚠️ Ignoring foreground push scoped to a different account.');
+        return;
+      }
       final badgeCount = await AppBadgeService().handleForegroundPushBadge(
         message.data,
         activeUserIdOverride: session?.userId,
@@ -339,6 +344,65 @@ class FirebaseService {
     return await _messaging.getToken();
   }
 
+  static const String _cachedFcmTokenKey = 'fcm_token';
+  static String? _lastKnownFcmToken;
+
+  /// Returns the cached or current native FCM token without crashing on Web or test runners.
+  static Future<String?> getCachedOrCurrentFcmToken() async {
+    if (kIsWeb) return null;
+    if ((_lastKnownFcmToken ?? '').trim().isNotEmpty) {
+      return _lastKnownFcmToken!.trim();
+    }
+    try {
+      final stored = (await _secureStorage.read(key: _cachedFcmTokenKey))?.trim();
+      if (stored != null && stored.isNotEmpty) {
+        _lastKnownFcmToken = stored;
+        return stored;
+      }
+    } catch (_) {}
+    try {
+      if (Firebase.apps.isNotEmpty) {
+        final live = (await _messaging.getToken())?.trim();
+        if (live != null && live.isNotEmpty) {
+          _lastKnownFcmToken = live;
+          return live;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Cancels a single tray notification matching [notifId] so Android notification dot/badge stays accurate.
+  static Future<void> cancelLocalNotification(String notifId) async {
+    if (kIsWeb || !_initialized || notifId.trim().isEmpty) return;
+    try {
+      await _localNotificationsPlugin.cancel(notifId.trim().hashCode & 0x7fffffff);
+    } catch (_) {}
+  }
+
+  /// Cancels all active GS Health tray notifications (e.g., on Mark All Read or Logout).
+  static Future<void> cancelAllLocalNotifications() async {
+    if (kIsWeb || !_initialized) return;
+    try {
+      await _localNotificationsPlugin.cancelAll();
+    } catch (_) {}
+  }
+
+  static bool _isPayloadForActiveSession(Map<String, dynamic> data) {
+    final targetId = (data['recipientId'] ?? data['recipient_id'] ?? '').toString().trim();
+    if (targetId.isEmpty) return true;
+    final upper = targetId.toUpperCase();
+    if (upper == 'ALL' || upper == 'ALL_ADMINS' || upper == 'ALL_CLINICS') return true;
+    final session = SessionService().currentSession;
+    if (session == null || session.userId.trim().isEmpty) return true;
+    if (targetId == session.userId.trim()) return true;
+    final docId = PatientProblemService().currentDoctor?.id.trim() ?? '';
+    final clinicId = PatientProblemService().authenticatedClinicId.trim();
+    if (docId.isNotEmpty && targetId == docId) return true;
+    if (clinicId.isNotEmpty && targetId == clinicId) return true;
+    return false;
+  }
+
   /// Sync FCM device token immediately after user login/session creation.
   /// Safe no-op on Web or when Firebase has not been initialized (e.g. unit tests).
   static Future<void> syncFcmTokenAfterLogin({String? authToken}) async {
@@ -355,11 +419,12 @@ class FirebaseService {
   static Future<void> _syncFcmToken({String? token, String? authToken}) async {
     try {
       if (kIsWeb || Firebase.apps.isEmpty) return;
-      final fcmToken = token ?? await _messaging.getToken();
-      if (fcmToken == null || fcmToken.trim().isEmpty) return;
+      final fcmToken = (token ?? await _messaging.getToken())?.trim();
+      if (fcmToken == null || fcmToken.isEmpty) return;
 
-      // Store locally in encrypted shared preferences
-      await _secureStorage.write(key: 'fcm_token', value: fcmToken);
+      _lastKnownFcmToken = fcmToken;
+      // Store locally in encrypted storage
+      await _secureStorage.write(key: _cachedFcmTokenKey, value: fcmToken);
       debugPrint('📲 FCM Token synced locally');
 
       // Resolve authenticated JWT from explicit param, SessionService, or aligned secure storage key
@@ -407,11 +472,17 @@ class FirebaseService {
     return key.hashCode & 0x7fffffff;
   }
 
-  /// Show a visible notification banner for foreground FCM messages
+  /// Show a visible notification banner for foreground FCM messages (notification or data-only)
   static void _showLocalNotification(RemoteMessage message, {int? badgeCount}) {
+    if (!_initialized) return;
     final notification = message.notification;
     final android = message.notification?.android;
-    if (notification == null) return;
+    final rawTitle = (notification?.title ?? message.data['title'] ?? '').toString().trim();
+    final rawBody = (notification?.body ?? message.data['body'] ?? message.data['message'] ?? '')
+        .toString()
+        .trim();
+    if (rawTitle.isEmpty && rawBody.isEmpty) return;
+    final displayTitle = rawTitle.isNotEmpty ? rawTitle : 'GS Health';
 
     final payloadJson = message.data.isNotEmpty ? jsonEncode(message.data) : null;
     final resolvedBadge = (badgeCount != null && badgeCount > 0)
@@ -421,8 +492,8 @@ class FirebaseService {
 
     _localNotificationsPlugin.show(
       _resolveLocalNotificationId(message),
-      notification.title,
-      notification.body,
+      displayTitle,
+      rawBody,
       NotificationDetails(
         android: AndroidNotificationDetails(
           _channel.id,
@@ -448,6 +519,14 @@ class FirebaseService {
     );
   }
 
+  static String? _cleanDeepLinkId(dynamic raw) {
+    final val = (raw ?? '').toString().trim();
+    if (val.isEmpty) return null;
+    final lower = val.toLowerCase();
+    if (lower == 'null' || lower == 'undefined' || lower == 'nan') return null;
+    return val;
+  }
+
   /// Resolves the target GoRouter path from an FCM/local notification data payload.
   static String resolveRouteFromNotificationData(
     Map<String, dynamic> data, {
@@ -457,35 +536,62 @@ class FirebaseService {
     final roleLower = (userRole ?? SessionService().currentSession?.role ?? 'Patient').trim().toLowerCase();
     final isDoctor = roleLower == 'dentist' || roleLower == 'doctor';
     final isClinic = roleLower == 'clinic' || roleLower == 'clinic_admin';
-    final isAdmin = roleLower.contains('admin');
+    final isSubAdmin = roleLower == 'sub-admin' ||
+        roleLower == 'subadmin' ||
+        roleLower == 'sub_admin' ||
+        roleLower == 'coordinator' ||
+        roleLower == 'district_coordinator';
+    final isAdmin = !isSubAdmin && roleLower.contains('admin');
 
-    // Early slot release / direct booking deep-link -> open Patient booking dialog with preselected doctor/date/slot
+    final docId = _cleanDeepLinkId(data['doctorId'] ?? data['dentistId']);
+    final bookingDate = _cleanDeepLinkId(data['appointmentDate'] ?? data['date']);
+    final bookingSlot = _cleanDeepLinkId(data['startTime'] ?? data['timeSlot']);
+    final bookingMode = _cleanDeepLinkId(data['consultationType'] ?? data['consultationMode']);
+
+    // Early slot release / direct booking deep-link -> open Patient booking dialog only when doctorId is valid
     if (rawType == 'early_slot_released' ||
         rawType == 'earlier_slot_available' ||
         rawType == 'slot_released' ||
         rawType == 'booking') {
+      if (docId == null) {
+        return '/patient?tab=0';
+      }
       final qp = <String, String>{
         'tab': '0',
-        if ((data['doctorId'] ?? data['dentistId'] ?? '').toString().trim().isNotEmpty)
-          'openBookingDoctorId': (data['doctorId'] ?? data['dentistId']).toString().trim(),
-        if ((data['appointmentDate'] ?? data['date'] ?? '').toString().trim().isNotEmpty)
-          'bookingDate': (data['appointmentDate'] ?? data['date']).toString().trim(),
-        if ((data['startTime'] ?? data['timeSlot'] ?? '').toString().trim().isNotEmpty)
-          'bookingSlot': (data['startTime'] ?? data['timeSlot']).toString().trim(),
-        if ((data['consultationType'] ?? data['consultationMode'] ?? '').toString().trim().isNotEmpty)
-          'bookingMode': (data['consultationType'] ?? data['consultationMode']).toString().trim(),
+        'openBookingDoctorId': docId,
+        if (bookingDate != null) 'bookingDate': bookingDate,
+        if (bookingSlot != null) 'bookingSlot': bookingSlot,
+        if (bookingMode != null) 'bookingMode': bookingMode,
       };
       return Uri(path: '/patient', queryParameters: qp).toString();
     }
 
-    if (rawType.contains('prescription') || rawType == 'consultation_completed') {
-      if (isDoctor) return '/dentist?tab=4';
+    if (rawType.contains('prescription') ||
+        rawType == 'consultation_completed' ||
+        rawType == 'record_shared' ||
+        rawType.contains('medical_record')) {
+      if (isDoctor) return rawType == 'record_shared' ? '/dentist?tab=1' : '/dentist?tab=4';
+      if (isClinic) return '/clinic';
+      if (isSubAdmin) return '/sub-admin';
+      if (isAdmin) return '/admin';
       return '/patient?tab=3';
     }
 
     if (rawType.contains('referral')) {
       if (isDoctor) return '/dentist?tab=2';
       if (isAdmin) return '/admin/referrals';
+      if (isSubAdmin) return '/sub-admin';
+      if (isClinic) return '/clinic?tab=1';
+      return '/patient?tab=0';
+    }
+
+    if (rawType.contains('doctor_suggested') ||
+        rawType.contains('dentist_reassigned') ||
+        rawType.contains('problem_request') ||
+        rawType.contains('coordinator')) {
+      if (isDoctor) return '/dentist?tab=2';
+      if (isSubAdmin) return '/sub-admin';
+      if (isAdmin) return '/admin';
       if (isClinic) return '/clinic';
       return '/patient?tab=0';
     }
@@ -493,13 +599,15 @@ class FirebaseService {
     if (rawType.contains('appointment') || rawType.contains('doctor_ready') || rawType.contains('delay')) {
       if (isDoctor) return '/dentist?tab=0';
       if (isClinic) return '/clinic';
+      if (isSubAdmin) return '/sub-admin';
       if (isAdmin) return '/admin';
       return '/patient?tab=2';
     }
 
     if (isDoctor) return '/dentist';
     if (isClinic) return '/clinic';
-    if (isAdmin) return roleLower.contains('sub') ? '/sub-admin' : '/admin';
+    if (isSubAdmin) return '/sub-admin';
+    if (isAdmin) return '/admin';
     return '/patient';
   }
 
@@ -516,6 +624,13 @@ class FirebaseService {
     if (!hasSession && debugNavigateOverride == null) {
       // App launched from terminated state before session restore finished; defer until dashboard mounts
       _pendingNotificationData = Map<String, dynamic>.from(data);
+      return;
+    }
+
+    // Ignore notifications explicitly addressed to a different user account after account switch
+    if (hasSession && !_isPayloadForActiveSession(data)) {
+      debugPrint('⚠️ Ignoring tapped notification for non-active user account.');
+      _pendingNotificationData = null;
       return;
     }
 

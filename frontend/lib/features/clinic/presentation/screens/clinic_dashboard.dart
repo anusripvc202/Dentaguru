@@ -9,6 +9,7 @@ import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/verification_status_banner.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/services/firebase_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -221,6 +222,12 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
 
     // Debounced Supabase Realtime listener for live bookings, referrals, shared records, doctors, clinics & notifications
     unawaited(_initClinicRealtime());
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        FirebaseService.consumePendingNotificationNavigation();
+      }
+    });
   }
 
   Future<void> _initClinicRealtime() async {
