@@ -4028,6 +4028,43 @@ async function verifyStoredOtp(identifier, code) {
     return otpStoreService.verifyOtp(identifier, code);
 }
 
+/**
+ * Resolve a collision-free email for auto-created Patient stubs before consuming an OTP challenge.
+ * If another user (for example an Admin whose mobile was changed) still holds `user_<phone>@dentaguru.internal`,
+ * allocates a unique internal email suffix so PostgreSQL's `users_email_key` constraint never fails.
+ */
+async function resolveSafePatientSyntheticEmail({ canonical10, requestedEmail = '', UserModel = User }) {
+    const rawEmail = String(requestedEmail || '').trim().toLowerCase();
+    if (rawEmail && rawEmail.includes('@') && !rawEmail.endsWith('@dentaguru.internal')) {
+        return rawEmail;
+    }
+
+    const baseEmail = `user_${canonical10}@dentaguru.internal`;
+    try {
+        const existingOwner = await UserModel.findOne({ email: baseEmail });
+        if (!existingOwner) {
+            return baseEmail;
+        }
+        const ownerPhone10 = canonicalPhone10(existingOwner.phone);
+        if (ownerPhone10 && ownerPhone10 === canonical10) {
+            return baseEmail;
+        }
+    } catch (_) {
+        // Proceed cleanly to fallback suffix generation on lookup uncertainty
+    }
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const candidate = `user_${canonical10}_${crypto.randomBytes(3).toString('hex')}@dentaguru.internal`;
+        try {
+            const clash = await UserModel.findOne({ email: candidate });
+            if (!clash) return candidate;
+        } catch (_) {
+            return candidate;
+        }
+    }
+    return `user_${canonical10}_${Date.now()}@dentaguru.internal`;
+}
+
 function ensureAuthorizedStagingOtp(req, res, phoneToCheck = null) {
     if (!isOnScreenOtpTestMode()) return true;
     const stagingAuth = isAuthorizedStagingOtpRequest(req);
@@ -4176,12 +4213,32 @@ exports.requestOTP = async (req, res) => {
 
 exports.verifyOTP = async (req, res) => {
     const { phone, email, code } = req.body;
+    let otpTargetKey = '';
+    let otpWasConsumedValid = false;
     try {
         const pNum = phone ? phone.trim() : '';
         const eMail = email ? email.trim() : '';
 
         const normalizedPhone = normalizeAdminPhone(pNum);
-        const otpTargetKey = normalizeKey(pNum || eMail);
+        otpTargetKey = normalizeKey(pNum || eMail);
+        const requestedRoleLower = (req.body.role || '').toString().trim().toLowerCase();
+        const shouldAutoCreatePatient = req.body.autoCreatePatient === true
+            && Boolean(pNum)
+            && (requestedRoleLower === '' || requestedRoleLower === 'patient');
+
+        // Pre-resolve collision-free synthetic email BEFORE consuming the single-use OTP challenge
+        let preResolvedSafePatientEmail = '';
+        if (shouldAutoCreatePatient) {
+            const canonical10Pre = canonicalPhone10(pNum);
+            if (/^\d{10}$/.test(canonical10Pre)) {
+                preResolvedSafePatientEmail = await resolveSafePatientSyntheticEmail({
+                    canonical10: canonical10Pre,
+                    requestedEmail: eMail,
+                    UserModel: User
+                }).catch(() => `user_${canonical10Pre}@dentaguru.internal`);
+            }
+        }
+
         let verification = { valid: false, message: 'Phone number or email is required.' };
         if (otpTargetKey) {
             verification = await verifyStoredOtp(otpTargetKey, code);
@@ -4193,8 +4250,8 @@ exports.verifyOTP = async (req, res) => {
                 message: verification.message || 'Invalid or expired OTP.'
             });
         }
+        otpWasConsumedValid = true;
 
-        const requestedRoleLower = (req.body.role || '').toString().trim().toLowerCase();
         const isForRegistration = req.body.forRegistration === true;
         const isReqSubAdmin = isSubAdminRole(requestedRoleLower);
         const isReqMainAdmin = requestedRoleLower.includes('admin') && !isReqSubAdmin;
@@ -4515,10 +4572,6 @@ exports.verifyOTP = async (req, res) => {
             });
         }
 
-        const shouldAutoCreatePatient = req.body.autoCreatePatient === true
-            && Boolean(pNum)
-            && (requestedRoleLower === '' || requestedRoleLower === 'patient');
-
         if (shouldAutoCreatePatient) {
             const canonical10 = canonicalPhone10(pNum);
             if (/^\d{10}$/.test(canonical10)) {
@@ -4527,9 +4580,11 @@ exports.verifyOTP = async (req, res) => {
                 let isNewPatient = false;
 
                 if (!patientUser) {
-                    const cleanEmail = (eMail && eMail.includes('@') && !eMail.endsWith('@dentaguru.internal'))
-                        ? eMail.toLowerCase()
-                        : `user_${canonical10}@dentaguru.internal`;
+                    const cleanEmail = preResolvedSafePatientEmail || await resolveSafePatientSyntheticEmail({
+                        canonical10,
+                        requestedEmail: eMail,
+                        UserModel: User
+                    });
                     const generatedRefCode = `DG-PAT${canonical10.slice(-4)}`;
                     const metaObj = {
                         age: '',
@@ -4545,9 +4600,9 @@ exports.verifyOTP = async (req, res) => {
                     };
                     const internalPass = `OTP_SECURE_${crypto.randomBytes(12).toString('hex')}`;
 
-                    patientUser = await User.create({
+                    const buildPatientCreatePayload = (targetEmail) => ({
                         name: 'Patient',
-                        email: cleanEmail,
+                        email: targetEmail,
                         password: internalPass,
                         phone: canonical10,
                         role: 'Patient',
@@ -4560,6 +4615,21 @@ exports.verifyOTP = async (req, res) => {
                         device_token: JSON.stringify(metaObj),
                         biometric_token: null
                     });
+
+                    try {
+                        patientUser = await User.create(buildPatientCreatePayload(cleanEmail));
+                    } catch (createErr) {
+                        const errMsg = String(createErr?.message || '').toLowerCase();
+                        const isUniqueEmailClash = errMsg.includes('users_email_key') ||
+                            (errMsg.includes('duplicate key') && errMsg.includes('email'));
+                        const canRetrySyntheticEmail = cleanEmail.endsWith('@dentaguru.internal');
+                        if (isUniqueEmailClash && canRetrySyntheticEmail) {
+                            const retryEmail = `user_${canonical10}_${crypto.randomBytes(4).toString('hex')}@dentaguru.internal`;
+                            patientUser = await User.create(buildPatientCreatePayload(retryEmail));
+                        } else {
+                            throw createErr;
+                        }
+                    }
                     isNewPatient = true;
                 }
 
@@ -4598,6 +4668,9 @@ exports.verifyOTP = async (req, res) => {
             isAdmin: false
         });
     } catch (err) {
+        if (otpWasConsumedValid && otpTargetKey && code) {
+            await otpStoreService.restoreConsumedOtp(otpTargetKey, code).catch(() => { });
+        }
         res.status(500).json({ success: false, message: 'Verification failed.' });
     }
 };

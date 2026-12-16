@@ -1264,7 +1264,20 @@ class ApiService {
             .timeout(const Duration(seconds: 40));
 
         if (response.statusCode >= 500) {
-          throw Exception('OTP server unavailable (HTTP ${response.statusCode})');
+          String? serverMessage;
+          try {
+            final errBody = jsonDecode(response.body);
+            if (errBody is Map && errBody['message'] != null) {
+              serverMessage = errBody['message'].toString().trim();
+            }
+          } catch (_) {}
+          return {
+            'success': false,
+            'status': response.statusCode,
+            'message': (serverMessage != null && serverMessage.isNotEmpty)
+                ? serverMessage
+                : 'Verification failed on server (HTTP ${response.statusCode}). Please try again.',
+          };
         }
 
         final data = jsonDecode(response.body);

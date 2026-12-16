@@ -514,6 +514,62 @@ class OtpStoreService {
             return { invalidated: true };
         });
     }
+
+    /**
+     * Restore a verified single-use OTP challenge ONLY when an unexpected server/database error
+     * prevented completing post-OTP account resolution or creation, without resetting rate limits.
+     */
+    async restoreConsumedOtp(identifier, code, ttlSeconds = OTP_EXPIRY_SECONDS) {
+        this._ensureProductionConfig();
+        const cleanKey = normalizeKey(identifier);
+        const cleanCode = String(code || '').trim();
+        if (!cleanKey || !/^\d{6}$/.test(cleanCode)) {
+            return { restored: false };
+        }
+
+        const hashedCode = hashOtp(cleanCode);
+        const nowMs = Date.now();
+        const safeTtlSeconds = Number.isFinite(Number(ttlSeconds)) && Number(ttlSeconds) > 0
+            ? Number(ttlSeconds)
+            : OTP_EXPIRY_SECONDS;
+        const expiresAtIso = new Date(nowMs + safeTtlSeconds * 1000).toISOString();
+
+        if (!this.forceMemoryInDev && this.supabaseClient && typeof this.supabaseClient.from === 'function') {
+            try {
+                const { error } = await this.supabaseClient
+                    .from('otp_challenges')
+                    .upsert({
+                        identifier: cleanKey,
+                        hashed_code: hashedCode,
+                        attempts: 0,
+                        max_attempts: OTP_MAX_ATTEMPTS,
+                        used: false,
+                        created_at: new Date(nowMs).toISOString(),
+                        expires_at: expiresAtIso
+                    }, { onConflict: 'identifier' });
+                if (!error) {
+                    return { restored: true };
+                }
+            } catch (_) {
+                // Fall through if local dev/test store is permitted
+            }
+        }
+
+        if (this.requiresSupabaseRpc) {
+            return { restored: false };
+        }
+
+        return this._withLocalLock(cleanKey, () => {
+            localOtpMap.set(cleanKey, {
+                hashedCode,
+                createdAt: nowMs,
+                expiresAt: nowMs + safeTtlSeconds * 1000,
+                attempts: 0,
+                used: false
+            });
+            return { restored: true };
+        });
+    }
 }
 
 const otpStoreService = new OtpStoreService();
