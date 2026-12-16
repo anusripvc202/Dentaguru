@@ -16,8 +16,8 @@ const {
     PatientDoctorPreference,
     SlotNotificationDelivery,
 } = require('../models/Schemas');
-const { sendPushNotification, sendMulticastNotification } = require('./notificationService');
-const { extractFcmTokens, mergeDeviceTokenPayload } = require('../utils/deviceTokenHelper');
+const { sendPushNotification } = require('./notificationService');
+const { extractFcmToken, mergeDeviceTokenPayload } = require('../utils/deviceTokenHelper');
 const { normalizeConsultationType } = require('../config/bookingRulesConfig');
 
 function isPreferenceEligibleForReleasedSlot(pref, releasedSlot, excludePatientId = null) {
@@ -125,7 +125,6 @@ async function notifyEligiblePatientsForReleasedSlot({
 
         try {
             // 1. Always create persistent in-app notification with structured deep-link data
-            // Mark skipPush: true here because SlotNotificationDelivery dispatches FCM explicitly below
             await Notification.create({
                 recipient_role: 'Patient',
                 recipient_id: patientId,
@@ -133,15 +132,14 @@ async function notifyEligiblePatientsForReleasedSlot({
                 message: body,
                 type: 'earlier_slot_available',
                 data: notifData,
-                skipPush: true,
             });
             summary.inAppCreatedCount += 1;
             summary.notifiedPatientIds.push(patientId);
 
-            // 2. Dispatch FCM push if patient has one or more valid tokens
+            // 2. Dispatch FCM push if patient has a valid token
             const patientUser = await User.findById(patientId).catch(() => null);
-            const fcmTokens = extractFcmTokens(patientUser);
-            if (fcmTokens.length === 0) {
+            const fcmToken = extractFcmToken(patientUser);
+            if (!fcmToken) {
                 await SlotNotificationDelivery.updateStatus(releasedSlot.id, patientId, {
                     delivery_status: 'SKIPPED',
                     error_message: 'No registered FCM token',
@@ -149,23 +147,7 @@ async function notifyEligiblePatientsForReleasedSlot({
                 continue;
             }
 
-            const pushPayload = { ...notifData, recipientId: patientId, recipientRole: 'Patient' };
-            let pushRes;
-            if (pushSender !== sendPushNotification || fcmTokens.length === 1) {
-                pushRes = await pushSender(fcmTokens[0], title, body, pushPayload);
-                for (let i = 1; i < fcmTokens.length; i++) {
-                    await pushSender(fcmTokens[i], title, body, pushPayload).catch(() => null);
-                }
-            } else {
-                const multiRes = await sendMulticastNotification(fcmTokens, title, body, pushPayload);
-                pushRes = {
-                    ok: Number(multiRes?.successCount || 0) > 0,
-                    skipped: Boolean(multiRes?.skipped),
-                    invalidToken: Array.isArray(multiRes?.invalidTokens) && multiRes.invalidTokens.length > 0,
-                    invalidTokens: multiRes?.invalidTokens || [],
-                    errorMessage: multiRes?.errorMessage,
-                };
-            }
+            const pushRes = await pushSender(fcmToken, title, body, notifData);
             if (pushRes && pushRes.ok) {
                 summary.sentCount += 1;
                 await SlotNotificationDelivery.updateStatus(releasedSlot.id, patientId, {
@@ -175,17 +157,14 @@ async function notifyEligiblePatientsForReleasedSlot({
             } else if (pushRes && pushRes.invalidToken) {
                 summary.failedCount += 1;
                 summary.invalidTokensCleared += 1;
-                const badTokens = Array.isArray(pushRes.invalidTokens) && pushRes.invalidTokens.length > 0
-                    ? pushRes.invalidTokens
-                    : [fcmTokens[0]];
-                for (const badToken of badTokens) {
-                    try {
-                        const cleanedTokenPayload = mergeDeviceTokenPayload(patientUser?.device_token, {
-                            removeFcmToken: badToken,
-                        });
-                        await User.findByIdAndUpdate(patientId, { device_token: cleanedTokenPayload });
-                    } catch (_) {}
-                }
+                // Safely remove ONLY the expired/invalid FCM token while preserving all other metadata
+                try {
+                    const cleanedTokenPayload = mergeDeviceTokenPayload(patientUser?.device_token, {
+                        fcmToken: null,
+                        removeFcmToken: fcmToken,
+                    });
+                    await User.findByIdAndUpdate(patientId, { device_token: cleanedTokenPayload });
+                } catch (_) {}
                 await SlotNotificationDelivery.updateStatus(releasedSlot.id, patientId, {
                     delivery_status: 'FAILED',
                     error_message: pushRes.errorCode || 'INVALID_FCM_TOKEN',

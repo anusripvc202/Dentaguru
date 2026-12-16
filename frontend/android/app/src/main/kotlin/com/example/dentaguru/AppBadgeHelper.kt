@@ -87,7 +87,7 @@ object AppBadgeHelper {
             if (tryHuaweiBadge(context, packageName, launcherClassName, count)) {
                 updatedLaunchers.add("huawei")
             }
-            if (tryOppoColorOsBadge(context, packageName, launcherClassName, count)) {
+            if (tryOppoColorOsBadge(context, packageName, count)) {
                 updatedLaunchers.add("oppo_coloros")
             }
             if (tryVivoBadge(context, packageName, launcherClassName, count)) {
@@ -225,14 +225,12 @@ object AppBadgeHelper {
     private fun tryOppoColorOsBadge(
         context: Context,
         packageName: String,
-        className: String,
         count: Int
     ): Boolean {
         val manufacturer = Build.MANUFACTURER.lowercase()
         if (!manufacturer.contains("oppo") &&
             !manufacturer.contains("realme") &&
-            !manufacturer.contains("oneplus") &&
-            !manufacturer.contains("oplus")
+            !manufacturer.contains("oneplus")
         ) {
             return false
         }
@@ -240,7 +238,6 @@ object AppBadgeHelper {
             val extras = Bundle().apply {
                 putInt("app_badge_count", count)
                 putString("app_badge_packageName", packageName)
-                putString("app_badge_className", className)
             }
             context.contentResolver.call(
                 Uri.parse("content://com.android.badge/badge"),

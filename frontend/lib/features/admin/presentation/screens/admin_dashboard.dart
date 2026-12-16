@@ -11,7 +11,6 @@ import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/referral_details_sheet.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
-import '../../../../core/services/firebase_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/constants/permissions.dart';
@@ -151,12 +150,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     );
 
     _entryController.forward();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        FirebaseService.consumePendingNotificationNavigation();
-      }
-    });
   }
 
   Future<void> _initAdminRealtimeSubscription() async {

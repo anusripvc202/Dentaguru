@@ -435,71 +435,11 @@ const User = {
         return _unpackUserRecord(insertedData);
     },
 
-    async detachFcmTokenFromOtherUsers(targetUserId, fcmToken) {
-        const cleanUid = String(targetUserId || '').trim();
-        const cleanToken = typeof fcmToken === 'string' ? fcmToken.trim() : '';
-        if (!cleanToken || cleanToken.startsWith('{') || cleanToken.length < 10) {
-            return { detachedUsers: 0, detachedSessions: 0 };
-        }
-        let detachedUsers = 0;
-        let detachedSessions = 0;
-
-        try {
-            const usersTable = supabaseAdmin.from('users');
-            if (usersTable && typeof usersTable.select === 'function') {
-                const sel = usersTable.select('id, device_token');
-                if (sel && typeof sel.ilike === 'function') {
-                    const filtered = cleanUid && typeof sel.neq === 'function'
-                        ? sel.neq('id', cleanUid).ilike('device_token', `%${cleanToken}%`)
-                        : sel.ilike('device_token', `%${cleanToken}%`);
-                    const res = await (typeof filtered.limit === 'function' ? filtered.limit(50) : filtered);
-                    const rows = Array.isArray(res?.data) ? res.data : [];
-                    for (const row of rows) {
-                        if (!row || !row.id || (cleanUid && String(row.id) === cleanUid)) continue;
-                        const rowTokens = extractFcmTokens(row);
-                        if (!rowTokens.includes(cleanToken)) continue;
-                        const cleanedPayload = mergeDeviceTokenPayload(row.device_token, {
-                            removeFcmToken: cleanToken,
-                        });
-                        const { error: updErr } = await supabaseAdmin
-                            .from('users')
-                            .update({ device_token: cleanedPayload })
-                            .eq('id', row.id);
-                        if (!updErr) detachedUsers += 1;
-                    }
-                }
-            }
-        } catch (_) {
-            // Non-blocking safeguard for minimal unit-test mocks
-        }
-
-        try {
-            const sessTable = supabaseAdmin.from('user_device_sessions');
-            if (sessTable && typeof sessTable.update === 'function') {
-                const upd = sessTable.update({ fcm_token: null });
-                if (upd && typeof upd.eq === 'function') {
-                    let q = upd.eq('fcm_token', cleanToken);
-                    if (cleanUid && typeof q.neq === 'function') {
-                        q = q.neq('user_id', cleanUid);
-                    }
-                    const res = await (typeof q.select === 'function' ? q.select('id') : q);
-                    if (Array.isArray(res?.data)) {
-                        detachedSessions = res.data.length;
-                    }
-                }
-            }
-        } catch (_) {
-            // Safe when table/mock unavailable
-        }
-
-        return { detachedUsers, detachedSessions };
-    },
     async updateFcmToken(id, fcmToken) {
         const cleanToken = typeof fcmToken === 'string' ? fcmToken.trim() : '';
         if (!id || !cleanToken || cleanToken.startsWith('{')) {
             return null;
         }
-        await this.detachFcmTokenFromOtherUsers(id, cleanToken).catch(() => {});
         const existing = await supabaseAdmin.from('users').select('device_token').eq('id', id).maybeSingle();
         const mergedDeviceToken = mergeDeviceTokenPayload(existing.data?.device_token, { fcmToken: cleanToken });
         const { data, error } = await supabaseAdmin
@@ -510,69 +450,6 @@ const User = {
             .maybeSingle();
         if (error) throw error;
         return _unpackUserRecord(data);
-    },
-    async removeFcmToken(id, fcmToken) {
-        const cleanUid = String(id || '').trim();
-        const cleanToken = typeof fcmToken === 'string' ? fcmToken.trim() : '';
-        if (!cleanUid || !cleanToken || cleanToken.startsWith('{')) {
-            return null;
-        }
-        const existing = await supabaseAdmin.from('users').select('device_token').eq('id', cleanUid).maybeSingle();
-        const existingTokens = extractFcmTokens(existing?.data);
-        let unpacked = existing?.data ? _unpackUserRecord(existing.data) : null;
-        if (existingTokens.includes(cleanToken)) {
-            const cleanedDeviceToken = mergeDeviceTokenPayload(existing.data?.device_token, {
-                removeFcmToken: cleanToken,
-            });
-            const { data, error } = await supabaseAdmin
-                .from('users')
-                .update({ device_token: cleanedDeviceToken })
-                .eq('id', cleanUid)
-                .select()
-                .maybeSingle();
-            if (error) throw error;
-            unpacked = _unpackUserRecord(data);
-        }
-        try {
-            const sessTable = supabaseAdmin.from('user_device_sessions');
-            if (sessTable && typeof sessTable.update === 'function') {
-                await sessTable
-                    .update({ fcm_token: null })
-                    .eq('user_id', cleanUid)
-                    .eq('fcm_token', cleanToken);
-            }
-        } catch (_) {}
-        return unpacked;
-    },
-    async clearAllFcmTokens(id) {
-        const cleanUid = String(id || '').trim();
-        if (!cleanUid) return null;
-        const existing = await supabaseAdmin.from('users').select('device_token').eq('id', cleanUid).maybeSingle();
-        const existingTokens = extractFcmTokens(existing?.data);
-        let unpacked = existing?.data ? _unpackUserRecord(existing.data) : null;
-        if (existingTokens.length > 0) {
-            const cleanedDeviceToken = mergeDeviceTokenPayload(existing.data?.device_token, {
-                fcmToken: null,
-                removeFcmTokens: existingTokens,
-            });
-            const { data, error } = await supabaseAdmin
-                .from('users')
-                .update({ device_token: cleanedDeviceToken })
-                .eq('id', cleanUid)
-                .select()
-                .maybeSingle();
-            if (error) throw error;
-            unpacked = _unpackUserRecord(data);
-        }
-        try {
-            const sessTable = supabaseAdmin.from('user_device_sessions');
-            if (sessTable && typeof sessTable.update === 'function') {
-                await sessTable
-                    .update({ fcm_token: null })
-                    .eq('user_id', cleanUid);
-            }
-        } catch (_) {}
-        return unpacked;
     },
 
     async findByIdAndUpdate(id, updateData) {
@@ -4880,14 +4757,7 @@ const Notification = {
 
         try {
             const { data, error } = await supabaseAdmin.from('notifications').insert(payload).select().single();
-            if (!error && data) {
-                if (notifData.skipPush !== true && payload.read !== true) {
-                    Promise.resolve(
-                        require('../services/notificationService').dispatchNotificationPush(data, notifData)
-                    ).catch(() => {});
-                }
-                return data;
-            }
+            if (!error && data) return data;
             if (error) {
                 // Fallback without referral_id / data columns if not yet migrated in Supabase
                 const safePayload = /** @type {Record<string, any>} */ ({ ...payload });
@@ -4895,11 +4765,6 @@ const Notification = {
                 delete safePayload.data;
                 const { data: d2, error: e2 } = await supabaseAdmin.from('notifications').insert(safePayload).select().single();
                 if (e2) throw e2;
-                if (d2 && notifData.skipPush !== true && payload.read !== true) {
-                    Promise.resolve(
-                        require('../services/notificationService').dispatchNotificationPush(d2, notifData)
-                    ).catch(() => {});
-                }
                 return d2;
             }
         } catch (err) {

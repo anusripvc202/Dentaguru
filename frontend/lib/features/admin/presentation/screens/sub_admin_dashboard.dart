@@ -6,7 +6,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/constants/permissions.dart';
 import '../../../../core/services/api_service.dart';
-import '../../../../core/services/firebase_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -77,12 +76,6 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
     unawaited(_initSubAdminRealtime());
 
     _refreshOverviewData();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        FirebaseService.consumePendingNotificationNavigation();
-      }
-    });
   }
 
   Future<void> _initSubAdminRealtime() async {

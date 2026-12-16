@@ -232,18 +232,6 @@ const deviceSessionService = {
         };
 
         try {
-            if (cleanFcm) {
-                const sessTable = supabaseAdmin.from(SESSION_TABLE);
-                if (sessTable && typeof sessTable.update === 'function') {
-                    await sessTable
-                        .update({ fcm_token: null })
-                        .eq('fcm_token', cleanFcm)
-                        .neq('user_id', cleanUid);
-                }
-            }
-        } catch (_) {}
-
-        try {
             const tableQuery = supabaseAdmin.from(SESSION_TABLE);
             if (!tableQuery || typeof tableQuery.insert !== 'function') {
                 return {
@@ -554,7 +542,7 @@ const deviceSessionService = {
         try {
             const { data: existing, error: readErr } = await supabaseAdmin
                 .from(SESSION_TABLE)
-                .select('id, user_id, fcm_token, is_active, revoked_at')
+                .select('id, user_id, is_active, revoked_at')
                 .eq('id', cleanSid)
                 .maybeSingle();
 
@@ -583,12 +571,7 @@ const deviceSessionService = {
             }
 
             if (existing.is_active !== true || existing.revoked_at) {
-                return {
-                    ok: true,
-                    alreadyRevoked: true,
-                    sessionId: cleanSid,
-                    revokedFcmToken: existing.fcm_token || null,
-                };
+                return { ok: true, alreadyRevoked: true, sessionId: cleanSid };
             }
 
             const nowIso = new Date().toISOString();
@@ -598,7 +581,6 @@ const deviceSessionService = {
                     is_active: false,
                     revoked_at: nowIso,
                     revoked_reason: reason,
-                    fcm_token: null,
                 })
                 .eq('id', cleanSid)
                 .eq('user_id', cleanUid);
@@ -612,12 +594,7 @@ const deviceSessionService = {
                 };
             }
 
-            return {
-                ok: true,
-                alreadyRevoked: false,
-                sessionId: cleanSid,
-                revokedFcmToken: existing.fcm_token || null,
-            };
+            return { ok: true, alreadyRevoked: false, sessionId: cleanSid };
         } catch (_) {
             return {
                 ok: false,
@@ -645,7 +622,6 @@ const deviceSessionService = {
                     is_active: false,
                     revoked_at: nowIso,
                     revoked_reason: reason,
-                    fcm_token: null,
                 })
                 .eq('user_id', cleanUid)
                 .eq('is_active', true);
@@ -690,13 +666,6 @@ const deviceSessionService = {
             return { ok: false };
         }
         try {
-            const sessTable = supabaseAdmin.from(SESSION_TABLE);
-            if (sessTable && typeof sessTable.update === 'function') {
-                await sessTable
-                    .update({ fcm_token: null })
-                    .eq('fcm_token', cleanFcm)
-                    .neq('id', cleanSid);
-            }
             const { error } = await supabaseAdmin
                 .from(SESSION_TABLE)
                 .update({ fcm_token: cleanFcm, last_active_at: new Date().toISOString() })

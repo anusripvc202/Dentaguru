@@ -817,9 +817,6 @@ class SessionService {
     // so stale SharedPreferences keys (e.g. sub-admin / clinic session) can never overwrite Admin mode.
     await PatientProblemService().ensureStorageLoaded();
 
-    await AppBadgeService().setActiveUser(userId: session.userId, role: session.role);
-    unawaited(FirebaseService.syncFcmTokenAfterLogin(authToken: session.token));
-
     await bindRealtimeSession(session);
 
     final normalizedRole = session.role.trim().toLowerCase();
@@ -1027,16 +1024,9 @@ class SessionService {
     final previousSession = _cachedSession;
     if (notifyBackend && previousSession != null && previousSession.token.trim().isNotEmpty) {
       try {
-        final fcmToken = await FirebaseService.getCachedOrCurrentFcmToken();
-        await ApiService().logoutCurrentDevice(
-          sessionId: previousSession.sessionId,
-          fcmToken: fcmToken,
-        );
+        await ApiService().logoutCurrentDevice(sessionId: previousSession.sessionId);
       } catch (_) {}
     }
-
-    unawaited(AppBadgeService().clearBadge(clearActiveUser: true));
-    unawaited(FirebaseService.cancelAllLocalNotifications());
 
     _cachedSession = null;
     try {

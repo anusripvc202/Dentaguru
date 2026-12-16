@@ -11,7 +11,6 @@ import '../../../../core/widgets/verification_status_banner.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
-import '../../../../core/services/firebase_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
@@ -209,12 +208,6 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     )..repeat(reverse: true);
 
     _entryController.forward();
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        FirebaseService.consumePendingNotificationNavigation();
-      }
-    });
   }
 
   Future<void> _initDentistRealtime() async {

@@ -2119,8 +2119,21 @@ exports.createReferral = async (req, res) => {
             });
         } catch (_) { }
 
-        // Multi-device FCM pushes are dispatched automatically via Notification.create -> dispatchNotificationPush.
-        // Send WhatsApp / Registered Mobile Alerts to Concerned Doctor and Clinic.
+        // Send Push & Registered Mobile Alerts to Concerned Doctor, Referring Patient, and Clinic (no simulated SMS/WhatsApp)
+        if (doctor?.users?.device_token && typeof doctor.users.device_token === 'string' && !doctor.users.device_token.startsWith('{')) {
+            sendPushNotification(
+                doctor.users.device_token,
+                'New Patient Referral',
+                `${referrerName} referred ${referredPatientName} for ${doctorSpecialty} (${uniqueReferralCode}).`
+            ).catch(() => { });
+        }
+        if (referrerUser?.device_token && typeof referrerUser.device_token === 'string' && !referrerUser.device_token.startsWith('{')) {
+            sendPushNotification(
+                referrerUser.device_token,
+                'Referral Submitted Successfully',
+                `Your referral for ${referredPatientName} to ${formattedDoctorName} (${uniqueReferralCode}) is pending review.`
+            ).catch(() => { });
+        }
         let doctorMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
         let clinicMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
         let adminMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
@@ -2160,6 +2173,13 @@ exports.createReferral = async (req, res) => {
             try {
                 const clinicUser = clinic?.user_id ? await User.findById(clinic.user_id).catch(() => null) : null;
                 const clinicPhone = clinic?.phone || clinicUser?.phone || '';
+                if (clinicUser?.device_token && typeof clinicUser.device_token === 'string' && !clinicUser.device_token.startsWith('{')) {
+                    sendPushNotification(
+                        clinicUser.device_token,
+                        'New Patient Referral',
+                        `Patient ${referredPatientName} referred to ${formattedDoctorName} (${doctorSpecialty}).`
+                    ).catch(() => { });
+                }
                 if (clinicPhone) {
                     clinicMobileAlert = await sendClinicReferralAlert({
                         referralDbId: newReferralRecord.id,
