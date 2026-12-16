@@ -291,7 +291,12 @@ exports.createProblemRequest = async (req, res) => {
             message: isCoordinatorEscalation
                 ? `Patient ${realName}${realPhone ? ` (${realPhone})` : ''} needs ${resolvedSpecialty || 'specialist'} assistance in ${resolvedDistrictName || 'their area'}.`
                 : `Patient (${realName}) consultation request for ${effectiveCategory}`,
-            type: isCoordinatorEscalation ? 'coordinator_escalation' : 'problem_request'
+            type: isCoordinatorEscalation ? 'coordinator_escalation' : 'problem_request',
+            data: {
+                requestId: String(request.id || request._id || ''),
+                ...(resolvedDistrictId ? { districtId: String(resolvedDistrictId) } : {}),
+                ...(resolvedDistrictName ? { district: String(resolvedDistrictName) } : {}),
+            }
         });
 
         if (matchedCoordinator?.id) {
@@ -300,7 +305,12 @@ exports.createProblemRequest = async (req, res) => {
                 recipient_id: matchedCoordinator.id,
                 title: '📞 District Coordinator Assistance Assigned',
                 message: `Please contact ${realName}${realPhone ? ` (${realPhone})` : ''} for ${resolvedSpecialty || effectiveCategory} in ${resolvedDistrictName}.`,
-                type: 'coordinator_escalation'
+                type: 'coordinator_escalation',
+                data: {
+                    requestId: String(request.id || request._id || ''),
+                    ...(resolvedDistrictId ? { districtId: String(resolvedDistrictId) } : {}),
+                    ...(resolvedDistrictName ? { district: String(resolvedDistrictName) } : {}),
+                }
             }).catch(() => { });
         }
 
@@ -1072,7 +1082,11 @@ async function performAtomicProblemRequestAssignment({
             message: isReassignment
                 ? `Admin has updated your consultation assignment to ${docName}. Tap to view profile.`
                 : `Admin has reviewed your consultation request and suggested ${docName}. Tap to view profile.`,
-            type: isReassignment ? 'dentist_reassigned' : 'doctor_suggested'
+            type: isReassignment ? 'dentist_reassigned' : 'doctor_suggested',
+            data: {
+                requestId: String(requestId),
+                doctorId: String(resolvedDentistTableId || ''),
+            }
         });
     }
 
@@ -1086,7 +1100,8 @@ async function performAtomicProblemRequestAssignment({
                     recipient_id: prevRecipientId,
                     title: '🔄 Consultation Request Reassigned',
                     message: `Admin reassigned the patient request (${problemReq.problem_category || 'Medical Consultation'}) to another specialist. It has been removed from your active queue.`,
-                    type: 'referral_reassigned'
+                    type: 'referral_reassigned',
+                    data: { requestId: String(requestId) }
                 });
             }
         } catch (prevNotifErr) {
@@ -1099,7 +1114,11 @@ async function performAtomicProblemRequestAssignment({
         recipient_id: resolvedDentistUserId,
         title: isReassignment ? '📋 Reassigned Patient Consultation' : '📋 New Patient Referral',
         message: `Admin assigned a patient request (${problemReq.problem_category || 'Medical Consultation'}) to your profile.`,
-        type: 'referral_received'
+        type: 'referral_received',
+        data: {
+            requestId: String(requestId),
+            doctorId: String(resolvedDentistTableId || ''),
+        }
     });
 
     return {

@@ -853,7 +853,8 @@ exports.bookAppointment = async (req, res) => {
                 recipient_id: targetDoctorNotifId,
                 title: 'New Appointment Booking',
                 message: `${patientDisplayName} booked an appointment (${effectiveTreatment}) with you on ${requestedDateStr} at ${normalizedSlot}. Status: PENDING.`,
-                type: 'appointment_request'
+                type: 'appointment_request',
+                data: { appointmentId: String(appointment.id) }
             });
         }
 
@@ -870,7 +871,8 @@ exports.bookAppointment = async (req, res) => {
                 recipient_id: resolvedClinicId,
                 title: 'New Appointment Booking',
                 message: `${patientDisplayName} booked an appointment with ${doctorDisplayName} on ${requestedDateStr} at ${normalizedSlot}. Status: PENDING.`,
-                type: 'clinic_appointment_booked'
+                type: 'clinic_appointment_booked',
+                data: { appointmentId: String(appointment.id), clinicId: String(resolvedClinicId) }
             });
         }
 
@@ -881,7 +883,8 @@ exports.bookAppointment = async (req, res) => {
                 recipient_id: targetPatientId || appointment.patient_id,
                 title: '✅ Appointment Booking Submitted',
                 message: `Your appointment with ${doctorDisplayName} (${clinicDisplayName}) on ${requestedDateStr} at ${normalizedSlot} has been booked and is pending confirmation.`,
-                type: 'appointment_booked'
+                type: 'appointment_booked',
+                data: { appointmentId: String(appointment.id) }
             });
         }
 
@@ -903,15 +906,6 @@ exports.bookAppointment = async (req, res) => {
                 const docRec = await Dentist.findById(targetDocId).catch(() => null);
                 const docUser = docRec?.users || (docRec?.user_id ? await User.findById(docRec.user_id).catch(() => null) : null);
                 const docPhone = docUser?.phone || docRec?.phone || '';
-                const docFcmToken = extractFcmToken(docUser);
-                if (docFcmToken) {
-                    await sendPushNotification(
-                        docFcmToken,
-                        'New Appointment Booking',
-                        `${patientDisplayName} booked an appointment on ${requestedDateStr} at ${normalizedSlot}.`,
-                        { appointmentId: String(appointment.id), type: 'appointment_request' }
-                    );
-                }
                 if (docPhone) {
                     const publicClinicContactForAlert = resolvePublicClinicPhone({
                         clinic: clinicRecord || null,
@@ -932,15 +926,6 @@ exports.bookAppointment = async (req, res) => {
             }
             if (resolvedClinicId) {
                 const clinicPhone = clinicRecord?.phone || clinicUser?.phone || '';
-                const clinicFcmToken = extractFcmToken(clinicUser);
-                if (clinicFcmToken) {
-                    await sendPushNotification(
-                        clinicFcmToken,
-                        'New Appointment Booking',
-                        `${patientDisplayName} booked with ${doctorDisplayName} on ${requestedDateStr} at ${normalizedSlot}.`,
-                        { appointmentId: String(appointment.id), clinicId: String(resolvedClinicId), type: 'clinic_appointment_booked' }
-                    );
-                }
                 if (clinicPhone) {
                     clinicExternalAlert = await sendClinicBookingAlert({
                         clinicPhone,
@@ -955,20 +940,6 @@ exports.bookAppointment = async (req, res) => {
             }
         } catch (extErr) {
             console.warn('⚠️ External booking notification dispatch notice:', extErr.message);
-        }
-
-        const patientAccountId = targetPatientId || (req.user && req.user.id);
-        if (patientAccountId) {
-            const patient = await User.findById(patientAccountId).catch(() => null);
-            const patientFcmToken = extractFcmToken(patient);
-            if (patientFcmToken) {
-                await sendPushNotification(
-                    patientFcmToken,
-                    '📋 Appointment Request Submitted',
-                    `Your appointment request with ${doctorDisplayName} for ${effectiveTreatment} is pending confirmation.`,
-                    { appointmentId: String(appointment.id), type: 'appointment_pending' }
-                );
-            }
         }
 
         res.status(201).json({
@@ -1319,7 +1290,8 @@ exports.acceptAppointment = async (req, res) => {
                 recipient_id: acceptPatientId,
                 title: '🎉 Appointment Confirmed',
                 message: `Your appointment with ${docName} for ${appointment.treatment} on ${apptDateStr} at ${appointment.time_slot} has been confirmed.`,
-                type: 'appointment_confirmed'
+                type: 'appointment_confirmed',
+                data: { appointmentId: String(id) }
             });
         }
 
@@ -1328,7 +1300,8 @@ exports.acceptAppointment = async (req, res) => {
             recipient_id: 'ALL_ADMINS',
             title: '✅ Appointment Confirmed',
             message: `${docName} confirmed the appointment for ${patName} (${apptDateStr} at ${appointment.time_slot}).`,
-            type: 'admin_appointment_confirmed'
+            type: 'admin_appointment_confirmed',
+            data: { appointmentId: String(id) }
         });
 
         const confirmedClinicId = enriched.clinic_id || appointment.clinic_id;
@@ -1338,19 +1311,9 @@ exports.acceptAppointment = async (req, res) => {
                 recipient_id: confirmedClinicId,
                 title: 'Appointment Confirmed',
                 message: `${docName} confirmed visit for ${patName} (${apptDateStr} at ${appointment.time_slot}).`,
-                type: 'clinic_appointment_confirmed'
+                type: 'clinic_appointment_confirmed',
+                data: { appointmentId: String(id), clinicId: String(confirmedClinicId) }
             });
-        }
-
-        const patient = await User.findById(appointment.patient_id).catch(() => null);
-        const acceptFcmToken = extractFcmToken(patient);
-        if (acceptFcmToken) {
-            await sendPushNotification(
-                acceptFcmToken,
-                '🎉 Appointment Confirmed!',
-                `Your doctor confirmed your visit for ${appointment.treatment}.`,
-                { appointmentId: String(id), type: 'appointment_confirmed' }
-            );
         }
 
         res.json({ success: true, message: 'Appointment confirmed successfully.', appointment: enriched });
@@ -1404,7 +1367,8 @@ exports.rejectAppointment = async (req, res) => {
                 recipient_id: rejectPatientId,
                 title: '❌ Appointment Request Declined',
                 message: `${docName} was unable to accept appointment. ${reason || 'Please select an alternate date or doctor.'}`,
-                type: 'appointment_rejected'
+                type: 'appointment_rejected',
+                data: { appointmentId: String(id) }
             });
         }
 
@@ -1413,19 +1377,9 @@ exports.rejectAppointment = async (req, res) => {
             recipient_id: 'ALL_ADMINS',
             title: '⚠️ Appointment Request Declined',
             message: `Appointment for ${patName} with ${docName} was declined. ${reason || ''}`.trim(),
-            type: 'admin_appointment_rejected'
+            type: 'admin_appointment_rejected',
+            data: { appointmentId: String(id) }
         });
-
-        const patient = await User.findById(appointment.patient_id).catch(() => null);
-        const rejectFcmToken = extractFcmToken(patient);
-        if (rejectFcmToken) {
-            await sendPushNotification(
-                rejectFcmToken,
-                '❌ Appointment Request Declined',
-                `Your appointment request was declined. Please try another slot.`,
-                { appointmentId: String(id), type: 'appointment_rejected' }
-            );
-        }
 
         res.json({ success: true, message: 'Appointment rejected.', appointment: enriched });
     } catch (err) {
@@ -1611,7 +1565,8 @@ exports.rescheduleAppointment = async (req, res) => {
                 recipient_id: reschedPatientId,
                 title: '📅 Rescheduling confirmation',
                 message: `Your appointment with ${docName} is confirmed for ${newDateStr} at ${newSlot}.`,
-                type: 'appointment_rescheduled'
+                type: 'appointment_rescheduled',
+                data: { appointmentId: String(id) }
             });
         }
 
@@ -1621,7 +1576,8 @@ exports.rescheduleAppointment = async (req, res) => {
                 recipient_id: appointment.dentist_id,
                 title: '📅 Rescheduling confirmation',
                 message: `Appointment with ${patName} has been rescheduled to ${newDateStr} at ${newSlot}.`,
-                type: 'appointment_rescheduled'
+                type: 'appointment_rescheduled',
+                data: { appointmentId: String(id) }
             });
         }
 
@@ -1630,19 +1586,9 @@ exports.rescheduleAppointment = async (req, res) => {
             recipient_id: 'ALL_ADMINS',
             title: '📅 Appointment Rescheduled',
             message: `Appointment for ${patName} with ${docName} was rescheduled to ${newDateStr} at ${newSlot}.`,
-            type: 'admin_appointment_rescheduled'
+            type: 'admin_appointment_rescheduled',
+            data: { appointmentId: String(id) }
         });
-
-        const patient = await User.findById(appointment.patient_id).catch(() => null);
-        const reschedFcmToken = extractFcmToken(patient);
-        if (reschedFcmToken) {
-            await sendPushNotification(
-                reschedFcmToken,
-                '📅 Rescheduling confirmation',
-                `Your appointment has been rescheduled to ${newDateStr} at ${newSlot}.`,
-                { appointmentId: String(id), type: 'appointment_rescheduled' }
-            );
-        }
 
         res.json({ success: true, message: 'Appointment rescheduled successfully.', appointment: enriched });
     } catch (err) {
@@ -1706,7 +1652,8 @@ exports.cancelAppointment = async (req, res) => {
                 recipient_id: appointment.patient_id,
                 title: '🚫 Appointment Cancelled',
                 message: `Your appointment with ${docName} on ${apptDateStr} at ${appointment.time_slot} has been cancelled.`,
-                type: 'appointment_cancelled'
+                type: 'appointment_cancelled',
+                data: { appointmentId: String(id) }
             });
         }
 
@@ -1716,7 +1663,8 @@ exports.cancelAppointment = async (req, res) => {
                 recipient_id: appointment.dentist_id,
                 title: '🚫 Appointment Cancelled',
                 message: `Appointment with ${patName} on ${apptDateStr} at ${appointment.time_slot} has been cancelled.`,
-                type: 'appointment_cancelled'
+                type: 'appointment_cancelled',
+                data: { appointmentId: String(id) }
             });
         }
 
@@ -1725,7 +1673,8 @@ exports.cancelAppointment = async (req, res) => {
             recipient_id: 'ALL_ADMINS',
             title: '🚫 Appointment Cancelled',
             message: `Appointment for ${patName} with ${docName} (${apptDateStr} at ${appointment.time_slot}) was cancelled.`,
-            type: 'admin_appointment_cancelled'
+            type: 'admin_appointment_cancelled',
+            data: { appointmentId: String(id) }
         });
 
         const cancelledClinicId = enriched.clinic_id || appointment.clinic_id;
@@ -1735,19 +1684,9 @@ exports.cancelAppointment = async (req, res) => {
                 recipient_id: cancelledClinicId,
                 title: 'Appointment Cancelled',
                 message: `Appointment for ${patName} with ${docName} (${apptDateStr} at ${appointment.time_slot}) was cancelled.`,
-                type: 'clinic_appointment_cancelled'
+                type: 'clinic_appointment_cancelled',
+                data: { appointmentId: String(id), clinicId: String(cancelledClinicId) }
             });
-        }
-
-        const patient = await User.findById(appointment.patient_id).catch(() => null);
-        const cancelFcmToken = extractFcmToken(patient);
-        if (cancelFcmToken) {
-            await sendPushNotification(
-                cancelFcmToken,
-                '🚫 Appointment Cancelled',
-                `Your appointment has been cancelled.`,
-                { appointmentId: String(id), type: 'appointment_cancelled' }
-            );
         }
 
         res.json({ success: true, message: 'Appointment cancelled successfully. Slot has been released.', appointment: enriched });
@@ -2151,7 +2090,8 @@ exports.completeConsultation = async (req, res) => {
                 recipient_id: completedPatientId,
                 title: '✅ Consultation Completed & E-Prescription Issued',
                 message: `Your consultation with ${docName} is complete. Tap to view medical records and prescriptions.`,
-                type: 'consultation_completed'
+                type: 'consultation_completed',
+                data: { appointmentId: String(id), recordId: String(newRecord.id) }
             });
         }
 
@@ -2160,7 +2100,8 @@ exports.completeConsultation = async (req, res) => {
             recipient_id: 'ALL_ADMINS',
             title: '✅ Consultation Completed',
             message: `${docName} completed consultation for ${patName}${finishedEarly ? ' (finished early — upcoming slot buffer updated)' : ''}.`,
-            type: 'admin_consultation_completed'
+            type: 'admin_consultation_completed',
+            data: { appointmentId: String(id), recordId: String(newRecord.id) }
         });
 
         const completedClinicId = enriched.clinic_id || appointment.clinic_id;
@@ -2170,7 +2111,8 @@ exports.completeConsultation = async (req, res) => {
                 recipient_id: completedClinicId,
                 title: 'Consultation Completed',
                 message: `${docName} completed consultation for ${patName}.`,
-                type: 'clinic_consultation_completed'
+                type: 'clinic_consultation_completed',
+                data: { appointmentId: String(id), clinicId: String(completedClinicId) }
             });
         }
 
@@ -2181,7 +2123,8 @@ exports.completeConsultation = async (req, res) => {
                 recipient_id: completedDoctorRecipientId,
                 title: '✅ Consultation Marked Completed',
                 message: `Your consultation with ${patName} has been marked as completed.`,
-                type: 'doctor_consultation_completed'
+                type: 'doctor_consultation_completed',
+                data: { appointmentId: String(id), recordId: String(newRecord.id) }
             });
         }
 
@@ -2208,17 +2151,6 @@ exports.completeConsultation = async (req, res) => {
                     });
                 }
             } catch (_) {}
-        }
-
-        const patient = await User.findById(appointment.patient_id).catch(() => null);
-        const completeFcmToken = extractFcmToken(patient);
-        if (completeFcmToken) {
-            await sendPushNotification(
-                completeFcmToken,
-                '✅ Consultation Completed',
-                `New medical record and prescription added to your account.`,
-                { appointmentId: String(id), recordId: String(newRecord.id), type: 'consultation_completed' }
-            );
         }
 
         res.json({

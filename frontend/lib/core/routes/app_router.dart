@@ -262,7 +262,10 @@ final GoRouter appRouter = GoRouter(
     ),
     GoRoute(
       path: '/clinic',
-      builder: (context, state) => const ClinicDashboardScreen(),
+      builder: (context, state) {
+        final tab = int.tryParse(state.uri.queryParameters['tab'] ?? '0') ?? 0;
+        return ClinicDashboardScreen(initialTab: tab);
+      },
     ),
     GoRoute(
       path: '/clinic/profile',

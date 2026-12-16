@@ -173,7 +173,7 @@ class ApiService {
   }
 
   /// Revoke ONLY the current device session on the backend (preserves all other logged-in devices).
-  Future<Map<String, dynamic>> logoutCurrentDevice({String? sessionId}) async {
+  Future<Map<String, dynamic>> logoutCurrentDevice({String? sessionId, String? fcmToken}) async {
     if (debugLogoutCurrentDeviceOverride != null) {
       return debugLogoutCurrentDeviceOverride!(sessionId: sessionId);
     }
@@ -188,6 +188,7 @@ class ApiService {
             headers: _headers,
             body: jsonEncode({
               if (sessionId != null && sessionId.trim().isNotEmpty) 'sessionId': sessionId.trim(),
+              if (fcmToken != null && fcmToken.trim().isNotEmpty) 'fcmToken': fcmToken.trim(),
             }),
           )
           .timeout(const Duration(seconds: 10));

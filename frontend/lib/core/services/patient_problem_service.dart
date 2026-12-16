@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
 import 'app_badge_service.dart';
+import 'firebase_service.dart';
 import 'session_service.dart';
 import 'supabase_service.dart';
 import '../l10n/patient_locale_service.dart';
@@ -11830,6 +11831,7 @@ class PatientProblemService extends ChangeNotifier {
       _appNotifications[idx].isRead = true;
       notifyListeners();
       _saveToStorage();
+      unawaited(FirebaseService.cancelLocalNotification(notifId));
       await syncAppIconBadge(
         role: targetRole.trim().isNotEmpty ? targetRole : null,
         force: true,
@@ -11849,6 +11851,7 @@ class PatientProblemService extends ChangeNotifier {
     }
     notifyListeners();
     _saveToStorage();
+    unawaited(FirebaseService.cancelAllLocalNotifications());
     await syncAppIconBadge(role: role, force: true);
 
     final sess = SessionService().currentSession;
