@@ -1,3 +1,4 @@
+import '../models/referral_model.dart';
 import '../services/patient_problem_service.dart';
 
 /// Privacy-safe doctor search matcher shared by Find Doctors (Mobile & Web) and API fallback.
@@ -136,6 +137,7 @@ class DoctorSearchHelper {
         d.clinicName.toLowerCase().contains(q) ||
         d.clinicAddress.toLowerCase().contains(q) ||
         d.city.toLowerCase().contains(q) ||
+        d.district.toLowerCase().contains(q) ||
         d.state.toLowerCase().contains(q) ||
         d.pincode.toLowerCase().contains(q) ||
         d.qualification.toLowerCase().contains(q) ||
@@ -241,7 +243,11 @@ class DoctorSearchHelper {
         c.pincode.toLowerCase().contains(q) ||
         c.services.any((s) => s.toLowerCase().contains(q)) ||
         associatedDoctors.any(
-          (d) => d.name.toLowerCase().contains(q) || d.specialty.toLowerCase().contains(q),
+          (d) =>
+              d.name.toLowerCase().contains(q) ||
+              d.specialty.toLowerCase().contains(q) ||
+              d.pincode.toLowerCase().contains(q) ||
+              d.city.toLowerCase().contains(q),
         );
   }
 
@@ -275,6 +281,185 @@ class DoctorSearchHelper {
       if (_matchesClinicModelText(c, tok.toLowerCase(), associatedDoctors: associatedDoctors)) {
         return true;
       }
+      if (!_hasLetters.hasMatch(tok) && _hasDigits.hasMatch(tok)) {
+        return _matchesPhoneCandidates(phoneCandidates, tok, minPhoneDigits: minPhoneDigits);
+      }
+      return false;
+    });
+  }
+
+  /// Universal patient record matcher supporting name, normalized phone (`+91`, `0`, spaces, hyphens),
+  /// pincode, city, district, state, address, email, and patient/appointment/request ID.
+  static bool matchesPatientFields({
+    required String rawQuery,
+    String id = '',
+    String name = '',
+    String phone = '',
+    String email = '',
+    String city = '',
+    String district = '',
+    String state = '',
+    String pincode = '',
+    String address = '',
+    List<String> extraIds = const [],
+    int minPhoneDigits = 3,
+  }) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return true;
+
+    final lower = trimmed.toLowerCase();
+    final textFields = <String>[
+      id,
+      name,
+      email,
+      city,
+      district,
+      state,
+      pincode,
+      address,
+      ...extraIds,
+    ].map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty).toList();
+
+    bool matchesText(String q) => textFields.any((f) => f.contains(q));
+    if (matchesText(lower)) return true;
+
+    final phoneCandidates = <String>{};
+    _addPhoneVariants(phoneCandidates, phone);
+
+    final isPurePhoneLike = !_hasLetters.hasMatch(trimmed) && _hasDigits.hasMatch(trimmed);
+    if (isPurePhoneLike) {
+      return _matchesPhoneCandidates(phoneCandidates, trimmed, minPhoneDigits: minPhoneDigits);
+    }
+
+    final tokens = tokenizeQuery(trimmed);
+    if (tokens.length <= 1) return false;
+
+    return tokens.every((tok) {
+      if (matchesText(tok.toLowerCase())) return true;
+      if (!_hasLetters.hasMatch(tok) && _hasDigits.hasMatch(tok)) {
+        return _matchesPhoneCandidates(phoneCandidates, tok, minPhoneDigits: minPhoneDigits);
+      }
+      return false;
+    });
+  }
+
+  /// Universal referral matcher supporting referral ID, patient name/mobile, doctor name,
+  /// clinic name, specialty, referrer name/mobile, city, district, pincode, status, and reason.
+  static bool matchesReferralModel(
+    PatientReferral ref,
+    String rawQuery, {
+    int minPhoneDigits = 3,
+  }) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return true;
+
+    final textFields = <String>[
+      ref.id,
+      ref.referralCode,
+      ref.displayReferralId,
+      ref.appointmentId ?? '',
+      ref.referredPatientId ?? '',
+      ref.referredPatientName,
+      ref.doctorName,
+      ref.doctorSpecialty,
+      ref.doctorClinicName,
+      ref.doctorCity,
+      ref.doctorPincode,
+      ref.doctorLocation,
+      ref.destinationClinicName,
+      ref.destinationClinicAddress,
+      ref.destinationClinicCity,
+      ref.destinationClinicDistrict,
+      ref.destinationClinicState,
+      ref.destinationClinicPincode,
+      ref.referrerClinicName,
+      ref.referrerSpecialty,
+      ref.requiredSpecialist,
+      ref.displayReferrerName,
+      ref.referredPatientCity,
+      ref.referredPatientDistrict,
+      ref.referredPatientState,
+      ref.referredPatientPincode,
+      ref.referredPatientLocation,
+      ref.referralReason,
+      ref.clinicalComplaint,
+      ref.status,
+    ].map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty).toList();
+
+    bool matchesText(String q) => textFields.any((f) => f.contains(q));
+    if (matchesText(trimmed.toLowerCase())) return true;
+
+    final phoneCandidates = <String>{};
+    _addPhoneVariants(phoneCandidates, ref.referredPatientMobile);
+    _addPhoneVariants(phoneCandidates, ref.referrerPatientPhone);
+    _addPhoneVariants(phoneCandidates, ref.displayReferrerPhone);
+    _addPhoneVariants(phoneCandidates, ref.doctorPhone);
+    _addPhoneVariants(phoneCandidates, ref.destinationClinicPhone);
+
+    final isPurePhoneLike = !_hasLetters.hasMatch(trimmed) && _hasDigits.hasMatch(trimmed);
+    if (isPurePhoneLike) {
+      return _matchesPhoneCandidates(phoneCandidates, trimmed, minPhoneDigits: minPhoneDigits);
+    }
+
+    final tokens = tokenizeQuery(trimmed);
+    if (tokens.length <= 1) return false;
+
+    return tokens.every((tok) {
+      if (matchesText(tok.toLowerCase())) return true;
+      if (!_hasLetters.hasMatch(tok) && _hasDigits.hasMatch(tok)) {
+        return _matchesPhoneCandidates(phoneCandidates, tok, minPhoneDigits: minPhoneDigits);
+      }
+      return false;
+    });
+  }
+
+  /// Universal shared medical record matcher for Doctor & Clinic record screens.
+  static bool matchesSharedRecordMap(
+    Map<String, dynamic> r,
+    String rawQuery, {
+    int minPhoneDigits = 3,
+  }) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return true;
+
+    final textFields = <String>[
+      (r['id'] ?? '').toString(),
+      (r['patientId'] ?? r['patient_id'] ?? '').toString(),
+      (r['appointmentId'] ?? r['appointment_id'] ?? '').toString(),
+      (r['referralId'] ?? r['referral_id'] ?? '').toString(),
+      (r['requestId'] ?? r['request_id'] ?? '').toString(),
+      (r['title'] ?? '').toString(),
+      (r['category'] ?? '').toString(),
+      (r['diagnosis'] ?? r['notes'] ?? '').toString(),
+      (r['patientName'] ?? r['patient_name'] ?? r['sharedByPatientName'] ?? '').toString(),
+      (r['doctorName'] ?? r['doctor_name'] ?? r['dentistName'] ?? r['dentist_name'] ?? '').toString(),
+      (r['clinicName'] ?? r['clinic_name'] ?? '').toString(),
+      (r['specialty'] ?? r['speciality'] ?? '').toString(),
+      (r['city'] ?? '').toString(),
+      (r['district'] ?? '').toString(),
+      (r['state'] ?? '').toString(),
+      (r['pincode'] ?? '').toString(),
+      (r['address'] ?? r['location'] ?? '').toString(),
+    ].map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty).toList();
+
+    bool matchesText(String q) => textFields.any((f) => f.contains(q));
+    if (matchesText(trimmed.toLowerCase())) return true;
+
+    final phoneCandidates = <String>{};
+    _addPhoneVariants(phoneCandidates, (r['patientPhone'] ?? r['patient_phone'] ?? r['phone'] ?? '').toString());
+    _addPhoneVariants(phoneCandidates, (r['clinicPhone'] ?? r['clinic_phone'] ?? '').toString());
+    _addPhoneVariants(phoneCandidates, (r['doctorPhone'] ?? r['doctor_phone'] ?? '').toString());
+
+    final isPurePhoneLike = !_hasLetters.hasMatch(trimmed) && _hasDigits.hasMatch(trimmed);
+    if (isPurePhoneLike) {
+      return _matchesPhoneCandidates(phoneCandidates, trimmed, minPhoneDigits: minPhoneDigits);
+    }
+
+    final tokens = tokenizeQuery(trimmed);
+    if (tokens.length <= 1) return false;
+
+    return tokens.every((tok) {
+      if (matchesText(tok.toLowerCase())) return true;
       if (!_hasLetters.hasMatch(tok) && _hasDigits.hasMatch(tok)) {
         return _matchesPhoneCandidates(phoneCandidates, tok, minPhoneDigits: minPhoneDigits);
       }

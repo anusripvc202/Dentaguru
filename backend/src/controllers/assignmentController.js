@@ -403,6 +403,9 @@ exports.getAssignmentHistory = async (req, res) => {
 
         const callerCtx = await resolveCallerAccessContext(req);
         const isSubAdmin = callerCtx.isSubAdmin;
+        if (isSubAdmin && typeof District.ensureHydrated === 'function') {
+            await District.ensureHydrated().catch(() => { });
+        }
 
         if (isSubAdmin && districtId && String(districtId).toLowerCase() !== 'all') {
             if (!callerCtx.assignedDistrictIds.has(String(districtId).trim().toLowerCase())) {

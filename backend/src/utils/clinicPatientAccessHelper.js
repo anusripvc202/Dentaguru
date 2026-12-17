@@ -477,15 +477,10 @@ async function getAuthorizedPatientsForClinic(clinicOrUserId, { search = '' } = 
     }
 
     let list = Array.from(matchedMap.values());
-    const q = String(search || '').trim().toLowerCase();
-    if (q) {
-        const qDigits = q.replace(/\D/g, '');
-        list = list.filter((p) =>
-            String(p.name || '').toLowerCase().includes(q) ||
-            String(p.id || '').toLowerCase().includes(q) ||
-            String(p.phone || '').toLowerCase().includes(q) ||
-            (qDigits.length >= 3 && String(p.phone || '').replace(/\D/g, '').includes(qDigits))
-        );
+    const rawSearch = String(search || '').trim();
+    if (rawSearch) {
+        const { matchesPatientSearchQuery } = require('./doctorSearchHelper');
+        list = list.filter((p) => matchesPatientSearchQuery(p, rawSearch, { minPhoneDigits: 3 }));
     }
 
     list.sort((a, b) => String(a.name || '').toLowerCase().localeCompare(String(b.name || '').toLowerCase()));

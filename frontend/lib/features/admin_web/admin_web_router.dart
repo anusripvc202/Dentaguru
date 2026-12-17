@@ -3,8 +3,8 @@ import 'package:go_router/go_router.dart';
 import '../../core/models/user_session.dart';
 import '../../core/services/session_service.dart';
 import '../admin/presentation/screens/admin_profile_screen.dart';
-import '../admin/presentation/screens/sub_admin_dashboard.dart';
 import 'admin_web_session_guard.dart';
+import 'presentation/screens/admin_web_coordinator_shell_screen.dart';
 import 'presentation/screens/admin_web_login_screen.dart';
 import 'presentation/screens/admin_web_shell_screen.dart';
 
@@ -149,10 +149,7 @@ final GoRouter adminWebRouter = GoRouter(
     ),
     GoRoute(
       path: '/sub-admin',
-      builder: (context, state) => const _DesktopCenteredPageFrame(
-        maxWidth: 1600,
-        child: SubAdminDashboardScreen(),
-      ),
+      builder: (context, state) => const AdminWebCoordinatorShellScreen(),
     ),
   ],
   errorBuilder: (context, state) => const AdminWebLoginScreen(),
@@ -184,11 +181,9 @@ class _AdminWebSessionBootstrapScreen extends StatelessWidget {
 
 class _DesktopCenteredPageFrame extends StatelessWidget {
   final Widget child;
-  final double maxWidth;
 
   const _DesktopCenteredPageFrame({
     required this.child,
-    this.maxWidth = 1280,
   });
 
   @override
@@ -197,7 +192,7 @@ class _DesktopCenteredPageFrame extends StatelessWidget {
       color: const Color(0xFFF1F5F9),
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
+        constraints: const BoxConstraints(maxWidth: 1280),
         child: child,
       ),
     );

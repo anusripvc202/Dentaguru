@@ -10,6 +10,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
 import 'clinic_department_selector.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/dental_ads_banner.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
@@ -4675,20 +4676,9 @@ Future<void> showClinicReferralsSheet({
           }
 
           if (q.isNotEmpty) {
-            final haystack = [
-              ref.id,
-              ref.referredPatientName,
-              ref.referredPatientMobile,
-              ref.doctorName,
-              ref.doctorClinicName,
-              ref.requiredSpecialist,
-              ref.displayReferrerName,
-              ref.referrerPatientPhone,
-              ref.referralReason,
-              ref.clinicalComplaint,
-              ref.status,
-            ].join(' ').toLowerCase();
-            if (!haystack.contains(q)) return false;
+            if (!DoctorSearchHelper.matchesReferralModel(ref, searchQuery)) {
+              return false;
+            }
           }
           return true;
         }).toList();

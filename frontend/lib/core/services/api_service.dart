@@ -2817,6 +2817,68 @@ class ApiService {
   bool get lastFetchClinicsSucceeded => _lastFetchClinicsSucceeded;
 
   /// Fetch live clinics directory from Supabase via configured Backend API
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({String? search, String? city, String? pincode})?
+      debugFetchClinicsFilteredOverride;
+
+  /// Fetch clinics filtered by search (name, clinic mobile number, address, pincode), city, or pincode,
+  /// returning `{success, isAuthoritative, clinics, message}` so callers distinguish empty `[]` from errors.
+  Future<Map<String, dynamic>> fetchClinicsFilteredWithResult({
+    String? search,
+    String? city,
+    String? pincode,
+  }) async {
+    if (debugFetchClinicsFilteredOverride != null) {
+      return debugFetchClinicsFilteredOverride!(
+        search: search,
+        city: city,
+        pincode: pincode,
+      );
+    }
+    try {
+      final queryParams = <String, String>{};
+      if (search != null && search.trim().isNotEmpty) {
+        queryParams['search'] = search.trim();
+      }
+      if (city != null && city.trim().isNotEmpty) {
+        queryParams['city'] = city.trim();
+      }
+      if (pincode != null && pincode.trim().isNotEmpty) {
+        queryParams['pincode'] = pincode.trim();
+      }
+      final uri = Uri.parse(ApiConstants.clinics).replace(
+        queryParameters: queryParams.isNotEmpty ? queryParams : null,
+      );
+      final response = await _httpGet(
+        uri,
+        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final list = data is Map && data['clinics'] is List ? data['clinics'] as List : const [];
+        return {
+          'success': true,
+          'isAuthoritative': true,
+          'clinics': List<dynamic>.from(list),
+        };
+      }
+      return {
+        'success': false,
+        'isAuthoritative': false,
+        'clinics': const <dynamic>[],
+        'message': 'Clinic search failed (${response.statusCode}).',
+      };
+    } catch (e) {
+      debugPrint('Fetch filtered clinics API notice: $e');
+      return {
+        'success': false,
+        'isAuthoritative': false,
+        'clinics': const <dynamic>[],
+        'message': 'Unable to reach search service right now.',
+      };
+    }
+  }
+
   Future<List<dynamic>> fetchClinics({http.Client? client}) async {
     _lastFetchClinicsSucceeded = false;
     if (debugFetchClinicsOverride != null) {
@@ -2856,6 +2918,7 @@ class ApiService {
   Future<Map<String, dynamic>> createClinicProfile({
     required String clinicName,
     required String location,
+    String pincode = '',
     List<String>? services,
     List<Map<String, dynamic>>? pricing,
   }) async {
@@ -2867,6 +2930,7 @@ class ApiService {
         body: jsonEncode({
           'clinicName': clinicName,
           'location': location,
+          if (pincode.trim().isNotEmpty) 'pincode': pincode.trim(),
           if (services != null) 'services': services,
           if (pricing != null) 'pricing': pricing,
         }),
@@ -2957,6 +3021,10 @@ class ApiService {
   @visibleForTesting
   static Future<List<dynamic>> Function({String? clinicId})? debugFetchClinicAppointmentsOverride;
 
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({String? patientId, String? dentistId})?
+      debugFetchAppointmentsWithStatusOverride;
+
   /// Fetch live appointments from Express backend first (enriched with selectedDoctor, patient, clinic),
   /// returning both `success` and `appointments` so callers distinguish empty `[]` from errors.
   Future<Map<String, dynamic>> fetchAppointmentsWithStatus({
@@ -2964,6 +3032,13 @@ class ApiService {
     String? dentistId,
     String? clinicId,
   }) async {
+    if (debugFetchAppointmentsWithStatusOverride != null &&
+        (clinicId == null || clinicId.isEmpty)) {
+      return debugFetchAppointmentsWithStatusOverride!(
+        patientId: patientId,
+        dentistId: dentistId,
+      );
+    }
     if (clinicId != null && clinicId.isNotEmpty && debugFetchClinicAppointmentsOverride != null) {
       final list = await debugFetchClinicAppointmentsOverride!(clinicId: clinicId);
       return {'success': true, 'appointments': list};
@@ -4081,7 +4156,10 @@ class ApiService {
     required String title,
     required String category,
     String description = '',
+    String doctorId = '',
     String doctorName = '',
+    String referralId = '',
+    String destinationClinicId = '',
     String hospitalOrLabName = '',
     String recordDate = '',
     String captureSource = 'file_upload',
@@ -4250,7 +4328,10 @@ class ApiService {
           'title': cleanTitle,
           'category': category,
           'description': description.trim(),
+          if (doctorId.trim().isNotEmpty) 'dentistId': doctorId.trim(),
           if (doctorName.trim().isNotEmpty) 'doctorName': doctorName.trim(),
+          if (referralId.trim().isNotEmpty) 'referralId': referralId.trim(),
+          if (destinationClinicId.trim().isNotEmpty) 'clinicId': destinationClinicId.trim(),
           if (hospitalOrLabName.trim().isNotEmpty) 'clinicName': hospitalOrLabName.trim(),
           if (hospitalOrLabName.trim().isNotEmpty) 'hospitalOrLabName': hospitalOrLabName.trim(),
           if (recordDate.trim().isNotEmpty) 'recordDate': recordDate.trim(),
@@ -4290,6 +4371,44 @@ class ApiService {
       return {
         'success': false,
         'message': 'Unable to save health record right now. Please check your connection and try again.',
+      };
+    }
+  }
+
+  static Future<Map<String, dynamic>> Function(String referralId)?
+      debugFetchReferralAttachmentsOverride;
+
+  /// Fetch authorized medical attachments associated with a specific referral (`GET /referrals/:referralId/attachments`)
+  Future<Map<String, dynamic>> fetchReferralAttachments(String referralId) async {
+    final cleanId = referralId.trim();
+    if (cleanId.isEmpty) {
+      return {'success': true, 'attachments': <Map<String, dynamic>>[], 'count': 0};
+    }
+    final override = debugFetchReferralAttachmentsOverride;
+    if (override != null) {
+      return override(cleanId);
+    }
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$cleanId/attachments');
+      final response = await _httpGet(url, headers: _headersWithUser())
+          .timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : null;
+      if (response.statusCode == 200 && decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'attachments': <Map<String, dynamic>>[],
+        'message': (decoded is Map ? decoded['message']?.toString() : null) ??
+            'Failed to load referral attachments.',
+      };
+    } catch (e) {
+      debugPrint('fetchReferralAttachments error: $e');
+      return {
+        'success': false,
+        'attachments': <Map<String, dynamic>>[],
+        'message': 'Unable to load referral attachments right now.',
       };
     }
   }
@@ -5538,9 +5657,21 @@ class ApiService {
   bool _lastFetchDentistAssignedRequestsSucceeded = false;
   bool get lastFetchDentistAssignedRequestsSucceeded => _lastFetchDentistAssignedRequestsSucceeded;
 
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({String? dentistId, String? dentistName})?
+      debugFetchDentistAssignedRequestsOverride;
+
   /// Dentist: Fetch ONLY active problem requests currently assigned to the logged-in dentist
   Future<List<dynamic>> fetchDentistAssignedRequests({String? dentistId, String? dentistName}) async {
     _lastFetchDentistAssignedRequestsSucceeded = false;
+    if (debugFetchDentistAssignedRequestsOverride != null) {
+      final res = await debugFetchDentistAssignedRequestsOverride!(
+        dentistId: dentistId,
+        dentistName: dentistName,
+      );
+      _lastFetchDentistAssignedRequestsSucceeded = res['success'] == true;
+      return List<dynamic>.from(res['requests'] ?? const []);
+    }
     final uuidRegex = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
     bool isUuid(String? s) => s != null && uuidRegex.hasMatch(s.trim());
 
@@ -6851,6 +6982,50 @@ class ApiService {
       debugPrint('Fetch Sub-Admin districts API notice: $e');
     }
     return [];
+  }
+
+  /// Fetch public active districts catalog (accessible by Coordinators & Admins so real DB UUIDs are always hydrated).
+  Future<List<dynamic>> fetchPublicDistricts() async {
+    try {
+      final url = Uri.parse('${ApiConstants.baseUrl}/districts');
+      final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['success'] == true && data['districts'] is List) {
+          return data['districts'];
+        }
+      }
+    } catch (e) {
+      debugPrint('Fetch public districts API notice: $e');
+    }
+    return [];
+  }
+
+  static Future<Map<String, dynamic>> Function()? debugCoordinatorDashboardOverride;
+
+  /// Fetch backend-enforced district-scoped Coordinator Dashboard summary metrics.
+  Future<Map<String, dynamic>> fetchCoordinatorDashboard({String? districtId}) async {
+    if (debugCoordinatorDashboardOverride != null) {
+      return debugCoordinatorDashboardOverride!();
+    }
+    try {
+      final queryParams = <String, String>{};
+      if (districtId != null && districtId.trim().isNotEmpty) {
+        queryParams['districtId'] = districtId.trim();
+      }
+      final url = Uri.parse('${ApiConstants.baseUrl}/coordinator/dashboard')
+          .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+      final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data is Map && data['success'] == true) {
+          return Map<String, dynamic>.from(data);
+        }
+      }
+    } catch (e) {
+      debugPrint('Fetch coordinator dashboard API notice: $e');
+    }
+    return const {};
   }
 
   /// Assign multiple districts to a Sub-Admin (Main Admin only via Express; direct client writes are revoked under Migration 09)

@@ -23,21 +23,27 @@ class BookConsultationFab extends StatelessWidget {
         ? '$baseLabel ($spec)'
         : baseLabel;
 
-    return FloatingActionButton.extended(
-      key: const Key('book_consultation_fab'),
-      heroTag: null,
-      onPressed: onPressed,
-      tooltip: tooltipText,
-      backgroundColor: AppTheme.gsNavy,
-      foregroundColor: Colors.white,
-      elevation: 4,
-      icon: const Icon(Icons.calendar_month_rounded, size: 20),
-      label: Text(
-        baseLabel,
-        style: const TextStyle(
-          fontSize: 13.5,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.1,
+    return SizedBox(
+      height: 40,
+      child: FloatingActionButton.extended(
+        key: const Key('book_consultation_fab'),
+        heroTag: null,
+        onPressed: onPressed,
+        tooltip: tooltipText,
+        backgroundColor: AppTheme.gsNavy,
+        foregroundColor: Colors.white,
+        elevation: 3,
+        extendedPadding: const EdgeInsets.symmetric(horizontal: 14),
+        extendedIconLabelSpacing: 6,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        icon: const Icon(Icons.calendar_month_rounded, size: 16),
+        label: Text(
+          baseLabel,
+          style: const TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.1,
+          ),
         ),
       ),
     );

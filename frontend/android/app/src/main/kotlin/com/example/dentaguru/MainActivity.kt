@@ -26,6 +26,11 @@ class MainActivity : FlutterActivity() {
 
     private var pendingPickResult: MethodChannel.Result? = null
 
+    override fun onResume() {
+        super.onResume()
+        AppBadgeHelper.ensureNotificationChannelBadgeEnabled(applicationContext)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_SHARE_CHANNEL)

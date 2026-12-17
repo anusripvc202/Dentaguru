@@ -1474,13 +1474,48 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     }
 
     if (_selectedRole == UserRole.clinic) {
-      if (_clinicNameController.text.trim().isEmpty ||
-          clinicAddress.isEmpty ||
-          stateValue.isEmpty ||
-          !ClinicDirectionsHelper.isValidPincode(pincode)) {
+      final trimmedClinicName = _clinicNameController.text.trim();
+      final trimmedCity = _cityController.text.trim();
+      if (trimmedClinicName.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('⚠️ Please complete Clinic Name, Address, City, State, and 6-digit Pincode.'),
+            content: Text('Clinic name is required.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
+      if (trimmedCity.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('City is required.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
+      if (pincode.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Pincode is required.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
+      if (!ClinicDirectionsHelper.isValidPincode(pincode)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please enter a valid 6-digit pincode.'),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
+      if (clinicAddress.isEmpty || stateValue.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('⚠️ Please complete Clinic Address and State.'),
             backgroundColor: AppTheme.gsRed,
           ),
         );

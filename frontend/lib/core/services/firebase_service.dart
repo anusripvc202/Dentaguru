@@ -27,7 +27,46 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   // Update persisted & launcher badge count without creating duplicate notifications
   // (Android FCM automatically displays `message.notification` with `notificationCount`).
   try {
-    await AppBadgeService().handleBackgroundPushBadge(message.data);
+    final nextCount = await AppBadgeService().handleBackgroundPushBadge(message.data);
+    // If this is a data-only push in background/terminated state (no `notification` block),
+    // show a local notification carrying `number: nextCount` so ColorOS/Android 8+ launchers
+    // update the numeric app icon badge even when MainActivity's MethodChannel is unavailable.
+    if (!kIsWeb && message.notification == null && nextCount > 0) {
+      final rawTitle = (message.data['title'] ?? '').toString().trim();
+      final rawBody = (message.data['body'] ?? message.data['message'] ?? '').toString().trim();
+      if (rawTitle.isNotEmpty || rawBody.isNotEmpty) {
+        final plugin = FlutterLocalNotificationsPlugin();
+        await plugin.initialize(
+          const InitializationSettings(
+            android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+          ),
+        );
+        await plugin
+            .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin>()
+            ?.createNotificationChannel(_channel);
+        await plugin.show(
+          FirebaseService._resolveLocalNotificationId(message),
+          rawTitle.isNotEmpty ? rawTitle : 'GS HEALTH',
+          rawBody,
+          NotificationDetails(
+            android: AndroidNotificationDetails(
+              _channel.id,
+              _channel.name,
+              channelDescription: _channel.description,
+              importance: Importance.max,
+              priority: Priority.high,
+              color: const Color(0xFF012A58),
+              icon: '@mipmap/ic_launcher',
+              channelShowBadge: true,
+              number: nextCount,
+              visibility: NotificationVisibility.public,
+            ),
+          ),
+          payload: message.data.isNotEmpty ? jsonEncode(message.data) : null,
+        );
+      }
+    }
   } catch (e) {
     debugPrint('⚠️ Background badge update notice: $e');
   }

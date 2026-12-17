@@ -14,6 +14,7 @@ import '../../../../core/services/api_service.dart';
 import '../../../../core/services/firebase_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/utils/record_file_helper.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 import '../../../../core/widgets/doctor_appointment_whatsapp_dialog.dart';
 import '../../../../core/utils/appointment_whatsapp_helper.dart';
@@ -4068,11 +4069,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         final combinedPatients = uniquePatientMap.values.toList();
         final filteredPatients = combinedPatients.where((p) {
           if (_patientSearchQuery.isEmpty) return true;
-          final q = _patientSearchQuery.toLowerCase();
-          final name = (p['name'] ?? '').toString().toLowerCase();
-          final phone = (p['phone'] ?? '').toString().toLowerCase();
-          final city = (p['city'] ?? '').toString().toLowerCase();
-          return name.contains(q) || phone.contains(q) || city.contains(q);
+          return DoctorSearchHelper.matchesPatientFields(
+            rawQuery: _patientSearchQuery,
+            id: (p['id'] ?? p['patientId'] ?? '').toString(),
+            name: (p['name'] ?? '').toString(),
+            phone: (p['phone'] ?? '').toString(),
+            email: (p['email'] ?? '').toString(),
+            city: (p['city'] ?? '').toString(),
+            district: (p['district'] ?? '').toString(),
+            state: (p['state'] ?? '').toString(),
+            pincode: (p['pincode'] ?? '').toString(),
+            address: (p['address'] ?? '').toString(),
+            extraIds: [
+              if (p['latestRequestId'] != null) p['latestRequestId'].toString(),
+              if (p['latestAppointmentId'] != null) p['latestAppointmentId'].toString(),
+            ],
+          );
         }).toList();
 
         return SingleChildScrollView(
@@ -4574,45 +4586,133 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     );
   }
 
+  DateTime _effectiveActivityTimestamp(PatientConsultationRequest r) {
+    final endAt = r.actualEndAt != null ? DateTime.tryParse(r.actualEndAt!) : null;
+    if (endAt != null) return endAt;
+    final startAt = r.actualStartAt != null ? DateTime.tryParse(r.actualStartAt!) : null;
+    if (startAt != null) return startAt;
+    return r.submittedAt;
+  }
+
   Widget _buildDoctorRecentPatientActivityPreviewSection(
     List<PatientConsultationRequest> allMyRequests,
   ) {
+    final bool isInitialLoading = allMyRequests.isEmpty &&
+        !_patientService.hasSyncedDoctorActivity &&
+        _patientService.isSyncingDoctorActivity;
+    final String? syncError = _patientService.doctorActivitySyncError;
+
     final latestActivity = takeLatestPreviewRecords<PatientConsultationRequest>(
       allMyRequests,
       limit: kDashboardRecentPreviewLimit,
-      compareDesc: (a, b) => b.submittedAt.compareTo(a.submittedAt),
+      compareDesc: (a, b) =>
+          _effectiveActivityTimestamp(b).compareTo(_effectiveActivityTimestamp(a)),
     );
-    return RecentUpdatesPreviewSection(
-      sectionKey: const Key('doctor_recent_patient_activity_section'),
-      viewAllKey: const Key('doctor_view_all_patients_btn'),
-      emptyStateKey: const Key('doctor_recent_patient_activity_empty'),
-      title: 'Recent Patient Activity',
-      totalCount: allMyRequests.length,
-      icon: Icons.people_outline_rounded,
-      onViewAll: () => setState(() => _currentIndex = 1),
-      emptyIcon: Icons.people_outline_rounded,
-      emptyTitle: 'No recent patient activity yet.',
-      emptySubtitle: 'Patient consultations and updates will appear here.',
-      previewChildren: latestActivity.asMap().entries.map((entry) {
-        final idx = entry.key;
-        final req = entry.value;
-        final dt = req.submittedAt.toLocal();
-        final dateLabel = (req.confirmedDate != null && req.confirmedDate!.trim().isNotEmpty)
-            ? req.confirmedDate!.split('T').first
-            : '${dt.day}/${dt.month}/${dt.year}';
-        final slotLabel = (req.confirmedTimeSlot != null && req.confirmedTimeSlot!.trim().isNotEmpty)
-            ? ' • ${req.confirmedTimeSlot}'
-            : '';
-        return RecentUpdatePreviewCard(
-          cardKey: Key('doctor_recent_patient_activity_card_$idx'),
-          leadingIcon: Icons.person_outline_rounded,
-          title: req.patientName.trim().isNotEmpty ? req.patientName.trim() : 'Patient',
-          subtitle: req.problemCategory.trim().isNotEmpty ? req.problemCategory.trim() : 'Consultation',
-          metaLine: '$dateLabel$slotLabel${req.patientPhone.trim().isNotEmpty ? " • ${req.patientPhone.trim()}" : ""}',
-          statusLabel: req.status.trim().isNotEmpty ? req.status.trim() : 'Pending',
-          onTap: () => setState(() => _currentIndex = 1),
-        );
-      }).toList(),
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (syncError != null && syncError.trim().isNotEmpty) ...[
+          Container(
+            key: const Key('doctor_recent_patient_activity_error'),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFFDE68A)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.wifi_off_rounded, size: 16, color: Color(0xFFB45309)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    syncError,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF92400E),
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                TextButton(
+                  key: const Key('doctor_recent_patient_activity_retry_btn'),
+                  onPressed: () {
+                    _patientService.syncAppointmentsFromApi();
+                    _patientService.syncDentistAssignedRequestsFromApi();
+                  },
+                  child: const Text(
+                    'Retry',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (isInitialLoading)
+          Container(
+            key: const Key('doctor_recent_patient_activity_loading'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.gsNavy),
+                ),
+                SizedBox(width: 10),
+                Text(
+                  'Loading recent patient activity...',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
+                ),
+              ],
+            ),
+          )
+        else
+          RecentUpdatesPreviewSection(
+            sectionKey: const Key('doctor_recent_patient_activity_section'),
+            viewAllKey: const Key('doctor_view_all_patients_btn'),
+            emptyStateKey: const Key('doctor_recent_patient_activity_empty'),
+            title: 'Recent Patient Activity',
+            totalCount: allMyRequests.length,
+            icon: Icons.people_outline_rounded,
+            onViewAll: () => setState(() => _currentIndex = 1),
+            emptyIcon: Icons.people_outline_rounded,
+            emptyTitle: 'No recent patient activity yet.',
+            emptySubtitle: 'Patient consultations and updates will appear here.',
+            previewChildren: latestActivity.asMap().entries.map((entry) {
+              final idx = entry.key;
+              final req = entry.value;
+              final dt = req.submittedAt.toLocal();
+              final dateLabel = (req.confirmedDate != null && req.confirmedDate!.trim().isNotEmpty)
+                  ? req.confirmedDate!.split('T').first
+                  : '${dt.day}/${dt.month}/${dt.year}';
+              final slotLabel = (req.confirmedTimeSlot != null && req.confirmedTimeSlot!.trim().isNotEmpty)
+                  ? ' • ${req.confirmedTimeSlot}'
+                  : '';
+              return RecentUpdatePreviewCard(
+                cardKey: Key('doctor_recent_patient_activity_card_$idx'),
+                leadingIcon: Icons.person_outline_rounded,
+                title: req.patientName.trim().isNotEmpty ? req.patientName.trim() : 'Patient',
+                subtitle: req.problemCategory.trim().isNotEmpty ? req.problemCategory.trim() : 'Consultation',
+                metaLine: '$dateLabel$slotLabel${req.patientPhone.trim().isNotEmpty ? " • ${req.patientPhone.trim()}" : ""}',
+                statusLabel: req.status.trim().isNotEmpty ? req.status.trim() : 'Pending',
+                onTap: () => setState(() => _currentIndex = 1),
+              );
+            }).toList(),
+          ),
+      ],
     );
   }
 
@@ -4632,15 +4732,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 ref.status.trim().toLowerCase() != _referralStatusFilter.toLowerCase()) {
               return false;
             }
-            final q = _referralSearchQuery.trim().toLowerCase();
-            if (q.isEmpty) return true;
-            return ref.referredPatientName.toLowerCase().contains(q) ||
-                ref.referredPatientMobile.toLowerCase().contains(q) ||
-                ref.displayReferralId.toLowerCase().contains(q) ||
-                ref.displayReferrerName.toLowerCase().contains(q) ||
-                ref.displayReferrerPhone.toLowerCase().contains(q) ||
-                ref.requiredSpecialist.toLowerCase().contains(q) ||
-                ref.clinicalComplaint.toLowerCase().contains(q);
+            if (_referralSearchQuery.trim().isEmpty) return true;
+            return DoctorSearchHelper.matchesReferralModel(ref, _referralSearchQuery);
           }).toList()
         : sortedReferrals;
 
@@ -6538,17 +6631,23 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     const SizedBox(height: 12),
                     Builder(
                       builder: (context) {
-                        final pq = _referPatientSearchCtrl.text.trim().toLowerCase();
-                        final pqDigits = pq.replaceAll(RegExp(r'\D'), '');
+                        final pq = _referPatientSearchCtrl.text.trim();
                         final filteredOwnPatients = pq.isEmpty
                             ? quickPatients
-                            : quickPatients.where((p) {
-                                final pDigits = p.phone.replaceAll(RegExp(r'\D'), '');
-                                return p.name.toLowerCase().contains(pq) ||
-                                    p.phone.toLowerCase().contains(pq) ||
-                                    (pqDigits.length >= 3 && pDigits.contains(pqDigits)) ||
-                                    p.city.toLowerCase().contains(pq);
-                              }).toList();
+                            : quickPatients
+                                .where((p) => DoctorSearchHelper.matchesPatientFields(
+                                      rawQuery: pq,
+                                      id: p.id,
+                                      name: p.name,
+                                      phone: p.phone,
+                                      email: p.email,
+                                      city: p.city,
+                                      district: p.district ?? '',
+                                      state: p.state,
+                                      pincode: p.pincode,
+                                      address: p.address,
+                                    ))
+                                .toList();
                         if (filteredOwnPatients.isEmpty) {
                           return Container(
                             key: const Key('dentist_refer_no_matching_patients'),

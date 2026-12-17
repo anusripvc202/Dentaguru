@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/screens/doctor_profile_screen.dart' as public_profile;
 
@@ -170,17 +171,13 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
   List<DoctorModel> _applyFilters(List<DoctorModel> allFavs) {
     return allFavs.where((doc) {
       if (_searchQuery.isNotEmpty) {
-        final q = _searchQuery.toLowerCase();
-        final haystack = [
-          doc.name,
-          doc.displayFullName,
-          doc.specialty,
-          doc.qualification,
-          doc.clinicName,
-          doc.city,
-          doc.clinicAddress,
-        ].join(' ').toLowerCase();
-        if (!haystack.contains(q)) return false;
+        if (!DoctorSearchHelper.matchesDoctorModel(
+          doc,
+          _searchQuery,
+          includePersonalPhone: doc.canViewPersonalPhone,
+        )) {
+          return false;
+        }
       }
       if (_selectedSpecialty != 'All' &&
           doc.specialty.trim().toLowerCase() != _selectedSpecialty.toLowerCase()) {
@@ -939,32 +936,72 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
           ),
           const SizedBox(height: 10),
 
-          // Clinic, City/Location, Public Clinic Contact
-          if (doc.clinicName.trim().isNotEmpty)
-            _buildInfoRow(
-              icon: Icons.local_hospital_outlined,
-              text: doc.clinicName.trim(),
-              color: const Color(0xFF334155),
-              fontWeight: FontWeight.w600,
-            ),
-          if (locationLabel.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            _buildInfoRow(
-              icon: Icons.location_on_outlined,
-              text: locationLabel,
-              color: const Color(0xFF64748B),
-            ),
-          ],
-          if (publicClinicPhone.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            _buildInfoRow(
-              icon: Icons.phone_outlined,
-              text: 'Clinic Contact: $publicClinicPhone',
-              color: const Color(0xFF047857),
-              fontWeight: FontWeight.w600,
-              singleLine: true,
-            ),
-          ],
+          // Associated Clinic(s) & Registered Clinic Contact(s) (handles single & multi-clinic doctors)
+          ...() {
+            final assocClinics = doc.resolveAssociatedClinicContacts(_patientService.allClinics);
+            if (assocClinics.isEmpty) {
+              return <Widget>[
+                if (locationLabel.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  _buildInfoRow(
+                    icon: Icons.location_on_outlined,
+                    text: locationLabel,
+                    color: const Color(0xFF64748B),
+                  ),
+                ],
+                if (publicClinicPhone.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  _buildInfoRow(
+                    icon: Icons.phone_outlined,
+                    text: 'Clinic Contact: $publicClinicPhone',
+                    color: const Color(0xFF047857),
+                    fontWeight: FontWeight.w600,
+                    singleLine: true,
+                  ),
+                ],
+              ];
+            }
+            final rows = <Widget>[];
+            for (var i = 0; i < assocClinics.length; i++) {
+              final c = assocClinics[i];
+              final cName = (c['clinicName'] ?? '').trim();
+              final cPhone = (c['phone'] ?? '').trim();
+              if (i > 0) rows.add(const SizedBox(height: 6));
+              if (cName.isNotEmpty) {
+                rows.add(
+                  _buildInfoRow(
+                    icon: Icons.local_hospital_outlined,
+                    text: cName,
+                    color: const Color(0xFF334155),
+                    fontWeight: FontWeight.w600,
+                  ),
+                );
+              }
+              if (cPhone.isNotEmpty) {
+                rows.add(const SizedBox(height: 3));
+                rows.add(
+                  _buildInfoRow(
+                    icon: Icons.phone_outlined,
+                    text: cPhone,
+                    color: const Color(0xFF047857),
+                    fontWeight: FontWeight.w600,
+                    singleLine: true,
+                  ),
+                );
+              }
+            }
+            if (locationLabel.isNotEmpty) {
+              rows.add(const SizedBox(height: 4));
+              rows.add(
+                _buildInfoRow(
+                  icon: Icons.location_on_outlined,
+                  text: locationLabel,
+                  color: const Color(0xFF64748B),
+                ),
+              );
+            }
+            return rows;
+          }(),
 
           // Consultation Modes badges
           const SizedBox(height: 10),

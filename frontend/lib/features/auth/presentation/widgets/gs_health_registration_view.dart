@@ -1430,18 +1430,19 @@ class GsHealthRegistrationView extends StatelessWidget {
       key: const ValueKey('clinic_form_section'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 1. Clinic Name (Independent of Doctor Registration — NO Doctor Name, NO Consultation Type)
-        _buildFieldLabel('CLINIC NAME'),
+        // 1. Clinic Name (Mandatory; Independent of Doctor Registration — NO Doctor Name, NO Consultation Type)
+        _buildFieldLabel('CLINIC NAME', isRequired: true),
         const SizedBox(height: 8),
         TextFormField(
           key: const Key('reg_clinic_name_field'),
           controller: clinicNameController,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
           textCapitalization: TextCapitalization.words,
           textInputAction: TextInputAction.next,
           scrollPadding: const EdgeInsets.only(bottom: 120),
           style: _fieldTextStyle(),
           validator: (val) => (val == null || val.trim().isEmpty)
-              ? 'Please enter clinic name'
+              ? 'Clinic name is required.'
               : null,
           decoration: _fieldDecoration(
             hintText: 'e.g. Smile Studio Medical Center',
@@ -1469,18 +1470,19 @@ class GsHealthRegistrationView extends StatelessWidget {
         ),
         const SizedBox(height: 18),
 
-        // 3. City (Required)
-        _buildFieldLabel('CITY'),
+        // 3. City (Mandatory)
+        _buildFieldLabel('CITY', isRequired: true),
         const SizedBox(height: 8),
         TextFormField(
           key: const Key('reg_city_field'),
           controller: cityController,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
           textCapitalization: TextCapitalization.words,
           textInputAction: TextInputAction.next,
           scrollPadding: const EdgeInsets.only(bottom: 120),
           style: _fieldTextStyle(),
           validator: (val) =>
-              (val == null || val.trim().isEmpty) ? 'Please enter city' : null,
+              (val == null || val.trim().isEmpty) ? 'City is required.' : null,
           decoration: _fieldDecoration(hintText: 'e.g. Mumbai, Bengaluru, Vijayawada'),
         ),
         const SizedBox(height: 18),
@@ -1518,12 +1520,13 @@ class GsHealthRegistrationView extends StatelessWidget {
         ),
         const SizedBox(height: 18),
 
-        // 5. Pincode (Required 6-digit PIN)
-        _buildFieldLabel('PINCODE'),
+        // 5. Pincode (Mandatory 6-digit Indian PIN)
+        _buildFieldLabel('PINCODE', isRequired: true),
         const SizedBox(height: 8),
         TextFormField(
           key: const Key('reg_pincode_field'),
           controller: pincodeController,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
           keyboardType: TextInputType.number,
           textInputAction: TextInputAction.done,
           inputFormatters: [
@@ -1534,9 +1537,9 @@ class GsHealthRegistrationView extends StatelessWidget {
           style: _fieldTextStyle(),
           validator: (val) {
             final trimmed = (val ?? '').trim();
-            if (trimmed.isEmpty) return 'Please enter 6-digit pincode';
+            if (trimmed.isEmpty) return 'Pincode is required.';
             if (!RegExp(r'^\d{6}$').hasMatch(trimmed)) {
-              return 'Please enter a valid 6-digit pincode';
+              return 'Please enter a valid 6-digit pincode.';
             }
             return null;
           },

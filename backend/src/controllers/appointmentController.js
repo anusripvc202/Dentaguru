@@ -976,6 +976,9 @@ exports.getAppointments = async (req, res) => {
 
         const callerRoleLower = (req.user?.role || '').toString().trim().toLowerCase();
         const callerCtx = await resolveCallerAccessContext(req);
+        if (callerCtx.isSubAdmin && typeof District.ensureHydrated === 'function') {
+            await District.ensureHydrated().catch(() => { });
+        }
         const isCallerPatient = callerRoleLower === 'patient';
         const isCallerDoctor = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
         const isCallerClinic = callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin';

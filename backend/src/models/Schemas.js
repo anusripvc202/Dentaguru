@@ -935,13 +935,11 @@ const District = {
         try {
             const { data, error } = await supabaseAdmin.from('districts').insert(row).select().single();
             if (!error && data) {
-                _inMemoryDistricts.push(data);
-                return data;
+                return _syncDistrictToMemory(data);
             }
         } catch (_) { }
 
-        _inMemoryDistricts.push(row);
-        return row;
+        return _syncDistrictToMemory(row);
     },
 
     async findByIdAndUpdate(id, updates) {
@@ -1014,8 +1012,10 @@ const District = {
                     isVerified: false
                 };
             }
-            // If state was explicitly provided and conflicts with the matched district's state, reject mismatch
-            if (sLower && matched.state && matched.state.toLowerCase() !== sLower) {
+            // If state was explicitly provided and conflicts with the matched district's state, reject mismatch.
+            // Ignore when a user mistakenly typed the district's own name into the state field (e.g., city: 'Khammam', state: 'Khammam').
+            const matchedNameLower = String(matched.name || '').trim().toLowerCase();
+            if (sLower && matched.state && matched.state.toLowerCase() !== sLower && sLower !== matchedNameLower) {
                 return {
                     district: null,
                     districtName: null,
@@ -1128,6 +1128,9 @@ const District = {
             if (prefix === '506') {
                 return buildResult(activeDistricts.find(d => d.name === 'Warangal'));
             }
+            if (prefix === '507') {
+                return buildResult(activeDistricts.find(d => d.name === 'Khammam'));
+            }
             if (prefix === '505') {
                 return buildResult(activeDistricts.find(d => d.name === 'Karimnagar'));
             }
@@ -1190,6 +1193,93 @@ const District = {
             pincode: patientOrRecord.pincode || patientOrRecord.postal_code || patientOrRecord.patientPincode || patientOrRecord.patient_pincode,
             device_token: patientOrRecord.device_token
         });
+    },
+
+    /**
+     * Resolves a clinic's district strictly by:
+     * 1) Explicit district_id / district / city / state / pincode
+     * 2) Exact active-district word-boundary match in clinic location/address when city/district are blank
+     */
+    resolveClinicDistrictStrict(clinic = {}) {
+        if (!clinic || typeof clinic !== 'object') {
+            return { district: null, districtName: null, districtId: null, state: null, status: 'PENDING_ADMIN_REVIEW', isVerified: false };
+        }
+        const direct = this.resolveDistrictFromLocation({
+            districtId: clinic.districtId || clinic.district_id,
+            district: clinic.district || clinic.district_name || clinic.districtName,
+            city: clinic.city,
+            state: clinic.state,
+            pincode: clinic.pincode || clinic.postal_code,
+            device_token: clinic.device_token
+        });
+        if (direct && direct.isVerified && direct.districtId) {
+            return direct;
+        }
+        // Fallback: inspect clinic location / clinicAddress / address against active DB districts using word boundaries
+        const rawLoc = [clinic.location, clinic.clinicAddress, clinic.clinic_address, clinic.address]
+            .map(v => String(v || '').trim())
+            .filter(Boolean)
+            .join(', ');
+        if (rawLoc) {
+            const activeDistricts = _inMemoryDistricts.filter(d => d && d.is_active !== false && d.name);
+            for (const d of activeDistricts) {
+                const escaped = String(d.name).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                if (escaped.length < 3) continue;
+                const re = new RegExp(`(^|[\\s,\\-\\/\\(])${escaped}($|[\\s,\\-\\/\\)])`, 'i');
+                if (re.test(rawLoc)) {
+                    const matched = this.resolveDistrictFromLocation({
+                        districtId: d.id,
+                        state: clinic.state
+                    });
+                    if (matched && matched.isVerified && matched.districtId) {
+                        return matched;
+                    }
+                }
+            }
+        }
+        return direct;
+    },
+
+    /**
+     * Resolves a doctor's district strictly by:
+     * 1) Doctor's own district_id / district / city / state / pincode
+     * 2) Trusted linked clinic (via clinic_id or embedded clinics object) when doctor's own location is unmapped
+     */
+    resolveDoctorDistrictStrict(doctor = {}, clinicsById = null) {
+        if (!doctor || typeof doctor !== 'object') {
+            return { district: null, districtName: null, districtId: null, state: null, status: 'PENDING_ADMIN_REVIEW', isVerified: false };
+        }
+        const direct = this.resolveDistrictFromLocation({
+            districtId: doctor.districtId || doctor.district_id || doctor.users?.district_id,
+            district: doctor.district || doctor.district_name || doctor.users?.district,
+            city: doctor.city || doctor.users?.city,
+            state: doctor.state || doctor.users?.state,
+            pincode: doctor.pincode || doctor.users?.pincode,
+            device_token: doctor.users?.device_token || doctor.device_token
+        });
+        if (direct && direct.isVerified && direct.districtId) {
+            return direct;
+        }
+        const cId = String(doctor.clinic_id || doctor.clinicId || doctor.clinics?.id || '').trim();
+        const linkedClinic = (cId && clinicsById && typeof clinicsById.get === 'function' ? clinicsById.get(cId) : null) ||
+            (doctor.clinics && typeof doctor.clinics === 'object' ? doctor.clinics : null);
+        if (linkedClinic) {
+            const byClinic = this.resolveClinicDistrictStrict(linkedClinic);
+            if (byClinic && byClinic.isVerified && byClinic.districtId) {
+                return byClinic;
+            }
+        }
+        if (doctor.clinicAddress || doctor.clinic_address || doctor.location) {
+            const byAddr = this.resolveClinicDistrictStrict({
+                location: doctor.location,
+                clinicAddress: doctor.clinicAddress || doctor.clinic_address,
+                state: doctor.state || doctor.users?.state,
+            });
+            if (byAddr && byAddr.isVerified && byAddr.districtId) {
+                return byAddr;
+            }
+        }
+        return direct;
     },
 
     /**
@@ -1477,6 +1567,62 @@ const SubAdminDistrict = {
             reason: 'AUTHORIZED',
             patientDistrict: resolved
         };
+    },
+
+    _buildAllowedDistrictIdSet(assignedDistrictsOrIds) {
+        const list = Array.isArray(assignedDistrictsOrIds)
+            ? assignedDistrictsOrIds
+            : (assignedDistrictsOrIds instanceof Set ? Array.from(assignedDistrictsOrIds) : []);
+        const allowedIds = new Set();
+        for (const d of list) {
+            const rawId = (d && typeof d === 'object') ? (d.id || d.district_id || d.legacy_id) : d;
+            const rawName = (d && typeof d === 'object') ? (d.name || d.district_name) : null;
+            if (rawId) {
+                allowedIds.add(String(rawId).trim().toLowerCase());
+                const canonical = District.resolveDistrictFromLocation({ districtId: rawId, district: rawName });
+                if (canonical && canonical.districtId && canonical.isVerified) {
+                    allowedIds.add(String(canonical.districtId).trim().toLowerCase());
+                }
+            } else if (rawName) {
+                const canonical = District.resolveDistrictFromLocation({ district: rawName });
+                if (canonical && canonical.districtId && canonical.isVerified) {
+                    allowedIds.add(String(canonical.districtId).trim().toLowerCase());
+                }
+            }
+        }
+        return allowedIds;
+    },
+
+    canSubAdminAccessClinicSync(assignedDistrictsOrIds, clinic) {
+        const allowedIds = this._buildAllowedDistrictIdSet(assignedDistrictsOrIds);
+        const resolved = District.resolveClinicDistrictStrict(clinic);
+        if (allowedIds.size === 0) {
+            return { allowed: false, reason: 'NO_ASSIGNED_DISTRICTS', clinicDistrict: resolved };
+        }
+        if (!resolved || !resolved.districtId || !resolved.isVerified) {
+            return { allowed: false, reason: 'CLINIC_DISTRICT_UNVERIFIED', clinicDistrict: resolved };
+        }
+        const targetId = String(resolved.districtId).trim().toLowerCase();
+        if (!allowedIds.has(targetId)) {
+            return { allowed: false, reason: 'OUTSIDE_ASSIGNED_DISTRICT', clinicDistrict: resolved };
+        }
+        return { allowed: true, reason: 'AUTHORIZED', clinicDistrict: resolved };
+    },
+
+    canSubAdminAccessDoctorSync(assignedDistrictsOrIds, doctor, clinicsById = null) {
+        const allowedIds = this._buildAllowedDistrictIdSet(assignedDistrictsOrIds);
+        const resolved = District.resolveDoctorDistrictStrict(doctor, clinicsById);
+        if (allowedIds.size === 0) {
+            return { allowed: false, reason: 'NO_ASSIGNED_DISTRICTS', doctorDistrict: resolved };
+        }
+        if (!resolved || !resolved.districtId || !resolved.isVerified) {
+            return { allowed: false, reason: 'DOCTOR_DISTRICT_UNVERIFIED', doctorDistrict: resolved };
+        }
+        const targetId = String(resolved.districtId).trim().toLowerCase();
+        if (!allowedIds.has(targetId)) {
+            return { allowed: false, reason: 'OUTSIDE_ASSIGNED_DISTRICT', doctorDistrict: resolved };
+        }
+        return { allowed: true, reason: 'AUTHORIZED', doctorDistrict: resolved };
     }
 };
 

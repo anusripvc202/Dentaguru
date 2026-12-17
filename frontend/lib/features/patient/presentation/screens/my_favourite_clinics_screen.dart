@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/l10n/patient_locale_service.dart';
+import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
 import '../widgets/book_visit_flow_dialog.dart';
+import 'patient_clinic_profile_screen.dart';
 import 'refer_a_friend_screen.dart';
 
 /// Dedicated "My Favourite Clinics" screen for the logged-in patient.
@@ -30,6 +33,7 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
 
   late int _activeTab;
   bool _isRefreshing = false;
+  String? _syncError;
   String _searchQuery = '';
 
   @override
@@ -53,12 +57,28 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
 
   Future<void> _refreshData() async {
     if (_isRefreshing) return;
-    if (mounted) setState(() => _isRefreshing = true);
+    if (mounted) {
+      setState(() {
+        _isRefreshing = true;
+        _syncError = null;
+      });
+    }
     try {
       await Future.wait([
         _service.syncClinicsFromApi(),
         _service.syncMyFavouriteClinicsFromApi(),
       ]);
+      if (mounted && !ApiService().lastFetchClinicsSucceeded && _service.allClinics.isEmpty) {
+        setState(() {
+          _syncError = 'Unable to load clinics right now. Please check your connection and try again.';
+        });
+      }
+    } catch (_) {
+      if (mounted && _service.allClinics.isEmpty) {
+        setState(() {
+          _syncError = 'Unable to load clinics right now. Please check your connection and try again.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _isRefreshing = false);
     }
@@ -127,18 +147,27 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
   }
 
   List<ClinicModel> _filterClinics(List<ClinicModel> source) {
-    final q = _searchQuery.trim().toLowerCase();
-    if (q.isEmpty) return source;
+    final raw = _searchQuery.trim();
+    if (raw.isEmpty) return source;
     return source.where((c) {
-      if (c.clinicName.toLowerCase().contains(q)) return true;
-      if (c.displayAddress.toLowerCase().contains(q)) return true;
-      if (c.city.toLowerCase().contains(q)) return true;
-      if (c.district.toLowerCase().contains(q)) return true;
-      if (c.state.toLowerCase().contains(q)) return true;
-      if (c.phone.toLowerCase().contains(q)) return true;
       final docs = _service.getDoctorsForClinic(c);
-      return docs.any((d) => d.name.toLowerCase().contains(q) || d.specialty.toLowerCase().contains(q));
+      return DoctorSearchHelper.matchesClinicModel(
+        c,
+        raw,
+        associatedDoctors: docs,
+      );
     }).toList();
+  }
+
+  void _openClinicProfileSheet(ClinicModel clinic, List<DoctorModel> doctors) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PatientClinicProfileScreen(
+          clinic: clinic,
+          initialDoctors: doctors,
+        ),
+      ),
+    );
   }
 
   Widget _buildClinicLogo(ClinicModel clinic, {double size = 54}) {
@@ -180,10 +209,18 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
     final isFav = _service.isClinicFavourite(clinicKey);
     final doctors = _service.getDoctorsForClinic(clinic);
     final address = clinic.displayAddress;
-    final cityDistrict = clinic.cityAndDistrict;
+    final rawCityDistrict = clinic.cityAndDistrict;
+    final pin = clinic.pincode.trim();
+    final cityDistrict = [
+      if (rawCityDistrict.isNotEmpty) rawCityDistrict,
+      if (pin.isNotEmpty && !rawCityDistrict.contains(pin)) pin,
+    ].join(' · ');
     final phone = clinic.phone.trim();
 
-    return Container(
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: () => _openClinicProfileSheet(clinic, doctors),
+      child: Container(
       key: Key('favourite_clinic_card_${clinic.id}'),
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(16),
@@ -413,6 +450,40 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
           ),
         ],
       ),
+    ),
+    );
+  }
+
+  Widget _buildErrorState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 48),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.wifi_off_rounded, size: 42, color: AppTheme.gsRed),
+            const SizedBox(height: 12),
+            Text(
+              _syncError ?? 'Unable to load clinics right now.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppTheme.textDark),
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton.icon(
+              key: const Key('explore_clinics_retry_btn'),
+              onPressed: _refreshData,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Retry', style: TextStyle(fontWeight: FontWeight.w700)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.gsNavy,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -630,7 +701,12 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
                   child: displayed.isEmpty
                       ? ListView(
                           physics: const AlwaysScrollableScrollPhysics(),
-                          children: [_buildEmptyState()],
+                          children: [
+                            if (_syncError != null && _activeTab == 1)
+                              _buildErrorState()
+                            else
+                              _buildEmptyState(),
+                          ],
                         )
                       : ListView.builder(
                           physics: const AlwaysScrollableScrollPhysics(),

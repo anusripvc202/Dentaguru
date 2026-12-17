@@ -619,6 +619,18 @@ exports.register = async (req, res) => {
             effectiveLongitude = doctorCheck.longitude;
             validatedDoctorExperience = doctorCheck.experienceYears;
         } else if (isClinicReg) {
+            if (!effectiveClinicName) {
+                return res.status(400).json({ success: false, field: 'clinicName', message: 'Clinic name is required.' });
+            }
+            if (!normalizedCity) {
+                return res.status(400).json({ success: false, field: 'city', message: 'City is required.' });
+            }
+            if (!normalizedPincode) {
+                return res.status(400).json({ success: false, field: 'pincode', message: 'Pincode is required.' });
+            }
+            if (!/^\d{6}$/.test(normalizedPincode)) {
+                return res.status(400).json({ success: false, field: 'pincode', message: 'Please enter a valid 6-digit pincode.' });
+            }
             const facilityCheck = validateDoctorRegistrationClinicFields({
                 clinicName: effectiveClinicName,
                 clinicAddress: effectiveClinicAddress,
@@ -2155,6 +2167,10 @@ exports.getPatients = async (req, res) => {
         const callerCtx = await resolveCallerAccessContext(req);
         if (!callerCtx.user) {
             return res.status(401).json({ success: false, message: 'Authentication required to fetch patient records.' });
+        }
+
+        if (typeof District.ensureHydrated === 'function') {
+            await District.ensureHydrated().catch(() => { });
         }
 
         // If caller is a Sub-Admin and explicitly queries another district, reject with 403
@@ -3870,7 +3886,7 @@ exports.deletePatientAccount = async (req, res) => {
                     },
                 });
             }
-        } catch (_) {}
+        } catch (_) { }
 
         return res.status(200).json({
             success: true,
@@ -5350,7 +5366,7 @@ exports.logoutCurrentDevice = async (req, res) => {
 
         const fcmToDetach = bodyFcm || revokedFcmToken;
         if (fcmToDetach) {
-            await User.removeFcmToken(req.user.id, fcmToDetach).catch(() => {});
+            await User.removeFcmToken(req.user.id, fcmToDetach).catch(() => { });
         }
 
         return res.json({
@@ -5391,7 +5407,7 @@ exports.revokeDeviceSession = async (req, res) => {
             });
         }
         if (result.revokedFcmToken) {
-            await User.removeFcmToken(req.user.id, result.revokedFcmToken).catch(() => {});
+            await User.removeFcmToken(req.user.id, result.revokedFcmToken).catch(() => { });
         }
         return res.json({
             success: true,
@@ -5424,7 +5440,7 @@ exports.logoutAllDevices = async (req, res) => {
             });
         }
         if (!keepCurrent) {
-            await User.clearAllFcmTokens(req.user.id).catch(() => {});
+            await User.clearAllFcmTokens(req.user.id).catch(() => { });
         }
         return res.json({
             success: true,

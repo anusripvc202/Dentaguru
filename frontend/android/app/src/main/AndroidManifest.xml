@@ -13,6 +13,8 @@
     <uses-permission android:name="com.sonymobile.home.permission.PROVIDER_INSERT_BADGE"/>
     <uses-permission android:name="com.oppo.launcher.permission.READ_SETTINGS"/>
     <uses-permission android:name="com.oppo.launcher.permission.WRITE_SETTINGS"/>
+    <uses-permission android:name="com.oppo.launcher.permission.CHANGE_BADGE"/>
+    <uses-permission android:name="me.everything.badger.permission.BADGE_COUNT_WRITE"/>
     <uses-permission android:name="com.vivo.notification.permission.BADGE_ICON"/>
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
@@ -114,5 +116,17 @@
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="mailto"/>
         </intent>
+        <!-- Android 11+ package visibility for launcher detection and OEM badge providers (ColorOS / OPPO / OnePlus / Realme / Huawei) -->
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.HOME"/>
+        </intent>
+        <provider android:authorities="com.android.badge"/>
+        <provider android:authorities="com.huawei.android.launcher.settings"/>
+        <package android:name="com.android.launcher"/>
+        <package android:name="com.oppo.launcher"/>
+        <package android:name="com.oplus.launcher"/>
+        <package android:name="com.coloros.launcher"/>
+        <package android:name="com.heytap.launcher"/>
     </queries>
 </manifest>

@@ -21,11 +21,13 @@ class AppBadgeService {
 
   static const String _prefActiveUserId = 'gs_health_badge_active_user_id';
   static const String _prefActiveRole = 'gs_health_badge_active_role';
+  static const String _prefActiveUserAliases = 'gs_health_badge_active_user_aliases';
   static const String _prefUnreadCount = 'gs_health_badge_unread_count';
 
   int _currentCount = 0;
   String _activeUserId = '';
   String _activeRole = '';
+  final Set<String> _activeUserAliases = <String>{};
   int? _lastAppliedNativeCount;
 
   /// Optional test hook to intercept native badge updates deterministically.
@@ -89,40 +91,78 @@ class AppBadgeService {
   Future<void> setActiveUser({
     required String userId,
     required String role,
+    Iterable<String>? aliasUserIds,
   }) async {
     final cleanUserId = userId.trim();
     final cleanRole = normalizeRole(role);
+    final cleanAliases = <String>{
+      if (aliasUserIds != null)
+        for (final raw in aliasUserIds)
+          if (raw.trim().isNotEmpty && raw.trim() != cleanUserId) raw.trim(),
+    };
 
     if (cleanUserId.isEmpty && cleanRole.isEmpty) {
       await clearBadge(clearActiveUser: true);
       return;
     }
 
+    final isSameByAlias = cleanUserId.isNotEmpty &&
+        (_activeUserAliases.contains(cleanUserId) ||
+            (_activeUserId.isNotEmpty && cleanAliases.contains(_activeUserId)));
+
     final switchedAccount =
         (_activeUserId.isNotEmpty &&
             cleanUserId.isNotEmpty &&
-            _activeUserId != cleanUserId) ||
+            _activeUserId != cleanUserId &&
+            !isSameByAlias) ||
         (_activeRole.isNotEmpty &&
             cleanRole.isNotEmpty &&
             _activeRole != cleanRole);
 
     if (switchedAccount) {
+      _activeUserAliases.clear();
       await clearBadge(clearActiveUser: false);
     }
 
     _activeUserId = cleanUserId;
     _activeRole = cleanRole;
+    if (cleanAliases.isNotEmpty) {
+      _activeUserAliases.addAll(cleanAliases);
+    }
 
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefActiveUserId, _activeUserId);
       await prefs.setString(_prefActiveRole, _activeRole);
+      await prefs.setStringList(_prefActiveUserAliases, _activeUserAliases.toList());
       if (switchedAccount) {
         await prefs.setInt(_prefUnreadCount, 0);
       }
     } catch (_) {
       // Safe fallback when SharedPreferences is unavailable (e.g. unit tests)
     }
+  }
+
+  /// Registers a secondary entity ID belonging to the currently active account
+  /// (e.g. `dentists.id` for a logged-in Doctor or `clinics.id` for a Clinic)
+  /// so badge updates and FCM pushes keyed by entity ID are never dropped.
+  Future<void> addActiveUserAlias(String aliasUserId) async {
+    final clean = aliasUserId.trim();
+    if (clean.isEmpty || clean == _activeUserId) return;
+    if (_activeUserId.isEmpty && _activeRole.isEmpty) return;
+    final added = _activeUserAliases.add(clean);
+    if (!added) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefActiveUserAliases, _activeUserAliases.toList());
+    } catch (_) {}
+  }
+
+  bool _matchesActiveUserId(String incomingUserId) {
+    if (incomingUserId.isEmpty) return true;
+    if (_activeUserId.isEmpty) return true;
+    if (incomingUserId == _activeUserId) return true;
+    return _activeUserAliases.contains(incomingUserId);
   }
 
   /// Updates the app icon badge count for the currently authenticated user.
@@ -157,7 +197,7 @@ class AppBadgeService {
         _activeUserId.isNotEmpty &&
         _activeRole != 'admin' &&
         _activeRole != 'sub-admin' &&
-        incomingUserId != _activeUserId) {
+        !_matchesActiveUserId(incomingUserId)) {
       return;
     }
 
@@ -192,6 +232,7 @@ class AppBadgeService {
     if (clearActiveUser) {
       _activeUserId = '';
       _activeRole = '';
+      _activeUserAliases.clear();
     }
 
     try {
@@ -200,6 +241,7 @@ class AppBadgeService {
       if (clearActiveUser) {
         await prefs.remove(_prefActiveUserId);
         await prefs.remove(_prefActiveRole);
+        await prefs.remove(_prefActiveUserAliases);
       }
     } catch (_) {}
 
@@ -239,19 +281,29 @@ class AppBadgeService {
     String storedUserId = _activeUserId;
     String storedRole = _activeRole;
     int storedCount = _currentCount;
+    final storedAliases = Set<String>.from(_activeUserAliases);
 
     try {
       final prefs = await SharedPreferences.getInstance();
       storedUserId = (prefs.getString(_prefActiveUserId) ?? storedUserId).trim();
       storedRole = normalizeRole(prefs.getString(_prefActiveRole) ?? storedRole);
       storedCount = prefs.getInt(_prefUnreadCount) ?? storedCount;
+      final savedAliases = prefs.getStringList(_prefActiveUserAliases);
+      if (savedAliases != null) {
+        storedAliases.addAll(savedAliases.map((e) => e.trim()).where((e) => e.isNotEmpty));
+      }
     } catch (_) {}
 
     if (storedUserId.isEmpty && storedRole.isEmpty) {
       return 0;
     }
 
-    if (!_payloadMatchesActiveUser(data, storedUserId, storedRole)) {
+    if (!_payloadMatchesActiveUser(
+      data,
+      storedUserId,
+      storedRole,
+      aliases: storedAliases,
+    )) {
       return storedCount;
     }
 
@@ -290,8 +342,9 @@ class AppBadgeService {
   bool _payloadMatchesActiveUser(
     Map<String, dynamic> data,
     String activeUserId,
-    String activeRole,
-  ) {
+    String activeRole, {
+    Set<String>? aliases,
+  }) {
     final targetRole = normalizeRole(
       (data['recipientRole'] ?? data['recipient_role'] ?? data['role'])?.toString(),
     );
@@ -322,7 +375,9 @@ class AppBadgeService {
       return true;
     }
     if (activeUserId.isEmpty) return false;
-    return targetUserId == activeUserId;
+    if (targetUserId == activeUserId) return true;
+    final effectiveAliases = aliases ?? _activeUserAliases;
+    return effectiveAliases.contains(targetUserId);
   }
 
   Future<void> _applyToPlatform(int count) async {
@@ -362,6 +417,7 @@ class AppBadgeService {
     _currentCount = 0;
     _activeUserId = '';
     _activeRole = '';
+    _activeUserAliases.clear();
     _lastAppliedNativeCount = null;
     debugNativeUpdateOverride = null;
     debugCancelAllNotificationsOverride = null;

@@ -13,6 +13,7 @@ import '../widgets/book_consultation_fab.dart';
 import '../widgets/book_visit_flow_dialog.dart';
 import '../widgets/favourite_doctor_refer_dialog.dart';
 import 'doctor_profile_screen.dart';
+import 'patient_clinic_profile_screen.dart';
 
 class FindDoctorsScreen extends StatefulWidget {
   final int initialTabFilter; // 0 = All Doctors, 1 = My Favourite Doctors
@@ -75,6 +76,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
   final Set<String> _selectedLanguages = <String>{};
   List<String> _backendDoctorLanguages = [];
   List<DoctorModel>? _backendFilteredDoctors;
+  List<ClinicModel>? _backendFilteredClinics;
   String _lastBackendQueryKey = '';
   int _filterRequestSeq = 0;
   Timer? _filterDebounce;
@@ -274,6 +276,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
       _onlineOnlyFilter = false;
       _selectedConsultationMode = 'All';
       _backendFilteredDoctors = null;
+      _backendFilteredClinics = null;
       _lastBackendQueryKey = '';
       _isSearchingBackend = false;
       _filterError = null;
@@ -323,12 +326,14 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
       if (mounted) {
         setState(() {
           _backendFilteredDoctors = null;
+          _backendFilteredClinics = null;
           _lastBackendQueryKey = '';
           _isSearchingBackend = false;
           _filterError = null;
         });
       } else {
         _backendFilteredDoctors = null;
+        _backendFilteredClinics = null;
         _lastBackendQueryKey = '';
         _isSearchingBackend = false;
         _filterError = null;
@@ -371,25 +376,48 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         patient.latitude != null &&
         patient.longitude != null;
 
+    final bool shouldSearchClinics = !widget.isAdminView &&
+        _doctorTabFilter == 0 &&
+        (_searchQuery.trim().isNotEmpty ||
+            _pincodeFilter.trim().isNotEmpty ||
+            _cityFilter.trim().isNotEmpty);
+
     try {
-      final result = await _patientService.fetchDoctorsFilteredWithResult(
-        city: _cityFilter.trim().isNotEmpty ? _cityFilter.trim() : null,
-        pincode: _pincodeFilter.trim().isNotEmpty ? _pincodeFilter.trim() : null,
-        specialty: effectiveSpec,
-        availability: _onlineOnlyFilter ? 'Online' : null,
-        consultationMode: _selectedConsultationMode != 'All' ? _selectedConsultationMode : null,
-        date: _formattedSelectedDateYmd,
-        timeSlot: _selectedSlotFilter != 'Any Slot' ? _selectedSlotFilter : null,
-        languages: _selectedLanguages.isNotEmpty ? _selectedLanguages.toList() : null,
-        search: _searchQuery.trim().isNotEmpty ? _searchQuery.trim() : null,
-        patientLat: useCoords ? patient.latitude : null,
-        patientLng: useCoords ? patient.longitude : null,
-        includeUnavailable: !_onlineOnlyFilter,
-      );
+      final results = await Future.wait<Map<String, dynamic>>([
+        _patientService.fetchDoctorsFilteredWithResult(
+          city: _cityFilter.trim().isNotEmpty ? _cityFilter.trim() : null,
+          pincode: _pincodeFilter.trim().isNotEmpty ? _pincodeFilter.trim() : null,
+          specialty: effectiveSpec,
+          availability: _onlineOnlyFilter ? 'Online' : null,
+          consultationMode: _selectedConsultationMode != 'All' ? _selectedConsultationMode : null,
+          date: _formattedSelectedDateYmd,
+          timeSlot: _selectedSlotFilter != 'Any Slot' ? _selectedSlotFilter : null,
+          languages: _selectedLanguages.isNotEmpty ? _selectedLanguages.toList() : null,
+          search: _searchQuery.trim().isNotEmpty ? _searchQuery.trim() : null,
+          patientLat: useCoords ? patient.latitude : null,
+          patientLng: useCoords ? patient.longitude : null,
+          includeUnavailable: !_onlineOnlyFilter,
+        ),
+        if (shouldSearchClinics)
+          ApiService().fetchClinicsFilteredWithResult(
+            search: _searchQuery.trim().isNotEmpty ? _searchQuery.trim() : null,
+            city: _cityFilter.trim().isNotEmpty ? _cityFilter.trim() : null,
+            pincode: _pincodeFilter.trim().isNotEmpty ? _pincodeFilter.trim() : null,
+          )
+        else
+          Future.value(const <String, dynamic>{
+            'success': true,
+            'isAuthoritative': true,
+            'clinics': <dynamic>[],
+          }),
+      ]);
+      final result = results[0];
+      final clinicResult = results[1];
       if (!mounted || seq != _filterRequestSeq) return;
       if (!_hasActiveBackendFilters || (!widget.isAdminView && _doctorTabFilter == 1)) {
         setState(() {
           _backendFilteredDoctors = null;
+          _backendFilteredClinics = null;
           _lastBackendQueryKey = '';
           _isSearchingBackend = false;
           _filterError = null;
@@ -402,9 +430,26 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
       final isSuccess = result['success'] == true;
       final isAuthoritative = result['isAuthoritative'] == true;
 
-      if (isSuccess && (isAuthoritative || remoteDocs.isNotEmpty)) {
+      final clinicSuccess = clinicResult['success'] == true;
+      final rawClinics = (clinicResult['clinics'] as List?) ?? const <dynamic>[];
+      final remoteClinics = shouldSearchClinics && clinicSuccess
+          ? rawClinics
+              .whereType<Map>()
+              .map((m) => ClinicModel.fromJson(Map<String, dynamic>.from(m)))
+              .toList()
+          : null;
+
+      if ((isSuccess && (isAuthoritative || remoteDocs.isNotEmpty)) ||
+          (shouldSearchClinics && clinicSuccess && (remoteClinics?.isNotEmpty ?? false))) {
         setState(() {
-          _backendFilteredDoctors = remoteDocs;
+          if (isSuccess && (isAuthoritative || remoteDocs.isNotEmpty)) {
+            _backendFilteredDoctors = remoteDocs;
+          }
+          if (shouldSearchClinics && clinicSuccess) {
+            _backendFilteredClinics = remoteClinics ?? const <ClinicModel>[];
+          } else if (!shouldSearchClinics) {
+            _backendFilteredClinics = null;
+          }
           _lastBackendQueryKey = queryKeySnapshot;
           _isSearchingBackend = false;
           _filterError = null;
@@ -418,13 +463,15 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                 _patientService.allDoctors.isEmpty;
         setState(() {
           _isSearchingBackend = false;
-          // Preserve existing matching doctors ONLY when retrying/refreshing the same query;
-          // clear stale doctors if the user switched to a different search query that failed.
+          // Preserve existing matching doctors/clinics ONLY when retrying/refreshing the same query;
+          // clear stale results if the user switched to a different search query that failed.
           if (_lastBackendQueryKey != queryKeySnapshot) {
             _backendFilteredDoctors = null;
+            _backendFilteredClinics = null;
           }
           _filterError = (requiresAuthoritativeBackend &&
-                  (_backendFilteredDoctors == null || _backendFilteredDoctors!.isEmpty))
+                  (_backendFilteredDoctors == null || _backendFilteredDoctors!.isEmpty) &&
+                  (_backendFilteredClinics == null || _backendFilteredClinics!.isEmpty))
               ? (result['message']?.toString() ?? 'Unable to reach search service right now.')
               : null;
         });
@@ -438,9 +485,11 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         _isSearchingBackend = false;
         if (_lastBackendQueryKey != queryKeySnapshot) {
           _backendFilteredDoctors = null;
+          _backendFilteredClinics = null;
         }
         _filterError = (requiresAuthoritativeBackend &&
-                (_backendFilteredDoctors == null || _backendFilteredDoctors!.isEmpty))
+                (_backendFilteredDoctors == null || _backendFilteredDoctors!.isEmpty) &&
+                (_backendFilteredClinics == null || _backendFilteredClinics!.isEmpty))
             ? 'Unable to reach search service right now.'
             : null;
       });
@@ -456,7 +505,10 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     }
     try {
       final api = ApiService();
-      await _patientService.syncDoctorsFromApi(includeUnavailable: true);
+      await Future.wait([
+        _patientService.syncDoctorsFromApi(includeUnavailable: true),
+        _patientService.syncClinicsFromApi(),
+      ]);
       if (_patientService.isCurrentSessionDoctor) {
         await _patientService.syncDoctorFavouriteDoctorsFromApi();
       } else {
@@ -483,6 +535,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         }
       } else {
         _backendFilteredDoctors = null;
+        _backendFilteredClinics = null;
         _lastBackendQueryKey = '';
       }
     } catch (e) {
@@ -795,6 +848,59 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         : filteredDocs;
     final hasMoreDocs = filteredDocs.length > visibleDocs.length;
 
+    // Matching clinics for active search / pincode / city queries (Patient All Doctors tab only)
+    final bool hasClinicSearchInput = !widget.isAdminView &&
+        !isFavTab &&
+        (_searchQuery.trim().isNotEmpty ||
+            _pincodeFilter.trim().isNotEmpty ||
+            _cityFilter.trim().isNotEmpty);
+    final List<ClinicModel> matchingClinics = () {
+      if (!hasClinicSearchInput) return const <ClinicModel>[];
+      final source = _backendFilteredClinics ?? _patientService.allClinics;
+      final seenClinicIds = <String>{};
+      final matched = <ClinicModel>[];
+      final cityQ = _cityFilter.trim().toLowerCase();
+      final pinQ = _pincodeFilter.trim().toLowerCase();
+      for (final c in source) {
+        final key = c.id.trim().isNotEmpty
+            ? c.id.trim()
+            : c.clinicName.trim().toLowerCase();
+        if (key.isEmpty || !seenClinicIds.add(key)) continue;
+        final assocDocs = allDocs.where((d) {
+          if (c.id.trim().isNotEmpty && d.clinicId.trim() == c.id.trim()) {
+            return true;
+          }
+          return c.clinicName.trim().isNotEmpty &&
+              d.clinicName.trim().toLowerCase() == c.clinicName.trim().toLowerCase();
+        }).toList();
+        if (_backendFilteredClinics == null) {
+          if (_searchQuery.trim().isNotEmpty &&
+              !DoctorSearchHelper.matchesClinicModel(
+                c,
+                _searchQuery,
+                associatedDoctors: assocDocs,
+              )) {
+            continue;
+          }
+          if (cityQ.isNotEmpty &&
+              !c.city.toLowerCase().contains(cityQ) &&
+              !c.location.toLowerCase().contains(cityQ) &&
+              !c.clinicAddress.toLowerCase().contains(cityQ)) {
+            continue;
+          }
+          if (pinQ.isNotEmpty &&
+              !c.pincode.toLowerCase().contains(pinQ) &&
+              !c.location.toLowerCase().contains(pinQ) &&
+              !c.clinicAddress.toLowerCase().contains(pinQ) &&
+              !assocDocs.any((d) => d.pincode.toLowerCase().contains(pinQ))) {
+            continue;
+          }
+        }
+        matched.add(c);
+      }
+      return matched;
+    }();
+
     final isSpecificSpecialty =
         _selectedSpecialty.trim().isNotEmpty && _selectedSpecialty.trim().toLowerCase() != 'all';
     final pageTitle = (widget.isSpecialtyPage && isSpecificSpecialty)
@@ -925,20 +1031,71 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                   _buildOnlineAvailabilityFilterRow(),
                   const SizedBox(height: 16),
                   if ((_isSyncing && allDocs.isEmpty) ||
-                      (_isSearchingBackend && filteredDocs.isEmpty && _backendFilteredDoctors == null))
+                      (_isSearchingBackend &&
+                          filteredDocs.isEmpty &&
+                          matchingClinics.isEmpty &&
+                          _backendFilteredDoctors == null &&
+                          _backendFilteredClinics == null))
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 48),
                       child: Center(child: CircularProgressIndicator()),
                     )
                   else if (_syncError != null && allDocs.isEmpty)
                     _buildErrorState(_syncError!)
-                  else if (_filterError != null && filteredDocs.isEmpty && !isFavTab)
+                  else if (_filterError != null &&
+                      filteredDocs.isEmpty &&
+                      matchingClinics.isEmpty &&
+                      !isFavTab)
                     _buildErrorState(_filterError!, onRetry: _triggerBackendFilterFetch)
-                  else if (filteredDocs.isEmpty)
+                  else if (filteredDocs.isEmpty && matchingClinics.isEmpty)
                     _buildEmptyState()
                   else
                     Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (matchingClinics.isNotEmpty) ...[
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              'Matching Clinics (${matchingClinics.length})',
+                              key: const Key('find_doctors_matching_clinics_heading'),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.gsNavy,
+                              ),
+                            ),
+                          ),
+                          ...matchingClinics.map((clinic) {
+                            final assocDocs = allDocs.where((d) {
+                              if (clinic.id.trim().isNotEmpty &&
+                                  d.clinicId.trim() == clinic.id.trim()) {
+                                return true;
+                              }
+                              return clinic.clinicName.trim().isNotEmpty &&
+                                  d.clinicName.trim().toLowerCase() ==
+                                      clinic.clinicName.trim().toLowerCase();
+                            }).toList();
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _buildClinicSearchRow(clinic, assocDocs),
+                            );
+                          }),
+                          if (visibleDocs.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                'Matching Doctors (${filteredDocs.length})',
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTheme.gsNavy,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                         ...visibleDocs.map(
                           (doc) => Padding(
                             padding: const EdgeInsets.only(bottom: 10),
@@ -988,6 +1145,186 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                     : 'In-Person',
               ),
             ),
+    );
+  }
+
+  Widget _buildClinicSearchRow(
+    ClinicModel clinic,
+    List<DoctorModel> associatedDoctors,
+  ) {
+    final locationLine = [
+      if (clinic.clinicAddress.trim().isNotEmpty)
+        clinic.clinicAddress.trim()
+      else if (clinic.location.trim().isNotEmpty)
+        clinic.location.trim(),
+      if (clinic.city.trim().isNotEmpty &&
+          !clinic.clinicAddress.toLowerCase().contains(clinic.city.trim().toLowerCase()) &&
+          !clinic.location.toLowerCase().contains(clinic.city.trim().toLowerCase()))
+        clinic.city.trim(),
+      if (clinic.pincode.trim().isNotEmpty &&
+          !clinic.clinicAddress.contains(clinic.pincode.trim()) &&
+          !clinic.location.contains(clinic.pincode.trim()))
+        clinic.pincode.trim(),
+    ].join(' · ');
+
+    final docCount = associatedDoctors.isNotEmpty
+        ? associatedDoctors.length
+        : clinic.associatedDoctorsCount;
+
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        key: Key('find_doctors_clinic_card_${clinic.id}'),
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => _openClinicDetailsSheet(clinic, associatedDoctors),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0FDFA),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(
+                  Icons.local_hospital_rounded,
+                  color: Color(0xFF0F766E),
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            clinic.clinicName.trim().isNotEmpty
+                                ? clinic.clinicName.trim()
+                                : 'Registered Clinic',
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.textDark,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFE0F2FE),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Text(
+                            'Clinic',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF0369A1),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (locationLine.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        locationLine,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Color(0xFF475569),
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                    if (clinic.phone.trim().isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          const Icon(Icons.phone_outlined,
+                              size: 13.5, color: Color(0xFF64748B)),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              clinic.phone.trim(),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF334155),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            associatedDoctors.isNotEmpty
+                                ? 'Doctors ($docCount): ${associatedDoctors.map((d) => d.name).take(2).join(', ')}${associatedDoctors.length > 2 ? ' +${associatedDoctors.length - 2}' : ''}'
+                                : 'Associated Doctors: $docCount',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.gsNavy,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'View & Book',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.gsNavy,
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right_rounded,
+                            size: 16, color: AppTheme.gsNavy),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openClinicDetailsSheet(
+    ClinicModel clinic,
+    List<DoctorModel> associatedDoctors,
+  ) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PatientClinicProfileScreen(
+          clinic: clinic,
+          initialDoctors: associatedDoctors,
+        ),
+      ),
     );
   }
 

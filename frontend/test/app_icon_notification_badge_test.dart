@@ -325,5 +325,48 @@ void main() {
       await svc.syncAppIconBadge(role: 'Admin', userId: 'admin-1', force: true);
       expect(badge.currentCount, 1);
     });
+
+    test('10. Doctor and Clinic entity-ID aliases update badge accurately without cross-account bleed', () async {
+      final badge = AppBadgeService();
+
+      // Doctor logs in with users.id = 'auth-user-doc-1' while dentist record id = 'dentist-entity-1'
+      await badge.setActiveUser(
+        userId: 'auth-user-doc-1',
+        role: 'Dentist',
+        aliasUserIds: const ['dentist-entity-1'],
+      );
+
+      // Update keyed by dentist entity ID must succeed (previously dropped!)
+      await badge.updateBadgeCount(4, userId: 'dentist-entity-1', role: 'Dentist', force: true);
+      expect(badge.currentCount, 4);
+      expect(appliedCounts.last, 4);
+
+      // Background push addressed to dentist entity ID must also succeed
+      final bgCount = await badge.handleBackgroundPushBadge({
+        'recipientRole': 'Dentist',
+        'recipientId': 'dentist-entity-1',
+        'unreadCount': '5',
+      });
+      expect(bgCount, 5);
+      expect(appliedCounts.last, 5);
+
+      // Foreign doctor entity ID must still be strictly rejected
+      await badge.updateBadgeCount(9, userId: 'dentist-other-99', role: 'Dentist', force: true);
+      expect(badge.currentCount, 5);
+
+      // Switching to a Clinic account clears old doctor aliases and accepts clinic entity ID
+      await badge.setActiveUser(
+        userId: 'auth-user-clinic-1',
+        role: 'Clinic',
+        aliasUserIds: const ['clinic-entity-1'],
+      );
+      expect(badge.currentCount, 0);
+      await badge.updateBadgeCount(2, userId: 'clinic-entity-1', role: 'Clinic', force: true);
+      expect(badge.currentCount, 2);
+
+      // Old doctor entity ID must be rejected after switch
+      await badge.updateBadgeCount(7, userId: 'dentist-entity-1', role: 'Dentist', force: true);
+      expect(badge.currentCount, 2);
+    });
   });
 }

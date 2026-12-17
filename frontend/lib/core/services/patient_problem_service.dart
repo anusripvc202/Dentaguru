@@ -50,6 +50,8 @@ class DoctorModel {
   final String pincode;
   final String city;
   final String state;
+  final String district;
+  final String districtId;
   final String bio;
   final List<String> languages;
   final double? latitude;
@@ -60,6 +62,7 @@ class DoctorModel {
   final bool inPersonConsultationEnabled;
   final bool isDeleted;
   final String accountStatus;
+  final List<Map<String, String>> associatedClinics;
 
   static const Set<String> _deletedStatuses = {
     'DELETED',
@@ -102,6 +105,8 @@ class DoctorModel {
     this.pincode = '',
     this.city = '',
     this.state = '',
+    this.district = '',
+    this.districtId = '',
     this.bio = '',
     this.languages = const ['English'],
     this.latitude,
@@ -111,8 +116,10 @@ class DoctorModel {
     this.inPersonConsultationEnabled = true,
     this.isDeleted = false,
     this.accountStatus = 'ACTIVE',
+    List<Map<String, String>>? associatedClinics,
     Map<String, String>? procedureFees,
-  }) : procedureFees = procedureFees ?? const {};
+  })  : associatedClinics = associatedClinics ?? const [],
+        procedureFees = procedureFees ?? const {};
 
   bool get isAccountDeleted =>
       isDeleted ||
@@ -709,6 +716,8 @@ class DoctorModel {
       pincode: (json['pincode'] ?? json['postal_code'] ?? uMap['pincode'] ?? '').toString(),
       city: (json['city'] ?? uMap['city'] ?? '').toString(),
       state: (json['state'] ?? uMap['state'] ?? '').toString(),
+      district: (json['district'] ?? json['district_name'] ?? uMap['district'] ?? '').toString().trim(),
+      districtId: (json['districtId'] ?? json['district_id'] ?? uMap['district_id'] ?? '').toString().trim(),
       bio: (json['bio'] ?? json['about'] ?? json['description'] ?? uMap['bio'] ?? '').toString(),
       languages: parsedLanguages,
       latitude: (json['latitude'] ?? json['lat'] ?? cMap['latitude'] ?? uMap['latitude']) != null
@@ -721,8 +730,94 @@ class DoctorModel {
       inPersonConsultationEnabled: parsedModes.inPerson,
       isDeleted: json['is_deleted'] == true || json['isDeleted'] == true || uMap['is_deleted'] == true || uMap['isDeleted'] == true,
       accountStatus: (json['accountStatus'] ?? json['account_status'] ?? uMap['status'] ?? 'ACTIVE').toString().trim().toUpperCase(),
+      associatedClinics: _parseAssociatedClinics(json['associatedClinics']),
       procedureFees: pFees.isNotEmpty ? pFees : null,
     );
+  }
+
+  static List<Map<String, String>> _parseAssociatedClinics(dynamic raw) {
+    if (raw is! List) return const [];
+    final out = <Map<String, String>>[];
+    final seen = <String>{};
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final cid = (item['clinicId'] ?? item['clinic_id'] ?? item['id'] ?? '').toString().trim();
+      final cname = (item['clinicName'] ?? item['clinic_name'] ?? '').toString().trim();
+      final cphone = (item['phone'] ?? item['clinicPhone'] ?? item['clinic_phone'] ?? '').toString().trim();
+      final ccity = (item['city'] ?? '').toString().trim();
+      final caddr = (item['clinicAddress'] ?? item['clinic_address'] ?? item['location'] ?? '').toString().trim();
+      if (cname.isEmpty) continue;
+      final key = cid.isNotEmpty ? cid : cname.toLowerCase();
+      if (!seen.add(key)) continue;
+      out.add({
+        'clinicId': cid,
+        'clinicName': cname,
+        'phone': cphone,
+        'city': ccity,
+        'clinicAddress': caddr,
+      });
+    }
+    return out;
+  }
+
+  /// Resolves all associated clinics (single or multiple) with their registered clinic contact numbers,
+  /// enriching any missing phone from [knownClinics] strictly by matching clinic ID (or exact clinic name
+  /// when clinic ID is absent). Never uses the doctor's personal phone.
+  List<Map<String, String>> resolveAssociatedClinicContacts(List<ClinicModel> knownClinics) {
+    String formatPhone(String raw) {
+      final clean = raw.trim();
+      if (clean.isEmpty) return '';
+      if (clean.startsWith('+')) return clean;
+      final digits = clean.replaceAll(RegExp(r'[^0-9]'), '');
+      if (digits.length == 10) return '+91 $digits';
+      if (digits.length == 12 && digits.startsWith('91')) return '+91 ${digits.substring(2)}';
+      return clean;
+    }
+
+    String lookupPhone(String cid, String cname) {
+      final cleanCid = cid.trim();
+      final cleanName = cname.trim().toLowerCase();
+      for (final c in knownClinics) {
+        if (cleanCid.isNotEmpty && (c.id.trim() == cleanCid || c.userId.trim() == cleanCid)) {
+          if (c.phone.trim().isNotEmpty) return formatPhone(c.phone);
+        }
+      }
+      if (cleanCid.isEmpty && cleanName.isNotEmpty) {
+        for (final c in knownClinics) {
+          if (c.clinicName.trim().toLowerCase() == cleanName && c.phone.trim().isNotEmpty) {
+            return formatPhone(c.phone);
+          }
+        }
+      }
+      return '';
+    }
+
+    if (associatedClinics.isNotEmpty) {
+      return associatedClinics.map((entry) {
+        final cid = entry['clinicId'] ?? '';
+        final cname = entry['clinicName'] ?? '';
+        final rawPhone = (entry['phone'] ?? '').trim();
+        final resolvedPhone = rawPhone.isNotEmpty ? formatPhone(rawPhone) : lookupPhone(cid, cname);
+        return {
+          ...entry,
+          'phone': resolvedPhone,
+        };
+      }).toList();
+    }
+
+    final primaryName = clinicName.trim();
+    if (primaryName.isEmpty) return const [];
+    final fromClinic = lookupPhone(clinicId, primaryName);
+    final effectivePhone = fromClinic.isNotEmpty ? fromClinic : formattedClinicContact.trim();
+    return [
+      {
+        'clinicId': clinicId.trim(),
+        'clinicName': primaryName,
+        'phone': effectivePhone,
+        'city': city.trim(),
+        'clinicAddress': clinicAddress.trim(),
+      },
+    ];
   }
 
   int getLocationMatchTier(String targetState, String targetCity, String targetPincode) {
@@ -1811,6 +1906,7 @@ class ClinicModel {
   final String clinicAddress;
   final String city;
   final String district;
+  final String districtId;
   final String state;
   final String pincode;
   final String country;
@@ -1839,6 +1935,7 @@ class ClinicModel {
     this.clinicAddress = '',
     this.city = '',
     this.district = '',
+    this.districtId = '',
     this.state = '',
     this.pincode = '',
     this.country = 'India',
@@ -1934,6 +2031,13 @@ class ClinicModel {
               json['districtName'] ??
               userObj['district'] ??
               userObj['district_name'] ??
+              '')
+          .toString()
+          .trim(),
+      districtId: (json['districtId'] ??
+              json['district_id'] ??
+              userObj['districtId'] ??
+              userObj['district_id'] ??
               '')
           .toString()
           .trim(),
@@ -2073,6 +2177,34 @@ class PatientProblemService extends ChangeNotifier {
   final List<DoctorModel> _allDoctors = [];
   final Set<String> _syncedAppointmentIds = <String>{};
   final Set<String> _syncedProblemRequestIds = <String>{};
+
+  // Monotonic sync sequence guards & doctor activity sync status (prevents stale responses & preserves cache on network failure)
+  int _appointmentsSyncSeq = 0;
+  int _dentistAssignedSyncSeq = 0;
+  int _problemReqsSyncSeq = 0;
+  bool _hasSyncedDoctorActivity = false;
+  bool _isSyncingDoctorActivity = false;
+  String? _doctorActivitySyncError;
+
+  bool get hasSyncedDoctorActivity => _hasSyncedDoctorActivity;
+  bool get isSyncingDoctorActivity => _isSyncingDoctorActivity;
+  String? get doctorActivitySyncError => _doctorActivitySyncError;
+
+  bool _isAppointmentRecord(PatientConsultationRequest r) {
+    final cleanId = r.id.trim();
+    if (cleanId.isNotEmpty && _syncedAppointmentIds.contains(cleanId)) {
+      return true;
+    }
+    if (cleanId.startsWith('APT-')) return true;
+    if (r.problemDescription.startsWith('Scheduled ')) return true;
+    if (r.confirmedDate != null &&
+        r.confirmedDate!.trim().isNotEmpty &&
+        r.confirmedTimeSlot != null &&
+        r.confirmedTimeSlot!.trim().isNotEmpty) {
+      return true;
+    }
+    return false;
+  }
 
   List<DoctorModel> get allDoctors => List.unmodifiable(_allDoctors);
 
@@ -3415,7 +3547,22 @@ class PatientProblemService extends ChangeNotifier {
     final cLower = rawCity.toLowerCase();
     final sLower = rawState.toLowerCase();
 
-    final activeDistricts = districts.where((d) => d['is_active'] != false).toList();
+    final activeDistricts = <Map<String, dynamic>>[
+      ...districts.where((d) => d['is_active'] != false),
+    ];
+    // Always include assigned Sub-Admin districts so real DB district UUIDs (e.g., Khammam) are recognized immediately.
+    for (final sd in _subAdminDistricts) {
+      final sdId = _cleanLocationVal((sd['id'] ?? sd['district_id'] ?? '').toString()).toLowerCase();
+      final sdName = _cleanLocationVal((sd['name'] ?? sd['district_name'] ?? '').toString()).toLowerCase();
+      final exists = activeDistricts.any((d) {
+        final id = _cleanLocationVal((d['id'] ?? '').toString()).toLowerCase();
+        final name = _cleanLocationVal((d['name'] ?? d['district_name'] ?? '').toString()).toLowerCase();
+        return (sdId.isNotEmpty && id == sdId) || (sdName.isNotEmpty && name == sdName);
+      });
+      if (!exists && (sdId.isNotEmpty || sdName.isNotEmpty)) {
+        activeDistricts.add(sd);
+      }
+    }
 
     ({
       String? districtId,
@@ -3434,7 +3581,12 @@ class PatientProblemService extends ChangeNotifier {
         );
       }
       final mState = _cleanLocationVal((matched['state'] ?? '').toString());
-      if (sLower.isNotEmpty && mState.isNotEmpty && mState.toLowerCase() != sLower) {
+      final mId = _cleanLocationVal((matched['id'] ?? matched['district_id'] ?? '').toString());
+      final mName = _cleanLocationVal((matched['name'] ?? matched['district_name'] ?? '').toString());
+      if (sLower.isNotEmpty &&
+          mState.isNotEmpty &&
+          mState.toLowerCase() != sLower &&
+          sLower != mName.toLowerCase()) {
         return (
           districtId: null,
           districtName: null,
@@ -3443,8 +3595,6 @@ class PatientProblemService extends ChangeNotifier {
           isVerified: false,
         );
       }
-      final mId = _cleanLocationVal((matched['id'] ?? '').toString());
-      final mName = _cleanLocationVal((matched['name'] ?? matched['district_name'] ?? '').toString());
       if (mId.isEmpty || mName.isEmpty) {
         return (
           districtId: null,
@@ -3551,6 +3701,8 @@ class PatientProblemService extends ChangeNotifier {
           return buildResult(findByName('Hyderabad'));
         case '506':
           return buildResult(findByName('Warangal'));
+        case '507':
+          return buildResult(findByName('Khammam'));
         case '505':
           return buildResult(findByName('Karimnagar'));
         case '503':
@@ -3647,22 +3799,74 @@ class PatientProblemService extends ChangeNotifier {
     return allPatients.where(isPatientAllowedForCurrentRole).toList();
   }
 
-  /// Get dentists filtered by Sub-Admin assigned districts (for dentist directory views).
+  /// Resolves a clinic's district using explicit districtId/district/city/pincode or exact word-boundary location match.
+  bool isClinicAllowedForCurrentRole(ClinicModel c) {
+    if (!_isSubAdminMode) return true;
+    final assignedIds = subAdminAssignedDistrictIds;
+    if (assignedIds.isEmpty) return false;
+    final direct = resolvePatientDistrictStrict(
+      districtId: c.districtId,
+      district: c.district,
+      city: c.city,
+      state: c.state,
+      pincode: c.pincode,
+    );
+    if (direct.isVerified && direct.districtId != null) {
+      return assignedIds.contains(direct.districtId!.toLowerCase());
+    }
+    final rawLoc = [c.location, c.clinicAddress].where((s) => s.trim().isNotEmpty).join(', ');
+    if (rawLoc.isNotEmpty) {
+      final catalog = <Map<String, dynamic>>[...districts, ..._subAdminDistricts];
+      for (final d in catalog) {
+        final dName = _cleanLocationVal((d['name'] ?? d['district_name'] ?? '').toString());
+        final dId = _cleanLocationVal((d['id'] ?? d['district_id'] ?? '').toString());
+        if (dName.length < 3 || dId.isEmpty) continue;
+        final escaped = RegExp.escape(dName);
+        if (RegExp('(^|[\\s,\\-\\/\\(])$escaped(\$|[\\s,\\-\\/\\)])', caseSensitive: false).hasMatch(rawLoc)) {
+          return assignedIds.contains(dId.toLowerCase());
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Get clinics filtered strictly by Sub-Admin assigned district IDs.
+  List<ClinicModel> getClinicsForCurrentRole() {
+    if (!_isSubAdminMode) {
+      return allClinics;
+    }
+    return allClinics.where(isClinicAllowedForCurrentRole).toList();
+  }
+
+  /// Get dentists filtered strictly by Sub-Admin assigned districts (via doctor district_id/location or linked clinic).
   List<DoctorModel> getDentistsForCurrentRole() {
     if (!_isSubAdminMode) {
       return allDoctors;
     }
     final assignedIds = subAdminAssignedDistrictIds;
     if (assignedIds.isEmpty) return const <DoctorModel>[];
+    final clinicById = <String, ClinicModel>{
+      for (final c in allClinics)
+        if (c.id.trim().isNotEmpty) c.id.trim(): c,
+    };
     return allDoctors.where((d) {
       final resolved = resolvePatientDistrictStrict(
+        districtId: d.districtId,
+        district: d.district,
         city: d.city,
         state: d.state,
         pincode: d.pincode,
       );
-      return resolved.isVerified &&
-          resolved.districtId != null &&
-          assignedIds.contains(resolved.districtId!.toLowerCase());
+      if (resolved.isVerified && resolved.districtId != null) {
+        return assignedIds.contains(resolved.districtId!.toLowerCase());
+      }
+      if (d.clinicId.trim().isNotEmpty) {
+        final linked = clinicById[d.clinicId.trim()];
+        if (linked != null && isClinicAllowedForCurrentRole(linked)) {
+          return true;
+        }
+      }
+      return false;
     }).toList();
   }
 
@@ -4171,6 +4375,34 @@ class PatientProblemService extends ChangeNotifier {
   Future<void> syncDistrictsFromApi() async {
     if (_isSubAdminMode && !_isAdminMode) {
       await syncCurrentSubAdminDistrictsFromApi();
+      // Also hydrate public active districts catalog so real DB district UUIDs (e.g., Khammam) are available for strict district resolution.
+      try {
+        final publicList = await ApiService().fetchPublicDistricts();
+        final combined = <dynamic>[...publicList, ..._subAdminDistricts];
+        if (combined.isNotEmpty) {
+          final seenIds = <String>{};
+          final seenNames = <String>{};
+          final fresh = <Map<String, dynamic>>[];
+          for (final raw in combined) {
+            if (raw is! Map) continue;
+            final item = Map<String, dynamic>.from(raw);
+            final id = (item['id'] ?? item['district_id'] ?? '').toString().trim();
+            final name = (item['name'] ?? item['district_name'] ?? '').toString().trim().toLowerCase();
+            if (id.isNotEmpty && !seenIds.add(id)) continue;
+            if (name.isNotEmpty && !seenNames.add(name)) continue;
+            fresh.add(item);
+          }
+          if (fresh.isNotEmpty) {
+            _districts
+              ..clear()
+              ..addAll(fresh);
+            _saveToStorage();
+            notifyListeners();
+          }
+        }
+      } catch (e) {
+        debugPrint('Sync public districts for Sub-Admin error: $e');
+      }
       return;
     }
     try {
@@ -4577,6 +4809,11 @@ class PatientProblemService extends ChangeNotifier {
   Future<void> clearAllDataAndStorage() async {
     _requests.clear();
     _dentistAssignedRequests.clear();
+    _syncedAppointmentIds.clear();
+    _syncedProblemRequestIds.clear();
+    _hasSyncedDoctorActivity = false;
+    _isSyncingDoctorActivity = false;
+    _doctorActivitySyncError = null;
     _medicalRecords.clear();
     _doctorSharedRecords.clear();
     _clinicSharedRecords.clear();
@@ -5079,6 +5316,7 @@ class PatientProblemService extends ChangeNotifier {
   Future<void> syncProblemRequestsFromApi() => _dedupSync('problem_requests', _runSyncProblemRequestsFromApi);
 
   Future<void> _runSyncProblemRequestsFromApi() async {
+    final int seq = ++_problemReqsSyncSeq;
     try {
       final authUser = SupabaseService.safeCurrentUser;
       final pId = currentPatient.id.isNotEmpty ? currentPatient.id : authUser?.id;
@@ -5103,6 +5341,9 @@ class PatientProblemService extends ChangeNotifier {
 
       final bool authoritativeDentistFetch = _isDentistMode && api.lastFetchDentistAssignedRequestsSucceeded;
       final bool authoritativePatientFetch = !isAdmin && !_isDentistMode && api.lastFetchPatientProblemRequestsSucceeded;
+
+      // Discard stale out-of-order response if a newer problem-request sync already started
+      if (seq != _problemReqsSyncSeq) return;
 
       if (problemReqs.isEmpty) {
         if (authoritativeDentistFetch || authoritativePatientFetch) {
@@ -5480,8 +5721,11 @@ class PatientProblemService extends ChangeNotifier {
     };
     final docNameClean = (currentDoctor?.name ?? '').replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
     _requests.removeWhere((r) {
-      if (r.id.startsWith('PR-') || r.id.startsWith('REQ-')) return false;
-      if (authoritativeServerIds.contains(r.id.trim())) return false;
+      final cleanId = r.id.trim();
+      if (cleanId.startsWith('PR-') || cleanId.startsWith('REQ-')) return false;
+      // CRITICAL: Never prune appointment records when reconciling patient_problem_requests!
+      if (_isAppointmentRecord(r)) return false;
+      if (authoritativeServerIds.contains(cleanId)) return false;
       final aId = (r.assignedDoctorId ?? '').trim();
       final aName = (r.assignedDoctorName ?? '').replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
       final belongsToMe = (aId.isNotEmpty && docIds.contains(aId)) ||
@@ -5509,6 +5753,7 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   Future<void> syncDentistAssignedRequestsFromApi([String? dentistId]) async {
+    final int seq = ++_dentistAssignedSyncSeq;
     try {
       String targetDocId = '';
       if (dentistId != null && dentistId.trim().isNotEmpty) {
@@ -5522,16 +5767,16 @@ class PatientProblemService extends ChangeNotifier {
       }
 
       if (targetDocId.isEmpty) {
-        _dentistAssignedRequests.clear();
-        notifyListeners();
+        // Do not wipe cached assigned requests while doctor identity is still hydrating.
         return;
       }
-      
+
       final api = ApiService();
       final List problemReqs = await api.fetchDentistAssignedRequests(
         dentistId: targetDocId,
         dentistName: currentDoctor?.name,
       );
+      if (seq != _dentistAssignedSyncSeq) return;
       final bool authoritativeFetchSucceeded = api.lastFetchDentistAssignedRequestsSucceeded;
 
       final List<PatientConsultationRequest> freshAssigned = [];
@@ -5661,37 +5906,19 @@ class PatientProblemService extends ChangeNotifier {
         );
       }
 
-      // Also merge any requests in _requests that match this doctor
-      final currentDocName = (currentDoctor?.name ?? '').replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().toLowerCase();
-      final myDoctorIds = <String>{
-        if (targetDocId.isNotEmpty) targetDocId,
-        if (currentDoctor != null && currentDoctor!.id.isNotEmpty) currentDoctor!.id,
-        if (currentDoctor != null && currentDoctor!.userId.isNotEmpty) currentDoctor!.userId,
-        if (currentDoctor != null && currentDoctor!.email.isNotEmpty) currentDoctor!.email.toLowerCase(),
-      };
-      for (final doc in _allDoctors) {
-        if (myDoctorIds.contains(doc.id) || (doc.userId.isNotEmpty && myDoctorIds.contains(doc.userId)) || (doc.email.isNotEmpty && myDoctorIds.contains(doc.email.toLowerCase()))) {
-          if (doc.id.isNotEmpty) myDoctorIds.add(doc.id);
-          if (doc.userId.isNotEmpty) myDoctorIds.add(doc.userId);
-          if (doc.email.isNotEmpty) myDoctorIds.add(doc.email.toLowerCase());
-        }
-      }
-
       if (!authoritativeFetchSucceeded) {
-        // Offline / unreachable fallback only: keep any local matching entries from _requests
-        for (final req in _requests) {
-          final aId = req.assignedDoctorId?.trim();
-          final aName = req.assignedDoctorName?.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().toLowerCase();
-          final isMatch = (aId != null && aId.isNotEmpty && myDoctorIds.contains(aId)) ||
-              (currentDocName.isNotEmpty && currentDocName != 'dentist' && currentDocName != 'doctor' && aName != null && aName.isNotEmpty && (aName == currentDocName || currentDocName.contains(aName) || aName.contains(currentDocName)));
-          if (isMatch && !freshAssigned.any((r) => r.id == req.id)) {
-            freshAssigned.add(req);
-          }
-        }
+        // Network failure / unreachable backend: NEVER clear existing cached assigned requests!
+        _doctorActivitySyncError = 'Unable to reach server. Showing cached activity.';
+        notifyListeners();
+        return;
       } else {
-        // Authoritative backend queue fetched: prune any reassigned/superseded requests from _requests for this doctor
-        final freshIds = freshAssigned.map((r) => r.id.trim()).toSet();
+        // Authoritative backend queue fetched: update synced problem request IDs and prune only reassigned problem requests (preserving all appointments)
+        final freshIds = freshAssigned.map((r) => r.id.trim()).where((id) => id.isNotEmpty).toSet();
+        _syncedProblemRequestIds
+          ..clear()
+          ..addAll(freshIds);
         _reconcileDoctorRequestsAfterFetch(freshIds, saveAndNotify: false);
+        _hasSyncedDoctorActivity = true;
       }
 
       _dentistAssignedRequests.clear();
@@ -5980,12 +6207,14 @@ class PatientProblemService extends ChangeNotifier {
   Future<bool> registerClinic({
     required String clinicName,
     required String location,
+    String pincode = '',
     List<String>? services,
     List<Map<String, dynamic>>? pricing,
   }) async {
     final res = await ApiService().createClinicProfile(
       clinicName: clinicName,
       location: location,
+      pincode: pincode,
       services: services,
       pricing: pricing,
     );
@@ -6436,6 +6665,11 @@ class PatientProblemService extends ChangeNotifier {
   Future<void> syncAppointmentsFromApi() => _dedupSync('appointments', _runSyncAppointmentsFromApi);
 
   Future<void> _runSyncAppointmentsFromApi() async {
+    final int seq = ++_appointmentsSyncSeq;
+    if (_isDentistMode) {
+      _isSyncingDoctorActivity = true;
+      notifyListeners();
+    }
     try {
       final sess = SessionService().currentSession;
       final sessRoleLower = (sess?.role ?? '').trim().toLowerCase();
@@ -6537,16 +6771,23 @@ class PatientProblemService extends ChangeNotifier {
       final bool remoteSucceeded = fetchRes['success'] == true;
       final List<dynamic> list = List<dynamic>.from(fetchRes['appointments'] ?? const []);
 
+      // Discard stale out-of-order response if a newer appointments sync already started
+      if (seq != _appointmentsSyncSeq) return;
+
       if (!remoteSucceeded) {
-        if (_isDentistMode && myDoctorIds.isNotEmpty) {
-          _requests.removeWhere((r) {
-            final aId = (r.assignedDoctorId ?? '').trim();
-            return aId.isNotEmpty && !myDoctorIds.contains(aId);
-          });
-          _saveToStorage();
+        // Network error or backend failure: NEVER wipe valid cached appointments!
+        if (_isDentistMode) {
+          _isSyncingDoctorActivity = false;
+          _doctorActivitySyncError = 'Unable to refresh recent patient activity. Showing last synced records.';
           notifyListeners();
         }
         return;
+      }
+
+      if (_isDentistMode) {
+        _isSyncingDoctorActivity = false;
+        _hasSyncedDoctorActivity = true;
+        _doctorActivitySyncError = null;
       }
 
       final Set<String> apiApptIds = list
@@ -6954,6 +7195,11 @@ class PatientProblemService extends ChangeNotifier {
       _saveToStorage();
       notifyListeners();
     } catch (e) {
+      if (_isDentistMode && seq == _appointmentsSyncSeq) {
+        _isSyncingDoctorActivity = false;
+        _doctorActivitySyncError = 'Unable to refresh recent patient activity. Showing last synced records.';
+        notifyListeners();
+      }
       debugPrint('Sync appointments error: $e');
     }
   }
@@ -7522,6 +7768,14 @@ class PatientProblemService extends ChangeNotifier {
   Future<void> clearAllData() async {
     try {
       _syncAllInFlight = null;
+      _syncedAppointmentIds.clear();
+      _syncedProblemRequestIds.clear();
+      _hasSyncedDoctorActivity = false;
+      _isSyncingDoctorActivity = false;
+      _doctorActivitySyncError = null;
+      _appointmentsSyncSeq++;
+      _dentistAssignedSyncSeq++;
+      _problemReqsSyncSeq++;
       _isAdminMode = false;
       _isSubAdminMode = false;
       _subAdminDistricts.clear();
@@ -11685,6 +11939,21 @@ class PatientProblemService extends ChangeNotifier {
       clinicId: clinicId,
       clinicName: clinicName,
     );
+
+    // Register Doctor/Clinic entity ID as an alias of the authenticated session
+    // so AppBadgeService never drops badge updates when dentists.id/clinics.id != users.id.
+    final roleLower = effectiveRole.trim().toLowerCase();
+    if (roleLower == 'dentist' || roleLower == 'doctor') {
+      final docId = currentDoctor?.id.trim() ?? '';
+      if (docId.isNotEmpty) {
+        await AppBadgeService().addActiveUserAlias(docId);
+      }
+    } else if (roleLower == 'clinic' || roleLower == 'clinic_admin') {
+      final resolvedClinicId = (clinicId ?? resolveClinic()?.id ?? _authenticatedClinicId).trim();
+      if (resolvedClinicId.isNotEmpty) {
+        await AppBadgeService().addActiveUserAlias(resolvedClinicId);
+      }
+    }
 
     await AppBadgeService().updateBadgeCount(
       unreadCount,

@@ -795,17 +795,27 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
         whatsappConsent: sendWhatsApp,
       );
 
-      // 2. If attachments are present, upload them as referral records
+      // 2. If attachments are present, upload them securely & link to the created referral ID
       if (_attachments.isNotEmpty && res['success'] == true) {
         final patientId = _patientService.currentPatient.id;
+        final createdRefId = (res['referral'] is Map
+                ? (res['referral']['id'] ?? '').toString()
+                : (res['referralId'] ?? '').toString())
+            .trim();
+        final targetDocId = selectedDoc != null
+            ? (selectedDoc.id.trim().isNotEmpty ? selectedDoc.id.trim() : selectedDoc.userId.trim())
+            : '';
         for (final att in _attachments) {
           try {
             await ApiService().uploadPatientDentalRecord(
               patientId: patientId.isNotEmpty ? patientId : 'patient_${DateTime.now().millisecondsSinceEpoch}',
               patientName: friendName,
               title: 'Referral Document: ${att.name}',
-              category: att.isPdf ? 'Medical Report' : 'Medical X-ray',
+              category: att.isPdf ? 'Medical Report' : 'X-Ray / Scan',
               description: 'Attachment for referral (${selectedDoc?.name ?? selectedClinic?.clinicName ?? resolvedSpecialty}). Note: $note',
+              doctorId: targetDocId,
+              doctorName: selectedDoc?.name ?? '',
+              referralId: createdRefId,
               fileName: att.name,
               fileType: att.extension,
               fileSize: att.sizeBytes,

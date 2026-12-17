@@ -117,6 +117,7 @@ router.patch('/admin/districts/:id/status', authenticateJWT, requireMainAdmin, d
 router.get('/admin/sub-admins/:id/districts', authenticateJWT, districts.getSubAdminDistricts);
 router.post('/admin/sub-admins/:id/districts', authenticateJWT, requireMainAdmin, districts.assignSubAdminDistricts);
 router.delete('/admin/sub-admins/:id/districts/:districtId', authenticateJWT, requireMainAdmin, districts.removeSubAdminDistrict);
+router.get('/coordinator/dashboard', authenticateJWT, districts.getCoordinatorDashboard);
 
 // ─────────────────────────────────────────────
 // 2c. PATIENT ASSIGNMENT & IMMUTABLE AUDIT TRAIL ENDPOINTS
@@ -365,6 +366,7 @@ router.post('/referrals/check-patient', optionalAuth, referrals.checkPatientExis
 router.get('/referrals/all', optionalAuth, enforceSubAdminPermissionIfAuthenticated('REFERRAL_VIEW', ['ASSIGNMENT_VIEW']), referrals.getAllReferralsAdmin);
 router.get('/referrals/analytics', optionalAuth, enforceSubAdminPermissionIfAuthenticated('REFERRAL_VIEW', ['REPORT_VIEW']), referrals.getAdminReferralAnalytics);
 router.get('/referrals/whatsapp-config-status', optionalAuth, referrals.getWhatsAppConfigStatus);
+router.get('/referrals/:referralId/attachments', authenticateJWT, records.getReferralAttachments);
 router.get('/referrals/:referralId', optionalAuth, referrals.getReferralById);
 router.patch('/referrals/:referralId/accept', optionalAuth, referrals.acceptReferral);
 router.patch('/referrals/:referralId/reject', optionalAuth, referrals.rejectReferral);

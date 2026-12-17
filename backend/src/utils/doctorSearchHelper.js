@@ -237,7 +237,7 @@ function clinicMatchesTextToken(clinic, tokenLower) {
         (clinic.pincode || '').toLowerCase().includes(tokenLower) ||
         (clinic.services || []).some((s) => String(s || '').toLowerCase().includes(tokenLower)) ||
         (clinic.associatedDoctors || []).some((d) =>
-            `${d?.name || ''} ${d?.specialty || d?.speciality || ''}`.toLowerCase().includes(tokenLower)
+            `${d?.name || ''} ${d?.specialty || d?.speciality || ''} ${d?.pincode || ''} ${d?.city || ''}`.toLowerCase().includes(tokenLower)
         )
     );
 }
@@ -276,11 +276,73 @@ function matchesClinicSearchQuery(clinic, rawQuery, options = {}) {
     });
 }
 
+function extractSearchablePatientPhoneDigits(patient) {
+    const candidates = new Set();
+    if (!patient || typeof patient !== 'object') return candidates;
+
+    const cc = patient.phoneCountryCode || patient.phone_country_code || '+91';
+    addPhoneDigitVariants(candidates, patient.phone, cc);
+    addPhoneDigitVariants(candidates, patient.mobile, cc);
+    addPhoneDigitVariants(candidates, patient.patientPhone, cc);
+    addPhoneDigitVariants(candidates, patient.patient_phone, cc);
+    return candidates;
+}
+
+function patientMatchesTextToken(patient, tokenLower) {
+    if (!tokenLower) return true;
+    return (
+        String(patient.id || '').toLowerCase().includes(tokenLower) ||
+        String(patient.name || patient.patientName || patient.patient_name || '').toLowerCase().includes(tokenLower) ||
+        String(patient.email || '').toLowerCase().includes(tokenLower) ||
+        String(patient.city || '').toLowerCase().includes(tokenLower) ||
+        String(patient.district || patient.districtName || patient.district_name || '').toLowerCase().includes(tokenLower) ||
+        String(patient.state || '').toLowerCase().includes(tokenLower) ||
+        String(patient.pincode || '').toLowerCase().includes(tokenLower) ||
+        String(patient.address || patient.location || '').toLowerCase().includes(tokenLower)
+    );
+}
+
+function matchesPatientSearchQuery(patient, rawQuery, options = {}) {
+    const trimmed = String(rawQuery || '').trim();
+    if (!trimmed) return true;
+
+    const minPhoneDigits = Number.isInteger(options.minPhoneDigits) && options.minPhoneDigits > 0
+        ? options.minPhoneDigits
+        : 3;
+
+    if (patientMatchesTextToken(patient, trimmed.toLowerCase())) {
+        return true;
+    }
+
+    const phoneCandidates = extractSearchablePatientPhoneDigits(patient);
+    const isPurePhoneLike = !/[a-zA-Z]/.test(trimmed) && /\d/.test(trimmed);
+    if (isPurePhoneLike) {
+        return doctorMatchesPhoneToken(phoneCandidates, trimmed, minPhoneDigits);
+    }
+
+    const tokens = tokenizeDoctorSearchQuery(trimmed);
+    if (tokens.length <= 1) {
+        return false;
+    }
+
+    return tokens.every((tok) => {
+        if (patientMatchesTextToken(patient, tok.toLowerCase())) {
+            return true;
+        }
+        if (!/[a-zA-Z]/.test(tok) && /\d/.test(tok)) {
+            return doctorMatchesPhoneToken(phoneCandidates, tok, minPhoneDigits);
+        }
+        return false;
+    });
+}
+
 module.exports = {
     normalizePhoneDigitsForSearch,
     extractSearchableDoctorPhoneDigits,
     extractSearchableClinicPhoneDigits,
+    extractSearchablePatientPhoneDigits,
     tokenizeDoctorSearchQuery,
     matchesDoctorSearchQuery,
     matchesClinicSearchQuery,
+    matchesPatientSearchQuery,
 };

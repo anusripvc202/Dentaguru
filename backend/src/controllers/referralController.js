@@ -1532,7 +1532,7 @@ exports.createReferral = async (req, res) => {
             const clinicOwnershipCheck = await isPatientAuthorizedForClinic(caller?.id || loggedInUserId, {
                 patientId: explicitReferredPatientId,
                 mobile: canonicalPhone10(referredPatientMobile) || referredPatientMobile
-            });
+            }).catch(() => ({ authorized: false, deleted: false, patient: null }));
             if (clinicOwnershipCheck.deleted) {
                 return res.status(400).json({
                     success: false,
@@ -1540,7 +1540,8 @@ exports.createReferral = async (req, res) => {
                     message: 'Selected patient account has been deleted and cannot be referred.'
                 });
             }
-            if (!clinicOwnershipCheck.authorized) {
+            const allowClinicNewPatient = !explicitReferredPatientId || explicitNewPatientRequested;
+            if (!clinicOwnershipCheck.authorized && !allowClinicNewPatient) {
                 return res.status(403).json({
                     success: false,
                     code: 'CLINIC_PATIENT_ACCESS_DENIED',
@@ -1548,7 +1549,7 @@ exports.createReferral = async (req, res) => {
                 });
             }
             clinicOwnershipVerified = true;
-            const cp = clinicOwnershipCheck.patient || {};
+            const cp = clinicOwnershipCheck.authorized ? (clinicOwnershipCheck.patient || {}) : {};
             if (!referredPatientName && cp.name) referredPatientName = String(cp.name).trim();
             if (!referredPatientMobile && cp.phone) referredPatientMobile = String(cp.phone).trim();
             if (!referredPatientEmail && cp.email) referredPatientEmail = String(cp.email).trim();
@@ -1772,7 +1773,7 @@ exports.createReferral = async (req, res) => {
             const clinicOwnershipCheck = await isPatientAuthorizedForClinic(caller?.id || loggedInUserId, {
                 patientId: explicitReferredPatientId,
                 mobile: cleanMobile
-            });
+            }).catch(() => ({ authorized: false, deleted: false, patient: null }));
             if (clinicOwnershipCheck.deleted) {
                 return res.status(400).json({
                     success: false,
@@ -1780,14 +1781,15 @@ exports.createReferral = async (req, res) => {
                     message: 'Selected patient account has been deleted and cannot be referred.'
                 });
             }
-            if (!clinicOwnershipCheck.authorized) {
+            const allowClinicNewPatient = !explicitReferredPatientId || explicitNewPatientRequested;
+            if (!clinicOwnershipCheck.authorized && !allowClinicNewPatient) {
                 return res.status(403).json({
                     success: false,
                     code: 'CLINIC_PATIENT_ACCESS_DENIED',
                     message: 'Access Denied: You can only refer patients who are associated with your clinic.'
                 });
             }
-            const cp = clinicOwnershipCheck.patient || {};
+            const cp = clinicOwnershipCheck.authorized ? (clinicOwnershipCheck.patient || {}) : {};
             if (resolvedAge === 'Not specified' && cp.age) resolvedAge = String(cp.age).trim();
             if (resolvedGender === 'Not specified' && cp.gender) resolvedGender = String(cp.gender).trim();
             if (resolvedCity === 'Not specified' && cp.city) resolvedCity = String(cp.city).trim();
@@ -3685,6 +3687,9 @@ exports.getAllReferralsAdmin = async (req, res) => {
                 success: false,
                 message: 'Access Denied: Only Admins may retrieve platform-wide referrals.'
             });
+        }
+        if (typeof District.ensureHydrated === 'function') {
+            await District.ensureHydrated().catch(() => { });
         }
 
         const isCallerSubAdmin = isSubAdminRoleString(caller.role);

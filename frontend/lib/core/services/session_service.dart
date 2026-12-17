@@ -299,7 +299,13 @@ class SessionService {
 
     _cachedSession = session;
     ApiService().setAuthToken(token);
-    unawaited(AppBadgeService().setActiveUser(userId: userId, role: role));
+    unawaited(
+      AppBadgeService().setActiveUser(
+        userId: userId,
+        role: role,
+        aliasUserIds: _extractBadgeAliases(session),
+      ),
+    );
 
     try {
       final serialized = session.serialize();
@@ -484,6 +490,7 @@ class SessionService {
         AppBadgeService().setActiveUser(
           userId: stored.userId,
           role: stored.role,
+          aliasUserIds: _extractBadgeAliases(stored),
         ),
       );
       return stored;
@@ -525,6 +532,7 @@ class SessionService {
         AppBadgeService().setActiveUser(
           userId: hydrated.userId,
           role: hydrated.role,
+          aliasUserIds: _extractBadgeAliases(hydrated),
         ),
       );
       return hydrated;
@@ -817,7 +825,11 @@ class SessionService {
     // so stale SharedPreferences keys (e.g. sub-admin / clinic session) can never overwrite Admin mode.
     await PatientProblemService().ensureStorageLoaded();
 
-    await AppBadgeService().setActiveUser(userId: session.userId, role: session.role);
+    await AppBadgeService().setActiveUser(
+      userId: session.userId,
+      role: session.role,
+      aliasUserIds: _extractBadgeAliases(session),
+    );
     unawaited(FirebaseService.syncFcmTokenAfterLogin(authToken: session.token));
 
     await bindRealtimeSession(session);
@@ -1103,5 +1115,29 @@ class SessionService {
     } catch (_) {}
 
     debugPrint('🚪 Current device session wiped clean. App returned to unauthenticated state.');
+  }
+
+  /// Extracts secondary entity IDs (`dentistId`, `doctorId`, `clinicId`, `userId`)
+  /// belonging to the authenticated session so `AppBadgeService` recognizes both
+  /// `users.id` and entity-scoped IDs without allowing cross-account bleed.
+  List<String> _extractBadgeAliases(UserSession session) {
+    final aliases = <String>{};
+    final meta = session.metadata;
+    for (final key in const [
+      'dentistId',
+      'dentist_id',
+      'doctorId',
+      'doctor_id',
+      'clinicId',
+      'clinic_id',
+      'userId',
+      'user_id',
+    ]) {
+      final raw = (meta[key] ?? '').toString().trim();
+      if (raw.isNotEmpty && raw != session.userId.trim()) {
+        aliases.add(raw);
+      }
+    }
+    return aliases.toList();
   }
 }

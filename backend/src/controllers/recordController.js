@@ -89,6 +89,7 @@ function formatRecord(r) {
         patientName: parsedNotes.patientName || patientObj.name || '',
         dentistId: r.dentist_id || parsedNotes.dentistId || null,
         appointmentId: r.appointment_id || parsedNotes.appointmentId || null,
+        referralId: parsedNotes.referralId || '',
         recordSource: parsedNotes.recordSource || (parsedNotes.fileName ? 'patient_upload' : 'doctor_issued'),
         type: parsedNotes.type || (category === 'Dental X-ray' ? 'xray' : category === 'Prescription' ? 'prescription' : 'document'),
         title,
@@ -508,6 +509,7 @@ exports.createRecord = async (req, res) => {
         description,
         subtitle,
         doctorName,
+        clinicId,
         clinicName,
         hospitalOrLabName,
         recordDate,
@@ -519,6 +521,7 @@ exports.createRecord = async (req, res) => {
         fileSize,
         storageKey,
         storageProvider,
+        referralId,
         items
     } = req.body;
 
@@ -547,17 +550,28 @@ exports.createRecord = async (req, res) => {
         const callerRole = normalizeCallerRole(req.user.role);
         const callerIsPatient = callerRole === 'patient';
         const callerIsDoctor = isDoctorRole(callerRole);
+        const callerIsClinic = isClinicRole(callerRole);
         const callerIsMainAdmin = isMainAdminRole(callerRole);
         const callerIsSubAdmin = isSubAdminRole(callerRole);
 
-        if (!callerIsPatient && !callerIsDoctor && !callerIsMainAdmin && !callerIsSubAdmin) {
+        if (!callerIsPatient && !callerIsDoctor && !callerIsClinic && !callerIsMainAdmin && !callerIsSubAdmin) {
             return res.status(403).json({
                 success: false,
                 message: 'Access Denied: Your role is not authorized to create medical records.'
             });
         }
+        if (callerIsClinic && !String(referralId || '').trim()) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access Denied: Clinic accounts can only upload medical attachments associated with a patient referral.'
+            });
+        }
 
-        const effectivePatientId = callerIsPatient ? (patientId || req.user.id) : patientId;
+        const effectivePatientId = callerIsPatient
+            ? (patientId || req.user.id)
+            : (callerIsClinic && String(referralId || '').trim() && !String(patientId || '').trim()
+                ? req.user.id
+                : patientId);
         if (!effectivePatientId) {
             return res.status(400).json({
                 success: false,
@@ -591,6 +605,40 @@ exports.createRecord = async (req, res) => {
                 return res.status(403).json({
                     success: false,
                     message: 'Access Denied: You can only create medical records for patients assigned or associated with your practice.'
+                });
+            }
+        }
+
+        // Enforce clinic authorization before attaching medical files to a clinic referral:
+        // Allowed if patient is associated with the clinic OR if the referral itself was created by this clinic
+        // (supports new / unregistered patient referrals without creating fake patient accounts).
+        if (callerIsClinic) {
+            let clinicAllowed = false;
+            const { isPatientAuthorizedForClinic } = require('../utils/clinicPatientAccessHelper');
+            if (String(patientId || '').trim()) {
+                const clinicAuth = await isPatientAuthorizedForClinic(req.user.id, { patientId: resolvedPatientUuid })
+                    .catch(() => ({ authorized: false }));
+                if (clinicAuth.authorized) clinicAllowed = true;
+            }
+            if (!clinicAllowed && String(referralId || '').trim()) {
+                try {
+                    const { PatientReferral } = require('../models/Schemas');
+                    const refRow = await PatientReferral.findById(String(referralId).trim()).catch(() => null);
+                    if (refRow) {
+                        const clinicIdSet = await buildClinicIdentifierSet(req.user.id, req.user);
+                        const refOwners = [refRow.referring_clinic_id, refRow.referrer_patient_id, refRow.clinic_id]
+                            .filter(Boolean)
+                            .map((v) => String(v).trim().toLowerCase());
+                        if (refOwners.some((o) => clinicIdSet.has(o)) || String(refRow.referrer_patient_id || '').trim() === String(req.user.id).trim()) {
+                            clinicAllowed = true;
+                        }
+                    }
+                } catch (_) {}
+            }
+            if (!clinicAllowed) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access Denied: You can only attach medical records for patients or referrals created by your clinic.'
                 });
             }
         }
@@ -688,19 +736,72 @@ exports.createRecord = async (req, res) => {
         let resolvedDoctorName = doctorName || '';
         let resolvedDoctorQualification = doctorQualification || '';
 
+        const cleanReferralId = String(referralId || '').trim();
+        let referralDoctorUserId = '';
+        let referralDoctorEmail = '';
+        if (cleanReferralId) {
+            try {
+                const { PatientReferral } = require('../models/Schemas');
+                const refRow = await PatientReferral.findById(cleanReferralId).catch(() => null);
+                if (refRow && callerIsPatient) {
+                    const refOwnerIds = new Set(
+                        [refRow.referrer_patient_id, refRow.referred_patient_id]
+                            .filter(Boolean)
+                            .map((v) => String(v).trim())
+                    );
+                    if (refOwnerIds.size > 0 && !refOwnerIds.has(String(resolvedPatientUuid)) && !refOwnerIds.has(String(req.user.id).trim())) {
+                        return res.status(403).json({
+                            success: false,
+                            code: 'REFERRAL_ATTACHMENT_FORBIDDEN',
+                            message: 'Access Denied: You cannot attach files to another patient\'s referral.'
+                        });
+                    }
+                }
+            } catch (_) {}
+        }
+
         if (rawDocId) {
             try {
                 const resolvedDocIds = await resolveDentistIds(rawDocId);
                 resolvedDentistUuid = resolvedDocIds.dentistTableId || null;
+                if (resolvedDocIds.userId) referralDoctorUserId = String(resolvedDocIds.userId).trim();
                 const docRow = await Dentist.findById(resolvedDentistUuid || rawDocId);
                 if (docRow) {
                     if (!resolvedDentistUuid && docRow.id) resolvedDentistUuid = docRow.id;
+                    if (!referralDoctorUserId && docRow.user_id) referralDoctorUserId = String(docRow.user_id).trim();
+                    if (docRow.users?.email || docRow.email) referralDoctorEmail = String(docRow.users?.email || docRow.email || '').trim();
                     if (!resolvedSpecialty) resolvedSpecialty = String(docRow.speciality || docRow.specialty || '').trim();
                     if (!resolvedDepartment) resolvedDepartment = String(docRow.department || '').trim();
                     if (!resolvedDoctorName) resolvedDoctorName = docRow.users?.name || docRow.name || '';
                     if (!resolvedDoctorQualification) resolvedDoctorQualification = docRow.qualifications || docRow.qualification || '';
                 }
             } catch (_) {}
+        }
+
+        const initialSharedWithClinics = [];
+        const cleanDestClinicId = String(clinicId || '').trim();
+        if (cleanReferralId && cleanDestClinicId) {
+            initialSharedWithClinics.push({
+                clinicId: cleanDestClinicId,
+                clinicName: String(clinicName || hospitalOrLabName || 'Receiving Clinic').trim(),
+                sharedAt: new Date().toISOString(),
+                status: 'Active',
+                source: 'referral_attachment',
+                referralId: cleanReferralId
+            });
+        }
+        const initialSharedWith = [];
+        if (cleanReferralId && (resolvedDentistUuid || rawDocId || referralDoctorUserId)) {
+            initialSharedWith.push({
+                doctorId: String(resolvedDentistUuid || rawDocId || '').trim(),
+                doctorUserId: referralDoctorUserId,
+                doctorEmail: referralDoctorEmail,
+                doctorName: resolvedDoctorName || 'Receiving Doctor',
+                sharedAt: new Date().toISOString(),
+                status: 'Active',
+                source: 'referral_attachment',
+                referralId: cleanReferralId
+            });
         }
 
         const cleanSections = (clinicalSections && typeof clinicalSections === 'object' && !Array.isArray(clinicalSections))
@@ -715,6 +816,7 @@ exports.createRecord = async (req, res) => {
             category: effectiveCategory,
             dentistId: resolvedDentistUuid || rawDocId || '',
             appointmentId: appointmentId ? String(appointmentId).trim() : '',
+            referralId: cleanReferralId,
             specialty: resolvedSpecialty,
             department: resolvedDepartment,
             diagnosis: String(diagnosis || cleanTitle).trim(),
@@ -742,8 +844,8 @@ exports.createRecord = async (req, res) => {
             storageProvider: storageProvider || 'supabase',
             uploadedAt: nowIso,
             updatedAt: nowIso,
-            sharedWith: [],
-            sharedWithClinics: [],
+            sharedWith: initialSharedWith,
+            sharedWithClinics: initialSharedWithClinics,
             shareAuditLog: []
         };
 
@@ -1580,6 +1682,103 @@ exports.revokeClinicRecordShare = async (req, res) => {
     } catch (err) {
         console.error('Revoke Clinic Share Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to revoke clinic sharing permission.' });
+    }
+};
+
+// 11. LIST AUTHORIZED ATTACHMENTS FOR A SPECIFIC REFERRAL (Patient Owner, Receiving Doctor/Clinic, or Main Admin ONLY)
+exports.getReferralAttachments = async (req, res) => {
+    const referralId = String(req.params?.referralId || '').trim();
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to view referral attachments.'
+            });
+        }
+        if (!referralId) {
+            return res.status(400).json({ success: false, message: 'referralId is required.' });
+        }
+
+        const { PatientReferral } = require('../models/Schemas');
+        const refRow = await PatientReferral.findById(referralId).catch(() => null);
+        if (!refRow) {
+            return res.status(404).json({ success: false, message: 'Referral not found.' });
+        }
+
+        const requesterId = String(req.user.id).trim();
+        const requesterRole = normalizeCallerRole(req.user.role);
+        let isAuthorized = false;
+
+        if (isMainAdminRole(requesterRole)) {
+            isAuthorized = true;
+        } else if (requesterRole === 'patient') {
+            const resolvedRequesterUuid = await resolveUserUuid(requesterId);
+            const ownerCandidates = new Set(
+                [refRow.referrer_patient_id, refRow.referred_patient_id]
+                    .filter(Boolean)
+                    .map((v) => String(v).trim())
+            );
+            if (ownerCandidates.has(requesterId) || (resolvedRequesterUuid && ownerCandidates.has(String(resolvedRequesterUuid)))) {
+                isAuthorized = true;
+            }
+        } else if (isDoctorRole(requesterRole)) {
+            const docIdSet = await buildDoctorIdentifierSet(requesterId, req.user);
+            const refDocCandidates = [refRow.doctor_id, refRow.accepted_by_doctor_id]
+                .filter(Boolean)
+                .map((v) => String(v).trim().toLowerCase());
+            if (refDocCandidates.some((c) => docIdSet.has(c))) {
+                isAuthorized = true;
+            }
+        } else if (isClinicRole(requesterRole)) {
+            const clinicIdSet = await buildClinicIdentifierSet(requesterId, req.user);
+            const refClinicCandidates = [refRow.clinic_id, refRow.referring_clinic_id]
+                .filter(Boolean)
+                .map((v) => String(v).trim().toLowerCase());
+            if (refClinicCandidates.some((c) => clinicIdSet.has(c))) {
+                isAuthorized = true;
+            }
+        }
+
+        if (!isAuthorized) {
+            return res.status(403).json({
+                success: false,
+                authorized: false,
+                message: 'Access Denied: You are not authorized to view attachments for this referral.'
+            });
+        }
+
+        const allRecords = await MedicalRecord.find({}).catch(() => []);
+        const matched = [];
+        for (const r of (allRecords || [])) {
+            const f = formatRecord(r);
+            if (String(f.referralId || '').trim() === referralId) {
+                matched.push({
+                    id: f.id,
+                    referralId: f.referralId,
+                    title: f.title,
+                    category: f.category,
+                    fileName: f.fileName,
+                    fileType: f.fileType,
+                    mimeType: f.mimeType,
+                    fileSize: f.fileSize,
+                    uploadedAt: f.uploadedAt,
+                    patientName: f.patientName,
+                    doctorName: f.doctorName
+                });
+            }
+        }
+
+        matched.sort((a, b) => new Date(a.uploadedAt || 0).getTime() - new Date(b.uploadedAt || 0).getTime());
+
+        return res.json({
+            success: true,
+            referralId,
+            count: matched.length,
+            attachments: matched
+        });
+    } catch (err) {
+        console.error('Get Referral Attachments Error:', err.message);
+        return res.status(500).json({ success: false, message: 'Failed to load referral attachments.' });
     }
 };
 

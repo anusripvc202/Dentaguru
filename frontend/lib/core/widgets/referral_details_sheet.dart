@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/referral_model.dart';
+import '../services/api_service.dart';
 import '../services/patient_problem_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/clinic_directions_helper.dart';
@@ -738,6 +739,10 @@ class ReferralDetailsContent extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
 
+                // ── 5b. MEDICAL ATTACHMENTS (Authorized private storage access) ──
+                if (ref.id.trim().isNotEmpty)
+                  _ReferralAttachmentsSection(referralId: ref.id.trim()),
+
                 // ── 6. REFERRAL STATUS ──
                 _sectionHeader('REFERRAL STATUS'),
                 const SizedBox(height: 8),
@@ -1020,6 +1025,325 @@ class ReferralDetailsContent extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ReferralAttachmentsSection extends StatefulWidget {
+  final String referralId;
+  const _ReferralAttachmentsSection({required this.referralId});
+
+  @override
+  State<_ReferralAttachmentsSection> createState() =>
+      _ReferralAttachmentsSectionState();
+}
+
+class _ReferralAttachmentsSectionState extends State<_ReferralAttachmentsSection> {
+  bool _loading = true;
+  String? _error;
+  List<Map<String, dynamic>> _attachments = const [];
+  String? _openingRecordId;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReferralAttachmentsSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.referralId != widget.referralId) {
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final res = await ApiService().fetchReferralAttachments(widget.referralId);
+      if (!mounted) return;
+      if (res['success'] == true) {
+        final raw = res['attachments'] is List ? res['attachments'] as List : const [];
+        setState(() {
+          _attachments = raw
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+          _loading = false;
+          _error = null;
+        });
+      } else {
+        setState(() {
+          _loading = false;
+          _error = res['statusCode'] == 403 || res['statusCode'] == 401
+              ? null
+              : (res['message']?.toString() ?? 'Unable to load attachments.');
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = null;
+      });
+    }
+  }
+
+  String _formatSize(dynamic rawSize) {
+    final bytes = rawSize is int ? rawSize : (int.tryParse(rawSize?.toString() ?? '') ?? 0);
+    if (bytes <= 0) return '';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  Future<void> _openAttachment(Map<String, dynamic> att) async {
+    final recordId = (att['id'] ?? '').toString().trim();
+    if (recordId.isEmpty || _openingRecordId != null) return;
+    setState(() => _openingRecordId = recordId);
+
+    try {
+      final res = await ApiService().fetchRecordFileAccess(recordId);
+      if (!mounted) return;
+      setState(() => _openingRecordId = null);
+
+      final signedUrl = (res['signedUrl'] ?? '').toString().trim();
+      if (res['success'] != true || signedUrl.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              (res['message'] ?? 'Attachment is not accessible right now.').toString(),
+            ),
+            backgroundColor: AppTheme.gsRed,
+          ),
+        );
+        return;
+      }
+
+      final fileType = (att['fileType'] ?? '').toString().toUpperCase();
+      final mimeType = (att['mimeType'] ?? '').toString().toLowerCase();
+      final fileName = (att['fileName'] ?? att['title'] ?? 'Attachment').toString();
+      final isPdf = fileType == 'PDF' || mimeType.contains('pdf') || fileName.toLowerCase().endsWith('.pdf');
+
+      if (isPdf) {
+        final uri = Uri.tryParse(signedUrl);
+        if (uri != null) {
+          final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+          if (!launched && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Unable to open PDF viewer on this device.'),
+                backgroundColor: AppTheme.gsRed,
+              ),
+            );
+          }
+        }
+      } else {
+        await showDialog<void>(
+          context: context,
+          builder: (dCtx) => Dialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          fileName,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.gsNavy,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () => Navigator.of(dCtx).pop(),
+                      ),
+                    ],
+                  ),
+                ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(dCtx).size.height * 0.65,
+                  ),
+                  child: InteractiveViewer(
+                    child: Image.network(
+                      signedUrl,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          'Unable to preview this image.',
+                          style: TextStyle(color: Color(0xFF64748B)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _openingRecordId = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to open attachment right now.'),
+          backgroundColor: AppTheme.gsRed,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading || (_attachments.isEmpty && _error == null)) {
+      return const SizedBox.shrink();
+    }
+
+    return Column(
+      key: const Key('referral_section_attachments'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'MEDICAL ATTACHMENTS (${_attachments.length})',
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.5,
+            color: Color(0xFF64748B),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: _error != null
+              ? Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _error!,
+                        style: const TextStyle(fontSize: 12, color: AppTheme.gsRed),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _load,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                )
+              : Column(
+                  children: _attachments.map((att) {
+                    final id = (att['id'] ?? '').toString();
+                    final fileName = (att['fileName'] ?? att['title'] ?? 'Medical File').toString();
+                    final fileType = (att['fileType'] ?? '').toString().toUpperCase();
+                    final isPdf = fileType == 'PDF' || fileName.toLowerCase().endsWith('.pdf');
+                    final sizeStr = _formatSize(att['fileSize']);
+                    final isOpening = _openingRecordId == id;
+
+                    return Container(
+                      key: Key('referral_attachment_row_$id'),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: isPdf ? const Color(0xFFFEF2F2) : const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            alignment: Alignment.center,
+                            child: Icon(
+                              isPdf ? Icons.picture_as_pdf_rounded : Icons.image_outlined,
+                              size: 18,
+                              color: isPdf ? AppTheme.gsRed : AppTheme.gsNavy,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  fileName,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF0F172A),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  [
+                                    if (fileType.isNotEmpty) fileType,
+                                    if (sizeStr.isNotEmpty) sizeStr,
+                                  ].join(' • '),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xFF64748B),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          TextButton(
+                            key: Key('referral_attachment_open_btn_$id'),
+                            onPressed: isOpening ? null : () => _openAttachment(att),
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppTheme.gsNavy,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            ),
+                            child: isOpening
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : Text(
+                                    isPdf ? 'Open PDF' : 'View',
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                                  ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+        ),
+        const SizedBox(height: 14),
+      ],
     );
   }
 }

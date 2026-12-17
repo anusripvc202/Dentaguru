@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
 
 /// Responsive Clinic/Hospital "Refer Patient" modal bottom sheet.
@@ -58,6 +61,14 @@ class ClinicReferPatientSheet extends StatefulWidget {
     );
   }
 
+  /// Optional test hooks for deterministic Gallery / Camera / PDF attachment testing.
+  @visibleForTesting
+  static Future<List<PickedRecordFile>> Function()? debugPickGalleryOverride;
+  @visibleForTesting
+  static Future<PickedRecordFile?> Function()? debugPickCameraOverride;
+  @visibleForTesting
+  static Future<PickedRecordFile?> Function()? debugPickPdfOverride;
+
   @override
   State<ClinicReferPatientSheet> createState() => _ClinicReferPatientSheetState();
 }
@@ -67,6 +78,18 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
   final TextEditingController _destSearchCtrl = TextEditingController();
   final TextEditingController _reasonCtrl = TextEditingController();
   final TextEditingController _notesCtrl = TextEditingController();
+
+  // Patient Mode: 'existing' (associated clinic patients) | 'new' (new / unregistered patient)
+  String _patientMode = 'existing';
+  final TextEditingController _newPatientNameCtrl = TextEditingController();
+  final TextEditingController _newPatientMobileCtrl = TextEditingController();
+  final TextEditingController _newPatientAgeCtrl = TextEditingController();
+  final TextEditingController _newPatientCityCtrl = TextEditingController();
+  final TextEditingController _newPatientPincodeCtrl = TextEditingController();
+  String _newPatientGender = '';
+  String? _newPatientNameError;
+  String? _newPatientMobileError;
+  String? _newPatientPincodeError;
 
   bool _isLoadingPatients = true;
   String? _patientError;
@@ -87,6 +110,18 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
   Timer? _destDebounce;
   Timer? _patientDebounce;
 
+  // Medical Attachments (Optional, max 5 total across Gallery, Camera & PDF)
+  static const int _maxAttachments = 5;
+  static const Set<String> _allowedImageExtensions = {'jpg', 'jpeg', 'png'};
+  final ImagePicker _imagePicker = ImagePicker();
+  final List<PickedRecordFile> _attachments = [];
+  String? _attachmentError;
+
+  // Safe retry state: prevents duplicate referrals if an attachment upload fails
+  String? _pendingReferralDbId;
+  final Set<String> _uploadedAttachmentFingerprints = {};
+  bool _hasPendingUploadRetry = false;
+
   @override
   void initState() {
     super.initState();
@@ -101,6 +136,11 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
     _destSearchCtrl.dispose();
     _reasonCtrl.dispose();
     _notesCtrl.dispose();
+    _newPatientNameCtrl.dispose();
+    _newPatientMobileCtrl.dispose();
+    _newPatientAgeCtrl.dispose();
+    _newPatientCityCtrl.dispose();
+    _newPatientPincodeCtrl.dispose();
     super.dispose();
   }
 
@@ -199,17 +239,258 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
     return '${now.day.toString().padLeft(2, '0')} ${months[now.month - 1]} ${now.year}';
   }
 
+  String _attachmentFingerprint(PickedRecordFile file) =>
+      '${file.name.trim().toLowerCase()}|${file.sizeBytes}|${file.extension.toLowerCase()}';
+
+  String _formatFileSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  void _setAttachmentError(String message) {
+    if (!mounted) return;
+    setState(() => _attachmentError = message);
+  }
+
+  bool _tryAddAttachment(PickedRecordFile file, {required bool expectPdf}) {
+    if (_attachments.length >= _maxAttachments) {
+      _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+      return false;
+    }
+    final ext = file.extension.trim().toLowerCase().replaceAll('.', '');
+    if (expectPdf) {
+      if (ext != 'pdf') {
+        _setAttachmentError('Only PDF files are supported for the PDF button.');
+        return false;
+      }
+    } else if (!_allowedImageExtensions.contains(ext)) {
+      _setAttachmentError('Unsupported image format (${file.name}). Please select JPG, JPEG, or PNG.');
+      return false;
+    }
+    if (file.sizeBytes <= 0 || file.bytes.isEmpty) {
+      _setAttachmentError('Selected file "${file.name}" is empty.');
+      return false;
+    }
+    if (file.sizeBytes > RecordFileHelper.maxFileSizeBytes) {
+      _setAttachmentError('"${file.name}" exceeds the 20 MB maximum file size limit.');
+      return false;
+    }
+    final fp = _attachmentFingerprint(file);
+    if (_attachments.any((a) => _attachmentFingerprint(a) == fp)) {
+      _setAttachmentError('"${file.name}" is already attached.');
+      return false;
+    }
+    setState(() {
+      _attachmentError = null;
+      _attachments.add(file);
+    });
+    return true;
+  }
+
+  Future<void> _pickFromGallery() async {
+    if (_isSubmitting) return;
+    if (_attachments.length >= _maxAttachments) {
+      _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+      return;
+    }
+    try {
+      final override = ClinicReferPatientSheet.debugPickGalleryOverride;
+      if (override != null) {
+        final picked = await override();
+        if (!mounted) return;
+        for (final f in picked) {
+          if (_attachments.length >= _maxAttachments) {
+            _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+            break;
+          }
+          _tryAddAttachment(f, expectPdf: false);
+        }
+        return;
+      }
+
+      final remaining = _maxAttachments - _attachments.length;
+      if (remaining > 1) {
+        try {
+          final images = await _imagePicker.pickMultiImage(
+            imageQuality: 85,
+            maxWidth: 1600,
+          );
+          if (images.isNotEmpty) {
+            for (final img in images.take(remaining)) {
+              await _processAndAddXFile(img);
+            }
+            if (images.length > remaining) {
+              _setAttachmentError('Maximum $_maxAttachments attachments allowed. Extra files were skipped.');
+            }
+            return;
+          }
+        } catch (_) {}
+      }
+
+      final single = await _imagePicker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1600,
+      );
+      if (single != null) {
+        await _processAndAddXFile(single);
+      }
+    } catch (e) {
+      _setAttachmentError('Unable to select image from gallery: $e');
+    }
+  }
+
+  Future<void> _pickFromCamera() async {
+    if (_isSubmitting) return;
+    if (_attachments.length >= _maxAttachments) {
+      _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+      return;
+    }
+    try {
+      final override = ClinicReferPatientSheet.debugPickCameraOverride;
+      if (override != null) {
+        final picked = await override();
+        if (!mounted || picked == null) return;
+        _tryAddAttachment(picked, expectPdf: false);
+        return;
+      }
+
+      final photo = await _imagePicker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 85,
+        maxWidth: 1600,
+      );
+      if (photo != null) {
+        await _processAndAddXFile(photo);
+      }
+    } catch (_) {
+      _setAttachmentError('Unable to capture photo with camera. Please check camera permission.');
+    }
+  }
+
+  Future<void> _pickPdf() async {
+    if (_isSubmitting) return;
+    if (_attachments.length >= _maxAttachments) {
+      _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+      return;
+    }
+    try {
+      final override = ClinicReferPatientSheet.debugPickPdfOverride;
+      if (override != null) {
+        final picked = await override();
+        if (!mounted || picked == null) return;
+        _tryAddAttachment(picked, expectPdf: true);
+        return;
+      }
+
+      final file = await RecordFileHelper.pickRecordFile();
+      if (!mounted || file == null) return;
+      final validationError = RecordFileHelper.validatePickedFile(file);
+      if (validationError != null) {
+        _setAttachmentError(validationError);
+        return;
+      }
+      _tryAddAttachment(file, expectPdf: true);
+    } catch (e) {
+      _setAttachmentError('Unable to select PDF document: $e');
+    }
+  }
+
+  Future<void> _processAndAddXFile(XFile xfile) async {
+    final bytes = await xfile.readAsBytes();
+    if (!mounted) return;
+    final name = xfile.name.trim().isNotEmpty
+        ? xfile.name.trim()
+        : 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    final rawExt = RecordFileHelper.extractExtension(name, mimeType: xfile.mimeType);
+    final ext = rawExt.isNotEmpty ? rawExt : 'JPG';
+    final picked = PickedRecordFile(
+      name: name,
+      extension: ext,
+      mimeType: xfile.mimeType ?? (ext.toLowerCase() == 'png' ? 'image/png' : 'image/jpeg'),
+      sizeBytes: bytes.length,
+      bytes: bytes,
+    );
+    _tryAddAttachment(picked, expectPdf: false);
+  }
+
+  void _removeAttachment(int index) {
+    if (_isSubmitting) return;
+    if (index < 0 || index >= _attachments.length) return;
+    setState(() {
+      _attachments.removeAt(index);
+      _attachmentError = null;
+    });
+  }
+
+  String _normalizeIndianMobile10(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final digits = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.length == 12 && digits.startsWith('91')) {
+      return digits.substring(2);
+    }
+    if (digits.length == 11 && digits.startsWith('0')) {
+      return digits.substring(1);
+    }
+    if (digits.length == 10) {
+      return digits;
+    }
+    return '';
+  }
+
   Future<void> _submitReferral() async {
     final reason = _reasonCtrl.text.trim();
     final notes = _notesCtrl.text.trim();
+    final isNewPatient = _patientMode == 'new';
+
+    String newName = '';
+    String newMobile10 = '';
+    String newAge = '';
+    String newCity = '';
+    String newPincode = '';
+    String? nameErr;
+    String? mobileErr;
+    String? pinErr;
+
+    if (isNewPatient) {
+      newName = _newPatientNameCtrl.text.trim();
+      newMobile10 = _normalizeIndianMobile10(_newPatientMobileCtrl.text);
+      newAge = _newPatientAgeCtrl.text.trim();
+      newCity = _newPatientCityCtrl.text.trim();
+      newPincode = _newPatientPincodeCtrl.text.trim();
+
+      if (newName.isEmpty) {
+        nameErr = 'Patient full name is required.';
+      } else if (newName.length < 2) {
+        nameErr = 'Enter at least 2 characters.';
+      }
+      if (_newPatientMobileCtrl.text.trim().isEmpty) {
+        mobileErr = 'Mobile number is required.';
+      } else if (!RegExp(r'^[6-9]\d{9}$').hasMatch(newMobile10)) {
+        mobileErr = 'Enter a valid 10-digit Indian mobile number.';
+      }
+      if (newPincode.isNotEmpty && !RegExp(r'^\d{6}$').hasMatch(newPincode)) {
+        pinErr = 'Enter a valid 6-digit pincode.';
+      }
+    }
 
     setState(() {
       _reasonError = reason.isEmpty ? 'Referral Reason is required.' : null;
+      _newPatientNameError = nameErr;
+      _newPatientMobileError = mobileErr;
+      _newPatientPincodeError = pinErr;
       _submitError = null;
+      _attachmentError = null;
     });
 
-    if (_selectedPatient == null) {
-      setState(() => _submitError = 'Please select a patient from your clinic.');
+    if (isNewPatient) {
+      if (nameErr != null || mobileErr != null || pinErr != null) {
+        return;
+      }
+    } else if (_selectedPatient == null) {
+      setState(() => _submitError = 'Please select a patient from your clinic or switch to New Patient.');
       return;
     }
     if (_selectedDestination == null) {
@@ -226,61 +507,131 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
     });
 
     try {
-      final pat = _selectedPatient!;
+      final pat = isNewPatient ? const <String, dynamic>{} : _selectedPatient!;
       final dest = _selectedDestination!;
       final isClinicDest = _destinationMode == 'clinic';
       final sessionUserId = (SessionService().currentSession?.userId ?? '').trim();
       final referrerId = sessionUserId.isNotEmpty ? sessionUserId : widget.clinicId;
+      final targetDoctorId = isClinicDest ? '' : (dest['id'] ?? '').toString().trim();
+      final targetClinicId = isClinicDest
+          ? (dest['id'] ?? dest['clinicId'] ?? '').toString().trim()
+          : (dest['clinicId'] ?? '').toString().trim();
+      final patId = isNewPatient ? '' : (pat['id'] ?? pat['patientId'] ?? '').toString().trim();
+      final patName = isNewPatient ? newName : (pat['name'] ?? '').toString().trim();
+      final patMobile = isNewPatient ? newMobile10 : (pat['phone'] ?? '').toString().trim();
+      final patAge = isNewPatient ? newAge : (pat['age'] ?? '').toString().trim();
+      final patGender = isNewPatient ? _newPatientGender : (pat['gender'] ?? '').toString().trim();
+      final patCity = isNewPatient ? newCity : (pat['city'] ?? '').toString().trim();
+      final patPincode = isNewPatient ? newPincode : (pat['pincode'] ?? '').toString().trim();
+      final patLocation = isNewPatient ? newCity : (pat['address'] ?? pat['city'] ?? '').toString().trim();
 
-      final res = await PatientProblemService().submitPatientReferral(
-        referredPatientId: (pat['id'] ?? pat['patientId'] ?? '').toString().trim(),
-        referredPatientName: (pat['name'] ?? '').toString().trim(),
-        referredPatientMobile: (pat['phone'] ?? '').toString().trim(),
-        referredPatientAge: (pat['age'] ?? '').toString().trim(),
-        referredPatientGender: (pat['gender'] ?? '').toString().trim(),
-        referredPatientCity: (pat['city'] ?? '').toString().trim(),
-        referredPatientPincode: (pat['pincode'] ?? '').toString().trim(),
-        referredPatientLocation: (pat['address'] ?? pat['city'] ?? '').toString().trim(),
-        requiredSpecialist: isClinicDest
-            ? 'Clinic Referral'
-            : (dest['specialty'] ?? dest['speciality'] ?? 'Specialist Consultation').toString().trim(),
-        clinicalComplaint: notes.isNotEmpty ? '$reason | Notes: $notes' : reason,
-        referralReason: reason,
-        notes: notes,
-        doctorId: isClinicDest ? '' : (dest['id'] ?? '').toString().trim(),
-        clinicId: isClinicDest
-            ? (dest['id'] ?? dest['clinicId'] ?? '').toString().trim()
-            : (dest['clinicId'] ?? '').toString().trim(),
-        referrerPatientId: referrerId,
-        doctorName: isClinicDest ? null : (dest['name'] ?? '').toString().trim(),
-        doctorClinicName: (dest['clinicName'] ?? '').toString().trim(),
-        doctorLocation: (dest['clinicAddress'] ?? dest['location'] ?? '').toString().trim(),
-        doctorCity: (dest['city'] ?? '').toString().trim(),
-        doctorPincode: (dest['pincode'] ?? '').toString().trim(),
-        doctorPhone: (dest['phone'] ?? '').toString().trim(),
-        autoCreateReferredPatient: false,
-      );
+      // Step 1: Create referral ONCE (reused on attachment upload retry to avoid duplicates)
+      if (_pendingReferralDbId == null) {
+        final res = await PatientProblemService().submitPatientReferral(
+          referredPatientId: patId,
+          referredPatientName: patName,
+          referredPatientMobile: patMobile,
+          referredPatientAge: patAge,
+          referredPatientGender: patGender,
+          referredPatientCity: patCity,
+          referredPatientPincode: patPincode,
+          referredPatientLocation: patLocation,
+          requiredSpecialist: isClinicDest
+              ? 'Clinic Referral'
+              : (dest['specialty'] ?? dest['speciality'] ?? 'Specialist Consultation').toString().trim(),
+          clinicalComplaint: notes.isNotEmpty ? '$reason | Notes: $notes' : reason,
+          referralReason: reason,
+          notes: notes,
+          doctorId: targetDoctorId,
+          clinicId: targetClinicId,
+          referrerPatientId: referrerId,
+          doctorName: isClinicDest ? null : (dest['name'] ?? '').toString().trim(),
+          doctorClinicName: (dest['clinicName'] ?? '').toString().trim(),
+          doctorLocation: (dest['clinicAddress'] ?? dest['location'] ?? '').toString().trim(),
+          doctorCity: (dest['city'] ?? '').toString().trim(),
+          doctorPincode: (dest['pincode'] ?? '').toString().trim(),
+          doctorPhone: (dest['phone'] ?? '').toString().trim(),
+          autoCreateReferredPatient: false,
+        );
+
+        if (!mounted) return;
+        if (res['success'] != true) {
+          setState(() {
+            _isSubmitting = false;
+            _submitError = res['message']?.toString() ?? 'Failed to submit referral. Please try again.';
+          });
+          return;
+        }
+
+        final createdDbId = (res['referral'] is Map
+                ? (res['referral']['id'] ?? '').toString()
+                : (res['referralId'] ?? '').toString())
+            .trim();
+        _pendingReferralDbId =
+            createdDbId.isNotEmpty ? createdDbId : 'REF-${DateTime.now().millisecondsSinceEpoch}';
+      }
+
+      // Step 2: Upload any pending medical attachments associated with `_pendingReferralDbId`
+      if (_attachments.isNotEmpty) {
+        final uploadOwnerPatientId = patId.isNotEmpty ? patId : referrerId;
+        final failedNames = <String>[];
+        for (final att in _attachments) {
+          final fp = _attachmentFingerprint(att);
+          if (_uploadedAttachmentFingerprints.contains(fp)) continue;
+          try {
+            final uploadRes = await ApiService().uploadPatientDentalRecord(
+              patientId: uploadOwnerPatientId,
+              patientName: patName,
+              title: 'Referral Document: ${att.name}',
+              category: att.isPdf ? 'Medical Report' : 'X-Ray / Scan',
+              description:
+                  'Clinic referral attachment from ${widget.clinicName}. Reason: $reason${notes.isNotEmpty ? ' | Notes: $notes' : ''}',
+              doctorId: targetDoctorId,
+              doctorName: isClinicDest ? '' : (dest['name'] ?? '').toString().trim(),
+              referralId: _pendingReferralDbId!,
+              destinationClinicId: targetClinicId,
+              hospitalOrLabName: (dest['clinicName'] ?? widget.clinicName).toString().trim(),
+              fileName: att.name,
+              fileType: att.extension,
+              fileSize: att.sizeBytes,
+              fileBytes: att.bytes,
+              mimeType: att.mimeType,
+            );
+            if (uploadRes['success'] == true) {
+              _uploadedAttachmentFingerprints.add(fp);
+            } else {
+              failedNames.add(att.name);
+            }
+          } catch (_) {
+            failedNames.add(att.name);
+          }
+        }
+
+        if (!mounted) return;
+        if (failedNames.isNotEmpty) {
+          setState(() {
+            _isSubmitting = false;
+            _hasPendingUploadRetry = true;
+            _submitError =
+                'Referral created, but ${failedNames.length} attachment(s) failed to upload (${failedNames.join(', ')}). Tap "Retry Upload" to upload without creating a duplicate referral.';
+          });
+          return;
+        }
+      }
 
       if (!mounted) return;
-      if (res['success'] == true) {
-        widget.onReferralSubmitted?.call();
-        Navigator.of(context).pop(true);
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text(
-              isClinicDest
-                  ? 'Patient referred to ${dest['clinicName'] ?? 'destination clinic'} successfully.'
-                  : 'Patient referred to ${dest['name'] ?? 'specialist doctor'} successfully.',
-            ),
-            backgroundColor: AppTheme.gsNavy,
+      widget.onReferralSubmitted?.call();
+      Navigator.of(context).pop(true);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            isClinicDest
+                ? 'Patient referred to ${dest['clinicName'] ?? 'destination clinic'} successfully.'
+                : 'Patient referred to ${dest['name'] ?? 'specialist doctor'} successfully.',
           ),
-        );
-      } else {
-        setState(() {
-          _isSubmitting = false;
-          _submitError = res['message']?.toString() ?? 'Failed to submit referral. Please try again.';
-        });
-      }
+          backgroundColor: AppTheme.gsNavy,
+        ),
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -379,9 +730,9 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // ── STEP 1: SELECT CLINIC PATIENT ──
+                      // ── STEP 1: SELECT EXISTING OR ENTER NEW PATIENT ──
                       const Text(
-                        '1. Select Patient (Your Clinic Only)',
+                        '1. Select Patient',
                         style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w800,
@@ -389,24 +740,57 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      TextField(
-                        key: const Key('clinic_refer_patient_search_input'),
-                        controller: _patientSearchCtrl,
-                        onChanged: _onPatientSearchChanged,
-                        decoration: InputDecoration(
-                          hintText: 'Search patient by name, patient ID, or phone',
-                          prefixIcon: const Icon(Icons.search_rounded, size: 20, color: Color(0xFF64748B)),
-                          suffixIcon: _patientSearchCtrl.text.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear_rounded, size: 18),
-                                  onPressed: () {
-                                    _patientSearchCtrl.clear();
-                                    _loadClinicPatients();
-                                  },
-                                )
-                              : null,
-                          filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _buildModeChip(
+                              key: const Key('clinic_refer_patient_mode_existing'),
+                              icon: Icons.people_outline_rounded,
+                              label: 'Existing Patient',
+                              selected: _patientMode == 'existing',
+                              onTap: () => setState(() {
+                                _patientMode = 'existing';
+                                _submitError = null;
+                              }),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _buildModeChip(
+                              key: const Key('clinic_refer_patient_mode_new'),
+                              icon: Icons.person_add_alt_1_outlined,
+                              label: 'New Patient',
+                              selected: _patientMode == 'new',
+                              onTap: () => setState(() {
+                                _patientMode = 'new';
+                                _submitError = null;
+                              }),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (_patientMode == 'new')
+                        _buildNewPatientForm()
+                      else ...[
+                        TextField(
+                          key: const Key('clinic_refer_patient_search_input'),
+                          controller: _patientSearchCtrl,
+                          onChanged: _onPatientSearchChanged,
+                          decoration: InputDecoration(
+                            hintText: 'Search patient by name, patient ID, or phone',
+                            prefixIcon: const Icon(Icons.search_rounded, size: 20, color: Color(0xFF64748B)),
+                            suffixIcon: _patientSearchCtrl.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear_rounded, size: 18),
+                                    onPressed: () {
+                                      _patientSearchCtrl.clear();
+                                      _loadClinicPatients();
+                                    },
+                                  )
+                                : null,
+                            filled: true,
+                            fillColor: const Color(0xFFF8FAFC),
                           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(14),
@@ -520,6 +904,7 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                             },
                           ),
                         ),
+                      ],
                       const SizedBox(height: 18),
 
                       // ── STEP 2: REFER TO (CLINIC OR DOCTOR) ──
@@ -772,9 +1157,13 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                             _summaryRow('Referring Clinic', clinicTitle),
                             _summaryRow(
                               'Patient',
-                              _selectedPatient != null
-                                  ? '${_selectedPatient!['name']} (${_selectedPatient!['phone'] ?? ''})'
-                                  : 'Not selected yet',
+                              _patientMode == 'new'
+                                  ? (_newPatientNameCtrl.text.trim().isNotEmpty
+                                      ? '${_newPatientNameCtrl.text.trim()}${_newPatientMobileCtrl.text.trim().isNotEmpty ? ' (${_newPatientMobileCtrl.text.trim()})' : ''}'
+                                      : 'Enter new patient details')
+                                  : (_selectedPatient != null
+                                      ? '${_selectedPatient!['name']} (${_selectedPatient!['phone'] ?? ''})'
+                                      : 'Not selected yet'),
                             ),
                             _summaryRow(
                               _destinationMode == 'clinic' ? 'Destination Clinic' : 'Destination Doctor',
@@ -849,6 +1238,8 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                           ),
                         ),
                       ),
+                      const SizedBox(height: 14),
+                      _buildAttachmentsSection(),
                       if (_submitError != null) ...[
                         const SizedBox(height: 10),
                         _buildInfoBanner(_submitError!, isError: true),
@@ -868,7 +1259,9 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                                 )
                               : const Icon(Icons.send_rounded, size: 18, color: Colors.white),
                           label: Text(
-                            _isSubmitting ? 'Submitting Referral...' : 'Submit Referral',
+                            _isSubmitting
+                                ? 'Submitting Referral...'
+                                : (_hasPendingUploadRetry ? 'Retry Upload' : 'Submit Referral'),
                             style: const TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w800,
@@ -965,6 +1358,379 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNewPatientForm() {
+    InputDecoration dec(String hint, {String? errorText}) => InputDecoration(
+          hintText: hint,
+          errorText: errorText,
+          filled: true,
+          fillColor: Colors.white,
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+          ),
+        );
+
+    return Container(
+      key: const Key('clinic_refer_new_patient_form'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          RichText(
+            text: const TextSpan(
+              text: 'Patient Full Name ',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+              children: [TextSpan(text: '*', style: TextStyle(color: AppTheme.gsRed))],
+            ),
+          ),
+          const SizedBox(height: 5),
+          TextField(
+            key: const Key('clinic_refer_new_patient_name'),
+            controller: _newPatientNameCtrl,
+            textCapitalization: TextCapitalization.words,
+            onChanged: (_) {
+              setState(() {
+                if (_newPatientNameError != null) _newPatientNameError = null;
+              });
+            },
+            decoration: dec('Enter patient full name', errorText: _newPatientNameError),
+          ),
+          const SizedBox(height: 10),
+          RichText(
+            text: const TextSpan(
+              text: 'Mobile Number ',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+              children: [TextSpan(text: '*', style: TextStyle(color: AppTheme.gsRed))],
+            ),
+          ),
+          const SizedBox(height: 5),
+          TextField(
+            key: const Key('clinic_refer_new_patient_mobile'),
+            controller: _newPatientMobileCtrl,
+            keyboardType: TextInputType.phone,
+            onChanged: (_) {
+              setState(() {
+                if (_newPatientMobileError != null) _newPatientMobileError = null;
+              });
+            },
+            decoration: dec('e.g. 9876543210 or +91 9876543210', errorText: _newPatientMobileError),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Age (Optional)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(height: 4),
+                    TextField(
+                      key: const Key('clinic_refer_new_patient_age'),
+                      controller: _newPatientAgeCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(3),
+                      ],
+                      decoration: dec('e.g. 34'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Gender (Optional)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(height: 4),
+                    DropdownButtonFormField<String>(
+                      key: const Key('clinic_refer_new_patient_gender'),
+                      initialValue: _newPatientGender.isEmpty ? null : _newPatientGender,
+                      isExpanded: true,
+                      decoration: dec('Select'),
+                      items: const [
+                        DropdownMenuItem(value: 'Male', child: Text('Male')),
+                        DropdownMenuItem(value: 'Female', child: Text('Female')),
+                        DropdownMenuItem(value: 'Other', child: Text('Other')),
+                      ],
+                      onChanged: (val) => setState(() => _newPatientGender = val ?? ''),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'City (Optional)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(height: 4),
+                    TextField(
+                      key: const Key('clinic_refer_new_patient_city'),
+                      controller: _newPatientCityCtrl,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: dec('e.g. Warangal'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Pincode (Optional)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(height: 4),
+                    TextField(
+                      key: const Key('clinic_refer_new_patient_pincode'),
+                      controller: _newPatientPincodeCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(6),
+                      ],
+                      onChanged: (_) {
+                        if (_newPatientPincodeError != null) {
+                          setState(() => _newPatientPincodeError = null);
+                        }
+                      },
+                      decoration: dec('e.g. 506001', errorText: _newPatientPincodeError),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAttachmentsSection() {
+    return Column(
+      key: const Key('clinic_refer_attachments_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'ATTACH PHOTOS, X-RAYS OR REPORTS (OPTIONAL) (${_attachments.length}/$_maxAttachments)',
+          key: const Key('clinic_refer_attachments_heading'),
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.3,
+            color: Color(0xFF475569),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: _buildAttachmentPillButton(
+                key: const Key('clinic_refer_gallery_btn'),
+                label: 'Gallery',
+                icon: Icons.photo_outlined,
+                onTap: _pickFromGallery,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _buildAttachmentPillButton(
+                key: const Key('clinic_refer_camera_btn'),
+                label: 'Camera',
+                icon: Icons.camera_alt_outlined,
+                onTap: _pickFromCamera,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _buildAttachmentPillButton(
+                key: const Key('clinic_refer_pdf_btn'),
+                label: 'PDF',
+                icon: Icons.picture_as_pdf_outlined,
+                onTap: _pickPdf,
+              ),
+            ),
+          ],
+        ),
+        if (_attachmentError != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _attachmentError!,
+            key: const Key('clinic_refer_attachment_error'),
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.gsRed,
+            ),
+          ),
+        ],
+        if (_attachments.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Column(
+            children: _attachments.asMap().entries.map((entry) {
+              return _buildAttachmentPreviewTile(entry.value, entry.key);
+            }).toList(),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildAttachmentPillButton({
+    required Key key,
+    required String label,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    final disabled = _isSubmitting;
+    return Material(
+      color: const Color(0xFFF8FAFC),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        key: key,
+        onTap: disabled ? null : onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: const Color(0xFF334155)),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF1E293B),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAttachmentPreviewTile(PickedRecordFile file, int index) {
+    final isPdf = file.isPdf;
+    final uploaded = _uploadedAttachmentFingerprints.contains(_attachmentFingerprint(file));
+    return Container(
+      key: Key('clinic_refer_attachment_item_$index'),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: uploaded ? const Color(0xFFA7F3D0) : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: isPdf
+                ? Container(
+                    width: 36,
+                    height: 36,
+                    color: const Color(0xFFFEF2F2),
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      Icons.picture_as_pdf_rounded,
+                      size: 20,
+                      color: AppTheme.gsRed,
+                    ),
+                  )
+                : Image.memory(
+                    file.bytes,
+                    width: 36,
+                    height: 36,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => Container(
+                      width: 36,
+                      height: 36,
+                      color: const Color(0xFFE2E8F0),
+                      alignment: Alignment.center,
+                      child: const Icon(Icons.image_outlined, size: 18, color: AppTheme.gsNavy),
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  file.name,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.textDark,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${file.extension.toUpperCase()} • ${_formatFileSize(file.sizeBytes)}${uploaded ? ' • Uploaded' : ''}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: uploaded ? const Color(0xFF047857) : const Color(0xFF64748B),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: Key('clinic_refer_remove_attachment_$index'),
+            tooltip: 'Remove attachment',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            onPressed: _isSubmitting ? null : () => _removeAttachment(index),
+            icon: const Icon(Icons.close_rounded, size: 17, color: Color(0xFF64748B)),
           ),
         ],
       ),

@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/referral_model.dart';
+import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/record_file_helper.dart';
 import 'referred_patients_sheet.dart';
 
 /// Scrollable Refer a Friend dialog launched directly from a Favourite Doctor card.
@@ -33,6 +36,14 @@ class FavouriteDoctorReferDialog extends StatefulWidget {
     );
   }
 
+  /// Optional test hooks for deterministic Gallery / Camera / PDF attachment testing.
+  @visibleForTesting
+  static Future<List<PickedRecordFile>> Function()? debugPickGalleryOverride;
+  @visibleForTesting
+  static Future<PickedRecordFile?> Function()? debugPickCameraOverride;
+  @visibleForTesting
+  static Future<PickedRecordFile?> Function()? debugPickPdfOverride;
+
   @override
   State<FavouriteDoctorReferDialog> createState() => _FavouriteDoctorReferDialogState();
 }
@@ -50,6 +61,21 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
   String? _errorMessage;
   PatientReferral? _createdReferral;
   String? _createdReferralId;
+
+  // Medical Attachments (Optional, max 5 total across Gallery, Camera & PDF)
+  static const int _maxAttachments = 5;
+  static const Set<String> _allowedImageExtensions = {'jpg', 'jpeg', 'png'};
+  final ImagePicker _imagePicker = ImagePicker();
+  final List<PickedRecordFile> _attachments = [];
+  String? _attachmentError;
+
+  // Safe retry state: if referral creation succeeds but an attachment upload fails,
+  // retry reuses `_pendingReferralDbId` without creating a duplicate referral.
+  String? _pendingReferralDbId;
+  String? _pendingDisplayReferralId;
+  PatientReferral? _pendingCreatedReferral;
+  final Set<String> _uploadedAttachmentFingerprints = {};
+  bool _hasPendingUploadRetry = false;
 
   @override
   void dispose() {
@@ -121,6 +147,193 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
     return null;
   }
 
+  String _attachmentFingerprint(PickedRecordFile file) =>
+      '${file.name.trim().toLowerCase()}|${file.sizeBytes}|${file.extension.toLowerCase()}';
+
+  String _formatFileSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  void _setAttachmentError(String message) {
+    if (!mounted) return;
+    setState(() => _attachmentError = message);
+  }
+
+  bool _tryAddAttachment(PickedRecordFile file, {required bool expectPdf}) {
+    if (_attachments.length >= _maxAttachments) {
+      _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+      return false;
+    }
+    final ext = file.extension.trim().toLowerCase().replaceAll('.', '');
+    if (expectPdf) {
+      if (ext != 'pdf') {
+        _setAttachmentError('Only PDF files are supported for the PDF button.');
+        return false;
+      }
+    } else if (!_allowedImageExtensions.contains(ext)) {
+      _setAttachmentError('Unsupported image format (${file.name}). Please select JPG, JPEG, or PNG.');
+      return false;
+    }
+    if (file.sizeBytes <= 0 || file.bytes.isEmpty) {
+      _setAttachmentError('Selected file "${file.name}" is empty.');
+      return false;
+    }
+    if (file.sizeBytes > RecordFileHelper.maxFileSizeBytes) {
+      _setAttachmentError('"${file.name}" exceeds the 20 MB maximum file size limit.');
+      return false;
+    }
+    final fp = _attachmentFingerprint(file);
+    if (_attachments.any((a) => _attachmentFingerprint(a) == fp)) {
+      _setAttachmentError('"${file.name}" is already attached.');
+      return false;
+    }
+    setState(() {
+      _attachmentError = null;
+      _attachments.add(file);
+    });
+    return true;
+  }
+
+  Future<void> _pickFromGallery() async {
+    if (_isSubmitting) return;
+    if (_attachments.length >= _maxAttachments) {
+      _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+      return;
+    }
+    try {
+      final override = FavouriteDoctorReferDialog.debugPickGalleryOverride;
+      if (override != null) {
+        final picked = await override();
+        if (!mounted) return;
+        for (final f in picked) {
+          if (_attachments.length >= _maxAttachments) {
+            _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+            break;
+          }
+          _tryAddAttachment(f, expectPdf: false);
+        }
+        return;
+      }
+
+      final remaining = _maxAttachments - _attachments.length;
+      if (remaining > 1) {
+        try {
+          final images = await _imagePicker.pickMultiImage(
+            imageQuality: 85,
+            maxWidth: 1600,
+          );
+          if (images.isNotEmpty) {
+            for (final img in images.take(remaining)) {
+              await _processAndAddXFile(img);
+            }
+            if (images.length > remaining) {
+              _setAttachmentError('Maximum $_maxAttachments attachments allowed. Extra files were skipped.');
+            }
+            return;
+          }
+        } catch (_) {
+          // Fall back to single image picker on platforms without multi-image support.
+        }
+      }
+
+      final single = await _imagePicker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1600,
+      );
+      if (single != null) {
+        await _processAndAddXFile(single);
+      }
+    } catch (e) {
+      _setAttachmentError('Unable to select image from gallery: $e');
+    }
+  }
+
+  Future<void> _pickFromCamera() async {
+    if (_isSubmitting) return;
+    if (_attachments.length >= _maxAttachments) {
+      _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+      return;
+    }
+    try {
+      final override = FavouriteDoctorReferDialog.debugPickCameraOverride;
+      if (override != null) {
+        final picked = await override();
+        if (!mounted || picked == null) return;
+        _tryAddAttachment(picked, expectPdf: false);
+        return;
+      }
+
+      final photo = await _imagePicker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 85,
+        maxWidth: 1600,
+      );
+      if (photo != null) {
+        await _processAndAddXFile(photo);
+      }
+    } catch (e) {
+      _setAttachmentError('Unable to capture photo with camera. Please check camera permission.');
+    }
+  }
+
+  Future<void> _pickPdf() async {
+    if (_isSubmitting) return;
+    if (_attachments.length >= _maxAttachments) {
+      _setAttachmentError('Maximum $_maxAttachments attachments allowed per referral.');
+      return;
+    }
+    try {
+      final override = FavouriteDoctorReferDialog.debugPickPdfOverride;
+      if (override != null) {
+        final picked = await override();
+        if (!mounted || picked == null) return;
+        _tryAddAttachment(picked, expectPdf: true);
+        return;
+      }
+
+      final file = await RecordFileHelper.pickRecordFile();
+      if (!mounted || file == null) return;
+      final validationError = RecordFileHelper.validatePickedFile(file);
+      if (validationError != null) {
+        _setAttachmentError(validationError);
+        return;
+      }
+      _tryAddAttachment(file, expectPdf: true);
+    } catch (e) {
+      _setAttachmentError('Unable to select PDF document: $e');
+    }
+  }
+
+  Future<void> _processAndAddXFile(XFile xfile) async {
+    final bytes = await xfile.readAsBytes();
+    if (!mounted) return;
+    final name = xfile.name.trim().isNotEmpty
+        ? xfile.name.trim()
+        : 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    final rawExt = RecordFileHelper.extractExtension(name, mimeType: xfile.mimeType);
+    final ext = rawExt.isNotEmpty ? rawExt : 'JPG';
+    final picked = PickedRecordFile(
+      name: name,
+      extension: ext,
+      mimeType: xfile.mimeType ?? (ext.toLowerCase() == 'png' ? 'image/png' : 'image/jpeg'),
+      sizeBytes: bytes.length,
+      bytes: bytes,
+    );
+    _tryAddAttachment(picked, expectPdf: false);
+  }
+
+  void _removeAttachment(int index) {
+    if (_isSubmitting) return;
+    if (index < 0 || index >= _attachments.length) return;
+    setState(() {
+      _attachments.removeAt(index);
+      _attachmentError = null;
+    });
+  }
+
   Future<void> _submitReferral() async {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_isSubmitting) return;
@@ -132,70 +345,137 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
     final friendMobile = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
     final friendEmail = _friendEmailController.text.trim();
     final message = _messageController.text.trim();
+    final targetDocId = doc.id.trim().isNotEmpty ? doc.id.trim() : doc.userId.trim();
 
     setState(() {
       _isSubmitting = true;
       _errorMessage = null;
+      _attachmentError = null;
     });
 
     try {
-      final resolvedCity = doc.city.trim().isNotEmpty
-          ? doc.city.trim()
-          : (_patientService.currentPatient.city.trim().isNotEmpty
-              ? _patientService.currentPatient.city.trim()
-              : 'Not specified');
-      final resolvedPincode = doc.pincode.trim().isNotEmpty
-          ? doc.pincode.trim()
-          : (_patientService.currentPatient.pincode.trim().isNotEmpty
-              ? _patientService.currentPatient.pincode.trim()
-              : '000000');
-      final resolvedLocation = _clinicLocationLine.isNotEmpty ? _clinicLocationLine : resolvedCity;
+      // Step 1: Create the referral ONLY if not already created during an earlier attempt
+      if (_pendingReferralDbId == null) {
+        final resolvedCity = doc.city.trim().isNotEmpty
+            ? doc.city.trim()
+            : (_patientService.currentPatient.city.trim().isNotEmpty
+                ? _patientService.currentPatient.city.trim()
+                : 'Not specified');
+        final resolvedPincode = doc.pincode.trim().isNotEmpty
+            ? doc.pincode.trim()
+            : (_patientService.currentPatient.pincode.trim().isNotEmpty
+                ? _patientService.currentPatient.pincode.trim()
+                : '000000');
+        final resolvedLocation = _clinicLocationLine.isNotEmpty ? _clinicLocationLine : resolvedCity;
 
-      final res = await _patientService.submitPatientReferral(
-        referredPatientName: friendName,
-        referredPatientMobile: friendMobile,
-        referredPatientEmail: friendEmail,
-        referredPatientAge: 'Not specified',
-        referredPatientGender: 'Not specified',
-        referredPatientCity: resolvedCity,
-        referredPatientPincode: resolvedPincode,
-        referredPatientLocation: resolvedLocation,
-        requiredSpecialist: _doctorSpecialization,
-        clinicalComplaint: message.isNotEmpty
-            ? message
-            : 'Friend referral consultation with $_formattedDoctorName',
-        doctorId: doc.id.trim().isNotEmpty ? doc.id.trim() : doc.userId.trim(),
-        doctorName: _formattedDoctorName,
-        doctorClinicName: doc.clinicName.trim(),
-        doctorLocation: resolvedLocation,
-        doctorCity: doc.city.trim(),
-        doctorPincode: doc.pincode.trim(),
-        doctorPhone: doc.phone.trim(),
-        isFriendReferral: true,
-        autoCreateReferredPatient: false,
-      );
+        final res = await _patientService.submitPatientReferral(
+          referredPatientName: friendName,
+          referredPatientMobile: friendMobile,
+          referredPatientEmail: friendEmail,
+          referredPatientAge: 'Not specified',
+          referredPatientGender: 'Not specified',
+          referredPatientCity: resolvedCity,
+          referredPatientPincode: resolvedPincode,
+          referredPatientLocation: resolvedLocation,
+          requiredSpecialist: _doctorSpecialization,
+          clinicalComplaint: message.isNotEmpty
+              ? message
+              : 'Friend referral consultation with $_formattedDoctorName',
+          doctorId: targetDocId,
+          doctorName: _formattedDoctorName,
+          doctorClinicName: doc.clinicName.trim(),
+          doctorLocation: resolvedLocation,
+          doctorCity: doc.city.trim(),
+          doctorPincode: doc.pincode.trim(),
+          doctorPhone: doc.phone.trim(),
+          isFriendReferral: true,
+          autoCreateReferredPatient: false,
+        );
 
-      if (!mounted) return;
-      if (res['success'] == true) {
+        if (!mounted) return;
+        if (res['success'] != true) {
+          setState(() {
+            _isSubmitting = false;
+            _errorMessage = res['message']?.toString() ?? 'Could not submit referral. Please try again.';
+          });
+          return;
+        }
+
         PatientReferral? parsed;
         if (res['referral'] is Map) {
           parsed = PatientReferral.fromJson(Map<String, dynamic>.from(res['referral'] as Map));
         }
+        final dbId = (parsed?.id.trim().isNotEmpty == true)
+            ? parsed!.id.trim()
+            : (res['referralId']?.toString().trim() ?? '');
         final displayId = parsed?.displayReferralId ??
             res['referralId']?.toString() ??
             'REF-${DateTime.now().millisecondsSinceEpoch}';
-        setState(() {
-          _isSubmitting = false;
-          _createdReferral = parsed;
-          _createdReferralId = displayId;
-        });
-        widget.onReferralSubmitted?.call();
-      } else {
-        setState(() {
-          _isSubmitting = false;
-          _errorMessage = res['message']?.toString() ?? 'Could not submit referral. Please try again.';
-        });
+
+        _pendingCreatedReferral = parsed;
+        _pendingReferralDbId = dbId.isNotEmpty ? dbId : displayId;
+        _pendingDisplayReferralId = displayId;
       }
+
+      // Step 2: Upload any pending medical attachments and associate them with `_pendingReferralDbId`
+      if (_attachments.isNotEmpty) {
+        final patientId = _patientService.currentPatient.id.trim().isNotEmpty
+            ? _patientService.currentPatient.id.trim()
+            : 'patient_${DateTime.now().millisecondsSinceEpoch}';
+        final failedNames = <String>[];
+
+        for (final att in _attachments) {
+          final fp = _attachmentFingerprint(att);
+          if (_uploadedAttachmentFingerprints.contains(fp)) continue;
+
+          try {
+            final uploadRes = await ApiService().uploadPatientDentalRecord(
+              patientId: patientId,
+              patientName: friendName,
+              title: 'Referral Document: ${att.name}',
+              category: att.isPdf ? 'Medical Report' : 'X-Ray / Scan',
+              description:
+                  'Attachment for referral (${_pendingDisplayReferralId ?? _pendingReferralDbId}) to $_formattedDoctorName.${message.isNotEmpty ? ' Note: $message' : ''}',
+              doctorId: targetDocId,
+              doctorName: _formattedDoctorName,
+              referralId: _pendingReferralDbId!,
+              hospitalOrLabName: doc.clinicName.trim(),
+              fileName: att.name,
+              fileType: att.extension,
+              fileSize: att.sizeBytes,
+              fileBytes: att.bytes,
+              mimeType: att.mimeType,
+            );
+            if (uploadRes['success'] == true) {
+              _uploadedAttachmentFingerprints.add(fp);
+            } else {
+              failedNames.add(att.name);
+            }
+          } catch (_) {
+            failedNames.add(att.name);
+          }
+        }
+
+        if (!mounted) return;
+        if (failedNames.isNotEmpty) {
+          setState(() {
+            _isSubmitting = false;
+            _hasPendingUploadRetry = true;
+            _errorMessage =
+                'Referral saved (${_pendingDisplayReferralId ?? ''}), but ${failedNames.length} attachment(s) failed to upload (${failedNames.join(', ')}). Tap "Retry Upload" to upload without creating a duplicate referral.';
+          });
+          return;
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _isSubmitting = false;
+        _hasPendingUploadRetry = false;
+        _createdReferral = _pendingCreatedReferral;
+        _createdReferralId = _pendingDisplayReferralId;
+      });
+      widget.onReferralSubmitted?.call();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -508,6 +788,10 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
                       icon: Icons.notes_rounded,
                     ),
                   ),
+                  const SizedBox(height: 14),
+
+                  // Medical Attachments Section (Optional, max 5)
+                  _buildAttachmentsSection(),
                   const SizedBox(height: 18),
 
                   // Action Buttons
@@ -540,7 +824,9 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
                                 )
                               : const Icon(Icons.send_rounded, size: 16),
                           label: Text(
-                            _isSubmitting ? 'Submitting...' : 'Submit Referral',
+                            _isSubmitting
+                                ? 'Submitting...'
+                                : (_hasPendingUploadRetry ? 'Retry Upload' : 'Submit Referral'),
                             style: const TextStyle(fontWeight: FontWeight.w800),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -616,6 +902,14 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
                 _summaryRow('Specialization', _doctorSpecialization),
                 const SizedBox(height: 6),
                 _summaryRow('Status', refStatus),
+                if (_uploadedAttachmentFingerprints.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  _summaryRow(
+                    'Attachments',
+                    '${_uploadedAttachmentFingerprints.length} file(s) attached',
+                    valueKey: const Key('refer_success_attachments_value'),
+                  ),
+                ],
               ],
             ),
           ),
@@ -692,6 +986,206 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
       child: Text(
         text,
         style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.textDark),
+      ),
+    );
+  }
+
+  Widget _buildAttachmentsSection() {
+    return Column(
+      key: const Key('refer_dialog_attachments_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'ATTACH PHOTOS, X-RAYS OR REPORTS (OPTIONAL) (${_attachments.length}/$_maxAttachments)',
+          key: const Key('refer_dialog_attachments_heading'),
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.3,
+            color: Color(0xFF475569),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: _buildAttachmentPillButton(
+                key: const Key('refer_dialog_gallery_btn'),
+                label: 'Gallery',
+                icon: Icons.photo_outlined,
+                onTap: _pickFromGallery,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _buildAttachmentPillButton(
+                key: const Key('refer_dialog_camera_btn'),
+                label: 'Camera',
+                icon: Icons.camera_alt_outlined,
+                onTap: _pickFromCamera,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _buildAttachmentPillButton(
+                key: const Key('refer_dialog_pdf_btn'),
+                label: 'PDF',
+                icon: Icons.picture_as_pdf_outlined,
+                onTap: _pickPdf,
+              ),
+            ),
+          ],
+        ),
+        if (_attachmentError != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _attachmentError!,
+            key: const Key('refer_dialog_attachment_error'),
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.gsRed,
+            ),
+          ),
+        ],
+        if (_attachments.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Column(
+            children: _attachments.asMap().entries.map((entry) {
+              return _buildAttachmentPreviewTile(entry.value, entry.key);
+            }).toList(),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildAttachmentPillButton({
+    required Key key,
+    required String label,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    final disabled = _isSubmitting;
+    return Material(
+      color: const Color(0xFFF8FAFC),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        key: key,
+        onTap: disabled ? null : onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: const Color(0xFF334155)),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF1E293B),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAttachmentPreviewTile(PickedRecordFile file, int index) {
+    final isPdf = file.isPdf;
+    final uploaded = _uploadedAttachmentFingerprints.contains(_attachmentFingerprint(file));
+    return Container(
+      key: Key('refer_dialog_attachment_item_$index'),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: uploaded ? const Color(0xFFA7F3D0) : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: isPdf
+                ? Container(
+                    width: 36,
+                    height: 36,
+                    color: const Color(0xFFFEF2F2),
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      Icons.picture_as_pdf_rounded,
+                      size: 20,
+                      color: AppTheme.gsRed,
+                    ),
+                  )
+                : Image.memory(
+                    file.bytes,
+                    width: 36,
+                    height: 36,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => Container(
+                      width: 36,
+                      height: 36,
+                      color: const Color(0xFFE2E8F0),
+                      alignment: Alignment.center,
+                      child: const Icon(Icons.image_outlined, size: 18, color: AppTheme.gsNavy),
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  file.name,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.textDark,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${file.extension.toUpperCase()} • ${_formatFileSize(file.sizeBytes)}${uploaded ? ' • Uploaded' : ''}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: uploaded ? const Color(0xFF047857) : const Color(0xFF64748B),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: Key('refer_dialog_remove_attachment_$index'),
+            tooltip: 'Remove attachment',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            onPressed: _isSubmitting ? null : () => _removeAttachment(index),
+            icon: const Icon(Icons.close_rounded, size: 17, color: Color(0xFF64748B)),
+          ),
+        ],
       ),
     );
   }

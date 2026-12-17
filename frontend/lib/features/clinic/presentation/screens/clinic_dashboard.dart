@@ -14,6 +14,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../admin/presentation/widgets/doctor_slot_management_dialog.dart';
 import '../../../patient/presentation/screens/doctor_profile_screen.dart';
@@ -1222,13 +1223,67 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                             style: const TextStyle(fontSize: 12, color: AppTheme.textMedium),
                             softWrap: true,
                           ),
-                          if (doc.phone.trim().isNotEmpty)
-                            Text(
-                              'Mobile: ${doc.phone}',
-                              style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                          ...() {
+                            final assocClinics = doc.resolveAssociatedClinicContacts(_problemService.allClinics);
+                            if (assocClinics.isEmpty) {
+                              if (doc.phone.trim().isEmpty) return const <Widget>[];
+                              return <Widget>[
+                                const SizedBox(height: 3),
+                                Row(
+                                  children: [
+                                    const Icon(Icons.phone_outlined, size: 13, color: Color(0xFF047857)),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        doc.phone.trim(),
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF047857)),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ];
+                            }
+                            return assocClinics.map((c) {
+                              final cName = (c['clinicName'] ?? '').trim();
+                              final cPhone = (c['phone'] ?? '').trim();
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 3),
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 2,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    if (cName.isNotEmpty)
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.local_hospital_outlined, size: 13, color: AppTheme.gsNavy),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            cName,
+                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textDark),
+                                          ),
+                                        ],
+                                      ),
+                                    if (cPhone.isNotEmpty)
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.phone_outlined, size: 13, color: Color(0xFF047857)),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            cPhone,
+                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF047857)),
+                                          ),
+                                        ],
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }).toList();
+                          }(),
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
@@ -1952,11 +2007,10 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
             _selectedDoctorDepartmentFilter,
             specialties: _problemService.specialties,
           );
-      final q = _searchDoctorQuery.trim().toLowerCase();
-      final matchesSearch = q.isEmpty ||
-          d.name.toLowerCase().contains(q) ||
-          d.specialty.toLowerCase().contains(q) ||
-          d.qualification.toLowerCase().contains(q);
+      final matchesSearch = DoctorSearchHelper.matchesDoctorModel(
+        d,
+        _searchDoctorQuery,
+      );
       return matchesDept && matchesSearch;
     }).toList();
 
@@ -2165,6 +2219,38 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                             style: const TextStyle(fontSize: 11, color: Colors.black54),
                             overflow: TextOverflow.ellipsis,
                           ),
+                        ...() {
+                          final assocClinics = doc.resolveAssociatedClinicContacts(_problemService.allClinics);
+                          return assocClinics.map((c) {
+                            final cName = (c['clinicName'] ?? '').trim();
+                            final cPhone = (c['phone'] ?? '').trim();
+                            if (cName.isEmpty && cPhone.isEmpty) return const SizedBox.shrink();
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 3),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.phone_outlined, size: 12, color: Color(0xFF047857)),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      [
+                                        if (cName.isNotEmpty) cName,
+                                        if (cPhone.isNotEmpty) cPhone,
+                                      ].join(' • '),
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF047857),
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }).toList();
+                        }(),
                       ],
                     ),
                   ),

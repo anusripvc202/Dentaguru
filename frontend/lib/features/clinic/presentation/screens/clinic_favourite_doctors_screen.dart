@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/screens/doctor_profile_screen.dart' as public_profile;
 
@@ -75,19 +76,15 @@ class _ClinicFavouriteDoctorsScreenState extends State<ClinicFavouriteDoctorsScr
   }
 
   List<DoctorModel> _filterDoctors(List<DoctorModel> source) {
-    final q = _searchQuery.trim().toLowerCase();
-    if (q.isEmpty) return source;
-    return source.where((d) {
-      if (d.name.toLowerCase().contains(q)) return true;
-      if (d.specialty.toLowerCase().contains(q)) return true;
-      if (d.qualification.toLowerCase().contains(q)) return true;
-      if (d.clinicName.toLowerCase().contains(q)) return true;
-      if (d.city.toLowerCase().contains(q)) return true;
-      if (d.state.toLowerCase().contains(q)) return true;
-      if (d.pincode.toLowerCase().contains(q)) return true;
-      if (d.clinicAddress.toLowerCase().contains(q)) return true;
-      return false;
-    }).toList();
+    final raw = _searchQuery.trim();
+    if (raw.isEmpty) return source;
+    return source
+        .where((d) => DoctorSearchHelper.matchesDoctorModel(
+              d,
+              raw,
+              includePersonalPhone: d.canViewPersonalPhone,
+            ))
+        .toList();
   }
 
   Future<void> _handleToggleFavourite(DoctorModel doc) async {
@@ -289,70 +286,135 @@ class _ClinicFavouriteDoctorsScreenState extends State<ClinicFavouriteDoctorsScr
                 ],
               ),
               const SizedBox(height: 12),
-              if (doc.clinicName.trim().isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.local_hospital_outlined, size: 16, color: AppTheme.gsNavy),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          doc.clinicName.trim(),
-                          style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.textDark,
+              // Associated Clinic(s) & Registered Clinic Contact(s) (handles single & multi-clinic doctors)
+              ...() {
+                final assocClinics = doc.resolveAssociatedClinicContacts(_service.allClinics);
+                if (assocClinics.isEmpty) {
+                  return <Widget>[
+                    if (locationText.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Padding(
+                              padding: EdgeInsets.only(top: 1.5),
+                              child: Icon(Icons.location_on_outlined, size: 16, color: Color(0xFF64748B)),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                locationText,
+                                style: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (clinicContact.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.phone_outlined, size: 16, color: Color(0xFF047857)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: SingleLinePhoneText(
+                                clinicContact,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF047857),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ];
+                }
+                final rows = <Widget>[];
+                for (final c in assocClinics) {
+                  final cName = (c['clinicName'] ?? '').trim();
+                  final cPhone = (c['phone'] ?? '').trim();
+                  if (cName.isNotEmpty) {
+                    rows.add(
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.local_hospital_outlined, size: 16, color: AppTheme.gsNavy),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                cName,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.textDark,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+                  if (cPhone.isNotEmpty) {
+                    rows.add(
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.phone_outlined, size: 15, color: Color(0xFF047857)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: SingleLinePhoneText(
+                                cPhone,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF047857),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+                }
+                if (locationText.isNotEmpty) {
+                  rows.add(
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 1.5),
+                            child: Icon(Icons.location_on_outlined, size: 16, color: Color(0xFF64748B)),
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              if (locationText.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Padding(
-                        padding: EdgeInsets.only(top: 1.5),
-                        child: Icon(Icons.location_on_outlined, size: 16, color: Color(0xFF64748B)),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          locationText,
-                          style: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              if (clinicContact.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.phone_outlined, size: 16, color: Color(0xFF64748B)),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: SingleLinePhoneText(
-                          clinicContact,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.textDark,
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              locationText,
+                              style: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
+                    ),
+                  );
+                }
+                return rows;
+              }(),
               const SizedBox(height: 10),
               Row(
                 children: [

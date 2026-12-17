@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 
 /// Clinic Dashboard — Authorized Shared Health Records Screen.
 ///
@@ -284,15 +285,12 @@ class _ClinicSharedRecordsScreenState extends State<ClinicSharedRecordsScreen> {
   @override
   Widget build(BuildContext context) {
     final allShared = _service.clinicSharedRecords;
-    final q = _searchQuery.trim().toLowerCase();
-    final filtered = q.isEmpty
+    final raw = _searchQuery.trim();
+    final filtered = raw.isEmpty
         ? allShared
-        : allShared.where((r) {
-            final title = (r['title'] ?? '').toString().toLowerCase();
-            final patient = (r['patientName'] ?? r['sharedByPatientName'] ?? '').toString().toLowerCase();
-            final category = (r['category'] ?? '').toString().toLowerCase();
-            return title.contains(q) || patient.contains(q) || category.contains(q);
-          }).toList();
+        : allShared
+            .where((r) => DoctorSearchHelper.matchesSharedRecordMap(r, raw))
+            .toList();
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/screens/doctor_profile_screen.dart' as public_profile;
 
@@ -72,20 +73,14 @@ class _ClinicFavouriteClinicsScreenState extends State<ClinicFavouriteClinicsScr
   }
 
   List<ClinicModel> _filterClinics(List<ClinicModel> source) {
-    final q = _searchQuery.trim().toLowerCase();
-    if (q.isEmpty) return source;
+    final raw = _searchQuery.trim();
+    if (raw.isEmpty) return source;
     return source.where((c) {
-      if (c.clinicName.toLowerCase().contains(q)) return true;
-      if (c.displayAddress.toLowerCase().contains(q)) return true;
-      if (c.city.toLowerCase().contains(q)) return true;
-      if (c.district.toLowerCase().contains(q)) return true;
-      if (c.state.toLowerCase().contains(q)) return true;
-      if (c.pincode.toLowerCase().contains(q)) return true;
-      if (c.phone.toLowerCase().contains(q)) return true;
-      if (c.services.any((s) => s.toLowerCase().contains(q))) return true;
       final docs = _service.getDoctorsForClinic(c);
-      return docs.any(
-        (d) => d.name.toLowerCase().contains(q) || d.specialty.toLowerCase().contains(q),
+      return DoctorSearchHelper.matchesClinicModel(
+        c,
+        raw,
+        associatedDoctors: docs,
       );
     }).toList();
   }

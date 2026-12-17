@@ -220,3 +220,216 @@ exports.removeSubAdminDistrict = async (req, res) => {
         res.status(500).json({ success: false, message: 'Failed to remove district from coordinator.' });
     }
 };
+
+// 9. COORDINATOR DISTRICT-SCOPED DASHBOARD SUMMARY (Read-Only, Backend-Enforced)
+exports.getCoordinatorDashboard = async (req, res) => {
+    try {
+        const { resolveCallerAccessContext } = require('../middleware/auth');
+        const {
+            Clinic,
+            Dentist,
+            Appointment,
+            Referral,
+            PatientProblemRequest,
+            PatientAssignmentHistory
+        } = require('../models/Schemas');
+        const { isRecordDeleted } = require('../utils/accountStatusHelper');
+
+        const callerCtx = await resolveCallerAccessContext(req);
+        if (!callerCtx.user || !callerCtx.userId) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+        if (!callerCtx.isMainAdmin && !callerCtx.isSubAdmin) {
+            return res.status(403).json({
+                success: false,
+                code: 'ROLE_FORBIDDEN',
+                message: 'Access Denied: Coordinator or Admin role required.'
+            });
+        }
+
+        if (typeof District.ensureHydrated === 'function') {
+            await District.ensureHydrated().catch(() => { });
+        }
+
+        // Strict District ID authorization check for Coordinators
+        const reqDistrictId = String(req.query.districtId || req.query.district_id || '').trim();
+        const reqDistrictName = String(req.query.district || '').trim();
+        let effectiveFilterDistricts = callerCtx.isSubAdmin ? callerCtx.assignedDistricts : [];
+
+        if (reqDistrictId || reqDistrictName) {
+            if (reqDistrictId.toLowerCase() !== 'all' && reqDistrictName.toLowerCase() !== 'all') {
+                let targetIdLower = reqDistrictId.toLowerCase();
+                if (!targetIdLower && reqDistrictName) {
+                    const resolved = District.resolveDistrictFromLocation({ district: reqDistrictName });
+                    targetIdLower = resolved?.districtId ? String(resolved.districtId).toLowerCase() : '__unmatched__';
+                }
+                if (callerCtx.isSubAdmin && !callerCtx.assignedDistrictIds.has(targetIdLower)) {
+                    return res.status(403).json({
+                        success: false,
+                        code: 'DISTRICT_ACCESS_DENIED',
+                        message: 'Access Denied: You cannot view dashboard metrics outside your assigned district.'
+                    });
+                }
+                if (callerCtx.isMainAdmin && targetIdLower && targetIdLower !== '__unmatched__') {
+                    effectiveFilterDistricts = [{ id: targetIdLower }];
+                }
+            }
+        }
+
+        const shouldFilterByDistrict = callerCtx.isSubAdmin || effectiveFilterDistricts.length > 0;
+
+        const [rawPatients, rawDoctors, rawClinics, rawAppointments, rawReferrals, rawRequests, rawHistory] =
+            await Promise.all([
+                User.find({ role: 'Patient' }).catch(() => []),
+                Dentist.find({}).catch(() => []),
+                Clinic.find({}).catch(() => []),
+                Appointment.find({}).catch(() => []),
+                Referral.find({}).catch(() => []),
+                PatientProblemRequest.find({}).catch(() => []),
+                PatientAssignmentHistory.getHistory({}).catch(() => [])
+            ]);
+
+        const activePatients = (rawPatients || []).filter(p => p && !isRecordDeleted(p));
+        const activeClinics = (rawClinics || []).filter(c => c && !isRecordDeleted(c));
+        const activeDoctors = (rawDoctors || []).filter(d => d && !isRecordDeleted(d));
+
+        const clinicsById = new Map();
+        for (const c of activeClinics) {
+            if (c?.id) clinicsById.set(String(c.id).trim(), c);
+        }
+        const patientsById = new Map();
+        for (const p of activePatients) {
+            if (p?.id) patientsById.set(String(p.id).trim(), p);
+        }
+        const doctorsById = new Map();
+        for (const d of activeDoctors) {
+            if (d?.id) doctorsById.set(String(d.id).trim(), d);
+            if (d?.user_id) doctorsById.set(String(d.user_id).trim(), d);
+        }
+
+        let unmappedPatients = 0;
+        let unmappedDoctors = 0;
+        let unmappedClinics = 0;
+
+        const scopedPatients = activePatients.filter(p => {
+            const r = District.resolvePatientDistrictStrict(p);
+            if (!r.isVerified) unmappedPatients++;
+            if (!shouldFilterByDistrict) return true;
+            return SubAdminDistrict.canSubAdminAccessPatientSync(effectiveFilterDistricts, p).allowed;
+        });
+
+        const scopedClinics = activeClinics.filter(c => {
+            const r = District.resolveClinicDistrictStrict(c);
+            if (!r.isVerified) unmappedClinics++;
+            if (!shouldFilterByDistrict) return true;
+            return SubAdminDistrict.canSubAdminAccessClinicSync(effectiveFilterDistricts, c).allowed;
+        });
+
+        const scopedDoctors = activeDoctors.filter(d => {
+            const r = District.resolveDoctorDistrictStrict(d, clinicsById);
+            if (!r.isVerified) unmappedDoctors++;
+            if (!shouldFilterByDistrict) return true;
+            return SubAdminDistrict.canSubAdminAccessDoctorSync(effectiveFilterDistricts, d, clinicsById).allowed;
+        });
+
+        const scopedPatientIds = new Set(scopedPatients.map(p => String(p.id).trim()));
+        const scopedDoctorIds = new Set();
+        for (const d of scopedDoctors) {
+            if (d.id) scopedDoctorIds.add(String(d.id).trim());
+            if (d.user_id) scopedDoctorIds.add(String(d.user_id).trim());
+        }
+        const scopedClinicIds = new Set(scopedClinics.map(c => String(c.id).trim()));
+
+        const scopedAppointments = (rawAppointments || []).filter(a => {
+            if (!a) return false;
+            if (!shouldFilterByDistrict) return true;
+            const pid = String(a.patient_id || a.patientId || '').trim();
+            if (pid && scopedPatientIds.has(pid)) return true;
+            const pat = pid ? patientsById.get(pid) : null;
+            if (pat && SubAdminDistrict.canSubAdminAccessPatientSync(effectiveFilterDistricts, pat).allowed) return true;
+            const did = String(a.dentist_id || a.dentistId || '').trim();
+            if (did && scopedDoctorIds.has(did)) return true;
+            const cid = String(a.clinic_id || a.clinicId || '').trim();
+            if (cid && scopedClinicIds.has(cid)) return true;
+            return false;
+        });
+
+        const scopedReferrals = (rawReferrals || []).filter(r => {
+            if (!r) return false;
+            if (!shouldFilterByDistrict) return true;
+            if (SubAdminDistrict.canSubAdminAccessPatientSync(effectiveFilterDistricts, {
+                districtId: r.patient_district_id || r.district_id,
+                district: r.referred_patient_district || r.district,
+                city: r.referred_patient_city || r.city,
+                state: r.referred_patient_state || r.state,
+                pincode: r.referred_patient_pincode || r.pincode
+            }).allowed) return true;
+            const pid = String(r.referred_patient_id || r.patient_id || '').trim();
+            if (pid && scopedPatientIds.has(pid)) return true;
+            return false;
+        });
+
+        const scopedRequests = (rawRequests || []).filter(r => {
+            if (!r) return false;
+            if (!shouldFilterByDistrict) return true;
+            if (SubAdminDistrict.canSubAdminAccessPatientSync(effectiveFilterDistricts, r).allowed) return true;
+            const pid = String(r.patient_id || r.patientId || '').trim();
+            if (pid && scopedPatientIds.has(pid)) return true;
+            return false;
+        });
+
+        const scopedAssignments = (rawHistory || []).filter(h => {
+            if (!h) return false;
+            if (!shouldFilterByDistrict) return true;
+            const hDistId = String(h.district_id || h.districtId || '').trim();
+            if (hDistId && SubAdminDistrict._buildAllowedDistrictIdSet(effectiveFilterDistricts).has(hDistId.toLowerCase())) {
+                return true;
+            }
+            const pid = String(h.patient_id || h.patientId || '').trim();
+            if (pid && scopedPatientIds.has(pid)) return true;
+            return false;
+        });
+
+        const normStatus = (s) => String(s || '').trim().toLowerCase().replace(/_/g, ' ');
+        const hasDoctor = (r) => Boolean(
+            (r.assigned_doctor_id && String(r.assigned_doctor_id).trim()) ||
+            (r.assigned_doctor_name && String(r.assigned_doctor_name).trim() && String(r.assigned_doctor_name).trim().toLowerCase() !== 'null')
+        );
+        const isResolvedStatus = (s) => ['completed', 'resolved', 'closed'].includes(normStatus(s));
+        const isCancelledStatus = (s) => ['cancelled', 'canceled', 'rejected'].includes(normStatus(s));
+
+        const pendingRequests = scopedRequests.filter(r => !hasDoctor(r) && !isResolvedStatus(r.status) && !isCancelledStatus(r.status)).length;
+        const assignedRequests = scopedRequests.filter(r => hasDoctor(r) && !isResolvedStatus(r.status) && !isCancelledStatus(r.status)).length;
+        const completedConsultations =
+            scopedRequests.filter(r => isResolvedStatus(r.status)).length +
+            scopedAppointments.filter(a => normStatus(a.status) === 'completed').length;
+        const unresolvedRequests = scopedRequests.filter(r => !isResolvedStatus(r.status) && !isCancelledStatus(r.status)).length;
+
+        res.json({
+            success: true,
+            scope: callerCtx.isSubAdmin ? 'coordinator_district' : 'admin_global',
+            assignedDistricts: callerCtx.assignedDistricts || [],
+            metrics: {
+                totalPatients: scopedPatients.length,
+                totalDoctors: scopedDoctors.length,
+                totalClinics: scopedClinics.length,
+                totalAppointments: scopedAppointments.length,
+                totalReferrals: scopedReferrals.length,
+                pendingRequests,
+                assignedRequests,
+                completedConsultations,
+                unresolvedRequests,
+                recentAssignmentsCount: scopedAssignments.length
+            },
+            unresolvedDistrictMappings: {
+                patients: unmappedPatients,
+                doctors: unmappedDoctors,
+                clinics: unmappedClinics
+            },
+            recentAssignments: scopedAssignments.slice(0, 10)
+        });
+    } catch (err) {
+        console.error('Coordinator Dashboard Error:', err.message);
+        res.status(500).json({ success: false, message: 'Failed to load coordinator dashboard summary.' });
+    }
+};
