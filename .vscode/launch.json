@@ -2,6 +2,40 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "GS HEALTH Web (Chrome + Supabase Edge wskeaqayzyyuvuupeiis)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "frontend",
+      "program": "lib/main.dart",
+      "deviceId": "chrome",
+      "args": [
+        "--web-port=5173",
+        "--dart-define-from-file=.dart_defines.local.json"
+      ]
+    },
+    {
+      "name": "GS HEALTH App (Active Device + Supabase Edge wskeaqayzyyuvuupeiis)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "frontend",
+      "program": "lib/main.dart",
+      "args": [
+        "--dart-define-from-file=.dart_defines.local.json"
+      ]
+    },
+    {
+      "name": "GS HEALTH Admin Web (Chrome + Supabase Edge wskeaqayzyyuvuupeiis)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "frontend",
+      "program": "lib/main_admin_web.dart",
+      "deviceId": "chrome",
+      "args": [
+        "--web-port=5174",
+        "--dart-define-from-file=.dart_defines.local.json"
+      ]
+    },
+    {
       "name": "GS HEALTH Web (Chrome + Staging Backend)",
       "type": "dart",
       "request": "launch",

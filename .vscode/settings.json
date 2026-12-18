@@ -1,5 +1,5 @@
 {
   "dart.flutterRunAdditionalArgs": [
-    "--dart-define-from-file=.dart_tool/staging_dart_defines.json"
+    "--dart-define-from-file=.dart_defines.local.json"
   ]
 }

@@ -1,0 +1,6 @@
+{
+  "TEST_API_URL": "https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1",
+  "TEST_SUPABASE_URL": "https://wskeaqayzyyuvuupeiis.supabase.co",
+  "TEST_SUPABASE_ANON_KEY": "<YOUR_WSKEAQAYZYYUVUUPEIIS_ANON_KEY>",
+  "OTP_TEST_DISPLAY": "true"
+}

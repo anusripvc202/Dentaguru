@@ -105,7 +105,19 @@ class SupabaseService {
       _initializedUrl = null;
       _lastInitError = e.message;
       debugPrint('❌ ${e.message}');
+      if (!effectiveRelease) {
+        debugPrint(
+          '👉 Fix: Run with --dart-define=TEST_SUPABASE_URL=... --dart-define=TEST_SUPABASE_ANON_KEY=... '
+          'or --dart-define-from-file=.dart_defines.local.json (never commit keys to Git).',
+        );
+      }
       rethrow;
+    }
+
+    if (_isInitialized &&
+        _initializedUrl == config.url &&
+        debugSupabaseInitializer == null) {
+      return;
     }
 
     try {
@@ -121,6 +133,13 @@ class SupabaseService {
       final host = Uri.tryParse(config.url)?.host ?? 'configured';
       debugPrint('⚡ Supabase Client initialized successfully (host: $host).');
     } catch (e) {
+      // Handle rare "already initialized" plugin race gracefully without masking real failures
+      if (e.toString().toLowerCase().contains('already initialized')) {
+        _isInitialized = true;
+        _initializedUrl = config.url;
+        _lastInitError = null;
+        return;
+      }
       _isInitialized = false;
       _initializedUrl = null;
       _lastInitError = 'Supabase initialization failed.';
@@ -151,6 +170,36 @@ class SupabaseService {
       return Supabase.instance.client.auth.currentUser;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Safe, non-mutating connectivity check verifying that the initialized Supabase client
+  /// can reach a publicly readable table under existing RLS policies.
+  static Future<Map<String, dynamic>> verifyConnectivity() async {
+    final sb = safeClient;
+    if (!_isInitialized || sb == null) {
+      return {
+        'connected': false,
+        'initialized': false,
+        'url': _initializedUrl,
+        'error': _lastInitError ?? 'Supabase client is not initialized.',
+      };
+    }
+    try {
+      final rows = await sb.from('districts').select('id, name').limit(1);
+      return {
+        'connected': true,
+        'initialized': true,
+        'url': _initializedUrl,
+        'sampleRowCount': (rows as List).length,
+      };
+    } catch (e) {
+      return {
+        'connected': false,
+        'initialized': true,
+        'url': _initializedUrl,
+        'error': e.toString(),
+      };
     }
   }
 

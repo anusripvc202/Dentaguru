@@ -1,10 +1,13 @@
 import 'package:dentaguru/core/constants/api_constants.dart';
+import 'package:dentaguru/core/services/supabase_service.dart';
 import 'package:dentaguru/core/utils/edge_function_router.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   tearDown(() {
     ApiConstants.debugBaseUrlOverride = null;
+    SupabaseService.resetForTesting();
   });
 
   group('Supabase Edge Functions Frontend Routing Integration', () {
@@ -98,6 +101,39 @@ void main() {
         ApiConstants.endpoint('/dentists'),
         'https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1/clinics/dentists',
       );
+    });
+
+    test('5. SupabaseService initializes cleanly in debug mode for wskeaqayzyyuvuupeiis without fallback to prod', () async {
+      String? capturedUrl;
+      SupabaseService.debugSupabaseInitializer = ({
+        required String url,
+        required String anonKey,
+        required bool debug,
+      }) async {
+        capturedUrl = url;
+      };
+
+      await SupabaseService.initialize(
+        isReleaseOverride: false,
+        isStagingFlavorOverride: false,
+        isDebugOverride: true,
+        isWebOverride: false,
+        platformOverride: TargetPlatform.android,
+        testApiUrlOverride: 'https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1',
+        testSupabaseUrlOverride: 'https://wskeaqayzyyuvuupeiis.supabase.co',
+        testSupabaseAnonKeyOverride: 'synthetic_edge_anon_fixture_key',
+      );
+
+      expect(capturedUrl, 'https://wskeaqayzyyuvuupeiis.supabase.co');
+      expect(SupabaseService.isInitialized, isTrue);
+      expect(SupabaseService.initializedUrl, 'https://wskeaqayzyyuvuupeiis.supabase.co');
+      expect(SupabaseService.lastInitError, isNull);
+
+      // verifyConnectivity reports uninitialized cleanly when reset
+      SupabaseService.resetForTesting();
+      final uninitCheck = await SupabaseService.verifyConnectivity();
+      expect(uninitCheck['connected'], isFalse);
+      expect(uninitCheck['initialized'], isFalse);
     });
   });
 }
