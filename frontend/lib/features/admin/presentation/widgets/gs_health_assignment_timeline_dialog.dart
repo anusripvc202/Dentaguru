@@ -165,10 +165,10 @@ class _GsHealthAssignmentTimelineDialogState
                             ),
                           )
                         : _timeline.isEmpty
-                            ? Center(
+                            ? const Center(
                                 child: Padding(
-                                  padding: const EdgeInsets.all(32),
-                                  child: const Column(
+                                  padding: EdgeInsets.all(32),
+                                  child: Column(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Icon(Icons.history_toggle_off_rounded,
