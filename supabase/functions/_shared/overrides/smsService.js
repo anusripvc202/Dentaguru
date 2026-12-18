@@ -46,31 +46,53 @@ export async function sendRealSmsOtp(phone, otpCode, options = {}) {
         };
     }
 
-    // 1. MSG91 SendOTP v5
-    const msg91Key = (process.env.MSG91_AUTH_KEY || '').trim();
+    // 1. MSG91 SendOTP v5 Integration (matches backend/src/services/smsService.js via native Web fetch)
+    const msg91Key = (process.env.MSG91_AUTHKEY || process.env.MSG91_AUTH_KEY || '').trim();
     const msg91TemplateId = (process.env.MSG91_TEMPLATE_ID || '').trim();
     if (msg91Key && msg91TemplateId) {
+        const msg91Mobile = e164.replace(/[^0-9]/g, '') || (isIndia ? `91${phone10Digit}` : cleanDigits);
         try {
-            const mobileWithCc = e164.replace(/^\+/, '');
-            const resp = await fetch('https://control.msg91.com/api/v5/otp', {
+            const expiryMinutes = String(process.env.MSG91_OTP_EXPIRY || '5').trim() || '5';
+            const queryParams = new URLSearchParams({
+                template_id: msg91TemplateId,
+                mobile: msg91Mobile,
+                otp: String(otpCode).trim(),
+                otp_expiry: expiryMinutes,
+            });
+            const senderId = (process.env.MSG91_SENDER_ID || '').trim();
+            if (senderId) {
+                queryParams.set('sender', senderId);
+            }
+            const otpParamName = (process.env.MSG91_OTP_PARAM || '').trim();
+            const postBody = JSON.stringify(
+                otpParamName ? { [otpParamName]: String(otpCode).trim() } : {}
+            );
+            const resp = await fetch(`https://control.msg91.com/api/v5/otp?${queryParams.toString()}`, {
                 method: 'POST',
                 headers: {
                     authkey: msg91Key,
                     'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({
-                    template_id: msg91TemplateId,
-                    mobile: mobileWithCc,
-                    otp: String(otpCode),
-                }),
+                body: postBody,
                 signal: AbortSignal.timeout(15_000),
             });
-            const json = await resp.json().catch(() => ({}));
-            if (resp.ok && json.type !== 'error') {
-                return { success: true, gateway: 'MSG91', providerResponse: json };
+            const bodyText = await resp.text();
+            let parsed = null;
+            try { parsed = JSON.parse(bodyText); } catch (_) {}
+            const typeLower = (parsed?.type || '').toString().trim().toLowerCase();
+            const isSuccess = resp.status >= 200 && resp.status < 300 && (parsed ? typeLower === 'success' : true);
+            if (isSuccess) {
+                return { success: true, gateway: 'MSG91', statusCode: resp.status, response: bodyText, parsed };
+            }
+            const errorMessage = parsed?.message || 'MSG91 OTP dispatch failed';
+            if (!process.env.FAST2SMS_API_KEY && !process.env.TWILIO_ACCOUNT_SID) {
+                return { success: false, gateway: 'MSG91', statusCode: resp.status, error: errorMessage, response: bodyText };
             }
         } catch (err) {
             console.warn('⚠️ [MSG91] Error, falling back:', err.message);
+            if (!process.env.FAST2SMS_API_KEY && !process.env.TWILIO_ACCOUNT_SID) {
+                return { success: false, gateway: 'MSG91', error: err.message };
+            }
         }
     }
 

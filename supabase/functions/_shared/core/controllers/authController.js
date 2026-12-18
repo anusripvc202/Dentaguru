@@ -7,17 +7,18 @@ import __dep_1 from '../../jwtCompat.js';
 import __dep_2 from '../config/supabase.js';
 import __dep_3 from '../models/Schemas.js';
 import __dep_4 from '../middleware/auth.js';
-import __dep_5 from '../services/emailService.js';
-import __dep_6 from '../services/smsService.js';
-import __dep_7 from '../config/secrets.js';
-import __dep_8 from '../services/deviceSessionService.js';
-import __dep_9 from '../services/realtimeTokenService.js';
-import __dep_10 from '../services/supabaseStorageService.js';
-import __dep_11 from '../utils/certificateVerificationHelper.js';
-import __dep_12 from '../utils/clinicLoginLookupHelper.js';
-import __dep_13 from '../utils/doctorContactPrivacyHelper.js';
-import __dep_14 from '../utils/patientLanguageHelper.js';
-import __dep_15 from '../utils/paginationHelper.js';
+import __dep_5 from 'node:https';
+import __dep_6 from '../services/emailService.js';
+import __dep_7 from '../services/smsService.js';
+import __dep_8 from '../config/secrets.js';
+import __dep_9 from '../services/deviceSessionService.js';
+import __dep_10 from '../services/realtimeTokenService.js';
+import __dep_11 from '../services/supabaseStorageService.js';
+import __dep_12 from '../utils/certificateVerificationHelper.js';
+import __dep_13 from '../utils/clinicLoginLookupHelper.js';
+import __dep_14 from '../utils/doctorContactPrivacyHelper.js';
+import __dep_15 from '../utils/patientLanguageHelper.js';
+import __dep_16 from '../utils/paginationHelper.js';
 
 const module = { exports: {} };
 let exports = module.exports;
@@ -29,17 +30,18 @@ function require(spec) {
     case "../models/Schemas": return __dep_3;
     case "../middleware/auth": return __dep_4;
     case "firebase-admin": return null;
-    case "../services/emailService": return __dep_5;
-    case "../services/smsService": return __dep_6;
-    case "../config/secrets": return __dep_7;
-    case "../services/deviceSessionService": return __dep_8;
-    case "../services/realtimeTokenService": return __dep_9;
-    case "../services/supabaseStorageService": return __dep_10;
-    case "../utils/certificateVerificationHelper": return __dep_11;
-    case "../utils/clinicLoginLookupHelper": return __dep_12;
-    case "../utils/doctorContactPrivacyHelper": return __dep_13;
-    case "../utils/patientLanguageHelper": return __dep_14;
-    case "../utils/paginationHelper": return __dep_15;
+    case "https": return __dep_5;
+    case "../services/emailService": return __dep_6;
+    case "../services/smsService": return __dep_7;
+    case "../config/secrets": return __dep_8;
+    case "../services/deviceSessionService": return __dep_9;
+    case "../services/realtimeTokenService": return __dep_10;
+    case "../services/supabaseStorageService": return __dep_11;
+    case "../utils/certificateVerificationHelper": return __dep_12;
+    case "../utils/clinicLoginLookupHelper": return __dep_13;
+    case "../utils/doctorContactPrivacyHelper": return __dep_14;
+    case "../utils/patientLanguageHelper": return __dep_15;
+    case "../utils/paginationHelper": return __dep_16;
     case "../utils/doctorClinicLocationHelper": return getLazyModule("utils/doctorClinicLocationHelper");
     case "../utils/accountStatusHelper": return getLazyModule("utils/accountStatusHelper");
     case "../utils/doctorPatientAccessHelper": return getLazyModule("utils/doctorPatientAccessHelper");
@@ -58,6 +60,7 @@ const { supabase, supabaseAdmin } = require('../config/supabase');
 const { User, Dentist, Clinic, ClinicDoctor, Referral, Notification, PatientProblemRequest, Appointment, MedicalRecord, PatientAssignmentHistory, AppointmentStatusHistory, DentistSuggestion, District, SubAdminDistrict, comparePassword, getDefaultQualificationForSpecialty, resolveMedicalSpecialtyRecord, resolveClinicDepartmentsSelection, isDoctorRecordAvailable, extractDoctorLanguages, canonicalPhone10 } = require('../models/Schemas');
 const { resolveCallerAccessContext } = require('../middleware/auth');
 const admin = require('firebase-admin');
+const https = require('https');
 const { sendOtpEmail } = require('../services/emailService');
 const { sendRealSmsOtp, normalizePhoneNumber } = require('../services/smsService');
 const { isCloudEnv, getJwtSecret, getRefreshSecret, isAuthorizedStagingOtpRequest, isAuthorizedStagingAdminWebOrigin } = require('../config/secrets');
@@ -4098,6 +4101,96 @@ async function verifyStoredOtp(identifier, code) {
     return otpStoreService.verifyOtp(identifier, code);
 }
 
+let msg91VerifyAccessTokenOverride = null;
+
+/**
+ * Verify a JWT access token returned by the MSG91 OTP Widget on the server.
+ * Reads MSG91_AUTHKEY (or legacy MSG91_AUTH_KEY) from server env only.
+ */
+async function verifyMsg91WidgetAccessToken(accessToken, { expectedPhone = '', expectedEmail = '' } = {}) {
+    const cleanToken = String(accessToken || '').trim();
+    if (!cleanToken) {
+        return { valid: false, status: 400, message: 'Missing MSG91 verification access token.' };
+    }
+
+    const authkey = (process.env.MSG91_AUTHKEY || process.env.MSG91_AUTH_KEY || '').trim();
+    if (!authkey) {
+        return { valid: false, status: 500, message: 'MSG91_AUTHKEY is not configured on the server.' };
+    }
+
+    let httpRes;
+    if (typeof msg91VerifyAccessTokenOverride === 'function') {
+        httpRes = await msg91VerifyAccessTokenOverride({ authkey, accessToken: cleanToken });
+    } else {
+        const postBody = JSON.stringify({
+            authkey,
+            'access-token': cleanToken,
+        });
+        try {
+            const resp = await fetch('https://control.msg91.com/api/v5/widget/verifyAccessToken', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                },
+                body: postBody,
+                signal: AbortSignal.timeout(15000),
+            });
+            const raw = await resp.text();
+            let parsed = null;
+            try { parsed = JSON.parse(raw); } catch (_) {}
+            httpRes = {
+                ok: resp.status >= 200 && resp.status < 300,
+                statusCode: resp.status,
+                data: parsed || {},
+            };
+        } catch (err) {
+            httpRes = { ok: false, statusCode: 502, data: { type: 'error', message: err?.message || 'MSG91 request failed' } };
+        }
+    }
+
+    const data = httpRes?.data || {};
+    const typeLower = String(data.type || '').trim().toLowerCase();
+    if (!httpRes?.ok || typeLower !== 'success') {
+        return {
+            valid: false,
+            status: 401,
+            message: String(data.message || 'MSG91 verification token is invalid or expired.'),
+        };
+    }
+
+    const rawVerifiedMsg = String(
+        data.message || data.identifier || data.data?.mobile || data.data?.email || ''
+    ).trim();
+
+    if (expectedPhone) {
+        const expected10 = canonicalPhone10(expectedPhone);
+        const verified10 = canonicalPhone10(rawVerifiedMsg);
+        if (expected10 && verified10 && expected10 !== verified10) {
+            return {
+                valid: false,
+                status: 401,
+                message: 'Verified mobile number does not match the requested login number.',
+            };
+        }
+    }
+    if (expectedEmail && rawVerifiedMsg.includes('@')) {
+        if (rawVerifiedMsg.toLowerCase() !== String(expectedEmail).trim().toLowerCase()) {
+            return {
+                valid: false,
+                status: 401,
+                message: 'Verified email does not match the requested email.',
+            };
+        }
+    }
+
+    return {
+        valid: true,
+        verifiedIdentifier: rawVerifiedMsg,
+        data,
+    };
+}
+
 /**
  * Resolve a collision-free email for auto-created Patient stubs before consuming an OTP challenge.
  * If another user (for example an Admin whose mobile was changed) still holds `user_<phone>@dentaguru.internal`,
@@ -4234,6 +4327,23 @@ exports.requestOTP = async (req, res) => {
             }
         }
 
+        const otpDeliveryMode = (process.env.OTP_DELIVERY_MODE || '').trim().toLowerCase();
+        const hasMsg91ServerKey = Boolean((process.env.MSG91_AUTHKEY || process.env.MSG91_AUTH_KEY || '').trim());
+        const useMsg91WidgetPreflight = !isOnScreenOtpTestMode() &&
+            hasMsg91ServerKey &&
+            (otpDeliveryMode === 'msg91_widget' ||
+                req.body?.provider === 'msg91_widget' ||
+                req.body?.widgetMode === true);
+        if (useMsg91WidgetPreflight) {
+            return res.json({
+                success: true,
+                deliveryMode: 'msg91_widget',
+                message: 'Ready to send OTP via MSG91 widget.',
+                isAdmin: isAdmin,
+                ...(isSubAdmin ? { isSubAdmin: true } : {})
+            });
+        }
+
         const realOtp = generateRandomOtp();
 
         // Atomically enforce cooldown + rate limits and store HMAC-hashed OTP before SMS dispatch
@@ -4302,11 +4412,37 @@ exports.requestOTP = async (req, res) => {
 
 exports.verifyOTP = async (req, res) => {
     const { phone, email, code } = req.body;
+    const rawMsg91Token = (
+        req.body?.msg91AccessToken ||
+        req.body?.['access-token'] ||
+        req.body?.accessToken ||
+        ''
+    ).toString().trim();
     let otpTargetKey = '';
     let otpWasConsumedValid = false;
     try {
-        const pNum = phone ? phone.trim() : '';
-        const eMail = email ? email.trim() : '';
+        let pNum = phone ? phone.trim() : '';
+        let eMail = email ? email.trim() : '';
+        let verification = { valid: false, message: 'Phone number or email is required.' };
+
+        if (rawMsg91Token) {
+            verification = await verifyMsg91WidgetAccessToken(rawMsg91Token, {
+                expectedPhone: pNum,
+                expectedEmail: eMail,
+            });
+            if (!verification.valid) {
+                return res.status(verification.status || 401).json({
+                    success: false,
+                    code: 'MSG91_VERIFICATION_FAILED',
+                    message: verification.message || 'MSG91 OTP verification failed or expired.'
+                });
+            }
+            const verifiedId = String(verification.verifiedIdentifier || '').trim();
+            if (!pNum && !eMail && verifiedId) {
+                if (verifiedId.includes('@')) eMail = verifiedId;
+                else pNum = verifiedId;
+            }
+        }
 
         const normalizedPhone = normalizeAdminPhone(pNum);
         otpTargetKey = normalizeKey(pNum || eMail);
@@ -4328,18 +4464,19 @@ exports.verifyOTP = async (req, res) => {
             }
         }
 
-        let verification = { valid: false, message: 'Phone number or email is required.' };
-        if (otpTargetKey) {
-            verification = await verifyStoredOtp(otpTargetKey, code);
-        }
+        if (!rawMsg91Token) {
+            if (otpTargetKey) {
+                verification = await verifyStoredOtp(otpTargetKey, code);
+            }
 
-        if (!verification.valid) {
-            return res.status(400).json({
-                success: false,
-                message: verification.message || 'Invalid or expired OTP.'
-            });
+            if (!verification.valid) {
+                return res.status(400).json({
+                    success: false,
+                    message: verification.message || 'Invalid or expired OTP.'
+                });
+            }
+            otpWasConsumedValid = true;
         }
-        otpWasConsumedValid = true;
 
         const isForRegistration = req.body.forRegistration === true;
         const isReqSubAdmin = isSubAdminRole(requestedRoleLower);
@@ -5211,6 +5348,23 @@ exports.forgotPassword = async (req, res) => {
             return;
         }
 
+        const otpDeliveryMode = (process.env.OTP_DELIVERY_MODE || '').trim().toLowerCase();
+        const hasMsg91ServerKey = Boolean((process.env.MSG91_AUTHKEY || process.env.MSG91_AUTH_KEY || '').trim());
+        const useMsg91WidgetPreflight = !isOnScreenOtpTestMode() &&
+            hasMsg91ServerKey &&
+            (otpDeliveryMode === 'msg91_widget' ||
+                req.body?.provider === 'msg91_widget' ||
+                req.body?.widgetMode === true);
+        if (useMsg91WidgetPreflight) {
+            return res.json({
+                success: true,
+                deliveryMode: 'msg91_widget',
+                message: 'Ready to send OTP via MSG91 widget.',
+                isAdmin: isAdmin,
+                ...(isSubAdmin ? { isSubAdmin: true } : {})
+            });
+        }
+
         const realOtp = generateRandomOtp();
         if (user.phone && user.phone.length >= 10) {
             const pStore = await otpStoreService.requestAndStoreOtp(user.phone, realOtp);
@@ -5609,6 +5763,10 @@ exports._evaluateMainAdminAuthorization = evaluateMainAdminAuthorization;
 exports._getConfiguredEnvAdminPhones = getConfiguredEnvAdminPhones;
 exports._isMainAdminRole = isMainAdminRole;
 exports._isAccountActive = isAccountActive;
+exports._verifyMsg91WidgetAccessToken = verifyMsg91WidgetAccessToken;
+exports._setMsg91VerifyAccessTokenOverride = (fn) => {
+    msg91VerifyAccessTokenOverride = fn;
+};
 
 
 

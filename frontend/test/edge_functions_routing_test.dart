@@ -27,6 +27,8 @@ void main() {
       final cases = <String, String>{
         '/auth/login': '$base/auth/login',
         '/auth/otp/request': '$base/auth/otp/request',
+        '/auth/otp/verify': '$base/auth/otp/verify',
+        '/auth/msg91/verify-access-token': '$base/auth/msg91/verify-access-token',
         '/admin/patients': '$base/auth/admin/patients',
         '/admin/sub-admins': '$base/auth/admin/sub-admins',
         '/doctor/patients': '$base/auth/doctor/patients',

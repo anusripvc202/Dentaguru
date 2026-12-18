@@ -85,6 +85,38 @@ function applyTargetedEdgePatches(key, code) {
         out = out.replace(/typeof decodeAppointmentQrWithMeta === 'function'/g, 'false');
     }
 
+    if (key === 'controllers/authController') {
+        // Replace Node https.request inside verifyMsg91WidgetAccessToken with native Web fetch() + 15s timeout
+        const msg91VerifyRe = /httpRes = await new Promise\(\(resolve\) => \{\s*const req = https\.request\([\s\S]*?req\.write\(postBody\);\s*req\.end\(\);\s*\}\);/;
+        if (!msg91VerifyRe.test(out)) {
+            throw new Error('[build_edge_core] Failed to patch verifyMsg91WidgetAccessToken in authController.js');
+        }
+        out = out.replace(
+            msg91VerifyRe,
+            `try {
+            const resp = await fetch('https://control.msg91.com/api/v5/widget/verifyAccessToken', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                },
+                body: postBody,
+                signal: AbortSignal.timeout(15000),
+            });
+            const raw = await resp.text();
+            let parsed = null;
+            try { parsed = JSON.parse(raw); } catch (_) {}
+            httpRes = {
+                ok: resp.status >= 200 && resp.status < 300,
+                statusCode: resp.status,
+                data: parsed || {},
+            };
+        } catch (err) {
+            httpRes = { ok: false, statusCode: 502, data: { type: 'error', message: err?.message || 'MSG91 request failed' } };
+        }`
+        );
+    }
+
     if (key === 'models/Schemas') {
         // Keep async FCM push dispatch alive after HTTP Response returns via EdgeRuntime.waitUntil
         out = out.replace(

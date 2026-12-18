@@ -59,6 +59,7 @@ export function attachAdminMetricsInvalidator(router) {
             const isTransient =
                 p.startsWith('/auth/login') ||
                 p.startsWith('/auth/otp') ||
+                p.startsWith('/auth/msg91') ||
                 p.startsWith('/auth/refresh') ||
                 p.startsWith('/notifications') ||
                 p.startsWith('/chat');
@@ -80,6 +81,7 @@ export function registerAuthRoutes(router) {
     router.post('/auth/login', auth.login);
     router.post('/auth/otp/request', auth.requestOTP);
     router.post('/auth/otp/verify', auth.verifyOTP);
+    router.post('/auth/msg91/verify-access-token', auth.verifyOTP);
     router.get('/auth/patient/profile', authenticateJWT, auth.getPatientProfile);
     router.put('/auth/patient/profile', authenticateJWT, auth.updatePatientProfile);
     router.patch('/auth/patient/profile', authenticateJWT, auth.updatePatientProfile);

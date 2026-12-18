@@ -1106,7 +1106,7 @@ class ApiService {
         candidates.add(primary.replaceFirst('://10.0.2.2:', '://127.0.0.1:'));
       }
     }
-    return candidates.map((base) => Uri.parse('$base$path')).toList();
+    return candidates.map((base) => EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('$base$path'))).toList();
   }
 
   List<Uri> _candidateEndpointUrls(String path) => candidateEndpointUrls(path);
@@ -1164,9 +1164,11 @@ class ApiService {
             'email': email,
             if (cleanPortal.isNotEmpty) 'portal': cleanPortal,
           });
+          final targetUrl = _prepareEdgeUri(url);
+          final edgeHeaders = _prepareEdgeHeaders(targetUrl, headers);
           final response = await (client != null
-                  ? client.post(url, headers: headers, body: payload)
-                  : http.post(url, headers: headers, body: payload))
+                  ? client.post(targetUrl, headers: edgeHeaders, body: payload)
+                  : http.post(targetUrl, headers: edgeHeaders, body: payload))
               .timeout(const Duration(seconds: 40));
 
           if (response.statusCode >= 500) {
@@ -1377,9 +1379,11 @@ class ApiService {
           if (autoCreatePatient) 'autoCreatePatient': true,
           if (forRegistration) 'forRegistration': true,
         });
+        final targetUrl = _prepareEdgeUri(url);
+        final edgeHeaders = _prepareEdgeHeaders(targetUrl, headers);
         final response = await (client != null
-                ? client.post(url, headers: headers, body: payload)
-                : http.post(url, headers: headers, body: payload))
+                ? client.post(targetUrl, headers: edgeHeaders, body: payload)
+                : http.post(targetUrl, headers: edgeHeaders, body: payload))
             .timeout(const Duration(seconds: 40));
 
         if (response.statusCode >= 500) {

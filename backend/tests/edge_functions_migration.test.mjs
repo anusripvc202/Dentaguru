@@ -186,6 +186,34 @@ test('4. Edge HTTP CORS preflight, 404, malformed JSON 400, and protected-route 
     assert.equal(triageRes.status, 200);
     const triageJson = await triageRes.json();
     assert.equal(triageJson.success, true);
+
+    // 4g. Teammate MSG91 OTP Widget endpoint is registered on auth Edge Function and enforces validation
+    const prevAuthkey = process.env.MSG91_AUTHKEY;
+    const prevMode = process.env.OTP_DELIVERY_MODE;
+    process.env.MSG91_AUTHKEY = 'edge_test_msg91_key_123';
+    process.env.OTP_DELIVERY_MODE = 'msg91_widget';
+    try {
+        const authCore = (await import('../../supabase/functions/_shared/core/controllers/authController.js')).default;
+        authCore._setMsg91VerifyAccessTokenOverride(async () => ({
+            ok: false,
+            statusCode: 401,
+            data: { type: 'error', message: 'Invalid MSG91 token' },
+        }));
+        const msg91Bad = await authHandler(
+            new Request('https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1/auth/msg91/verify-access-token', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ phone: '9876543210', msg91AccessToken: 'bad-token', role: 'Patient' }),
+            }),
+        );
+        assert.equal(msg91Bad.status, 401);
+        const msg91BadJson = await msg91Bad.json();
+        assert.equal(msg91BadJson.code, 'MSG91_VERIFICATION_FAILED');
+        authCore._setMsg91VerifyAccessTokenOverride(null);
+    } finally {
+        if (prevAuthkey !== undefined) process.env.MSG91_AUTHKEY = prevAuthkey; else delete process.env.MSG91_AUTHKEY;
+        if (prevMode !== undefined) process.env.OTP_DELIVERY_MODE = prevMode; else delete process.env.OTP_DELIVERY_MODE;
+    }
 });
 
 test('5. Zero-dependency jwtCompat, multerCompat, FCM HTTP v1, and SMS fetch services work cleanly', async () => {
