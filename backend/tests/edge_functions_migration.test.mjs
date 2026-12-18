@@ -214,6 +214,29 @@ test('4. Edge HTTP CORS preflight, 404, malformed JSON 400, and protected-route 
         if (prevAuthkey !== undefined) process.env.MSG91_AUTHKEY = prevAuthkey; else delete process.env.MSG91_AUTHKEY;
         if (prevMode !== undefined) process.env.OTP_DELIVERY_MODE = prevMode; else delete process.env.OTP_DELIVERY_MODE;
     }
+    // 4h. Staging on-screen OTP authorization helper returns { authorized, required } matching backend
+    const secretsMod = (await import('../../supabase/functions/_shared/overrides/secrets.js')).default;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevStagingKey = process.env.STAGING_OTP_ACCESS_KEY;
+    const prevOtpMode = process.env.OTP_DELIVERY_MODE;
+    process.env.NODE_ENV = 'staging';
+    process.env.OTP_DELIVERY_MODE = 'on_screen';
+    process.env.STAGING_OTP_ACCESS_KEY = 'staging_test_access_key_32chars_ok';
+    try {
+        const unkeyed = secretsMod.isAuthorizedStagingOtpRequest({ headers: {} });
+        assert.equal(unkeyed.authorized, false);
+        assert.equal(unkeyed.required, true);
+
+        const keyed = secretsMod.isAuthorizedStagingOtpRequest({
+            headers: { 'x-staging-otp-key': 'staging_test_access_key_32chars_ok' },
+        });
+        assert.equal(keyed.authorized, true);
+        assert.equal(keyed.required, true);
+    } finally {
+        if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv; else delete process.env.NODE_ENV;
+        if (prevStagingKey !== undefined) process.env.STAGING_OTP_ACCESS_KEY = prevStagingKey; else delete process.env.STAGING_OTP_ACCESS_KEY;
+        if (prevOtpMode !== undefined) process.env.OTP_DELIVERY_MODE = prevOtpMode; else delete process.env.OTP_DELIVERY_MODE;
+    }
 });
 
 test('5. Zero-dependency jwtCompat, multerCompat, FCM HTTP v1, and SMS fetch services work cleanly', async () => {

@@ -26,7 +26,10 @@ export function getNodeEnv(env = process.env) {
 
 export function isCloudEnv(env = process.env) {
     const nodeEnv = getNodeEnv(env);
-    return nodeEnv === 'production' || nodeEnv === 'staging';
+    if (nodeEnv === 'test') return false;
+    if (nodeEnv === 'production' || nodeEnv === 'staging') return true;
+    const supabaseUrl = String(env.SUPABASE_URL || '').trim().toLowerCase();
+    return typeof Deno !== 'undefined' || (supabaseUrl.startsWith('https://') && supabaseUrl.includes('.supabase.co'));
 }
 
 export function isStrictProductionEnv(env = process.env) {
@@ -116,39 +119,94 @@ export function getStagingOtpAccessKey(env = process.env) {
     return '';
 }
 
+const STAGING_LOOPBACK_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
 function timingSafeStringEqual(a, b) {
-    const hashA = crypto.createHash('sha256').update(String(a || '')).digest();
-    const hashB = crypto.createHash('sha256').update(String(b || '')).digest();
+    if (!a || !b) return false;
+    const hashA = crypto.createHash('sha256').update(String(a)).digest();
+    const hashB = crypto.createHash('sha256').update(String(b)).digest();
     return crypto.timingSafeEqual(hashA, hashB);
 }
 
+function extractHeaderCaseInsensitive(req, headerName) {
+    if (!req) return '';
+    if (typeof req.get === 'function') {
+        const direct = req.get(headerName);
+        if (direct) return String(direct).trim();
+    }
+    const headers = req.headers || {};
+    const targetLower = headerName.toLowerCase();
+    for (const [key, val] of Object.entries(headers)) {
+        if (key.toLowerCase() === targetLower && val !== undefined && val !== null) {
+            return String(Array.isArray(val) ? val[0] : val).trim();
+        }
+    }
+    return '';
+}
+
 export function isAuthorizedStagingAdminWebOrigin(req, env = process.env) {
-    if (!isStagingOnScreenOtpEnv(env)) return false;
-    const rawOrigin = String(req?.headers?.origin || '').trim().replace(/\/+$/, '');
+    if (isStrictProductionEnv(env)) return false;
+    const deliveryMode = (env.OTP_DELIVERY_MODE || '').trim().toLowerCase();
+    if (deliveryMode !== 'on_screen') return false;
+
+    if (isStagingOnScreenOtpEnv(env)) {
+        try {
+            if (!getStagingOtpAccessKey(env)) return false;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    const rawOrigin = extractHeaderCaseInsensitive(req, 'origin').replace(/\/+$/, '');
     if (!rawOrigin) return false;
-    if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(rawOrigin)) return true;
+    if (STAGING_LOOPBACK_ORIGIN_REGEX.test(rawOrigin)) return true;
+
     const allowedOrigins = String(env.CORS_ORIGIN || env.WEB_APP_ORIGIN || '')
         .split(',')
-        .map((o) => o.trim().replace(/\/+$/, ''))
+        .map((o) => o.trim().replace(/\/+$/, '').toLowerCase())
         .filter((o) => o.length > 0 && o !== '*');
-    return allowedOrigins.includes(rawOrigin);
+    return allowedOrigins.includes(rawOrigin.toLowerCase());
 }
 
 export function isAuthorizedStagingOtpRequest(req, env = process.env) {
-    if (isStrictProductionEnv(env)) return false;
-    if (!isStagingOnScreenOtpEnv(env)) {
-        return getNodeEnv(env) !== 'production' && (env.OTP_DELIVERY_MODE || '').trim().toLowerCase() === 'on_screen';
+    if (isStrictProductionEnv(env)) {
+        return { authorized: false, required: false };
     }
-    const configuredKey = getStagingOtpAccessKey(env);
-    const providedKey = String(req?.headers?.['x-staging-otp-key'] || '').trim();
-    if (providedKey && configuredKey && timingSafeStringEqual(providedKey, configuredKey)) {
-        return true;
+
+    let configuredKey = '';
+    try {
+        configuredKey = getStagingOtpAccessKey(env);
+    } catch (_) {
+        return { authorized: false, required: true, reason: 'MISCONFIGURED' };
     }
-    const clientPortal = String(req?.headers?.['x-client-portal'] || req?.body?.clientPortal || '').trim().toLowerCase();
-    if (clientPortal === 'admin_web' && isAuthorizedStagingAdminWebOrigin(req, env)) {
-        return true;
+
+    if (isStagingOnScreenOtpEnv(env)) {
+        if (!configuredKey) {
+            return { authorized: false, required: true, reason: 'MISCONFIGURED' };
+        }
+        const providedKey = extractHeaderCaseInsensitive(req, 'x-staging-otp-key');
+        if (providedKey && timingSafeStringEqual(providedKey, configuredKey)) {
+            return { authorized: true, required: true };
+        }
+        const clientPortal = (
+            extractHeaderCaseInsensitive(req, 'x-client-portal') ||
+            String(req?.body?.portal || req?.body?.clientPortal || '')
+        ).trim().toLowerCase();
+        if (clientPortal === 'admin_web' && isAuthorizedStagingAdminWebOrigin(req, env)) {
+            return { authorized: true, required: true };
+        }
+        return { authorized: false, required: true };
     }
-    return false;
+
+    if (configuredKey) {
+        const providedKey = extractHeaderCaseInsensitive(req, 'x-staging-otp-key');
+        if (providedKey && timingSafeStringEqual(providedKey, configuredKey)) {
+            return { authorized: true, required: true };
+        }
+        return { authorized: false, required: true };
+    }
+
+    return { authorized: true, required: false };
 }
 
 export function validateCloudSecuritySecrets(env = process.env) {
