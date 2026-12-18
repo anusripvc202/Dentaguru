@@ -1,0 +1,104 @@
+# GS Health / DentaGuru — Supabase Project Configuration
+# Target Project Ref: wskeaqayzyyuvuupeiis
+# Target Project URL: https://wskeaqayzyyuvuupeiis.supabase.co
+
+project_id = "wskeaqayzyyuvuupeiis"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 15
+
+[db.pooler]
+enabled = false
+port = 54329
+pool_mode = "transaction"
+default_pool_size = 20
+max_client_conn = 100
+
+[realtime]
+enabled = true
+
+[studio]
+enabled = true
+port = 54323
+api_url = "http://127.0.0.1"
+
+[storage]
+enabled = true
+file_size_limit = "20MiB"
+
+[auth]
+enabled = true
+site_url = "http://localhost:5173"
+additional_redirect_urls = ["https://gshealth.app", "http://localhost:3000", "http://localhost:8080"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+enable_signup = true
+
+# Edge Functions Configuration
+# verify_jwt = false is required because GS Health supports:
+#   1. Custom HS256 application JWTs (signed with JWT_SECRET + multi-device session validation)
+#   2. Supabase Auth JWTs (validated via supabase.auth.getUser inside authenticateJWT)
+#   3. Public discovery/auth/webhook routes (OTP request/verify, clinics, doctors, specialties, WhatsApp webhook)
+# All protected routes enforce strict authenticateJWT / requireMainAdmin / requirePermission /
+# requireChatAccess / enforceDistrictAccess middleware inside each Edge Function.
+
+[functions.api]
+verify_jwt = false
+
+[functions.auth]
+verify_jwt = false
+
+[functions.appointments]
+verify_jwt = false
+
+[functions.availability]
+verify_jwt = false
+
+[functions.clinics]
+verify_jwt = false
+
+[functions.problem-requests]
+verify_jwt = false
+
+[functions.referrals]
+verify_jwt = false
+
+[functions.records]
+verify_jwt = false
+
+[functions.chat]
+verify_jwt = false
+
+[functions.upload]
+verify_jwt = false
+
+[functions.verification]
+verify_jwt = false
+
+[functions.districts]
+verify_jwt = false
+
+[functions.assignments]
+verify_jwt = false
+
+[functions.specialties]
+verify_jwt = false
+
+[functions.locations]
+verify_jwt = false
+
+[functions.admin]
+verify_jwt = false
+
+[functions.health]
+verify_jwt = false

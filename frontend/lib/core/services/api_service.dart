@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../utils/doctor_search_helper.dart';
 import '../utils/pagination_helper.dart';
+import '../utils/edge_function_router.dart';
 import '../constants/api_constants.dart';
 import '../constants/booking_rules_config.dart';
 import '../models/medical_specialty_model.dart';
@@ -81,29 +82,53 @@ class ApiService {
   static const String _safeUsersJoinColumns =
       'id, name, email, phone, role, status, state, city, pincode, latitude, longitude, created_at';
 
+  Uri _prepareEdgeUri(Uri uri) => EdgeFunctionRouter.rewriteUriForEdgeFunctions(uri);
+
+  Map<String, String>? _prepareEdgeHeaders(Uri uri, Map<String, String>? headers) {
+    if (!EdgeFunctionRouter.isEdgeFunctionsUri(uri)) return headers;
+    final next = <String, String>{...?headers};
+    if (!next.containsKey('apikey')) {
+      try {
+        final anonKey = ApiConstants.supabaseAnonKey.trim();
+        if (anonKey.isNotEmpty) next['apikey'] = anonKey;
+      } catch (_) {}
+    }
+    return next;
+  }
+
   Future<http.Response> _httpGet(Uri uri, {Map<String, String>? headers}) {
+    final target = _prepareEdgeUri(uri);
+    final hdrs = _prepareEdgeHeaders(target, headers);
     final override = debugHttpClient;
-    return override != null ? override.get(uri, headers: headers) : http.get(uri, headers: headers);
+    return override != null ? override.get(target, headers: hdrs) : http.get(target, headers: hdrs);
   }
 
   Future<http.Response> _httpPost(Uri uri, {Map<String, String>? headers, Object? body}) {
+    final target = _prepareEdgeUri(uri);
+    final hdrs = _prepareEdgeHeaders(target, headers);
     final override = debugHttpClient;
-    return override != null ? override.post(uri, headers: headers, body: body) : http.post(uri, headers: headers, body: body);
+    return override != null ? override.post(target, headers: hdrs, body: body) : http.post(target, headers: hdrs, body: body);
   }
 
   Future<http.Response> _httpPut(Uri uri, {Map<String, String>? headers, Object? body}) {
+    final target = _prepareEdgeUri(uri);
+    final hdrs = _prepareEdgeHeaders(target, headers);
     final override = debugHttpClient;
-    return override != null ? override.put(uri, headers: headers, body: body) : http.put(uri, headers: headers, body: body);
+    return override != null ? override.put(target, headers: hdrs, body: body) : http.put(target, headers: hdrs, body: body);
   }
 
   Future<http.Response> _httpPatch(Uri uri, {Map<String, String>? headers, Object? body}) {
+    final target = _prepareEdgeUri(uri);
+    final hdrs = _prepareEdgeHeaders(target, headers);
     final override = debugHttpClient;
-    return override != null ? override.patch(uri, headers: headers, body: body) : http.patch(uri, headers: headers, body: body);
+    return override != null ? override.patch(target, headers: hdrs, body: body) : http.patch(target, headers: hdrs, body: body);
   }
 
   Future<http.Response> _httpDelete(Uri uri, {Map<String, String>? headers, Object? body}) {
+    final target = _prepareEdgeUri(uri);
+    final hdrs = _prepareEdgeHeaders(target, headers);
     final override = debugHttpClient;
-    return override != null ? override.delete(uri, headers: headers, body: body) : http.delete(uri, headers: headers, body: body);
+    return override != null ? override.delete(target, headers: hdrs, body: body) : http.delete(target, headers: hdrs, body: body);
   }
 
   /// Exchanges a stored refresh token for a fresh JWT access token (+ rotated refresh token).
@@ -117,7 +142,7 @@ class ApiService {
       return override(cleanRefresh);
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/refresh');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/refresh'));
       final response = await http
           .post(
             url,
@@ -162,7 +187,7 @@ class ApiService {
       return debugFetchActiveSessionsOverride!();
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/sessions');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/sessions'));
       final response = await http
           .get(url, headers: _headers)
           .timeout(const Duration(seconds: 35));
@@ -196,7 +221,7 @@ class ApiService {
       return {'success': true, 'revoked': false};
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/logout');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/logout'));
       final response = await http
           .post(
             url,
@@ -232,7 +257,7 @@ class ApiService {
       return debugRevokeDeviceSessionOverride!(sessionId: cleanSid);
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/sessions/${Uri.encodeComponent(cleanSid)}');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/sessions/${Uri.encodeComponent(cleanSid)}'));
       final response = await http
           .delete(url, headers: _headers)
           .timeout(const Duration(seconds: 35));
@@ -257,7 +282,7 @@ class ApiService {
       return debugLogoutAllDevicesOverride!(keepCurrent: keepCurrent);
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/sessions/logout-all');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/sessions/logout-all'));
       final response = await http
           .post(
             url,
@@ -282,9 +307,16 @@ class ApiService {
 
   Map<String, String> get _headers {
     final token = currentToken;
+    String edgeApiKey = '';
+    if (ApiConstants.isUsingEdgeFunctions) {
+      try {
+        edgeApiKey = ApiConstants.supabaseAnonKey.trim();
+      } catch (_) {}
+    }
     return {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-cache',
+      if (edgeApiKey.isNotEmpty) 'apikey': edgeApiKey,
       if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
     };
   }
@@ -1559,7 +1591,7 @@ class ApiService {
       return debugFetchCurrentPatientProfileOverride!(patientId: patientId);
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/patient/profile');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/patient/profile'));
       final response = await (client != null
               ? client.get(url, headers: _headersWithUser(patientId))
               : http.get(url, headers: _headersWithUser(patientId)))
@@ -1642,7 +1674,7 @@ class ApiService {
     }
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/patient/profile');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/patient/profile'));
       final response = await (client != null
               ? client.put(url, headers: _headersWithUser(patientId), body: jsonEncode(payloadMap))
               : _httpPut(url, headers: _headersWithUser(patientId), body: jsonEncode(payloadMap)))
@@ -1677,7 +1709,7 @@ class ApiService {
   /// Request Forgot Password OTP
   Future<Map<String, dynamic>> forgotPassword({required String email, String? phone}) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/forgot-password');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/forgot-password'));
       final String stagingOtpKey = ApiConstants.stagingOtpAccessKey;
       final headers = <String, String>{
         'Content-Type': 'application/json',
@@ -1710,7 +1742,7 @@ class ApiService {
     required String newPassword,
   }) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/reset-password');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/reset-password'));
       final response = await http.post(
         url,
         headers: {'Content-Type': 'application/json'},
@@ -1850,7 +1882,7 @@ class ApiService {
           if (targetPage > 1 || page != null) 'page': targetPage.toString(),
           if (limit != null && limit > 0) 'limit': limit.toString(),
         };
-        final uri = Uri.parse('${ApiConstants.baseUrl}/dentists').replace(queryParameters: pageParams.isNotEmpty ? pageParams : null);
+        final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/dentists')).replace(queryParameters: pageParams.isNotEmpty ? pageParams : null);
         final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
         if (response.statusCode != 200) {
           return (list: <dynamic>[], meta: null, rawData: <String, dynamic>{}, statusCode: response.statusCode);
@@ -2110,7 +2142,7 @@ class ApiService {
     }
 
     Future<http.Response> issueAdminRequest() {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/dentists').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/dentists')).replace(
         queryParameters: {'includeUnavailable': 'true'},
       );
       return http
@@ -2239,7 +2271,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctors/languages').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctors/languages')).replace(
         queryParameters: includeUnavailable ? {'includeUnavailable': 'true'} : null,
       );
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 20));
@@ -2278,7 +2310,7 @@ class ApiService {
   /// Fetch a single doctor profile by ID (enforces backend availability visibility for patients)
   Future<Map<String, dynamic>> fetchDoctorById(String doctorId) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctors/$doctorId');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctors/$doctorId'));
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 20));
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
@@ -2341,7 +2373,7 @@ class ApiService {
     });
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctors/$doctorId/availability');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctors/$doctorId/availability'));
       http.Response response;
       try {
         response = await http.patch(
@@ -2419,7 +2451,7 @@ class ApiService {
 
     // 1. Authenticated Express Backend API first (enforces JWT req.user.id ownership)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors'));
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -2479,7 +2511,7 @@ class ApiService {
 
     // 1. Authenticated Express Backend API first (enforces JWT req.user.id ownership)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors'));
       final response = await http.post(
         uri,
         headers: _headers,
@@ -2525,7 +2557,7 @@ class ApiService {
 
     // 1. Authenticated Express Backend API first (enforces JWT req.user.id ownership)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors/${Uri.encodeComponent(cleanDId)}');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/my-doctors/${Uri.encodeComponent(cleanDId)}'));
       final response = await http.delete(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         return true;
@@ -2575,7 +2607,7 @@ class ApiService {
 
     // 1. Authenticated Express Backend API first (enforces JWT req.user.id ownership)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-clinics');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/my-clinics'));
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -2634,7 +2666,7 @@ class ApiService {
 
     // 1. Authenticated Express Backend API first
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-clinics');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/my-clinics'));
       final response = await http.post(
         uri,
         headers: _headers,
@@ -2678,7 +2710,7 @@ class ApiService {
 
     // 1. Authenticated Express Backend API first
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/my-clinics/${Uri.encodeComponent(cleanCId)}');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/my-clinics/${Uri.encodeComponent(cleanCId)}'));
       final response = await http.delete(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         return true;
@@ -2711,7 +2743,7 @@ class ApiService {
   /// and cascade-purge all linked referrals, appointments, notifications, and profile rows.
   Future<Map<String, dynamic>> deleteMyAccount() async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/auth/delete-account');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/delete-account'));
       final client = debugHttpClient;
       final response = await (client != null
               ? client.delete(url, headers: _headersWithUser())
@@ -2742,7 +2774,7 @@ class ApiService {
     final cleanId = doctorId.trim();
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/dentists/$cleanId');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/dentists/$cleanId'));
       final client = debugHttpClient;
       final response = await (client != null
               ? client.delete(url, headers: _headersWithUser())
@@ -2773,7 +2805,7 @@ class ApiService {
     }
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/patients/$cleanId');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/patients/$cleanId'));
       final client = debugHttpClient;
       final response = await (client != null
               ? client.delete(url, headers: _headersWithUser())
@@ -2821,7 +2853,7 @@ class ApiService {
     }
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/doctors/$cleanId/status');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/doctors/$cleanId/status'));
       final payload = jsonEncode({
         'status': status.trim().toUpperCase(),
         if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
@@ -2857,7 +2889,7 @@ class ApiService {
     final cleanId = clinicId.trim();
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId'));
       final client = debugHttpClient;
       final response = await (client != null
               ? client.delete(url, headers: _headersWithUser())
@@ -2904,7 +2936,7 @@ class ApiService {
 
     // 1. Authoritative Express API (/clinics/:clinicId/doctors)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanClinicId/doctors').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanClinicId/doctors')).replace(
         queryParameters: {'includeUnavailable': includeUnavailable ? 'true' : 'false'},
       );
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
@@ -3643,7 +3675,7 @@ class ApiService {
 
     // 1. Express Backend primary (handles RBAC + Sub-Admin 403 + Audit logging)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/chat/messages').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/chat/messages')).replace(
         queryParameters: {
           'roomId': norm,
           if (markRead) 'markRead': 'true',
@@ -3702,7 +3734,7 @@ class ApiService {
   Future<bool> markChatRoomRead({required String roomId, String? currentUserId}) async {
     final norm = normalizeRoomId(roomId);
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/chat/read');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/chat/read'));
       final response = await http.post(
         uri,
         headers: _headersWithUser(),
@@ -3731,7 +3763,7 @@ class ApiService {
     final hyph = norm.replaceAll('_', '-');
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/chat/clear');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/chat/clear'));
       final response = await http.post(
         url,
         headers: _headersWithUser(),
@@ -3772,7 +3804,7 @@ class ApiService {
 
     // 1. Express backend call (handles RBAC and Admin audit logs)
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/chat/conversations');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/chat/conversations'));
       final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -3830,7 +3862,7 @@ class ApiService {
   /// Fetch Main Admin chat audit logs
   Future<List<dynamic>> fetchChatAuditLogs({String? action, String? targetResource}) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/chat/audit-logs').replace(queryParameters: {
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/chat/audit-logs')).replace(queryParameters: {
         if (action != null) 'action': action,
         if (targetResource != null) 'targetResource': targetResource,
       });
@@ -4622,7 +4654,7 @@ class ApiService {
       return override(cleanId);
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$cleanId/attachments');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/$cleanId/attachments'));
       final response = await _httpGet(url, headers: _headersWithUser())
           .timeout(const Duration(seconds: 35));
       final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : null;
@@ -5478,7 +5510,7 @@ class ApiService {
       final params = <String, String>{};
       if (specialty != null && specialty.trim().isNotEmpty) params['specialty'] = specialty.trim();
       if (doctorId != null && doctorId.trim().isNotEmpty) params['doctorId'] = doctorId.trim();
-      final uri = Uri.parse('${ApiConstants.baseUrl}/specialties/clinical-config')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/specialties/clinical-config'))
           .replace(queryParameters: params.isNotEmpty ? params : null);
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 20));
       if (response.statusCode == 200) {
@@ -5503,7 +5535,7 @@ class ApiService {
     required String duration,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/triage/analyze');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/triage/analyze'));
       final response = await http
           .post(
             uri,
@@ -5577,7 +5609,7 @@ class ApiService {
 
     // 1. Primary: Authenticated Express Backend API (enforces RLS-safe service_role write + direct-doctor preservation + notifications)
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests'));
       final response = await _httpPost(
         url,
         headers: _headers,
@@ -5633,7 +5665,7 @@ class ApiService {
     // 1. Primary: Authenticated Express Backend API (works for both Express-only JWT and GoTrue sessions)
     try {
       Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadReqPage(int targetPage) async {
-        final uri = Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests').replace(queryParameters: {
+        final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests')).replace(queryParameters: {
           'patientId': targetId,
           if (targetPage > 1 || page != null) 'page': '$targetPage',
           if (limit != null && limit > 0) 'limit': '$limit',
@@ -5710,7 +5742,7 @@ class ApiService {
     required String location,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/auth/admin/profile');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/admin/profile'));
       final response = await _httpPut(
         uri,
         headers: _headers,
@@ -5746,7 +5778,7 @@ class ApiService {
     required String location,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/auth/clinic/profile');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/clinic/profile'));
       final response = await _httpPut(
         uri,
         headers: _headers,
@@ -5785,7 +5817,7 @@ class ApiService {
       return {'success': false, 'message': 'Request ID is required.'};
     }
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/problem-requests/$cleanId/decline');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/problem-requests/$cleanId/decline'));
       final response = await _httpPatch(
         uri,
         headers: _headers,
@@ -5820,7 +5852,7 @@ class ApiService {
     String? notes,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/ad-requests');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/ad-requests'));
       final response = await _httpPost(
         uri,
         headers: _headers,
@@ -5865,7 +5897,7 @@ class ApiService {
     // 1. Primary Express Backend API (enforces Sub-Admin district access control)
     try {
       Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadAdminReqPage(int targetPage) async {
-        final uri = Uri.parse('${ApiConstants.baseUrl}/admin/problem-requests').replace(queryParameters: {
+        final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/problem-requests')).replace(queryParameters: {
           if (status != null && status.isNotEmpty) 'status': status,
           if (targetPage > 1 || page != null) 'page': '$targetPage',
           if (limit != null && limit > 0) 'limit': '$limit',
@@ -5968,7 +6000,7 @@ class ApiService {
     // 1. Primary: Authoritative Express Backend API (enforces active suggested_dentist_id & excludes REASSIGNED/DECLINED)
     try {
       Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadDocReqPage(int targetPage) async {
-        final uri = Uri.parse('${ApiConstants.baseUrl}/dentist/assigned-requests').replace(queryParameters: {
+        final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/dentist/assigned-requests')).replace(queryParameters: {
           if (dentistId != null && dentistId.trim().isNotEmpty) 'dentistId': dentistId.trim(),
           if (targetPage > 1 || page != null) 'page': '$targetPage',
           if (limit != null && limit > 0) 'limit': '$limit',
@@ -6115,7 +6147,7 @@ class ApiService {
           'page': '$targetPage',
           'limit': '${limit != null && limit > 0 ? limit : 50}',
         };
-        final uri = Uri.parse('${ApiConstants.baseUrl}/admin/patients')
+        final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/patients'))
             .replace(queryParameters: qp);
         final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
             .timeout(const Duration(seconds: 35));
@@ -6202,7 +6234,7 @@ class ApiService {
       final qp = <String, String>{
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/patients')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor/patients'))
           .replace(queryParameters: qp.isNotEmpty ? qp : null);
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
@@ -6225,7 +6257,7 @@ class ApiService {
   /// Doctor: Fetch single associated patient details by ID (enforces backend ownership)
   Future<Map<String, dynamic>> fetchDoctorPatientById(String patientId) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/patients/${patientId.trim()}');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor/patients/${patientId.trim()}'));
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
       final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
@@ -6308,7 +6340,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/specialists/search')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor/specialists/search'))
           .replace(queryParameters: {'q': cleanQ});
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
@@ -6339,7 +6371,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-doctors');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-doctors'));
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
       final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
@@ -6376,7 +6408,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-doctors');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-doctors'));
       final response = await http
           .post(
             uri,
@@ -6410,7 +6442,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-doctors/${Uri.encodeComponent(cleanId)}');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-doctors/${Uri.encodeComponent(cleanId)}'));
       final response = await http.delete(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
       if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
@@ -6434,7 +6466,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-clinics');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-clinics'));
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
       final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
@@ -6469,7 +6501,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-clinics');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-clinics'));
       final response = await http
           .post(
             uri,
@@ -6503,7 +6535,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-clinics/${Uri.encodeComponent(cleanId)}');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor/favourite-clinics/${Uri.encodeComponent(cleanId)}'));
       final response = await http.delete(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
       if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
@@ -6527,7 +6559,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-doctors');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-doctors'));
       final response = await _httpGet(
         uri,
         headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
@@ -6566,7 +6598,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-doctors');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-doctors'));
       final response = await _httpPost(
         uri,
         headers: _headersWithUser(),
@@ -6598,7 +6630,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-doctors/${Uri.encodeComponent(cleanId)}');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-doctors/${Uri.encodeComponent(cleanId)}'));
       final response = await _httpDelete(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
       if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
@@ -6622,7 +6654,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-clinics');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-clinics'));
       final response = await _httpGet(
         uri,
         headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
@@ -6659,7 +6691,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-clinics');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-clinics'));
       final response = await _httpPost(
         uri,
         headers: _headersWithUser(),
@@ -6691,7 +6723,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-clinics/${Uri.encodeComponent(cleanId)}');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinic/favourite-clinics/${Uri.encodeComponent(cleanId)}'));
       final response = await _httpDelete(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
       if (response.statusCode == 200 && data is Map<String, dynamic> && data['success'] == true) {
@@ -6711,7 +6743,7 @@ class ApiService {
   /// Fetch a single patient profile by ID (enforces Sub-Admin district access on backend)
   Future<Map<String, dynamic>> fetchPatientById(String patientId) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/patients/${patientId.trim()}');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/patients/${patientId.trim()}'));
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
       final data = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
@@ -6845,7 +6877,7 @@ class ApiService {
     final perms = rawPerms.isNotEmpty ? rawPerms : <String>['PATIENT_VIEW'];
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins'));
       final body = jsonEncode({
         'name': cleanName,
         'phone': cleanPhone10,
@@ -6918,7 +6950,7 @@ class ApiService {
     }
     // 1. Try Backend API query first (Returns rich assignedDistricts, assignedPatientsCount, last_activity)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins'));
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
@@ -7039,7 +7071,7 @@ class ApiService {
 
     // 1. Authoritative Express Backend Update first (persists users.status, permissions table, districts, audit log)
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$id');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$id'));
       final payload = <String, dynamic>{};
       if (name != null) payload['name'] = name.trim();
       if (cleanPhone10 != null) payload['phone'] = cleanPhone10;
@@ -7105,7 +7137,7 @@ class ApiService {
 
     // 1. Express Backend API first (persists status column + status_updated_at/by, revokes sessions, logs audit)
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$id/status');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$id/status'));
       final body = jsonEncode({
         'status': targetStatus,
         'is_active': targetStatus == 'ACTIVE',
@@ -7143,7 +7175,7 @@ class ApiService {
   /// Delete Sub-Admin (Authoritative Express backend only; direct client deletes are revoked under Migration 09)
   Future<bool> deleteSubAdmin(String id) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$id');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$id'));
       final response = await _httpDelete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         return true;
@@ -7163,7 +7195,7 @@ class ApiService {
   Future<List<dynamic>> fetchDistricts() async {
     // 1. Express backend API call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/districts');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/districts'));
       final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 5));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -7198,7 +7230,7 @@ class ApiService {
       if (search != null && search.trim().isNotEmpty) queryParams['search'] = search.trim();
       if (isActive != null) queryParams['status'] = isActive ? 'active' : 'inactive';
 
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/districts').replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/districts')).replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 5));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -7234,7 +7266,7 @@ class ApiService {
   }) async {
     // 1. Express API call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/districts');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/districts'));
       final response = await http.post(
         url,
         headers: _headers,
@@ -7272,7 +7304,7 @@ class ApiService {
     bool? isActive,
   }) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/districts/$id');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/districts/$id'));
       final payload = <String, dynamic>{
         'name': name.trim(),
         'state': state.trim(),
@@ -7301,7 +7333,7 @@ class ApiService {
   /// Toggle District active/inactive status (Express-authoritative; never fakes success)
   Future<bool> toggleDistrictStatus(String id, bool isActive) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/districts/$id/status');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/districts/$id/status'));
       final response = await http
           .patch(url, headers: _headers, body: jsonEncode({'is_active': isActive}))
           .timeout(const Duration(seconds: 35));
@@ -7315,7 +7347,7 @@ class ApiService {
   /// Fetch assigned districts for a Sub-Admin (Express-only; sub_admin_districts has zero client grants under Migration 09)
   Future<List<dynamic>> fetchSubAdminDistricts(String subAdminId) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/districts');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/districts'));
       final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -7334,7 +7366,7 @@ class ApiService {
   /// Fetch public active districts catalog (accessible by Coordinators & Admins so real DB UUIDs are always hydrated).
   Future<List<dynamic>> fetchPublicDistricts() async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/districts');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/districts'));
       final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -7360,7 +7392,7 @@ class ApiService {
       if (districtId != null && districtId.trim().isNotEmpty) {
         queryParams['districtId'] = districtId.trim();
       }
-      final url = Uri.parse('${ApiConstants.baseUrl}/coordinator/dashboard')
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/coordinator/dashboard'))
           .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
       final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
@@ -7383,7 +7415,7 @@ class ApiService {
     }
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/districts');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/districts'));
       final response = await _httpPost(
         url,
         headers: _headersWithUser(),
@@ -7416,7 +7448,7 @@ class ApiService {
     }
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/districts/$districtId');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/districts/$districtId'));
       final res = await _httpDelete(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (res.statusCode == 200) return true;
       return false;
@@ -7433,7 +7465,7 @@ class ApiService {
   /// Fetch Sub-Admin Permissions & Audit History
   Future<Map<String, dynamic>> fetchSubAdminPermissions(String subAdminId) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/permissions');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/permissions'));
       final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
@@ -7452,7 +7484,7 @@ class ApiService {
   /// Update Sub-Admin Permissions (Main Admin only - strictly audited)
   Future<Map<String, dynamic>> updateSubAdminPermissions(String subAdminId, List<String> permissions) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/permissions');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/permissions'));
       final body = jsonEncode({'permissions': permissions});
       final client = debugHttpClient;
       final response = await (client != null
@@ -7482,7 +7514,7 @@ class ApiService {
   /// Fetch patient assignment history by a specific Sub-Admin (Express-only; zero client grants under Migration 09)
   Future<List<dynamic>> fetchSubAdminAssignmentHistory(String subAdminId) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/assignment-history');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/assignment-history'));
       final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -7512,7 +7544,7 @@ class ApiService {
     String? timeSlot,
   }) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/patient-assignments');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient-assignments'));
       final response = await _httpPost(
         url,
         headers: _headers,
@@ -7560,7 +7592,7 @@ class ApiService {
   }) async {
     // 1. Express backend API call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/patient-assignments/reassign');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient-assignments/reassign'));
       final payload = jsonEncode({
         'patientId': patientId,
         'newDoctorId': newDentistId,
@@ -7632,7 +7664,7 @@ class ApiService {
       if (assignmentSource != null && assignmentSource.isNotEmpty) queryParams['assignmentSource'] = assignmentSource;
       if (status != null && status.isNotEmpty) queryParams['status'] = status;
 
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient-assignments/history').replace(queryParameters: queryParams);
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient-assignments/history')).replace(queryParameters: queryParams);
       final response = await _httpGet(
         uri,
         headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
@@ -7665,7 +7697,7 @@ class ApiService {
       return debugFetchAdminPatientTrackingOverride!(cleanId);
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/patients/$cleanId/tracking');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/patients/$cleanId/tracking'));
       final response = await http
           .get(url, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
@@ -7694,7 +7726,7 @@ class ApiService {
       return {'success': false, 'message': 'Record ID is required.'};
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/records/$cleanId/access');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/records/$cleanId/access'));
       final response = await http
           .get(url, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
@@ -7716,7 +7748,7 @@ class ApiService {
   /// Fetch chronological timeline for a specific patient (Express-only; zero client grants under Migration 09)
   Future<List<dynamic>> fetchPatientAssignmentTimeline(String patientId) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/patient-assignments/patient/$patientId');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient-assignments/patient/$patientId'));
       final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -7733,7 +7765,7 @@ class ApiService {
   /// Fetch platform assignment statistics & KPI breakdowns
   Future<Map<String, dynamic>> fetchAssignmentStatistics() async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/reports/assignment-statistics');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/reports/assignment-statistics'));
       final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -7751,7 +7783,7 @@ class ApiService {
   /// Fetch district-wise consolidated reports
   Future<List<dynamic>> fetchDistrictReports() async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/reports/districts');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/reports/districts'));
       final client = debugHttpClient;
       final response = await (client != null
               ? client.get(url, headers: _headersWithUser())
@@ -7773,7 +7805,7 @@ class ApiService {
   /// Fetch authoritative server-side specialty analytics breakdown (Main Admin)
   Future<List<dynamic>> fetchSpecialtyAnalytics() async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/reports/specialties');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/reports/specialties'));
       final client = debugHttpClient;
       final response = await (client != null
               ? client.get(url, headers: _headersWithUser())
@@ -7795,7 +7827,7 @@ class ApiService {
   /// Admin: Mark Patient Problem Request as Reviewed
   Future<Map<String, dynamic>> markAdminReviewed(String requestId, {String? notes}) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/problem-requests/$requestId/review');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/problem-requests/$requestId/review'));
       final body = jsonEncode({if (notes != null) 'notes': notes});
       final client = debugHttpClient;
       final response = await (client != null
@@ -7820,7 +7852,7 @@ class ApiService {
     String? expectedUpdatedAt,
   }) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/problem-requests/$requestId/suggest-dentist');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/problem-requests/$requestId/suggest-dentist'));
       final body = jsonEncode({
         'dentistId': dentistId,
         if (notes != null) 'notes': notes,
@@ -7868,7 +7900,7 @@ class ApiService {
     String? doctorId,
   }) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/problem-requests/$requestId/coordinator-status');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/problem-requests/$requestId/coordinator-status'));
       final response = await _httpPatch(
         url,
         headers: _headers,
@@ -7905,7 +7937,7 @@ class ApiService {
     String? date,
   }) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/problem-requests/$requestId/accept');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/problem-requests/$requestId/accept'));
       final body = jsonEncode({
         if (timeSlot != null) 'timeSlot': timeSlot,
         if (date != null) 'date': date,
@@ -7935,7 +7967,7 @@ class ApiService {
   /// Dentist: Accept Appointment Request [PENDING -> CONFIRMED]
   Future<Map<String, dynamic>> acceptAppointment(String appointmentId) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/accept');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/accept'));
       http.Response response;
       try {
         response = await _httpPatch(url, headers: _headers).timeout(const Duration(seconds: 35));
@@ -7962,7 +7994,7 @@ class ApiService {
   Future<Map<String, dynamic>> rejectAppointment(String appointmentId, {String? reason}) async {
     final bodyJson = jsonEncode({if (reason != null) 'reason': reason});
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/reject');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/reject'));
       http.Response response;
       try {
         response = await _httpPatch(url, headers: _headers, body: bodyJson).timeout(const Duration(seconds: 35));
@@ -7992,7 +8024,7 @@ class ApiService {
     required String timeSlot,
   }) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/reschedule');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/reschedule'));
       final response = await _httpPatch(
         url,
         headers: _headers,
@@ -8021,7 +8053,7 @@ class ApiService {
   /// Patient / Dentist: Cancel Appointment [-> CANCELLED]
   Future<Map<String, dynamic>> cancelAppointment(String appointmentId) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/cancel');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/cancel'));
       final response = await _httpPatch(url, headers: _headers).timeout(const Duration(seconds: 35));
       final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
       final resData = decoded is Map<String, dynamic>
@@ -8064,7 +8096,7 @@ class ApiService {
       return override(appointmentId: appointmentId);
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/complete');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/complete'));
       final response = await http
           .patch(
             url,
@@ -8110,7 +8142,7 @@ class ApiService {
   /// Fetch centralized hybrid scheduling rules (durations, buffers, intervals, thresholds)
   Future<Map<String, dynamic>> fetchSchedulingRules() async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/scheduling/rules');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/scheduling/rules'));
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 25));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -8128,7 +8160,7 @@ class ApiService {
   /// Admin: Update hybrid scheduling duration & buffer rules
   Future<Map<String, dynamic>> updateSchedulingRules(Map<String, dynamic> rules) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/scheduling/rules');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/scheduling/rules'));
       final response = await http
           .put(uri, headers: _headers, body: jsonEncode(rules))
           .timeout(const Duration(seconds: 25));
@@ -8150,7 +8182,7 @@ class ApiService {
   /// Admin: Live hybrid doctor calendar monitor & pending reschedule requests
   Future<Map<String, dynamic>> fetchLiveSchedulingStatus({String? date}) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/scheduling/live-status').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/scheduling/live-status')).replace(
         queryParameters: (date != null && date.trim().isNotEmpty) ? {'date': date.trim()} : null,
       );
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 25));
@@ -8175,7 +8207,7 @@ class ApiService {
   /// Doctor/Admin: Start consultation (updates live doctor status to Busy – Online/In-Person Consultation)
   Future<Map<String, dynamic>> startConsultation(String appointmentId) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/start');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/start'));
       final response = await _httpPatch(uri, headers: _headers).timeout(const Duration(seconds: 35));
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
@@ -8194,7 +8226,7 @@ class ApiService {
   /// Doctor/Admin: Mark consultation delayed & alert next patient + Admin
   Future<Map<String, dynamic>> markConsultationDelayed(String appointmentId, {int delayMinutes = 15}) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/delay');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/delay'));
       final response = await _httpPatch(
         uri,
         headers: _headers,
@@ -8217,7 +8249,7 @@ class ApiService {
   /// Doctor/Admin: Mark patient no-show and release slot
   Future<Map<String, dynamic>> markPatientNoShow(String appointmentId) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/no-show');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/no-show'));
       final response = await _httpPatch(uri, headers: _headers).timeout(const Duration(seconds: 35));
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
@@ -8242,7 +8274,7 @@ class ApiService {
     String? reason,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/delay-response');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId/delay-response'));
       final response = await _httpPost(
         uri,
         headers: _headers,
@@ -8276,7 +8308,7 @@ class ApiService {
     String reason = 'Blocked by Admin',
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability/block-slot');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability/block-slot'));
       final response = await http
           .post(
             uri,
@@ -8304,7 +8336,7 @@ class ApiService {
   }) async {
     try {
       final cleanDate = date.contains('T') ? date.split('T').first : date;
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability/block-slot').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability/block-slot')).replace(
         queryParameters: {'dentistId': dentistId, 'date': cleanDate, 'startTime': startTime},
       );
       final response = await http.delete(uri, headers: _headers).timeout(const Duration(seconds: 25));
@@ -8317,7 +8349,7 @@ class ApiService {
   /// Admin: Verify Dentist Status
   Future<Map<String, dynamic>> verifyDentist(String dentistId, String status, {String? notes}) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/dentists/$dentistId/verify');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/dentists/$dentistId/verify'));
       final response = await http.patch(
         url,
         headers: _headers,
@@ -8332,7 +8364,7 @@ class ApiService {
   /// Admin: Verify Clinic Status
   Future<Map<String, dynamic>> verifyClinic(String clinicId, String status, {String? notes}) async {
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/admin/clinics/$clinicId/verify');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/clinics/$clinicId/verify'));
       final response = await http.patch(
         url,
         headers: _headers,
@@ -8964,7 +8996,7 @@ class ApiService {
         if (cleanQ.isNotEmpty) 'q': cleanQ,
         if (cleanSpec.isNotEmpty && cleanSpec.toLowerCase() != 'all') 'specialty': cleanSpec,
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/referrals/search').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/search')).replace(
         queryParameters: params.isEmpty ? null : params,
       );
       final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
@@ -9145,7 +9177,7 @@ class ApiService {
 
     // 1. Primary Express Backend Call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals'));
       final headers = {
         ..._headers,
         if (currentUserId.isNotEmpty) 'x-user-id': currentUserId,
@@ -9217,7 +9249,7 @@ class ApiService {
     // 1. Primary Express Backend Call
     try {
       Future<({List<dynamic> items, ApiPaginationMeta? meta, bool ok})> loadPage(int targetPage) async {
-        final url = Uri.parse('${ApiConstants.baseUrl}/referrals/my-referrals').replace(queryParameters: {
+        final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/my-referrals')).replace(queryParameters: {
           if (effectiveUserId.isNotEmpty) 'userId': effectiveUserId,
           if (targetPage > 1 || page != null) 'page': '$targetPage',
           if (limit != null && limit > 0) 'limit': '$limit',
@@ -9383,7 +9415,7 @@ class ApiService {
         if (limit != null && limit > 0) {
           qp['limit'] = '$limit';
         }
-        final url = Uri.parse('${ApiConstants.baseUrl}/referrals/doctor').replace(
+        final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/doctor')).replace(
           queryParameters: qp.isEmpty ? null : qp,
         );
         final response = await http.get(
@@ -9499,7 +9531,7 @@ class ApiService {
       return {'success': false, 'statusCode': 400, 'message': 'Referral ID is required.'};
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$cleanId').replace(
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/$cleanId')).replace(
         queryParameters: (scope != null && scope.trim().isNotEmpty) ? {'scope': scope.trim()} : null,
       );
       final response = await http.get(
@@ -9543,7 +9575,7 @@ class ApiService {
     }
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/clinic/patients').replace(queryParameters: {
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinic/patients')).replace(queryParameters: {
         if (search.trim().isNotEmpty) 'search': search.trim(),
       });
       final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 35));
@@ -9594,7 +9626,7 @@ class ApiService {
     }
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/clinic/referrals/destinations').replace(queryParameters: {
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinic/referrals/destinations')).replace(queryParameters: {
         'type': type.trim().isNotEmpty ? type.trim() : 'all',
         'q': cleanQuery,
       });
@@ -9648,7 +9680,7 @@ class ApiService {
     // 1. Primary Express Backend Call
     try {
       Future<({List<dynamic> items, ApiPaginationMeta? meta, bool ok})> loadPage(int targetPage) async {
-        final url = Uri.parse('${ApiConstants.baseUrl}/referrals/clinic').replace(queryParameters: {
+        final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/clinic')).replace(queryParameters: {
           if (effectiveId.isNotEmpty) 'clinicId': effectiveId,
           if (cleanName.isNotEmpty) 'clinicName': cleanName,
           if (targetPage > 1 || page != null) 'page': '$targetPage',
@@ -9751,7 +9783,7 @@ class ApiService {
     // 1. Primary Express Backend Call
     try {
       Future<({List<dynamic> items, ApiPaginationMeta? meta, bool ok})> loadPage(int targetPage) async {
-        final url = Uri.parse('${ApiConstants.baseUrl}/referrals/for-me').replace(queryParameters: {
+        final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/for-me')).replace(queryParameters: {
           if (effectiveId.isNotEmpty) 'userId': effectiveId,
           if (effectivePhone.isNotEmpty) 'phone': effectivePhone,
           if (targetPage > 1 || page != null) 'page': '$targetPage',
@@ -9869,7 +9901,7 @@ class ApiService {
 
     // 1. Authoritative Express Backend Call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/accept');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/accept'));
       final response = await _httpPatch(
         url,
         headers: _headersWithUser(),
@@ -9926,7 +9958,7 @@ class ApiService {
 
     // 1. Authoritative Express Backend Call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/reject');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/reject'));
       final response = await _httpPatch(
         url,
         headers: _headersWithUser(),
@@ -9982,7 +10014,7 @@ class ApiService {
     }
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/status');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/status'));
       final response = await _httpPatch(
         url,
         headers: _headersWithUser(),
@@ -10028,7 +10060,7 @@ class ApiService {
     }
     // 1. Primary Express Backend Call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId'));
       final client = debugHttpClient;
       final response = await (client != null
               ? client.delete(url, headers: _headersWithUser())
@@ -10070,7 +10102,7 @@ class ApiService {
 
     // 1. Express Backend Call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/check-patient');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/check-patient'));
       final response = await http.post(
         url,
         headers: _headers,
@@ -10117,7 +10149,7 @@ class ApiService {
       return override();
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/whatsapp-config-status');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/whatsapp-config-status'));
       final response = await http
           .get(url, headers: _headersWithUser())
           .timeout(const Duration(seconds: 35));
@@ -10161,7 +10193,7 @@ class ApiService {
     }
 
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/notify-whatsapp');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/referrals/$referralId/notify-whatsapp'));
       final response = await http
           .post(
             url,
@@ -10258,7 +10290,7 @@ class ApiService {
     // 1. Primary Express Backend Call (with automatic 401/403 expired-token refresh & single retry)
     try {
       Future<({List<Map<String, dynamic>> items, ApiPaginationMeta? meta, bool ok})> loadNotifPage(int targetPage) async {
-        final url = Uri.parse('${ApiConstants.baseUrl}/notifications').replace(queryParameters: {
+        final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/notifications')).replace(queryParameters: {
           if (role != null && role.isNotEmpty) 'role': role,
           if (effectiveUserId.isNotEmpty) 'userId': effectiveUserId,
           if (targetPage > 1 || page != null) 'page': '$targetPage',
@@ -10385,7 +10417,7 @@ class ApiService {
   Future<bool> markNotificationAsRead(String notifId) async {
     if (notifId.trim().isEmpty) return false;
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/notifications/$notifId/read');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/notifications/$notifId/read'));
       final res = await _httpPut(url, headers: _headers).timeout(const Duration(seconds: 15));
       return res.statusCode == 200;
     } catch (e) {
@@ -10412,7 +10444,7 @@ class ApiService {
       return false;
     }
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/notifications/read-all');
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/notifications/read-all'));
       final res = await _httpPut(
         url,
         headers: _headers,
@@ -10474,7 +10506,7 @@ class ApiService {
         if (consultationType != null && consultationType.trim().isNotEmpty)
           'consultationType': consultationType.trim(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability').replace(queryParameters: queryParams);
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability')).replace(queryParameters: queryParams);
       final httpClient = debugHttpClient;
       final response = await (httpClient != null
               ? httpClient.get(uri, headers: _headers)
@@ -10599,7 +10631,7 @@ class ApiService {
   /// Fetch Persisted Weekly Schedule & Blocked Dates
   Future<Map<String, dynamic>> fetchDoctorSchedule({required String dentistId}) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability/schedule')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability/schedule'))
           .replace(queryParameters: {'dentistId': dentistId});
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
@@ -10679,7 +10711,7 @@ class ApiService {
     };
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability/schedule');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability/schedule'));
       final response = await http.put(
         uri,
         headers: _headers,
@@ -10745,7 +10777,7 @@ class ApiService {
     int ttlSeconds = 300,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/appointments/locks');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/locks'));
       final response = await http.post(
         uri,
         headers: _headersWithUser(patientId),
@@ -10777,7 +10809,7 @@ class ApiService {
     String? patientId,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/appointments/locks/$lockId').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/appointments/locks/$lockId')).replace(
         queryParameters: {
           if (patientId != null && patientId.isNotEmpty) 'patientId': patientId,
         },
@@ -10799,7 +10831,7 @@ class ApiService {
     required String date,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability/released-slots').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability/released-slots')).replace(
         queryParameters: {
           'dentistId': dentistId,
           'date': date.contains('T') ? date.split('T').first : date,
@@ -10821,7 +10853,7 @@ class ApiService {
     String? dentistId,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/doctor-preferences').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/doctor-preferences')).replace(
         queryParameters: {
           'patientId': patientId,
           if (dentistId != null && dentistId.isNotEmpty) 'dentistId': dentistId,
@@ -10849,7 +10881,7 @@ class ApiService {
     int? latestTimeMin,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/doctor-preferences');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/patient/doctor-preferences'));
       final response = await http.put(
         uri,
         headers: _headersWithUser(patientId),
@@ -10874,7 +10906,7 @@ class ApiService {
   /// Fetch All Blocked Dates for a Doctor
   Future<Map<String, dynamic>> fetchBlockedDates({required String dentistId}) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability/blocked-dates')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability/blocked-dates'))
           .replace(queryParameters: {'dentistId': dentistId});
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
@@ -10945,7 +10977,7 @@ class ApiService {
 
     // 1. Primary Express Backend Call
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability'));
       final body = jsonEncode(payload);
       final httpClient = debugHttpClient;
       final response = await (httpClient != null
@@ -11008,7 +11040,7 @@ class ApiService {
     final cleanDates = dates?.map((d) => d.contains('T') ? d.split('T').first : d).toList();
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability/block-date');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability/block-date'));
       final response = await http.post(
         uri,
         headers: _headers,
@@ -11066,7 +11098,7 @@ class ApiService {
   }) async {
     final cleanDate = date.contains('T') ? date.split('T').first : date;
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability/block-date')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability/block-date'))
           .replace(queryParameters: {'dentistId': dentistId, 'date': cleanDate});
       final response = await http.delete(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
@@ -11094,7 +11126,7 @@ class ApiService {
     final cleanDate = date.contains('T') ? date.split('T').first : date;
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctor-availability')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctor-availability'))
           .replace(queryParameters: {'dentistId': dentistId, 'date': cleanDate});
       final response = await http.delete(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) return true;
@@ -11121,7 +11153,7 @@ class ApiService {
   /// Fetch all medical specialties (Cached Express API first, 24/7 Supabase & Default Catalog Fallback)
   Future<List<Map<String, dynamic>>> fetchMedicalSpecialties({bool activeOnly = false}) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/specialties').replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/specialties')).replace(
         queryParameters: {if (activeOnly) 'activeOnly': 'true'},
       );
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
@@ -11166,7 +11198,7 @@ class ApiService {
     final code = (data['code'] ?? name.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]+'), '_')).toString();
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/specialties');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/specialties'));
       final response = await http.post(
         uri,
         headers: _headers,
@@ -11193,7 +11225,7 @@ class ApiService {
   /// Admin: Update an existing Medical Specialty (Express-authoritative)
   Future<Map<String, dynamic>> updateMedicalSpecialty(String id, Map<String, dynamic> data) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/specialties/$id');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/specialties/$id'));
       final response = await http.put(
         uri,
         headers: _headers,
@@ -11220,7 +11252,7 @@ class ApiService {
   /// Admin: Toggle Medical Specialty Active Status (Express-authoritative; never fakes success)
   Future<bool> toggleMedicalSpecialtyStatus(String id, bool isActive) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/specialties/$id/status');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/specialties/$id/status'));
       final response = await http.patch(
         uri,
         headers: _headers,
@@ -11248,7 +11280,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/doctors/$doctorId/profile');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/doctors/$doctorId/profile'));
       final body = jsonEncode(updates);
       final httpClient = debugHttpClient;
       final response = await (httpClient != null
@@ -11293,7 +11325,7 @@ class ApiService {
   /// Update Clinic Medical Departments
   Future<bool> updateClinicDepartmentsApi(String clinicId, List<String> departments) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/departments');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/departments'));
       final response = await http.put(
         uri,
         headers: _headers,
@@ -11347,7 +11379,7 @@ class ApiService {
       if (languages != null && languages.isNotEmpty) 'languages': languages,
     };
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$resolvedClinicId/doctors');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$resolvedClinicId/doctors'));
       final response = await http
           .post(uri, headers: _headers, body: jsonEncode(payload))
           .timeout(const Duration(seconds: 35));
@@ -11416,7 +11448,7 @@ class ApiService {
       return override(clinicId: cleanClinicId, doctorId: doctorId, clinicName: clinicName);
     }
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanClinicId/doctors/associate');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanClinicId/doctors/associate'));
       final response = await _httpPost(
         uri,
         headers: _headersWithUser(),
@@ -11494,7 +11526,7 @@ class ApiService {
       return override(clinicId: cleanClinicId, doctorId: doctorId);
     }
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanClinicId/doctors/$doctorId');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanClinicId/doctors/$doctorId'));
       final response = await _httpDelete(
         uri,
         headers: _headersWithUser(),
@@ -11583,7 +11615,7 @@ class ApiService {
     final dataUri = 'data:$mimeType;base64,$b64';
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId/cover-photo');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId/cover-photo'));
       final response = await http
           .post(
             uri,
@@ -11687,7 +11719,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId/cover-photo');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId/cover-photo'));
       final response = await http
           .delete(uri, headers: _headersWithUser())
           .timeout(const Duration(seconds: 35));
@@ -11784,7 +11816,7 @@ class ApiService {
     }
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$cleanId'));
       final response = await _httpPut(
         uri,
         headers: _headersWithUser(),
@@ -12143,7 +12175,7 @@ class ApiService {
         if (specialty != null && specialty.trim().isNotEmpty && specialty != 'All') 'specialty': specialty.trim(),
         if (referredOnly == true) 'referredOnly': 'true',
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/visits-calendar/doctor').replace(queryParameters: qp);
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/visits-calendar/doctor')).replace(queryParameters: qp);
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
@@ -12195,7 +12227,7 @@ class ApiService {
           'consultationType': consultationType.trim(),
         if (district != null && district.trim().isNotEmpty && district != 'All') 'district': district.trim(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/visits-calendar/admin').replace(queryParameters: qp);
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/visits-calendar/admin')).replace(queryParameters: qp);
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
@@ -12269,7 +12301,7 @@ class ApiService {
         'page': page.toString(),
         'pageSize': pageSize.toString(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/doctor-activity-calendar')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/doctor-activity-calendar'))
           .replace(queryParameters: qp);
       final response = await (client != null
               ? client.get(uri, headers: _headersWithUser())
@@ -12530,7 +12562,7 @@ class ApiService {
         'page': page.toString(),
         'pageSize': pageSize.toString(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics').replace(queryParameters: qp);
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics')).replace(queryParameters: qp);
       final response = await (client != null
               ? client.get(uri, headers: _headersWithUser())
               : http.get(uri, headers: _headersWithUser()))
@@ -12667,7 +12699,7 @@ class ApiService {
         'page': page.toString(),
         'pageSize': pageSize.toString(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/doctors')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/doctors'))
           .replace(queryParameters: qp);
       final response = await (client != null
               ? client.get(uri, headers: _headersWithUser())
@@ -12793,7 +12825,7 @@ class ApiService {
       return {'success': false, 'message': 'Please select at least one doctor.'};
     }
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/doctors/associate');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/doctors/associate'));
       final body = jsonEncode({
         if (cleanIds.length == 1) 'doctorId': cleanIds.first,
         'doctorIds': cleanIds,
@@ -12861,7 +12893,7 @@ class ApiService {
       );
     }
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/doctors/$doctorId');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/doctors/$doctorId'));
       final response = await (client != null
               ? client.delete(uri, headers: _headersWithUser())
               : http.delete(uri, headers: _headersWithUser()))
@@ -12905,7 +12937,7 @@ class ApiService {
     final cleanQuery = query.trim();
     if (cleanQuery.length < 2) return const [];
     try {
-      final baseUri = Uri.parse('${ApiConstants.baseUrl}/locations/autocomplete');
+      final baseUri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/locations/autocomplete'));
       final uri = baseUri.replace(queryParameters: {
         'input': cleanQuery,
         if (sessionToken != null && sessionToken.trim().isNotEmpty) 'sessionToken': sessionToken.trim(),
@@ -12940,7 +12972,7 @@ class ApiService {
     final cleanId = placeId.trim();
     if (cleanId.isEmpty) return null;
     try {
-      final baseUri = Uri.parse('${ApiConstants.baseUrl}/locations/place-details');
+      final baseUri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/locations/place-details'));
       final uri = baseUri.replace(queryParameters: {
         'placeId': cleanId,
         if (sessionToken != null && sessionToken.trim().isNotEmpty) 'sessionToken': sessionToken.trim(),
@@ -12969,7 +13001,7 @@ class ApiService {
     http.Client? client,
   }) async {
     try {
-      final baseUri = Uri.parse('${ApiConstants.baseUrl}/locations/reverse-geocode');
+      final baseUri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/locations/reverse-geocode'));
       final uri = baseUri.replace(queryParameters: {
         'lat': latitude.toStringAsFixed(6),
         'lng': longitude.toStringAsFixed(6),
@@ -13007,7 +13039,7 @@ class ApiService {
     http.Client? client,
   }) async {
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId'));
       final body = jsonEncode({
         if (clinicName != null && clinicName.trim().isNotEmpty) 'clinicName': clinicName.trim(),
         if (clinicAddress != null) 'clinicAddress': clinicAddress.trim(),
@@ -13153,7 +13185,7 @@ class ApiService {
         : const <String>['English'];
 
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/doctors');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/clinics/$clinicId/doctors'));
       final body = jsonEncode({
         'name': name.trim(),
         'phone': cleanPhone,
@@ -13418,7 +13450,7 @@ class ApiService {
         queryParams['referralStatus'] = referralStatus.trim();
       }
 
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/requests-referrals-calendar')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/requests-referrals-calendar'))
           .replace(queryParameters: queryParams);
       final response = await http
           .get(uri, headers: _headersWithUser())
@@ -13690,7 +13722,7 @@ class ApiService {
       return debugGetMyVerificationStatusOverride!();
     }
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/verification/my-status');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/verification/my-status'));
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
       if (response.body.isNotEmpty) {
@@ -13723,7 +13755,7 @@ class ApiService {
       );
     }
     final pathSeg = entityType == 'clinic' ? 'clinics' : 'doctors';
-    final uri = Uri.parse('${ApiConstants.baseUrl}/verification/$pathSeg/$entityId/certificate');
+    final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/verification/$pathSeg/$entityId/certificate'));
     final payloadJson = jsonEncode({
       'certificateFileBase64': encoded,
       'certificateFileName': fileName,
@@ -13764,7 +13796,7 @@ class ApiService {
       final queryParams = <String, String>{
         if (status != null && status.trim().isNotEmpty && status != 'ALL') 'status': status.trim(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/dentists/verification')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/dentists/verification'))
           .replace(queryParameters: queryParams.isEmpty ? null : queryParams);
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
@@ -13786,7 +13818,7 @@ class ApiService {
       final queryParams = <String, String>{
         if (status != null && status.trim().isNotEmpty && status != 'ALL') 'status': status.trim(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/clinics/verification')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/clinics/verification'))
           .replace(queryParameters: queryParams.isEmpty ? null : queryParams);
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
@@ -13816,7 +13848,7 @@ class ApiService {
     }
     try {
       final pathSeg = entityType == 'clinic' ? 'clinics' : 'dentists';
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/$pathSeg/$entityId/verify');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/$pathSeg/$entityId/verify'));
       final response = await http
           .patch(
             uri,
@@ -13863,7 +13895,7 @@ class ApiService {
       );
     }
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/verification/certificate/$entityType/$entityId')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/verification/certificate/$entityType/$entityId'))
           .replace(queryParameters: {'format': 'json'});
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
@@ -13890,7 +13922,7 @@ class ApiService {
       );
     }
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/verification/request-upload/$entityType/$entityId');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/verification/request-upload/$entityType/$entityId'));
       final response = await http
           .post(
             uri,
@@ -13921,7 +13953,7 @@ class ApiService {
       );
     }
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/verification/audit-history/$entityType/$entityId');
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/verification/audit-history/$entityType/$entityId'));
       final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
           .timeout(const Duration(seconds: 35));
       if (response.body.isNotEmpty) {
@@ -14002,7 +14034,7 @@ class ApiService {
         if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all')
           'status': status.trim(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/activity-calendar')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/activity-calendar'))
           .replace(queryParameters: query);
       final response = await _httpGet(
         uri,
@@ -14047,7 +14079,7 @@ class ApiService {
         if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all')
           'status': status.trim(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/activity-calendar/day')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/activity-calendar/day'))
           .replace(queryParameters: query);
       final response = await _httpGet(
         uri,
@@ -14107,7 +14139,7 @@ class ApiService {
         if (clinicId != null && clinicId.trim().isNotEmpty && clinicId.trim().toLowerCase() != 'all')
           'clinicId': clinicId.trim(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/data-export/preview')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/data-export/preview'))
           .replace(queryParameters: query);
       final response = await _httpGet(
         uri,
@@ -14171,7 +14203,7 @@ class ApiService {
         if (clinicId != null && clinicId.trim().isNotEmpty && clinicId.trim().toLowerCase() != 'all')
           'clinicId': clinicId.trim(),
       };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/data-export/download')
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/admin/data-export/download'))
           .replace(queryParameters: query);
       final response = await _httpGet(
         uri,

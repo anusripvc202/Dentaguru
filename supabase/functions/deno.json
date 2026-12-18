@@ -1,0 +1,10 @@
+{
+  "imports": {
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.49.1",
+    "bcryptjs": "npm:bcryptjs@2.4.3"
+  },
+  "compilerOptions": {
+    "allowJs": true,
+    "strict": false
+  }
+}

@@ -1,0 +1,398 @@
+// =============================================================================
+// GS HEALTH — Edge-Native FCM HTTP v1 Push Notification Service
+// Replaces Node-only `firebase-admin` SDK with pure RS256 OAuth2 + FCM v1 REST
+// `fetch()` while preserving 100% of existing notificationService.js exports.
+// =============================================================================
+import crypto from 'node:crypto';
+import { Buffer } from 'node:buffer';
+import { process } from '../env.js';
+import { supabaseAdmin } from './supabase.js';
+import deviceTokenHelper from '../core/utils/deviceTokenHelper.js';
+const { extractFcmTokens } = deviceTokenHelper;
+import { getLazyModule } from '../core/registry.js';
+
+const INVALID_FCM_ERROR_CODES = new Set([
+    'messaging/registration-token-not-registered',
+    'messaging/invalid-registration-token',
+    'messaging/invalid-argument',
+    'messaging/mismatched-credential',
+    'unregistered',
+    'invalid_argument',
+    'sender_id_mismatch',
+]);
+
+let _cachedServiceAccount = null;
+let _cachedAccessToken = null;
+let _cachedAccessTokenExpiresAt = 0;
+let _messagingOverride = null;
+const _recentPushDedupe = new Map();
+
+export function isInvalidFcmTokenError(err) {
+    if (!err) return false;
+    const code = String(err.code || err.errorInfo?.code || '').trim().toLowerCase();
+    if (INVALID_FCM_ERROR_CODES.has(code)) return true;
+    const msg = String(err.message || '').toLowerCase();
+    return (
+        msg.includes('requested entity was not found') ||
+        msg.includes('registration token is not a valid') ||
+        msg.includes('unregistered') ||
+        msg.includes('not registered')
+    );
+}
+
+function getServiceAccount() {
+    if (_cachedServiceAccount) return _cachedServiceAccount;
+    const raw = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
+    if (!raw) return null;
+    try {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.client_email && parsed.private_key && parsed.project_id) {
+            _cachedServiceAccount = parsed;
+            return parsed;
+        }
+    } catch (err) {
+        console.error('❌ Invalid FIREBASE_SERVICE_ACCOUNT JSON:', err.message);
+    }
+    return null;
+}
+
+export function initializeFirebase() {
+    return getServiceAccount();
+}
+
+export function setMessagingOverride(overrideObj) {
+    _messagingOverride = overrideObj || null;
+}
+
+export function isPushMessagingReady() {
+    return Boolean(_messagingOverride || getServiceAccount());
+}
+
+function base64Url(input) {
+    const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
+    return buf.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+async function getGoogleOAuthAccessToken(sa) {
+    const now = Date.now();
+    if (_cachedAccessToken && now < _cachedAccessTokenExpiresAt - 60_000) {
+        return _cachedAccessToken;
+    }
+
+    const nowSec = Math.floor(now / 1000);
+    const header = base64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+    const claims = base64Url(
+        JSON.stringify({
+            iss: sa.client_email,
+            scope: 'https://www.googleapis.com/auth/firebase.messaging',
+            aud: 'https://oauth2.googleapis.com/token',
+            iat: nowSec,
+            exp: nowSec + 3600,
+        }),
+    );
+    const signingInput = `${header}.${claims}`;
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(signingInput);
+    signer.end();
+    const signature = base64Url(signer.sign(sa.private_key));
+    const assertion = `${signingInput}.${signature}`;
+
+    const resp = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+            grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+            assertion,
+        }),
+        signal: AbortSignal.timeout(10_000),
+    });
+    const json = await resp.json();
+    if (!resp.ok || !json.access_token) {
+        throw new Error(json.error_description || json.error || `OAuth2 token HTTP ${resp.status}`);
+    }
+
+    _cachedAccessToken = json.access_token;
+    _cachedAccessTokenExpiresAt = now + (Number(json.expires_in) || 3600) * 1000;
+    return _cachedAccessToken;
+}
+
+export async function resolvePushBadgeCount(data = {}, countResolver = null) {
+    const safeData = data && typeof data === 'object' ? data : {};
+    for (const key of ['unreadCount', 'unread_count', 'badge', 'badgeCount', 'badge_count', 'notificationCount']) {
+        const raw = safeData[key];
+        if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+            const parsed = Number.parseInt(String(raw).trim(), 10);
+            if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+        }
+    }
+
+    const recipientId = String(
+        safeData.recipientId ?? safeData.recipient_id ?? safeData.userId ?? safeData.user_id ?? ''
+    ).trim();
+    const recipientRole = String(
+        safeData.recipientRole ?? safeData.recipient_role ?? safeData.role ?? ''
+    ).trim();
+
+    if (recipientId || recipientRole) {
+        try {
+            const resolver = countResolver || (async (opts) => {
+                const schemas = getLazyModule('models/Schemas');
+                return schemas?.Notification?.countUnreadForUser
+                    ? schemas.Notification.countUnreadForUser(opts)
+                    : 1;
+            });
+            const unread = await resolver({ role: recipientRole, userId: recipientId });
+            if (Number.isFinite(unread) && unread > 0) return unread;
+        } catch (_) { }
+    }
+    return 1;
+}
+
+export function buildPushNotificationMessage(deviceToken, title, body, data = {}, badgeCount = 1) {
+    const safeBadge = Number.isFinite(badgeCount) && badgeCount >= 0 ? Math.floor(badgeCount) : 1;
+    const serializedData = Object.fromEntries(
+        Object.entries({
+            ...(data && typeof data === 'object' ? data : {}),
+            unreadCount: String(safeBadge),
+            badge: String(safeBadge),
+            badgeCount: String(safeBadge),
+            click_action: 'FLUTTER_NOTIFICATION_CLICK',
+        }).map(([k, v]) => [String(k), v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)]),
+    );
+
+    return {
+        token: deviceToken,
+        notification: {
+            title: String(title || 'GS HEALTH'),
+            body: String(body || ''),
+        },
+        data: serializedData,
+        android: {
+            priority: 'HIGH',
+            notification: {
+                channel_id: 'dentaguru_high_importance',
+                sound: 'default',
+                notification_count: safeBadge,
+            },
+        },
+        apns: {
+            payload: {
+                aps: {
+                    badge: safeBadge,
+                    sound: 'default',
+                },
+            },
+        },
+    };
+}
+
+async function sendSingleFcmV1(message) {
+    if (_messagingOverride && typeof _messagingOverride.send === 'function') {
+        const messageId = await _messagingOverride.send(message);
+        return { success: true, messageId };
+    }
+
+    const sa = getServiceAccount();
+    if (!sa) {
+        return { success: false, code: 'FIREBASE_NOT_INITIALIZED', error: 'FIREBASE_SERVICE_ACCOUNT not configured' };
+    }
+
+    const accessToken = await getGoogleOAuthAccessToken(sa);
+    const url = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
+    const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ message }),
+        signal: AbortSignal.timeout(10_000),
+    });
+
+    const json = await resp.json().catch(() => ({}));
+    if (resp.ok) {
+        return { success: true, messageId: json.name || 'sent' };
+    }
+
+    const fcmErrCode = json?.error?.details?.find((d) => d.errorCode)?.errorCode || json?.error?.status || `HTTP_${resp.status}`;
+    const err = new Error(json?.error?.message || `FCM HTTP ${resp.status}`);
+    err.code = String(fcmErrCode).toLowerCase();
+    throw err;
+}
+
+export async function sendPushNotification(deviceToken, title, body, data = {}, options = {}) {
+    const cleanToken = String(deviceToken || '').trim();
+    if (!cleanToken) return { success: false, error: 'Missing device token' };
+    if (!isPushMessagingReady()) {
+        return { success: false, code: 'FIREBASE_NOT_INITIALIZED', error: 'Firebase not configured' };
+    }
+
+    const badgeCount = await resolvePushBadgeCount(data, options.countResolver || null);
+    const message = buildPushNotificationMessage(cleanToken, title, body, data, badgeCount);
+    try {
+        return await sendSingleFcmV1(message);
+    } catch (err) {
+        return {
+            success: false,
+            error: err?.message || 'Push send failed',
+            code: err?.code,
+            invalidToken: isInvalidFcmTokenError(err),
+        };
+    }
+}
+
+export async function sendMulticastNotification(deviceTokens = [], title, body, data = {}, options = {}) {
+    const uniqueTokens = [...new Set((deviceTokens || []).map((t) => String(t || '').trim()).filter(Boolean))];
+    if (uniqueTokens.length === 0) {
+        return { success: false, sentCount: 0, failureCount: 0, invalidTokens: [] };
+    }
+    if (!isPushMessagingReady()) {
+        return { success: false, code: 'FIREBASE_NOT_INITIALIZED', sentCount: 0, failureCount: uniqueTokens.length, invalidTokens: [] };
+    }
+
+    const badgeCount = await resolvePushBadgeCount(data, options.countResolver || null);
+    const invalidTokens = [];
+    let sentCount = 0;
+    let failureCount = 0;
+
+    if (_messagingOverride && typeof _messagingOverride.sendEachForMulticast === 'function') {
+        const res = await _messagingOverride.sendEachForMulticast({
+            tokens: uniqueTokens,
+            notification: { title: String(title || 'GS HEALTH'), body: String(body || '') },
+            data: buildPushNotificationMessage(uniqueTokens[0], title, body, data, badgeCount).data,
+        });
+        (res.responses || []).forEach((r, i) => {
+            if (r.success) sentCount += 1;
+            else {
+                failureCount += 1;
+                if (isInvalidFcmTokenError(r.error)) invalidTokens.push(uniqueTokens[i]);
+            }
+        });
+        return { success: sentCount > 0, sentCount, failureCount, invalidTokens };
+    }
+
+    const results = await Promise.allSettled(
+        uniqueTokens.map((tok) => sendSingleFcmV1(buildPushNotificationMessage(tok, title, body, data, badgeCount))),
+    );
+    results.forEach((res, idx) => {
+        if (res.status === 'fulfilled' && res.value?.success) {
+            sentCount += 1;
+        } else {
+            failureCount += 1;
+            const err = res.status === 'rejected' ? res.reason : res.value;
+            if (isInvalidFcmTokenError(err)) invalidTokens.push(uniqueTokens[idx]);
+        }
+    });
+
+    return { success: sentCount > 0, sentCount, failureCount, invalidTokens };
+}
+
+export async function collectUserFcmTokens(userIds = []) {
+    const cleanIds = [...new Set((userIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
+    if (cleanIds.length === 0) return [];
+    const tokens = new Set();
+
+    try {
+        const { data: users } = await supabaseAdmin
+            .from('users')
+            .select('id, fcm_token, device_token')
+            .in('id', cleanIds);
+        for (const u of users || []) {
+            if (u.fcm_token) tokens.add(String(u.fcm_token).trim());
+            for (const t of extractFcmTokens(u.device_token)) tokens.add(t);
+        }
+    } catch (_) { }
+
+    try {
+        const { data: sessions } = await supabaseAdmin
+            .from('user_device_sessions')
+            .select('fcm_token')
+            .in('user_id', cleanIds)
+            .eq('is_active', true);
+        for (const s of sessions || []) {
+            if (s.fcm_token) tokens.add(String(s.fcm_token).trim());
+        }
+    } catch (_) { }
+
+    return [...tokens].filter(Boolean);
+}
+
+export async function resolvePushRecipients(notificationRow = {}) {
+    const role = String(notificationRow.recipient_role || notificationRow.recipientRole || '').trim();
+    const roleLower = role.toLowerCase();
+    const recId = String(notificationRow.recipient_id || notificationRow.recipientId || '').trim();
+    const userIds = new Set();
+
+    if (recId && !['ALL', 'ALL_ADMINS', 'ALL_CLINICS', 'ALL_COORDINATORS'].includes(recId.toUpperCase())) {
+        userIds.add(recId);
+        if (roleLower === 'dentist' || roleLower === 'doctor') {
+            const { data: d } = await supabaseAdmin.from('dentists').select('user_id').eq('id', recId).maybeSingle();
+            if (d?.user_id) userIds.add(String(d.user_id));
+        } else if (roleLower === 'clinic') {
+            const { data: c } = await supabaseAdmin.from('clinics').select('user_id').eq('id', recId).maybeSingle();
+            if (c?.user_id) userIds.add(String(c.user_id));
+        }
+    } else if (recId.toUpperCase() === 'ALL_ADMINS' || roleLower === 'admin') {
+        const { data: admins } = await supabaseAdmin
+            .from('users')
+            .select('id, role')
+            .in('role', ['Admin', 'ADMIN', 'PrimaryAdmin', 'SuperAdmin']);
+        for (const a of admins || []) userIds.add(String(a.id));
+    }
+
+    return [...userIds];
+}
+
+export async function dispatchNotificationPush(notificationRow = {}, rawInput = {}) {
+    if (!isPushMessagingReady()) return { skipped: true, reason: 'FIREBASE_NOT_INITIALIZED' };
+
+    const dedupeKey = `${notificationRow.recipient_id}|${notificationRow.title}|${notificationRow.message}`;
+    const now = Date.now();
+    const prev = _recentPushDedupe.get(dedupeKey);
+    if (prev && now - prev < 10_000) return { skipped: true, reason: 'DEDUPED' };
+    _recentPushDedupe.set(dedupeKey, now);
+
+    const recipientUserIds = await resolvePushRecipients(notificationRow);
+    const tokens = await collectUserFcmTokens(recipientUserIds);
+    if (tokens.length === 0) return { skipped: true, reason: 'NO_TOKENS' };
+
+    const extraData = {
+        ...(typeof notificationRow.data === 'object' && notificationRow.data ? notificationRow.data : {}),
+        ...(typeof rawInput.data === 'object' && rawInput.data ? rawInput.data : {}),
+        notificationId: notificationRow.id || '',
+        recipientId: notificationRow.recipient_id || '',
+        recipientRole: notificationRow.recipient_role || '',
+        type: notificationRow.type || rawInput.type || 'GENERAL',
+    };
+
+    const res = await sendMulticastNotification(
+        tokens,
+        notificationRow.title || 'GS HEALTH',
+        notificationRow.message || '',
+        extraData,
+    );
+
+    if (Array.isArray(res.invalidTokens) && res.invalidTokens.length > 0) {
+        const schemas = getLazyModule('models/Schemas');
+        for (const badToken of res.invalidTokens) {
+            for (const uid of recipientUserIds) {
+                await schemas?.User?.removeFcmToken?.(uid, badToken).catch(() => { });
+            }
+        }
+    }
+    return res;
+}
+
+export default {
+    initializeFirebase,
+    sendPushNotification,
+    sendMulticastNotification,
+    isInvalidFcmTokenError,
+    resolvePushBadgeCount,
+    buildPushNotificationMessage,
+    setMessagingOverride,
+    isPushMessagingReady,
+    collectUserFcmTokens,
+    resolvePushRecipients,
+    dispatchNotificationPush,
+};

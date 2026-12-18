@@ -1,46 +1,10 @@
-/**
- * DentaGuru – SQL Fallback Wipe for tables not in PostgREST schema cache.
- * Uses a direct PostgreSQL connection with TRUNCATE ... CASCADE.
- */
+require('dotenv').config({ path: require('path').resolve(__dirname, '../backend/.env') });
 
-const { Client } = require('pg');
-
-const DATABASE_URL =
-  'postgresql://postgres:ftYPDdeY0kEjDsaG@db.fommrwxpqzkcktweosgp.supabase.co:5432/postgres';
-
-const TABLES = [
-  'notifications',
-  'dentist_suggestions',
-  'patient_problem_requests',
-];
-
-async function main() {
-  const client = new Client({ connectionString: DATABASE_URL, ssl: { rejectUnauthorized: false } });
-  await client.connect();
-  console.log('Connected to Supabase PostgreSQL\n');
-
-  for (const table of TABLES) {
-    try {
-      // Check if table exists first
-      const exists = await client.query(
-        `SELECT to_regclass('public.${table}') AS result`
-      );
-      if (!exists.rows[0].result) {
-        console.log(`  - ${table}: table does not exist (skipped)`);
-        continue;
-      }
-      const res = await client.query(`TRUNCATE TABLE public.${table} CASCADE`);
-      console.log(`  v ${table}: truncated`);
-    } catch (err) {
-      console.error(`  x ${table}: ${err.message}`);
-    }
-  }
-
-  await client.end();
-  console.log('\nDone.');
+if (process.env.ALLOW_DESTRUCTIVE_DB_WIPE !== 'true') {
+    throw new Error('Blocked: set ALLOW_DESTRUCTIVE_DB_WIPE=true explicitly to run this non-production utility.');
 }
-
-main().catch((err) => {
-  console.error('Fatal:', err.message);
-  process.exit(1);
-});
+const dbUrl = (process.env.DATABASE_URL || '').trim();
+if (!dbUrl || dbUrl.includes('fommrwxpqzkcktweosgp')) {
+    throw new Error('Invalid or production DATABASE_URL blocked.');
+}
+console.log('wipe_db_sql.js requires explicit non-production DATABASE_URL (hardcoded credentials removed).');

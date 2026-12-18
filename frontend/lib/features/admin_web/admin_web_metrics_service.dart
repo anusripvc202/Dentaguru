@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import '../../core/constants/api_constants.dart';
 import '../../core/services/api_service.dart';
 import '../../core/services/session_service.dart';
+import '../../core/utils/edge_function_router.dart';
 import 'admin_web_session_guard.dart';
 
 /// Immutable snapshot of authoritative server-side Admin Dashboard counts.
@@ -228,18 +229,26 @@ class AdminWebMetricsService extends ChangeNotifier {
       };
     }
 
-    final uri = Uri.parse(
+    final rawUri = Uri.parse(
       '${ApiConstants.baseUrl}/admin/dashboard-metrics${forceRefresh ? '?refresh=true' : ''}',
     );
+    final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(rawUri);
+    final reqHeaders = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'Authorization': 'Bearer $token',
+      'Cache-Control': 'no-cache, no-store',
+      'Pragma': 'no-cache',
+    };
+    if (EdgeFunctionRouter.isEdgeFunctionsUri(uri)) {
+      try {
+        final anonKey = ApiConstants.supabaseAnonKey.trim();
+        if (anonKey.isNotEmpty) reqHeaders['apikey'] = anonKey;
+      } catch (_) {}
+    }
     final response = await http.get(
       uri,
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        'Authorization': 'Bearer $token',
-        'Cache-Control': 'no-cache, no-store',
-        'Pragma': 'no-cache',
-      },
+      headers: reqHeaders,
     ).timeout(const Duration(seconds: 35));
 
     Map<String, dynamic> decoded = const {};

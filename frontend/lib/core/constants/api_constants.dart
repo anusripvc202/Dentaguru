@@ -1,8 +1,15 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import '../utils/edge_function_router.dart';
 
 class ApiConstants {
   ApiConstants._();
+
+  /// Target Supabase Edge Functions Project Reference & Endpoints
+  static const String edgeSupabaseProjectRef = 'wskeaqayzyyuvuupeiis';
+  static const String edgeSupabaseUrl = 'https://$edgeSupabaseProjectRef.supabase.co';
+  static const String edgeFunctionsBaseUrl = '$edgeSupabaseUrl/functions/v1';
+  static const String edgeApiGatewayUrl = '$edgeFunctionsBaseUrl/api';
 
   /// Live 24/7 Production Render Express Backend API URL (Connected to Production Supabase)
   static const String liveBackendUrl = 'https://dentaguru-backend.onrender.com/api/v1';
@@ -35,9 +42,23 @@ class ApiConstants {
   ///     --dart-define=TEST_SUPABASE_URL=https://<your-test-ref>.supabase.co \
   ///     --dart-define=TEST_SUPABASE_ANON_KEY=<your-test-anon-key>
   static const String _testApiUrl = String.fromEnvironment('TEST_API_URL', defaultValue: '');
+  static const String _edgeFunctionsUrl = String.fromEnvironment('EDGE_FUNCTIONS_URL', defaultValue: '');
   static const String _localApiUrl = String.fromEnvironment('LOCAL_API_URL', defaultValue: '');
   static const String _testSupabaseUrl = String.fromEnvironment('TEST_SUPABASE_URL', defaultValue: '');
   static const String _testSupabaseAnonKey = String.fromEnvironment('TEST_SUPABASE_ANON_KEY', defaultValue: '');
+  static const String _envSupabaseUrl = String.fromEnvironment('SUPABASE_URL', defaultValue: '');
+  static const String _envSupabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY', defaultValue: '');
+  static const bool _useEdgeFunctionsFlag = bool.fromEnvironment('USE_SUPABASE_EDGE_FUNCTIONS', defaultValue: false);
+
+  /// True when the active backend base URL targets Supabase Edge Functions (`/functions/v1`).
+  static bool get isUsingEdgeFunctions => baseUrl.trim().toLowerCase().contains('/functions/v1');
+
+  /// Resolves a full endpoint URL, automatically routing modular `/functions/v1/<path>`
+  /// requests to their dedicated Supabase Edge Function while preserving `/api/v1` and
+  /// `/functions/v1/api` unchanged.
+  static String endpoint(String apiPath) {
+    return EdgeFunctionRouter.buildEndpointUri(baseUrl, apiPath).toString();
+  }
 
   /// Compile-time flavor/environment identifier populated by Android `--flavor staging`
   /// OR Web/cross-platform `--dart-define=FLUTTER_APP_FLAVOR=staging` / `--dart-define=APP_ENV=staging`.
@@ -276,8 +297,10 @@ class ApiConstants {
   }) {
     _resolveStagingFlavorBaseUrl(testApiUrl: testApiUrl);
 
-    final String cleanUrl = testSupabaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final String cleanKey = testSupabaseAnonKey.trim();
+    final String effectiveSupaUrl = testSupabaseUrl.trim().isNotEmpty ? testSupabaseUrl : _envSupabaseUrl;
+    final String effectiveSupaKey = testSupabaseAnonKey.trim().isNotEmpty ? testSupabaseAnonKey : _envSupabaseAnonKey;
+    final String cleanUrl = effectiveSupaUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final String cleanKey = effectiveSupaKey.trim();
 
     if (cleanUrl.isEmpty || cleanKey.isEmpty) {
       throw StateError(
@@ -349,7 +372,13 @@ class ApiConstants {
 
     final TargetPlatform effectivePlatform = platform ?? defaultTargetPlatform;
     final bool isAndroidNative = !isWeb && effectivePlatform == TargetPlatform.android;
-    final String cleanTestApiUrl = testApiUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final String cleanEdgeApiUrl = _edgeFunctionsUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final String effectiveTestApiUrl = testApiUrl.trim().isNotEmpty
+        ? testApiUrl
+        : (cleanEdgeApiUrl.isNotEmpty
+            ? cleanEdgeApiUrl
+            : (_useEdgeFunctionsFlag ? edgeApiGatewayUrl : ''));
+    final String cleanTestApiUrl = effectiveTestApiUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final String cleanLocalApiUrl = localApiUrl.trim().replaceAll(RegExp(r'/+$'), '');
 
     if (!isDebug) {
@@ -466,8 +495,10 @@ class ApiConstants {
       localApiUrl: localApiUrl,
     );
 
-    final String cleanUrl = testSupabaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final String cleanKey = testSupabaseAnonKey.trim();
+    final String effectiveSupaUrl = testSupabaseUrl.trim().isNotEmpty ? testSupabaseUrl : _envSupabaseUrl;
+    final String effectiveSupaKey = testSupabaseAnonKey.trim().isNotEmpty ? testSupabaseAnonKey : _envSupabaseAnonKey;
+    final String cleanUrl = effectiveSupaUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final String cleanKey = effectiveSupaKey.trim();
     final String modeLabel = isDebug ? 'Debug' : 'Profile';
 
     if (cleanUrl.isEmpty || cleanKey.isEmpty) {
@@ -566,32 +597,32 @@ class ApiConstants {
       (isStagingFlavorBuild ? _resolveStagingFlavorBaseUrl() : resolveBaseUrl());
 
   // Authentication Endpoints
-  static String get login => '$baseUrl/auth/login';
-  static String get register => '$baseUrl/auth/register';
-  static String get requestOtp => '$baseUrl/auth/otp/request';
-  static String get verifyOtp => '$baseUrl/auth/otp/verify';
-  static String get realtimeToken => '$baseUrl/auth/realtime-token';
-  static String get fcmToken => '$baseUrl/auth/fcm-token';
-  static String get biometric => '$baseUrl/auth/biometric';
+  static String get login => endpoint('/auth/login');
+  static String get register => endpoint('/auth/register');
+  static String get requestOtp => endpoint('/auth/otp/request');
+  static String get verifyOtp => endpoint('/auth/otp/verify');
+  static String get realtimeToken => endpoint('/auth/realtime-token');
+  static String get fcmToken => endpoint('/auth/fcm-token');
+  static String get biometric => endpoint('/auth/biometric');
 
   // Appointments Endpoints
-  static String get appointments => '$baseUrl/appointments';
+  static String get appointments => endpoint('/appointments');
 
   // Clinic Profile Endpoints
-  static String get clinics => '$baseUrl/clinics';
+  static String get clinics => endpoint('/clinics');
 
-  // AWS S3 Cloud Storage Endpoints
-  static String get upload => '$baseUrl/upload';
-  static String get signedUrl => '$baseUrl/upload/signed-url';
+  // Cloud Storage Endpoints (Supabase Storage)
+  static String get upload => endpoint('/upload');
+  static String get signedUrl => endpoint('/upload/signed-url');
 
   // Chat Endpoints
-  static String get chatSend => '$baseUrl/chat/send';
+  static String get chatSend => endpoint('/chat/send');
 
   // Medical Records Endpoints
-  static String get records => '$baseUrl/records';
+  static String get records => endpoint('/records');
 
   // Referral & Organic Growth Endpoints
-  static String get myReferrals => '$baseUrl/referrals/my-referrals';
-  static String get allReferralsAdmin => '$baseUrl/referrals/all';
-  static String get referralAnalytics => '$baseUrl/referrals/analytics';
+  static String get myReferrals => endpoint('/referrals/my-referrals');
+  static String get allReferralsAdmin => endpoint('/referrals/all');
+  static String get referralAnalytics => endpoint('/referrals/analytics');
 }

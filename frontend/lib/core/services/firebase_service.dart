@@ -9,6 +9,7 @@ import 'package:flutter/material.dart' show Color;
 import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../constants/api_constants.dart';
+import '../utils/edge_function_router.dart';
 
 import 'analytics_service.dart';
 import 'app_badge_service.dart';
@@ -480,14 +481,23 @@ class FirebaseService {
       }
       if (resolvedAuthToken == null || resolvedAuthToken.isEmpty) return;
 
-      final baseUrl = ApiConstants.baseUrl;
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(
+        Uri.parse(ApiConstants.fcmToken),
+      );
+      final reqHeaders = <String, String>{
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $resolvedAuthToken',
+      };
+      if (EdgeFunctionRouter.isEdgeFunctionsUri(uri)) {
+        try {
+          final anonKey = ApiConstants.supabaseAnonKey.trim();
+          if (anonKey.isNotEmpty) reqHeaders['apikey'] = anonKey;
+        } catch (_) {}
+      }
 
       await http.put(
-        Uri.parse('$baseUrl/auth/fcm-token'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $resolvedAuthToken',
-        },
+        uri,
+        headers: reqHeaders,
         body: jsonEncode({'fcmToken': fcmToken}),
       ).timeout(const Duration(seconds: 35));
       debugPrint('✅ FCM token synced to backend');
