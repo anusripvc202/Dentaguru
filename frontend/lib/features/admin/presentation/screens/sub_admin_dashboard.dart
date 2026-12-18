@@ -24,7 +24,7 @@ class SubAdminDashboardScreen extends StatefulWidget {
 }
 
 class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final PatientProblemService _service = PatientProblemService();
 
   int _selectedTabIndex = 0;
@@ -34,6 +34,9 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
   Timer? _autoSyncTimer;
   RealtimeChannel? _realtimeChannel;
   bool _isBackgroundSyncing = false;
+  bool _isAppActive = true;
+  bool _realtimeConnected = false;
+  bool _realtimeDisconnected = false;
 
   late AnimationController _entryController;
   late Animation<double> _fadeAnimation;
@@ -47,6 +50,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _service.addListener(_onServiceUpdate);
 
     _entryController = AnimationController(
@@ -60,20 +64,14 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
     ).animate(CurvedAnimation(parent: _entryController, curve: Curves.easeOutCubic));
     _entryController.forward();
 
-    // Auto-sync every 20 seconds (non-overlapping fallback alongside Supabase Realtime)
-    _autoSyncTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
-      if (!mounted || _isBackgroundSyncing) return;
+    // Fallback polling (90s, lightweight operational feeds only) — paused when inactive or while Realtime is connected
+    _autoSyncTimer = Timer.periodic(const Duration(seconds: 90), (_) async {
+      if (!mounted || !_isAppActive || _realtimeConnected || _isBackgroundSyncing) return;
       if (SessionService().currentSession == null) return;
-      _isBackgroundSyncing = true;
-      try {
-        await _service.syncAllDataFromApi();
-        await _refreshOverviewAppointmentsQuietly();
-      } finally {
-        _isBackgroundSyncing = false;
-      }
+      await _syncOperationalFeedsQuietly();
     });
 
-    // Supabase Realtime Listener
+    // Supabase Realtime Listener (primary update mechanism)
     unawaited(_initSubAdminRealtime());
 
     _refreshOverviewData();
@@ -85,11 +83,41 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
     });
   }
 
+  Future<void> _syncOperationalFeedsQuietly() async {
+    if (!mounted || _isBackgroundSyncing) return;
+    _isBackgroundSyncing = true;
+    try {
+      await Future.wait([
+        _service.syncProblemRequestsFromApi(),
+        _service.syncNotificationsFromApi(role: 'Admin'),
+        _refreshOverviewAppointmentsQuietly(),
+      ]);
+    } finally {
+      _isBackgroundSyncing = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _isAppActive = true;
+      if (mounted && SessionService().currentSession != null) {
+        unawaited(_syncOperationalFeedsQuietly());
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppActive = false;
+    }
+  }
+
   Future<void> _initSubAdminRealtime() async {
+    if (_realtimeChannel != null) return;
     try {
       await SessionService().bindRealtimeSession();
     } catch (_) {}
-    if (!mounted) return;
+    if (!mounted || _realtimeChannel != null) return;
     try {
       _realtimeChannel = Supabase.instance.client
           .channel('sub_admin_realtime_${DateTime.now().millisecondsSinceEpoch}')
@@ -101,8 +129,32 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
               if (mounted) _service.syncProblemRequestsFromApi();
             },
           )
-          .subscribe();
-    } catch (_) {}
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'notifications',
+            callback: (_) {
+              if (mounted) _service.syncNotificationsFromApi(role: 'Admin');
+            },
+          )
+          .subscribe((status, err) {
+            if (status == RealtimeSubscribeStatus.subscribed) {
+              final wasDisconnected = _realtimeDisconnected;
+              _realtimeConnected = true;
+              _realtimeDisconnected = false;
+              if (wasDisconnected && mounted) {
+                unawaited(_syncOperationalFeedsQuietly());
+              }
+            } else if (status == RealtimeSubscribeStatus.channelError ||
+                status == RealtimeSubscribeStatus.timedOut ||
+                status == RealtimeSubscribeStatus.closed) {
+              _realtimeConnected = false;
+              _realtimeDisconnected = true;
+            }
+          });
+    } catch (_) {
+      _realtimeConnected = false;
+    }
   }
 
   Future<void> _refreshOverviewAppointmentsQuietly() async {
@@ -181,6 +233,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _autoSyncTimer?.cancel();
     if (_realtimeChannel != null) {
       try {

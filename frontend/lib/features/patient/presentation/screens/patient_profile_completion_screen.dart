@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
@@ -417,12 +418,12 @@ class _PatientProfileCompletionScreenState
                                     )
                                   : (_profileImageUrl != null &&
                                           _profileImageUrl!.trim().isNotEmpty)
-                                      ? Image.network(
-                                          _profileImageUrl!,
+                                      ? GsCachedNetworkImage(
+                                          imageUrl: _profileImageUrl!,
                                           width: 72,
                                           height: 72,
                                           fit: BoxFit.cover,
-                                          errorBuilder: (_, __, ___) =>
+                                          errorWidget:
                                               const Icon(
                                             Icons.person_outline_rounded,
                                             size: 32,

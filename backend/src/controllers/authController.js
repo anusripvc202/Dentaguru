@@ -31,6 +31,11 @@ const {
     extractPatientLanguageInfo,
     parseLanguageList,
 } = require('../utils/patientLanguageHelper');
+const {
+    parsePaginationParams,
+    paginateArray,
+    stripSensitiveDirectoryFields,
+} = require('../utils/paginationHelper');
 
 // Helper: detect an uncompleted auto-created OTP Patient stub (`name: 'Patient'`, internal email, profileCompleted: false)
 // so a user who accidentally tapped OTP on the default Patient tab can still complete Clinic/Doctor registration cleanly
@@ -2449,20 +2454,15 @@ exports.getPatients = async (req, res) => {
             return tB - tA;
         });
 
-        const totalCount = resultList.length;
-        const rawLimit = parseInt(req.query.limit, 10);
-        const rawPage = parseInt(req.query.page, 10);
-        let pagedPatients = resultList;
-        if (Number.isFinite(rawLimit) && rawLimit > 0) {
-            const page = (Number.isFinite(rawPage) && rawPage > 0) ? rawPage : 1;
-            const start = (page - 1) * rawLimit;
-            pagedPatients = resultList.slice(start, start + rawLimit);
-        }
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: rawPagedPatients, pagination } = paginateArray(resultList, pageParams);
+        const pagedPatients = rawPagedPatients.map(stripSensitiveDirectoryFields);
 
         res.json({
             success: true,
             count: pagedPatients.length,
-            totalCount,
+            totalCount: pagination.total,
+            pagination,
             patients: pagedPatients
         });
     } catch (err) {
@@ -4223,7 +4223,26 @@ exports.requestOTP = async (req, res) => {
             ...(isSubAdmin ? { isSubAdmin: true } : {})
         });
     } catch (err) {
-        res.status(500).json({ success: false, message: 'Failed to request OTP.' });
+        const errMsg = String(err?.message || '').toLowerCase();
+        const isTransientDbOrTimeout =
+            errMsg.includes('timed out') ||
+            errMsg.includes('timeout') ||
+            errMsg.includes('fetch failed') ||
+            errMsg.includes('econnreset') ||
+            errMsg.includes('econnrefused') ||
+            errMsg.includes('socket') ||
+            errMsg.includes('503') ||
+            errMsg.includes('504') ||
+            errMsg.includes('connection');
+        if (isTransientDbOrTimeout) {
+            return res.status(503).json({
+                success: false,
+                code: 'OTP_STORE_UNAVAILABLE',
+                retryable: true,
+                message: 'Authentication database is temporarily unavailable. Please retry in a moment.'
+            });
+        }
+        res.status(500).json({ success: false, retryable: true, message: 'Failed to request OTP. Please try again.' });
     }
 };
 
@@ -4430,9 +4449,14 @@ exports.verifyOTP = async (req, res) => {
                 fcmToken: req.body?.fcmToken || null,
             });
             if (!otpTokenBundle.ok) {
+                if (otpWasConsumedValid && otpTargetKey && code) {
+                    await otpStoreService.restoreConsumedOtp(otpTargetKey, code).catch(() => { });
+                    otpWasConsumedValid = false;
+                }
                 return res.status(otpTokenBundle.status).json({
                     success: false,
                     code: otpTokenBundle.code,
+                    retryable: otpTokenBundle.status >= 500,
                     message: otpTokenBundle.message,
                 });
             }

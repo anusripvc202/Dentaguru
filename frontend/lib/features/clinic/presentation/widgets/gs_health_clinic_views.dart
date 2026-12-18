@@ -13,6 +13,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/dental_ads_banner.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
@@ -793,11 +794,11 @@ class _ClinicCoverCard extends StatelessWidget {
             if (coverImageBytes != null)
               Image.memory(coverImageBytes!, fit: BoxFit.cover)
             else if (coverImageUrl.trim().isNotEmpty)
-              Image.network(
-                coverImageUrl.trim(),
+              GsCachedNetworkImage(
+                imageUrl: coverImageUrl.trim(),
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) =>
-                    _ClinicCoverPlaceholder(clinicName: clinicName),
+                cacheWidth: 800,
+                errorWidget: _ClinicCoverPlaceholder(clinicName: clinicName),
               )
             else
               _ClinicCoverPlaceholder(clinicName: clinicName),
@@ -3065,6 +3066,9 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
           });
           return;
         }
+        // Evict previous cover photo URL (and overwritten URL) only after upload succeeds
+        GsImageCacheManager.evictImageUrl(_existingCoverUrl);
+        GsImageCacheManager.evictImageUrl(uploadedUrl);
         finalCoverUrl = uploadedUrl;
         finalCoverBytes = _pickedBytes;
         removeFlag = false;
@@ -3079,6 +3083,7 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
           });
           return;
         }
+        GsImageCacheManager.evictImageUrl(_existingCoverUrl);
         finalCoverUrl = '';
         finalCoverBytes = null;
         removeFlag = true;
@@ -3440,10 +3445,11 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
                     else if (!_removedExistingCover && _existingCoverBytes != null)
                       Image.memory(_existingCoverBytes!, fit: BoxFit.cover)
                     else if (!_removedExistingCover && _existingCoverUrl.isNotEmpty)
-                      Image.network(
-                        _existingCoverUrl,
+                      GsCachedNetworkImage(
+                        imageUrl: _existingCoverUrl,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => _buildCoverEmptyPlaceholder(),
+                        cacheWidth: 800,
+                        errorWidget: _buildCoverEmptyPlaceholder(),
                       )
                     else
                       _buildCoverEmptyPlaceholder(),

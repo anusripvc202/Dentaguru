@@ -4,6 +4,7 @@ const { resolveCallerAccessContext } = require('../middleware/auth');
 const { extractPatientLanguageInfo } = require('../utils/patientLanguageHelper');
 const { isPatientAuthorizedForDoctor } = require('../utils/doctorPatientAccessHelper');
 const { isRecordDeleted } = require('../utils/accountStatusHelper');
+const { parsePaginationParams, paginateArray } = require('../utils/paginationHelper');
 
 /**
  * Resolves a consultation request's patient district strictly from the PATIENT'S registered location
@@ -501,7 +502,15 @@ exports.getPatientProblemRequests = async (req, res) => {
             };
         });
 
-        res.json({ success: true, count: requests.length, requests });
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: pagedRequests, pagination } = paginateArray(requests, pageParams);
+        res.json({
+            success: true,
+            count: pagedRequests.length,
+            totalCount: pagination.total,
+            pagination,
+            requests: pagedRequests
+        });
     } catch (err) {
         console.error('Get Patient Problem Requests Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to fetch problem requests.' });
@@ -676,20 +685,14 @@ exports.getAdminProblemRequests = async (req, res) => {
             return tB - tA;
         });
 
-        const totalCount = requests.length;
-        const rawLimit = parseInt(req.query.limit, 10);
-        const rawPage = parseInt(req.query.page, 10);
-        let resultRequests = requests;
-        if (Number.isFinite(rawLimit) && rawLimit > 0) {
-            const page = (Number.isFinite(rawPage) && rawPage > 0) ? rawPage : 1;
-            const start = (page - 1) * rawLimit;
-            resultRequests = requests.slice(start, start + rawLimit);
-        }
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: resultRequests, pagination } = paginateArray(requests, pageParams);
 
         res.json({
             success: true,
             count: resultRequests.length,
-            totalCount,
+            totalCount: pagination.total,
+            pagination,
             requests: resultRequests
         });
     } catch (err) {
@@ -1397,7 +1400,15 @@ exports.getDentistAssignedRequests = async (req, res) => {
             };
         });
 
-        res.json({ success: true, count: requests.length, requests });
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: pagedRequests, pagination } = paginateArray(requests, pageParams);
+        res.json({
+            success: true,
+            count: pagedRequests.length,
+            totalCount: pagination.total,
+            pagination,
+            requests: pagedRequests
+        });
     } catch (err) {
         console.error('Get Dentist Assigned Requests Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to fetch dentist assigned requests.' });

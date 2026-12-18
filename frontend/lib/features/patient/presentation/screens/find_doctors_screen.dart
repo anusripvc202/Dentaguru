@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
@@ -2780,13 +2781,13 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                                   fit: BoxFit.cover,
                                 )
                               : (doc.profileImageUrl != null && doc.profileImageUrl!.trim().isNotEmpty)
-                                  ? Image.network(
-                                      doc.profileImageUrl!.trim(),
+                                  ? GsCachedNetworkImage(
                                       key: Key('doctor_avatar_network_${doc.id}'),
+                                      imageUrl: doc.profileImageUrl!.trim(),
                                       width: 48,
                                       height: 48,
                                       fit: BoxFit.cover,
-                                      errorBuilder: (_, __, ___) => Container(
+                                      errorWidget: Container(
                                         width: 48,
                                         height: 48,
                                         decoration: const BoxDecoration(

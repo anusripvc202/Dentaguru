@@ -24,6 +24,28 @@ const locations = require('../controllers/locationController');
 
 // Middlewares
 const { authenticateJWT, optionalAuth, requireRole, requireMainAdmin, requirePermission, enforceSubAdminPermissionIfAuthenticated, requireChatAccess, enforceDistrictAccess } = require('../middleware/auth');
+const { cacheResponse, invalidateOnSuccess, invalidateNamespace } = require('../services/apiCacheService');
+
+// Automatically invalidate scoped Admin Dashboard Metrics cache after any data-changing 2xx mutation
+router.use((req, res, next) => {
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') {
+        const p = req.path || '';
+        const isTransient =
+            p.startsWith('/auth/login') ||
+            p.startsWith('/auth/otp') ||
+            p.startsWith('/auth/refresh') ||
+            p.startsWith('/notifications') ||
+            p.startsWith('/chat');
+        if (!isTransient) {
+            res.on('finish', () => {
+                if (res.statusCode >= 200 && res.statusCode < 300) {
+                    invalidateNamespace('admin_metrics');
+                }
+            });
+        }
+    }
+    return next();
+});
 
 // ─────────────────────────────────────────────
 // 1. AUTHENTICATION ENDPOINTS
@@ -109,11 +131,11 @@ router.get('/admin/sub-admins/:id/assignment-history', authenticateJWT, requireM
 // ─────────────────────────────────────────────
 // 2b. DISTRICT MANAGEMENT ENDPOINTS
 // ─────────────────────────────────────────────
-router.get('/districts', optionalAuth, districts.getDistricts);
+router.get('/districts', optionalAuth, cacheResponse('districts'), districts.getDistricts);
 router.get('/admin/districts', authenticateJWT, requireMainAdmin, districts.getAdminDistricts);
-router.post('/admin/districts', authenticateJWT, requireMainAdmin, districts.createDistrict);
-router.put('/admin/districts/:id', authenticateJWT, requireMainAdmin, districts.updateDistrict);
-router.patch('/admin/districts/:id/status', authenticateJWT, requireMainAdmin, districts.toggleDistrictStatus);
+router.post('/admin/districts', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['districts']), districts.createDistrict);
+router.put('/admin/districts/:id', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['districts']), districts.updateDistrict);
+router.patch('/admin/districts/:id/status', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['districts']), districts.toggleDistrictStatus);
 router.get('/admin/sub-admins/:id/districts', authenticateJWT, districts.getSubAdminDistricts);
 router.post('/admin/sub-admins/:id/districts', authenticateJWT, requireMainAdmin, districts.assignSubAdminDistricts);
 router.delete('/admin/sub-admins/:id/districts/:districtId', authenticateJWT, requireMainAdmin, districts.removeSubAdminDistrict);
@@ -219,44 +241,44 @@ router.get('/locations/autocomplete', optionalAuth, locations.autocompleteLocati
 router.get('/locations/place-details', optionalAuth, locations.getPlaceDetails);
 router.get('/locations/reverse-geocode', optionalAuth, locations.reverseGeocodeLocation);
 
-router.post('/clinics', authenticateJWT, clinics.registerClinicProfile);
-router.get('/clinics', optionalAuth, clinics.getClinics);
-router.put('/clinics/:id', authenticateJWT, clinics.updateClinicDepartments);
-router.post('/clinics/:id/cover-photo', authenticateJWT, clinics.uploadClinicCoverPhoto);
-router.delete('/clinics/:id/cover-photo', authenticateJWT, clinics.removeClinicCoverPhoto);
-router.patch('/clinics/:id/departments', authenticateJWT, clinics.updateClinicDepartments);
-router.delete('/clinics/:id', authenticateJWT, clinics.deleteClinic);
-router.get('/clinics/:clinicId/dentists', optionalAuth, clinics.getClinicDentists);
-router.get('/clinics/:clinicId/doctors', optionalAuth, clinics.getClinicDentists);
-router.post('/clinics/:clinicId/doctors', authenticateJWT, clinics.addClinicDoctor);
-router.post('/clinics/:clinicId/dentists', authenticateJWT, clinics.addClinicDoctor);
-router.post('/clinics/:clinicId/doctors/associate', authenticateJWT, clinics.associateClinicDoctor);
-router.delete('/clinics/:clinicId/doctors/:doctorId', authenticateJWT, clinics.removeDoctorFromClinic);
-router.get('/dentists/languages', optionalAuth, clinics.getAvailableDoctorLanguages);
-router.get('/doctors/languages', optionalAuth, clinics.getAvailableDoctorLanguages);
-router.get('/dentists', optionalAuth, clinics.getAllDentists);
-router.get('/doctors', optionalAuth, clinics.getAllDentists);
+router.post('/clinics', authenticateJWT, invalidateOnSuccess(['clinics', 'dentists']), clinics.registerClinicProfile);
+router.get('/clinics', optionalAuth, cacheResponse('clinics'), clinics.getClinics);
+router.put('/clinics/:id', authenticateJWT, invalidateOnSuccess(['clinics', 'dentists']), clinics.updateClinicDepartments);
+router.post('/clinics/:id/cover-photo', authenticateJWT, invalidateOnSuccess(['clinics']), clinics.uploadClinicCoverPhoto);
+router.delete('/clinics/:id/cover-photo', authenticateJWT, invalidateOnSuccess(['clinics']), clinics.removeClinicCoverPhoto);
+router.patch('/clinics/:id/departments', authenticateJWT, invalidateOnSuccess(['clinics', 'dentists']), clinics.updateClinicDepartments);
+router.delete('/clinics/:id', authenticateJWT, invalidateOnSuccess(['clinics', 'dentists']), clinics.deleteClinic);
+router.get('/clinics/:clinicId/dentists', optionalAuth, cacheResponse('dentists'), clinics.getClinicDentists);
+router.get('/clinics/:clinicId/doctors', optionalAuth, cacheResponse('dentists'), clinics.getClinicDentists);
+router.post('/clinics/:clinicId/doctors', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.addClinicDoctor);
+router.post('/clinics/:clinicId/dentists', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.addClinicDoctor);
+router.post('/clinics/:clinicId/doctors/associate', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.associateClinicDoctor);
+router.delete('/clinics/:clinicId/doctors/:doctorId', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.removeDoctorFromClinic);
+router.get('/dentists/languages', optionalAuth, cacheResponse('dentists'), clinics.getAvailableDoctorLanguages);
+router.get('/doctors/languages', optionalAuth, cacheResponse('dentists'), clinics.getAvailableDoctorLanguages);
+router.get('/dentists', optionalAuth, cacheResponse('dentists'), clinics.getAllDentists);
+router.get('/doctors', optionalAuth, cacheResponse('dentists'), clinics.getAllDentists);
 router.get('/admin/dentists', authenticateJWT, clinics.getAdminDentists);
 router.get('/admin/doctors', authenticateJWT, clinics.getAdminDentists);
 router.get('/dentists/:id', optionalAuth, clinics.getDoctorById);
 router.get('/doctors/:id', optionalAuth, clinics.getDoctorById);
 router.get('/referrals/search', optionalAuth, clinics.searchDoctorsAndClinicsForReferral);
-router.patch('/dentists/:id/availability', authenticateJWT, clinics.updateDoctorAvailability);
-router.put('/dentists/:id/availability', authenticateJWT, clinics.updateDoctorAvailability);
-router.post('/dentists/:id/availability', authenticateJWT, clinics.updateDoctorAvailability);
-router.patch('/doctors/:id/availability', authenticateJWT, clinics.updateDoctorAvailability);
-router.put('/doctors/:id/availability', authenticateJWT, clinics.updateDoctorAvailability);
-router.post('/doctors/:id/availability', authenticateJWT, clinics.updateDoctorAvailability);
-router.put('/dentists/:id/profile', authenticateJWT, clinics.updateDoctorProfile);
-router.patch('/dentists/:id/profile', authenticateJWT, clinics.updateDoctorProfile);
-router.put('/doctors/:id/profile', authenticateJWT, clinics.updateDoctorProfile);
-router.patch('/doctors/:id/profile', authenticateJWT, clinics.updateDoctorProfile);
-router.patch('/admin/dentists/:id/status', authenticateJWT, requireMainAdmin, clinics.updateDoctorAccountStatus);
-router.patch('/admin/doctors/:id/status', authenticateJWT, requireMainAdmin, clinics.updateDoctorAccountStatus);
-router.delete('/dentists/:id', authenticateJWT, clinics.deleteDentist);
-router.delete('/doctors/:id', authenticateJWT, clinics.deleteDentist);
-router.delete('/admin/dentists/:id', authenticateJWT, requireMainAdmin, clinics.deleteDentist);
-router.delete('/admin/doctors/:id', authenticateJWT, requireMainAdmin, clinics.deleteDentist);
+router.patch('/dentists/:id/availability', authenticateJWT, invalidateOnSuccess(['dentists']), clinics.updateDoctorAvailability);
+router.put('/dentists/:id/availability', authenticateJWT, invalidateOnSuccess(['dentists']), clinics.updateDoctorAvailability);
+router.post('/dentists/:id/availability', authenticateJWT, invalidateOnSuccess(['dentists']), clinics.updateDoctorAvailability);
+router.patch('/doctors/:id/availability', authenticateJWT, invalidateOnSuccess(['dentists']), clinics.updateDoctorAvailability);
+router.put('/doctors/:id/availability', authenticateJWT, invalidateOnSuccess(['dentists']), clinics.updateDoctorAvailability);
+router.post('/doctors/:id/availability', authenticateJWT, invalidateOnSuccess(['dentists']), clinics.updateDoctorAvailability);
+router.put('/dentists/:id/profile', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.updateDoctorProfile);
+router.patch('/dentists/:id/profile', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.updateDoctorProfile);
+router.put('/doctors/:id/profile', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.updateDoctorProfile);
+router.patch('/doctors/:id/profile', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.updateDoctorProfile);
+router.patch('/admin/dentists/:id/status', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['dentists']), clinics.updateDoctorAccountStatus);
+router.patch('/admin/doctors/:id/status', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['dentists']), clinics.updateDoctorAccountStatus);
+router.delete('/dentists/:id', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.deleteDentist);
+router.delete('/doctors/:id', authenticateJWT, invalidateOnSuccess(['dentists', 'clinics']), clinics.deleteDentist);
+router.delete('/admin/dentists/:id', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['dentists', 'clinics']), clinics.deleteDentist);
+router.delete('/admin/doctors/:id', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['dentists', 'clinics']), clinics.deleteDentist);
 
 // Patient Saved Doctors (My Favourite Doctors) Endpoints — Authenticated & Patient-Scoped
 router.get('/patient/my-doctors', authenticateJWT, clinics.getPatientDoctors);
@@ -398,20 +420,20 @@ router.delete('/doctor-availability', authenticateJWT, availability.deleteDoctor
 // ─────────────────────────────────────────────
 // 11. MEDICAL SPECIALTIES & MULTI-SPECIALTY REPORTING
 // ─────────────────────────────────────────────
-router.get('/specialties', optionalAuth, specialties.getSpecialties);
-router.get('/specialties/clinical-config', optionalAuth, specialties.getSpecialtyClinicalConfigEndpoint);
+router.get('/specialties', optionalAuth, cacheResponse('specialties'), specialties.getSpecialties);
+router.get('/specialties/clinical-config', optionalAuth, cacheResponse('specialties'), specialties.getSpecialtyClinicalConfigEndpoint);
 router.post('/triage/analyze', optionalAuth, specialties.analyzeAiTriage);
-router.get('/admin/specialties', authenticateJWT, requirePermission('DENTIST_VIEW', ['PATIENT_VIEW', 'ASSIGNMENT_VIEW']), specialties.getSpecialties);
-router.post('/specialties', authenticateJWT, requireMainAdmin, specialties.createSpecialty);
-router.post('/admin/specialties', authenticateJWT, requireMainAdmin, specialties.createSpecialty);
-router.put('/specialties/:id', authenticateJWT, requireMainAdmin, specialties.updateSpecialty);
-router.patch('/specialties/:id', authenticateJWT, requireMainAdmin, specialties.updateSpecialty);
-router.put('/admin/specialties/:id', authenticateJWT, requireMainAdmin, specialties.updateSpecialty);
-router.patch('/admin/specialties/:id', authenticateJWT, requireMainAdmin, specialties.updateSpecialty);
-router.patch('/specialties/:id/status', authenticateJWT, requireMainAdmin, specialties.toggleSpecialtyStatus);
-router.patch('/admin/specialties/:id/status', authenticateJWT, requireMainAdmin, specialties.toggleSpecialtyStatus);
-router.delete('/specialties/:id', authenticateJWT, requireMainAdmin, specialties.deleteSpecialty);
-router.delete('/admin/specialties/:id', authenticateJWT, requireMainAdmin, specialties.deleteSpecialty);
+router.get('/admin/specialties', authenticateJWT, requirePermission('DENTIST_VIEW', ['PATIENT_VIEW', 'ASSIGNMENT_VIEW']), cacheResponse('specialties'), specialties.getSpecialties);
+router.post('/specialties', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.createSpecialty);
+router.post('/admin/specialties', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.createSpecialty);
+router.put('/specialties/:id', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.updateSpecialty);
+router.patch('/specialties/:id', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.updateSpecialty);
+router.put('/admin/specialties/:id', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.updateSpecialty);
+router.patch('/admin/specialties/:id', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.updateSpecialty);
+router.patch('/specialties/:id/status', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.toggleSpecialtyStatus);
+router.patch('/admin/specialties/:id/status', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.toggleSpecialtyStatus);
+router.delete('/specialties/:id', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.deleteSpecialty);
+router.delete('/admin/specialties/:id', authenticateJWT, requireMainAdmin, invalidateOnSuccess(['specialties']), specialties.deleteSpecialty);
 router.get('/admin/reports/specialties', authenticateJWT, requireMainAdmin, specialties.getSpecialtyAnalyticsReport);
 
 // ─────────────────────────────────────────────
@@ -420,6 +442,7 @@ router.get('/admin/reports/specialties', authenticateJWT, requireMainAdmin, spec
 router.get(
     '/admin/dashboard-metrics',
     authenticateJWT,
+    cacheResponse('admin_metrics'),
     adminDashboardMetrics.getAdminDashboardMetrics
 );
 router.get(

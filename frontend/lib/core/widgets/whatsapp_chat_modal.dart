@@ -145,17 +145,36 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
 
     _loadMessages();
     _subscribeRealtime();
+  }
 
-    // Reliable 2-second background refresh alongside Supabase Realtime
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+  bool _isAppActive = true;
+  bool _chatRealtimeConnected = false;
+  bool _chatRealtimeDisconnected = false;
+
+  void _startFallbackChatPolling() {
+    if (_chatRealtimeConnected || !_isAppActive) return;
+    if (_pollTimer != null && _pollTimer!.isActive) return;
+    // Fallback polling ONLY when Realtime is disconnected and the app/tab is active
+    _pollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (!mounted || !_isAppActive || _chatRealtimeConnected) return;
       _pollMessages();
     });
   }
 
+  void _stopFallbackChatPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
   void _subscribeRealtime() {
+    if (_realtimeChannel != null) return;
     try {
       final client = SupabaseService.safeClient;
-      if (client == null) return;
+      if (client == null) {
+        _chatRealtimeConnected = false;
+        _startFallbackChatPolling();
+        return;
+      }
       final candidateRooms = ApiService.getCandidateRoomIds(
         _roomId,
         patientName: widget.patientName,
@@ -168,6 +187,13 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'chat_messages',
+            filter: _roomId.trim().isNotEmpty
+                ? PostgresChangeFilter(
+                    type: PostgresChangeFilterType.eq,
+                    column: 'room_id',
+                    value: _roomId.trim(),
+                  )
+                : null,
             callback: (payload) {
               final rec = payload.newRecord.isNotEmpty ? payload.newRecord : payload.oldRecord;
               final evtRoom = ApiService.normalizeRoomId((rec['room_id'] ?? '').toString());
@@ -177,18 +203,42 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
             },
           )
           .subscribe((status, err) {
-            if (status == RealtimeSubscribeStatus.channelError ||
-                status == RealtimeSubscribeStatus.timedOut) {
+            if (status == RealtimeSubscribeStatus.subscribed) {
+              final wasDisconnected = _chatRealtimeDisconnected;
+              _chatRealtimeConnected = true;
+              _chatRealtimeDisconnected = false;
+              _stopFallbackChatPolling();
+              if (wasDisconnected && mounted) {
+                _pollMessages();
+              }
+            } else if (status == RealtimeSubscribeStatus.channelError ||
+                status == RealtimeSubscribeStatus.timedOut ||
+                status == RealtimeSubscribeStatus.closed) {
+              _chatRealtimeConnected = false;
+              _chatRealtimeDisconnected = true;
               debugPrint('⚠️ Chat Realtime channel status: $status ($err)');
+              _startFallbackChatPolling();
             }
           });
-    } catch (_) {}
+    } catch (_) {
+      _chatRealtimeConnected = false;
+      _startFallbackChatPolling();
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      unawaited(_handleAppResumed());
+    if (state == AppLifecycleState.resumed) {
+      _isAppActive = true;
+      if (mounted) {
+        unawaited(_handleAppResumed());
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppActive = false;
+      _stopFallbackChatPolling();
     }
   }
 

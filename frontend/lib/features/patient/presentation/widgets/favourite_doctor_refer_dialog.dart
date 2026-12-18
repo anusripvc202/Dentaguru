@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
@@ -501,12 +502,12 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
       child: (doc.photoBytes != null && doc.photoBytes!.isNotEmpty)
           ? Image.memory(doc.photoBytes!, width: 44, height: 44, fit: BoxFit.cover)
           : (doc.profileImageUrl != null && doc.profileImageUrl!.trim().isNotEmpty)
-              ? Image.network(
-                  doc.profileImageUrl!.trim(),
+              ? GsCachedNetworkImage(
+                  imageUrl: doc.profileImageUrl!.trim(),
                   width: 44,
                   height: 44,
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Text(
+                  errorWidget: Text(
                     initial,
                     style: const TextStyle(fontWeight: FontWeight.w800, color: AppTheme.gsNavy, fontSize: 16),
                   ),

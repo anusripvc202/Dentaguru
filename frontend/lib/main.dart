@@ -8,9 +8,11 @@ import 'core/services/patient_problem_service.dart';
 import 'core/services/session_service.dart';
 import 'core/services/supabase_service.dart';
 import 'core/services/analytics_service.dart';
+import 'core/widgets/gs_cached_network_image.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  GsImageCacheManager.configureGlobalImageCache();
 
   try {
     await SupabaseService.initialize();

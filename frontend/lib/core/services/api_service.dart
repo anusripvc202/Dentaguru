@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../utils/doctor_search_helper.dart';
+import '../utils/pagination_helper.dart';
 import '../constants/api_constants.dart';
 import '../constants/booking_rules_config.dart';
 import '../models/medical_specialty_model.dart';
@@ -18,6 +19,20 @@ class ApiService {
   ApiService._internal();
 
   String? _authToken;
+  final Map<String, ApiPaginationMeta> _lastPaginationByEndpoint = {};
+
+  /// Returns the latest server-supplied pagination metadata (`page`, `limit`,
+  /// `total`, `totalPages`, `hasMore`) for a list endpoint key (e.g. `'patients'`,
+  /// `'clinics'`, `'dentists'`, `'notifications'`).
+  ApiPaginationMeta? getLastPagination(String endpointKey) =>
+      _lastPaginationByEndpoint[endpointKey];
+
+  void _recordPagination(String endpointKey, dynamic rawPagination) {
+    if (rawPagination is Map) {
+      _lastPaginationByEndpoint[endpointKey] =
+          ApiPaginationMeta.fromJson(Map<String, dynamic>.from(rawPagination));
+    }
+  }
 
   void setAuthToken(String token) {
     _authToken = token;
@@ -1093,59 +1108,93 @@ class ApiService {
     }
     final urls = _candidateEndpointUrls('/auth/otp/request');
     Object? lastError;
+    int? lastServerStatus;
+    String? lastServerMessage;
     for (final url in urls) {
-      try {
-        debugPrint('🌐 Sending requestOtp to: $url');
+      // Allow at most 1 bounded retry for transient connection drops / 502-504 cold-start responses.
+      const int maxAttempts = 2;
+      for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          debugPrint('🌐 Sending requestOtp to: $url (attempt $attempt/$maxAttempts)');
 
-        final String trimmedOverride = (stagingOtpKeyOverride ?? '').trim();
-        final String stagingOtpKey = trimmedOverride.isNotEmpty
-            ? trimmedOverride
-            : ApiConstants.stagingOtpAccessKey;
-        final String cleanPortal = (clientPortal ?? '').trim();
-        final headers = <String, String>{
-          'Content-Type': 'application/json',
-          if (stagingOtpKey.isNotEmpty) 'x-staging-otp-key': stagingOtpKey,
-          if (cleanPortal.isNotEmpty) 'x-client-portal': cleanPortal,
-        };
-        final payload = jsonEncode({
-          'phone': phone,
-          'email': email,
-          if (cleanPortal.isNotEmpty) 'portal': cleanPortal,
-        });
-        final response = await (client != null
-                ? client.post(url, headers: headers, body: payload)
-                : http.post(url, headers: headers, body: payload))
-            .timeout(const Duration(seconds: 40));
-
-        if (response.statusCode >= 500) {
-          throw Exception('OTP server unavailable (HTTP ${response.statusCode})');
-        }
-
-        final data = jsonDecode(response.body);
-        if (response.statusCode == 200 && data['success'] == true) {
-          final bool isOnScreenTestOtp = ApiConstants.allowOnScreenOtpDisplay &&
-              data['deliveryMode'] == 'on_screen';
-          return {
-            'success': true,
-            'message': data['message'] ?? 'OTP sent successfully to your mobile number.',
-            if (isOnScreenTestOtp && data['otp'] != null) 'otp': data['otp'].toString(),
-            if (isOnScreenTestOtp) 'deliveryMode': 'on_screen',
-            'isAdmin': data['isAdmin'] == true,
-            if (data['isSubAdmin'] == true) 'isSubAdmin': true,
+          final String trimmedOverride = (stagingOtpKeyOverride ?? '').trim();
+          final String stagingOtpKey = trimmedOverride.isNotEmpty
+              ? trimmedOverride
+              : ApiConstants.stagingOtpAccessKey;
+          final String cleanPortal = (clientPortal ?? '').trim();
+          final headers = <String, String>{
+            'Content-Type': 'application/json',
+            if (stagingOtpKey.isNotEmpty) 'x-staging-otp-key': stagingOtpKey,
+            if (cleanPortal.isNotEmpty) 'x-client-portal': cleanPortal,
           };
-        } else {
-          return {
-            'success': false,
-            'status': response.statusCode,
-            if (data['code'] != null) 'code': data['code'],
-            'message': data['message'] ?? 'Failed to send OTP SMS. Please check your mobile number.',
-            'isAdmin': data['isAdmin'] == true,
-            if (data['isSubAdmin'] == true) 'isSubAdmin': true,
-          };
+          final payload = jsonEncode({
+            'phone': phone,
+            'email': email,
+            if (cleanPortal.isNotEmpty) 'portal': cleanPortal,
+          });
+          final response = await (client != null
+                  ? client.post(url, headers: headers, body: payload)
+                  : http.post(url, headers: headers, body: payload))
+              .timeout(const Duration(seconds: 40));
+
+          if (response.statusCode >= 500) {
+            lastServerStatus = response.statusCode;
+            String? parsedServerMsg;
+            try {
+              final errBody = jsonDecode(response.body);
+              if (errBody is Map && errBody['message'] != null) {
+                final m = errBody['message'].toString().trim();
+                if (m.isNotEmpty) parsedServerMsg = m;
+              }
+            } catch (_) {}
+            lastServerMessage = parsedServerMsg;
+            final bool isTransient5xx = response.statusCode == 502 ||
+                response.statusCode == 503 ||
+                response.statusCode == 504;
+            if (isTransient5xx && attempt < maxAttempts) {
+              await Future<void>.delayed(const Duration(milliseconds: 1200));
+              continue;
+            }
+            // Do not misclassify an explicit HTTP 5xx response as "unable to reach backend"
+            return {
+              'success': false,
+              'status': response.statusCode,
+              'errorType': 'server_error',
+              'retryable': true,
+              'message': parsedServerMsg ??
+                  'OTP service is temporarily unavailable (HTTP ${response.statusCode}). Please tap Retry in a moment.',
+            };
+          }
+
+          final data = jsonDecode(response.body);
+          if (response.statusCode == 200 && data['success'] == true) {
+            final bool isOnScreenTestOtp = ApiConstants.allowOnScreenOtpDisplay &&
+                data['deliveryMode'] == 'on_screen';
+            return {
+              'success': true,
+              'message': data['message'] ?? 'OTP sent successfully to your mobile number.',
+              if (isOnScreenTestOtp && data['otp'] != null) 'otp': data['otp'].toString(),
+              if (isOnScreenTestOtp) 'deliveryMode': 'on_screen',
+              'isAdmin': data['isAdmin'] == true,
+              if (data['isSubAdmin'] == true) 'isSubAdmin': true,
+            };
+          } else {
+            return {
+              'success': false,
+              'status': response.statusCode,
+              'errorType': 'client_error',
+              'retryable': false,
+              if (data['code'] != null) 'code': data['code'],
+              'message': data['message'] ?? 'Failed to send OTP SMS. Please check your mobile number.',
+              'isAdmin': data['isAdmin'] == true,
+              if (data['isSubAdmin'] == true) 'isSubAdmin': true,
+            };
+          }
+        } catch (e) {
+          lastError = e;
+          debugPrint('⚠️ requestOtp attempt $attempt ($url) error: ${e.runtimeType}');
+          break;
         }
-      } catch (e) {
-        lastError = e;
-        debugPrint('⚠️ requestOtp attempt ($url) network error: $e');
       }
     }
 
@@ -1202,14 +1251,28 @@ class ApiService {
       }
     }
 
-    debugPrint('⚠️ requestOtp failed across all candidate URLs: $lastError');
+    debugPrint('⚠️ requestOtp failed across all candidate URLs: ${lastError?.runtimeType ?? lastServerStatus}');
+    final bool isTimeout = lastError is TimeoutException;
+    final String errorType = isTimeout
+        ? 'timeout'
+        : (lastServerStatus != null ? 'server_error' : 'network');
+    final String failureMessage = lastServerMessage != null && lastServerMessage.isNotEmpty
+        ? lastServerMessage
+        : (isTimeout
+            ? (ApiConstants.isUsingNonProductionBackend()
+                ? 'Staging OTP server timed out (${ApiConstants.baseUrl}). The staging server or database may be temporarily busy — please tap Retry.'
+                : 'SMS verification server timed out. Please tap Retry in a moment.')
+            : (!kReleaseMode && ApiConstants.isUsingLocalhostBackend
+                ? 'Unable to reach local OTP backend (${ApiConstants.baseUrl}). Ensure "cd backend && npm start" is running.'
+                : (ApiConstants.isUsingNonProductionBackend()
+                    ? 'Unable to reach testing OTP backend (${ApiConstants.baseUrl}). Please check your internet connection and tap Retry.'
+                    : 'Unable to connect to SMS verification server. Please check your internet connection and try again.')));
     return {
       'success': false,
-      'message': !kReleaseMode && ApiConstants.isUsingLocalhostBackend
-          ? 'Unable to reach local OTP backend (${ApiConstants.baseUrl}). Ensure "cd backend && npm start" is running.'
-          : (ApiConstants.isUsingNonProductionBackend()
-              ? 'Unable to reach testing OTP backend (${ApiConstants.baseUrl}). Please verify the staging server is running.'
-              : 'Unable to connect to SMS verification server. Please try again.'),
+      'errorType': errorType,
+      'retryable': true,
+      if (lastServerStatus != null) 'status': lastServerStatus,
+      'message': failureMessage,
     };
   }
 
@@ -1275,6 +1338,8 @@ class ApiService {
           return {
             'success': false,
             'status': response.statusCode,
+            'errorType': 'server_error',
+            'retryable': true,
             'message': (serverMessage != null && serverMessage.isNotEmpty)
                 ? serverMessage
                 : 'Verification failed on server (HTTP ${response.statusCode}). Please try again.',
@@ -1308,6 +1373,8 @@ class ApiService {
           return {
             'success': false,
             'status': response.statusCode,
+            'errorType': 'client_error',
+            'retryable': false,
             if (data['code'] != null) 'code': data['code'],
             if (data['matchedRole'] != null) 'matchedRole': data['matchedRole'],
             'message': data['message'] ?? 'Invalid or expired OTP code. Please request a new OTP.',
@@ -1315,7 +1382,11 @@ class ApiService {
         }
       } catch (e) {
         lastError = e;
-        debugPrint('⚠️ verifyOtp attempt ($url) network error: $e');
+        debugPrint('⚠️ verifyOtp attempt ($url) network error: ${e.runtimeType}');
+        // Never blindly retry non-idempotent OTP verification after a timeout
+        if (e is TimeoutException) {
+          break;
+        }
       }
     }
 
@@ -1448,10 +1519,15 @@ class ApiService {
       }
     }
 
-    debugPrint('⚠️ verifyOtp failed across all candidate URLs: $lastError');
+    debugPrint('⚠️ verifyOtp failed across all candidate URLs: ${lastError?.runtimeType}');
+    final bool isTimeout = lastError is TimeoutException;
     return {
       'success': false,
-      'message': 'Failed to verify OTP code due to connection error. Please try again.',
+      'errorType': isTimeout ? 'timeout' : 'network',
+      'retryable': true,
+      'message': isTimeout
+          ? 'OTP verification timed out while waiting for the server. Please tap Verify again or request a new code.'
+          : 'Failed to verify OTP code due to a network error. Please check your internet connection and try again.',
     };
   }
 
@@ -1768,10 +1844,46 @@ class ApiService {
       if (limit != null && limit > 0) params['limit'] = limit.toString();
       if (includeUnavailable) params['includeUnavailable'] = 'true';
 
-      final uri = Uri.parse('${ApiConstants.baseUrl}/dentists').replace(queryParameters: params.isNotEmpty ? params : null);
-      final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
+      Future<({List<dynamic> list, ApiPaginationMeta? meta, Map<String, dynamic> rawData, int statusCode})> fetchDentistPage(int targetPage) async {
+        final pageParams = <String, String>{
+          ...params,
+          if (targetPage > 1 || page != null) 'page': targetPage.toString(),
+          if (limit != null && limit > 0) 'limit': limit.toString(),
+        };
+        final uri = Uri.parse('${ApiConstants.baseUrl}/dentists').replace(queryParameters: pageParams.isNotEmpty ? pageParams : null);
+        final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+        if (response.statusCode != 200) {
+          return (list: <dynamic>[], meta: null, rawData: <String, dynamic>{}, statusCode: response.statusCode);
+        }
+        final decoded = jsonDecode(response.body);
+        final data = decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+        final rawList = data['dentists'] ?? data['doctors'] ?? const [];
+        final parsed = rawList is List ? List<dynamic>.from(rawList) : <dynamic>[];
+        ApiPaginationMeta? meta;
+        if (data['pagination'] is Map) {
+          meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+          _recordPagination('dentists', data['pagination']);
+        } else if (data['hasMore'] == true || data['total'] != null) {
+          meta = ApiPaginationMeta.fromJson({
+            'page': data['page'] ?? targetPage,
+            'limit': data['limit'] ?? (limit ?? 50),
+            'total': data['total'] ?? parsed.length,
+            'hasMore': data['hasMore'] == true,
+          });
+          _recordPagination('dentists', {
+            'page': meta.page,
+            'limit': meta.limit,
+            'total': meta.total,
+            'totalPages': meta.totalPages,
+            'hasMore': meta.hasMore,
+          });
+        }
+        return (list: parsed, meta: meta, rawData: data, statusCode: 200);
+      }
+
+      final firstPage = await fetchDentistPage(page ?? 1);
+      if (firstPage.statusCode == 200) {
+        final data = firstPage.rawData;
         final availLangs = data['availableLanguages'];
         final resolvedLangs = availLangs is List
             ? deduplicateLanguages(availLangs)
@@ -1779,29 +1891,41 @@ class ApiService {
         if (availLangs is List) {
           _lastAvailableDoctorLanguages = resolvedLangs;
         }
-        final list = data['dentists'] ?? data['doctors'] ?? [];
-        if (list is List) {
-          final parsedList = List<dynamic>.from(list);
-          final parsedTotal = int.tryParse((data['total'] ?? parsedList.length).toString()) ?? parsedList.length;
-          final parsedHasMore = data['hasMore'] == true;
-          final parsedPage = int.tryParse((data['page'] ?? (page ?? 1)).toString()) ?? (page ?? 1);
-          _lastFetchDentistsSucceeded = true;
-          _lastFetchDentistsTotal = parsedTotal;
-          _lastFetchDentistsHasMore = parsedHasMore;
-          _lastFetchDentistsPage = parsedPage;
-          return {
-            'success': true,
-            'isAuthoritative': true,
-            'fromFallback': false,
-            'dentists': parsedList,
-            'total': parsedTotal,
-            'hasMore': parsedHasMore,
-            'page': parsedPage,
-            'availableLanguages': resolvedLangs,
-          };
-        }
+        final List<dynamic> parsedList = (page != null && page > 0)
+            ? firstPage.list
+            : await fetchRemainingPaginatedPages<dynamic>(
+                firstPageItems: firstPage.list,
+                firstPageMeta: firstPage.meta,
+                idOf: (d) => d is Map ? (d['id'] ?? d['_id'] ?? '').toString() : '',
+                fetchPage: (nextPage) async {
+                  final next = await fetchDentistPage(nextPage);
+                  return (items: next.list, meta: next.meta);
+                },
+              );
+        final latestMeta = getLastPagination('dentists');
+        final parsedTotal = latestMeta?.total ?? int.tryParse((data['total'] ?? parsedList.length).toString()) ?? parsedList.length;
+        final parsedHasMore = (page != null && page > 0)
+            ? (data['hasMore'] == true)
+            : (latestMeta?.hasMore == true);
+        final parsedPage = (page != null && page > 0)
+            ? (int.tryParse((data['page'] ?? page).toString()) ?? page)
+            : (latestMeta?.page ?? 1);
+        _lastFetchDentistsSucceeded = true;
+        _lastFetchDentistsTotal = parsedTotal;
+        _lastFetchDentistsHasMore = parsedHasMore;
+        _lastFetchDentistsPage = parsedPage;
+        return {
+          'success': true,
+          'isAuthoritative': true,
+          'fromFallback': false,
+          'dentists': parsedList,
+          'total': parsedTotal,
+          'hasMore': parsedHasMore,
+          'page': parsedPage,
+          'availableLanguages': resolvedLangs,
+        };
       }
-      expressErrorMessage = 'Unable to reach search service right now (HTTP ${response.statusCode}).';
+      expressErrorMessage = 'Unable to reach search service right now (HTTP ${firstPage.statusCode}).';
     } catch (e) {
       debugPrint('Fetch dentists API notice: $e');
       expressErrorMessage = 'Unable to reach search service right now.';
@@ -2879,21 +3003,56 @@ class ApiService {
     }
   }
 
-  Future<List<dynamic>> fetchClinics({http.Client? client}) async {
+  Future<List<dynamic>> fetchClinics({
+    http.Client? client,
+    int? page,
+    int? limit,
+  }) async {
     _lastFetchClinicsSucceeded = false;
     if (debugFetchClinicsOverride != null) {
       _lastFetchClinicsSucceeded = true;
       return debugFetchClinicsOverride!();
     }
     try {
-      final url = Uri.parse(ApiConstants.clinics);
-      final response = client != null
-          ? await client.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35))
-          : await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        _lastFetchClinicsSucceeded = true;
-        return data['clinics'] ?? [];
+      Future<({List<dynamic> items, ApiPaginationMeta? meta})> loadPage(int targetPage) async {
+        final baseUri = Uri.parse(ApiConstants.clinics);
+        final includeQuery = targetPage > 1 || (page != null && page > 0) || (limit != null && limit > 0);
+        final qp = <String, String>{
+          ...baseUri.queryParameters,
+          if (includeQuery) 'page': '$targetPage',
+          if (includeQuery) 'limit': '${limit != null && limit > 0 ? limit : 50}',
+        };
+        final url = qp.isEmpty ? baseUri : baseUri.replace(queryParameters: qp);
+        final response = client != null
+            ? await client.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35))
+            : await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          ApiPaginationMeta? meta;
+          if (data is Map && data['pagination'] is Map) {
+            meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+            _recordPagination('clinics', data['pagination']);
+          }
+          _lastFetchClinicsSucceeded = true;
+          final raw = data is Map ? (data['clinics'] ?? const []) : const [];
+          return (items: raw is List ? List<dynamic>.from(raw) : <dynamic>[], meta: meta);
+        }
+        return (items: <dynamic>[], meta: null);
+      }
+
+      if (page != null && page > 0) {
+        final single = await loadPage(page);
+        if (_lastFetchClinicsSucceeded) return single.items;
+      } else {
+        final first = await loadPage(1);
+        if (_lastFetchClinicsSucceeded) {
+          return await fetchRemainingPaginatedPages<dynamic>(
+            firstPageItems: first.items,
+            firstPageMeta: first.meta,
+            idOf: (c) => c is Map ? (c['id'] ?? c['_id'] ?? '').toString() : '',
+            fetchPage: loadPage,
+          );
+        }
       }
     } catch (e) {
       debugPrint('Fetch clinics error: $e');
@@ -3031,6 +3190,8 @@ class ApiService {
     String? patientId,
     String? dentistId,
     String? clinicId,
+    int? page,
+    int? limit,
   }) async {
     if (debugFetchAppointmentsWithStatusOverride != null &&
         (clinicId == null || clinicId.isEmpty)) {
@@ -3053,21 +3214,52 @@ class ApiService {
 
     // 1. Primary Express backend API first (resolves dentistId, patientId & clinicId + returns enriched metadata)
     try {
-      final uri = Uri.parse(ApiConstants.appointments).replace(queryParameters: {
-        if (patientId != null && patientId.isNotEmpty) 'patientId': patientId,
-        if (dentistId != null && dentistId.isNotEmpty) 'dentistId': dentistId,
-        if (clinicId != null && clinicId.isNotEmpty) 'clinicId': clinicId,
-      });
-      final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadApptPage(int targetPage) async {
+        final uri = Uri.parse(ApiConstants.appointments).replace(queryParameters: {
+          if (patientId != null && patientId.isNotEmpty) 'patientId': patientId,
+          if (dentistId != null && dentistId.isNotEmpty) 'dentistId': dentistId,
+          if (clinicId != null && clinicId.isNotEmpty) 'clinicId': clinicId,
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        });
+        final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+        if (response.statusCode != 200) {
+          return (items: <dynamic>[], meta: null, statusCode: response.statusCode);
+        }
         final data = jsonDecode(response.body);
+        ApiPaginationMeta? meta;
+        if (data is Map && data['pagination'] is Map) {
+          meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+          _recordPagination('appointments', data['pagination']);
+        }
+        final list = data is Map ? (data['appointments'] ?? const []) : const [];
+        return (
+          items: list is List ? List<dynamic>.from(list) : <dynamic>[],
+          meta: meta,
+          statusCode: 200,
+        );
+      }
+
+      final first = await loadApptPage(page ?? 1);
+      if (first.statusCode == 200) {
+        final allItems = (page != null && page > 0)
+            ? first.items
+            : await fetchRemainingPaginatedPages<dynamic>(
+                firstPageItems: first.items,
+                firstPageMeta: first.meta,
+                idOf: (a) => a is Map ? (a['id'] ?? a['_id'] ?? '').toString() : '',
+                fetchPage: (nextPage) async {
+                  final r = await loadApptPage(nextPage);
+                  return (items: r.items, meta: r.meta);
+                },
+              );
         return {
           'success': true,
-          'appointments': List<dynamic>.from(data['appointments'] ?? const []),
+          'appointments': allItems,
         };
       }
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        return {'success': false, 'statusCode': response.statusCode, 'appointments': <dynamic>[]};
+      if (first.statusCode == 401 || first.statusCode == 403) {
+        return {'success': false, 'statusCode': first.statusCode, 'appointments': <dynamic>[]};
       }
     } catch (e) {
       debugPrint('Express fetch appointments notice: $e');
@@ -3129,11 +3321,19 @@ class ApiService {
 
   /// Fetch live appointments from Express backend first (enriched with selectedDoctor, patient, clinic),
   /// with Direct 24/7 Supabase Cloud Fallback.
-  Future<List<dynamic>> fetchAppointments({String? patientId, String? dentistId, String? clinicId}) async {
+  Future<List<dynamic>> fetchAppointments({
+    String? patientId,
+    String? dentistId,
+    String? clinicId,
+    int? page,
+    int? limit,
+  }) async {
     final res = await fetchAppointmentsWithStatus(
       patientId: patientId,
       dentistId: dentistId,
       clinicId: clinicId,
+      page: page,
+      limit: limit,
     );
     return List<dynamic>.from(res['appointments'] ?? const []);
   }
@@ -3963,34 +4163,67 @@ class ApiService {
   }
 
   /// Fetch medical records and prescriptions (Express-first with RBAC, Supabase fallback when unreachable).
-  Future<Map<String, dynamic>> fetchMedicalRecordsWithStatus({String? patientId, String? doctorId}) async {
+  Future<Map<String, dynamic>> fetchMedicalRecordsWithStatus({
+    String? patientId,
+    String? doctorId,
+    int? page,
+    int? limit,
+  }) async {
     final Map<String, Map<String, dynamic>> merged = {};
     bool remoteSucceeded = false;
 
     // 1. Primary Express Backend API (enforces doctor-patient / sub-admin / patient RBAC & returns formatRecord metadata)
     try {
-      final uri = Uri.parse(ApiConstants.records).replace(queryParameters: {
-        if (patientId != null && patientId.trim().isNotEmpty) 'patientId': patientId.trim(),
-        if (doctorId != null && doctorId.trim().isNotEmpty) 'doctorId': doctorId.trim(),
-      });
-      final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        remoteSucceeded = true;
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadRecPage(int targetPage) async {
+        final uri = Uri.parse(ApiConstants.records).replace(queryParameters: {
+          if (patientId != null && patientId.trim().isNotEmpty) 'patientId': patientId.trim(),
+          if (doctorId != null && doctorId.trim().isNotEmpty) 'doctorId': doctorId.trim(),
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        });
+        final response = await _httpGet(uri, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+        if (response.statusCode != 200) {
+          return (items: <dynamic>[], meta: null, statusCode: response.statusCode);
+        }
         final data = jsonDecode(response.body);
-        final list = data['records'] ?? const [];
-        if (list is List) {
-          for (final item in list) {
-            if (item is Map) {
-              final formatted = formatMedicalRecordRow(Map<String, dynamic>.from(item));
-              final id = formatted['id']?.toString() ?? '';
-              if (id.isNotEmpty) {
-                merged[id] = formatted;
-              }
+        ApiPaginationMeta? meta;
+        if (data is Map && data['pagination'] is Map) {
+          meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+          _recordPagination('medical_records', data['pagination']);
+        }
+        final list = data is Map ? (data['records'] ?? const []) : const [];
+        return (
+          items: list is List ? List<dynamic>.from(list) : <dynamic>[],
+          meta: meta,
+          statusCode: 200,
+        );
+      }
+
+      final first = await loadRecPage(page ?? 1);
+      if (first.statusCode == 200) {
+        remoteSucceeded = true;
+        final allRecords = (page != null && page > 0)
+            ? first.items
+            : await fetchRemainingPaginatedPages<dynamic>(
+                firstPageItems: first.items,
+                firstPageMeta: first.meta,
+                idOf: (r) => r is Map ? (r['id'] ?? r['_id'] ?? '').toString() : '',
+                fetchPage: (nextPage) async {
+                  final r = await loadRecPage(nextPage);
+                  return (items: r.items, meta: r.meta);
+                },
+              );
+        for (final item in allRecords) {
+          if (item is Map) {
+            final formatted = formatMedicalRecordRow(Map<String, dynamic>.from(item));
+            final id = formatted['id']?.toString() ?? '';
+            if (id.isNotEmpty) {
+              merged[id] = formatted;
             }
           }
         }
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
-        return {'success': false, 'statusCode': response.statusCode, 'records': <dynamic>[]};
+      } else if (first.statusCode == 401 || first.statusCode == 403) {
+        return {'success': false, 'statusCode': first.statusCode, 'records': <dynamic>[]};
       }
     } catch (e) {
       debugPrint('Express fetch medical records notice: $e');
@@ -5384,7 +5617,11 @@ class ApiService {
   bool get lastFetchPatientProblemRequestsSucceeded => _lastFetchPatientProblemRequestsSucceeded;
 
   /// Patient: Fetch own Problem Requests ONLY (Authoritative Express API first; never short-circuits on empty anon Supabase response)
-  Future<List<dynamic>> fetchPatientProblemRequests({String? patientId}) async {
+  Future<List<dynamic>> fetchPatientProblemRequests({
+    String? patientId,
+    int? page,
+    int? limit,
+  }) async {
     _lastFetchPatientProblemRequestsSucceeded = false;
     final currentUserId = SessionService().currentSession?.userId.trim().isNotEmpty == true
         ? SessionService().currentSession!.userId.trim()
@@ -5395,18 +5632,40 @@ class ApiService {
 
     // 1. Primary: Authenticated Express Backend API (works for both Express-only JWT and GoTrue sessions)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests').replace(queryParameters: {
-        'patientId': targetId,
-      });
-      final response = await _httpGet(uri, headers: _headers).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data is Map ? (data['requests'] ?? []) : [];
-        if (list is List) {
-          _lastFetchPatientProblemRequestsSucceeded = true;
-          return List<dynamic>.from(list);
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadReqPage(int targetPage) async {
+        final uri = Uri.parse('${ApiConstants.baseUrl}/patient/problem-requests').replace(queryParameters: {
+          'patientId': targetId,
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        });
+        final response = await _httpGet(uri, headers: _headers).timeout(const Duration(seconds: 35));
+        if (response.statusCode != 200) {
+          return (items: <dynamic>[], meta: null, statusCode: response.statusCode);
         }
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        final data = jsonDecode(response.body);
+        ApiPaginationMeta? meta;
+        if (data is Map && data['pagination'] is Map) {
+          meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+          _recordPagination('patient_problem_requests', data['pagination']);
+        }
+        final list = data is Map ? (data['requests'] ?? const []) : const [];
+        return (items: list is List ? List<dynamic>.from(list) : <dynamic>[], meta: meta, statusCode: 200);
+      }
+
+      final first = await loadReqPage(page ?? 1);
+      if (first.statusCode == 200) {
+        _lastFetchPatientProblemRequestsSucceeded = true;
+        if (page != null && page > 0) return first.items;
+        return await fetchRemainingPaginatedPages<dynamic>(
+          firstPageItems: first.items,
+          firstPageMeta: first.meta,
+          idOf: (r) => r is Map ? (r['id'] ?? r['_id'] ?? '').toString() : '',
+          fetchPage: (nextPage) async {
+            final r = await loadReqPage(nextPage);
+            return (items: r.items, meta: r.meta);
+          },
+        );
+      } else if (first.statusCode == 401 || first.statusCode == 403) {
         return [];
       }
     } catch (e) {
@@ -5595,24 +5854,50 @@ class ApiService {
   static Future<List<dynamic>> Function({String? status})? debugFetchAdminProblemRequestsOverride;
 
   /// Admin / Sub-Admin: Fetch problem requests (Authoritative Express API first for Sub-Admin district security)
-  Future<List<dynamic>> fetchAdminProblemRequests({String? status}) async {
+  Future<List<dynamic>> fetchAdminProblemRequests({
+    String? status,
+    int? page,
+    int? limit,
+  }) async {
     if (debugFetchAdminProblemRequestsOverride != null) {
       return debugFetchAdminProblemRequestsOverride!(status: status);
     }
     // 1. Primary Express Backend API (enforces Sub-Admin district access control)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/problem-requests').replace(queryParameters: {
-        if (status != null && status.isNotEmpty) 'status': status,
-      });
-      final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
-          .timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data['requests'] ?? [];
-        if (list is List) {
-          return List<dynamic>.from(list);
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadAdminReqPage(int targetPage) async {
+        final uri = Uri.parse('${ApiConstants.baseUrl}/admin/problem-requests').replace(queryParameters: {
+          if (status != null && status.isNotEmpty) 'status': status,
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        });
+        final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
+            .timeout(const Duration(seconds: 35));
+        if (response.statusCode != 200) {
+          return (items: <dynamic>[], meta: null, statusCode: response.statusCode);
         }
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        final data = jsonDecode(response.body);
+        ApiPaginationMeta? meta;
+        if (data is Map && data['pagination'] is Map) {
+          meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+          _recordPagination('admin_problem_requests', data['pagination']);
+        }
+        final list = data is Map ? (data['requests'] ?? const []) : const [];
+        return (items: list is List ? List<dynamic>.from(list) : <dynamic>[], meta: meta, statusCode: 200);
+      }
+
+      final first = await loadAdminReqPage(page ?? 1);
+      if (first.statusCode == 200) {
+        if (page != null && page > 0) return first.items;
+        return await fetchRemainingPaginatedPages<dynamic>(
+          firstPageItems: first.items,
+          firstPageMeta: first.meta,
+          idOf: (r) => r is Map ? (r['id'] ?? r['_id'] ?? '').toString() : '',
+          fetchPage: (nextPage) async {
+            final r = await loadAdminReqPage(nextPage);
+            return (items: r.items, meta: r.meta);
+          },
+        );
+      } else if (first.statusCode == 401 || first.statusCode == 403) {
         return [];
       }
     } catch (e) {
@@ -5662,7 +5947,12 @@ class ApiService {
       debugFetchDentistAssignedRequestsOverride;
 
   /// Dentist: Fetch ONLY active problem requests currently assigned to the logged-in dentist
-  Future<List<dynamic>> fetchDentistAssignedRequests({String? dentistId, String? dentistName}) async {
+  Future<List<dynamic>> fetchDentistAssignedRequests({
+    String? dentistId,
+    String? dentistName,
+    int? page,
+    int? limit,
+  }) async {
     _lastFetchDentistAssignedRequestsSucceeded = false;
     if (debugFetchDentistAssignedRequestsOverride != null) {
       final res = await debugFetchDentistAssignedRequestsOverride!(
@@ -5677,21 +5967,43 @@ class ApiService {
 
     // 1. Primary: Authoritative Express Backend API (enforces active suggested_dentist_id & excludes REASSIGNED/DECLINED)
     try {
-      final uri = Uri.parse('${ApiConstants.baseUrl}/dentist/assigned-requests').replace(queryParameters: {
-        if (dentistId != null && dentistId.trim().isNotEmpty) 'dentistId': dentistId.trim(),
-      });
-      final response = await _httpGet(
-        uri,
-        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
-      ).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data is Map ? (data['requests'] ?? []) : [];
-        if (list is List) {
-          _lastFetchDentistAssignedRequestsSucceeded = true;
-          return List<dynamic>.from(list);
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadDocReqPage(int targetPage) async {
+        final uri = Uri.parse('${ApiConstants.baseUrl}/dentist/assigned-requests').replace(queryParameters: {
+          if (dentistId != null && dentistId.trim().isNotEmpty) 'dentistId': dentistId.trim(),
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        });
+        final response = await _httpGet(
+          uri,
+          headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+        ).timeout(const Duration(seconds: 35));
+        if (response.statusCode != 200) {
+          return (items: <dynamic>[], meta: null, statusCode: response.statusCode);
         }
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        final data = jsonDecode(response.body);
+        ApiPaginationMeta? meta;
+        if (data is Map && data['pagination'] is Map) {
+          meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+          _recordPagination('dentist_assigned_requests', data['pagination']);
+        }
+        final list = data is Map ? (data['requests'] ?? const []) : const [];
+        return (items: list is List ? List<dynamic>.from(list) : <dynamic>[], meta: meta, statusCode: 200);
+      }
+
+      final first = await loadDocReqPage(page ?? 1);
+      if (first.statusCode == 200) {
+        _lastFetchDentistAssignedRequestsSucceeded = true;
+        if (page != null && page > 0) return first.items;
+        return await fetchRemainingPaginatedPages<dynamic>(
+          firstPageItems: first.items,
+          firstPageMeta: first.meta,
+          idOf: (r) => r is Map ? (r['id'] ?? r['_id'] ?? '').toString() : '',
+          fetchPage: (nextPage) async {
+            final r = await loadDocReqPage(nextPage);
+            return (items: r.items, meta: r.meta);
+          },
+        );
+      } else if (first.statusCode == 401 || first.statusCode == 403) {
         return [];
       }
     } catch (e) {
@@ -5781,35 +6093,70 @@ class ApiService {
     String? assignedDoctorId,
     String? assignmentStatus,
     String? location,
+    int? page,
+    int? limit,
   }) async {
     if (debugFetchPatientsOverride != null) {
       return debugFetchPatientsOverride!(search: search, state: state, districtId: districtId);
     }
 
     try {
-      final qp = <String, String>{
-        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
-        if (state != null && state.trim().isNotEmpty && state != 'All') 'state': state.trim(),
-        if (districtId != null && districtId.trim().isNotEmpty && districtId != 'All') 'districtId': districtId.trim(),
-        if (registeredFrom != null && registeredFrom.trim().isNotEmpty) 'registeredFrom': registeredFrom.trim(),
-        if (registeredTo != null && registeredTo.trim().isNotEmpty) 'registeredTo': registeredTo.trim(),
-        if (status != null && status.trim().isNotEmpty && status != 'All') 'status': status.trim(),
-        if (assignedDoctorId != null && assignedDoctorId.trim().isNotEmpty && assignedDoctorId != 'All') 'assignedDoctorId': assignedDoctorId.trim(),
-        if (assignmentStatus != null && assignmentStatus.trim().isNotEmpty && assignmentStatus != 'All') 'assignmentStatus': assignmentStatus.trim(),
-        if (location != null && location.trim().isNotEmpty && location != 'All') 'location': location.trim(),
-      };
-      final uri = Uri.parse('${ApiConstants.baseUrl}/admin/patients')
-          .replace(queryParameters: qp.isNotEmpty ? qp : null);
-      final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
-          .timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data['patients'] ?? [];
-        if (list is List) {
-          return List<dynamic>.from(list);
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, bool authDenied, bool ok})> loadPage(int targetPage) async {
+        final qp = <String, String>{
+          if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+          if (state != null && state.trim().isNotEmpty && state != 'All') 'state': state.trim(),
+          if (districtId != null && districtId.trim().isNotEmpty && districtId != 'All') 'districtId': districtId.trim(),
+          if (registeredFrom != null && registeredFrom.trim().isNotEmpty) 'registeredFrom': registeredFrom.trim(),
+          if (registeredTo != null && registeredTo.trim().isNotEmpty) 'registeredTo': registeredTo.trim(),
+          if (status != null && status.trim().isNotEmpty && status != 'All') 'status': status.trim(),
+          if (assignedDoctorId != null && assignedDoctorId.trim().isNotEmpty && assignedDoctorId != 'All') 'assignedDoctorId': assignedDoctorId.trim(),
+          if (assignmentStatus != null && assignmentStatus.trim().isNotEmpty && assignmentStatus != 'All') 'assignmentStatus': assignmentStatus.trim(),
+          if (location != null && location.trim().isNotEmpty && location != 'All') 'location': location.trim(),
+          'page': '$targetPage',
+          'limit': '${limit != null && limit > 0 ? limit : 50}',
+        };
+        final uri = Uri.parse('${ApiConstants.baseUrl}/admin/patients')
+            .replace(queryParameters: qp);
+        final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
+            .timeout(const Duration(seconds: 35));
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          ApiPaginationMeta? meta;
+          if (data is Map && data['pagination'] is Map) {
+            meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+            _recordPagination('patients', data['pagination']);
+          }
+          final list = data is Map ? (data['patients'] ?? const []) : const [];
+          return (
+            items: list is List ? List<dynamic>.from(list) : <dynamic>[],
+            meta: meta,
+            authDenied: false,
+            ok: true,
+          );
+        } else if (response.statusCode == 401 || response.statusCode == 403) {
+          return (items: <dynamic>[], meta: null, authDenied: true, ok: false);
         }
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
-        return [];
+        return (items: <dynamic>[], meta: null, authDenied: false, ok: false);
+      }
+
+      if (page != null && page > 0) {
+        final single = await loadPage(page);
+        if (single.authDenied) return [];
+        if (single.ok) return single.items;
+      } else {
+        final first = await loadPage(1);
+        if (first.authDenied) return [];
+        if (first.ok) {
+          return await fetchRemainingPaginatedPages<dynamic>(
+            firstPageItems: first.items,
+            firstPageMeta: first.meta,
+            idOf: (p) => p is Map ? (p['id'] ?? p['_id'] ?? '').toString() : '',
+            fetchPage: (nextPage) async {
+              final r = await loadPage(nextPage);
+              return (items: r.items, meta: r.meta);
+            },
+          );
+        }
       }
     } catch (e) {
       debugPrint('Fetch patients API notice: $e');
@@ -7089,7 +7436,11 @@ class ApiService {
       final url = Uri.parse('${ApiConstants.baseUrl}/admin/sub-admins/$subAdminId/permissions');
       final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
     } catch (e) {
       debugPrint('Fetch Sub-Admin permissions API notice: $e');
@@ -7109,7 +7460,11 @@ class ApiService {
               : http.put(url, headers: _headersWithUser(), body: body))
           .timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
       if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 404) {
         final data = jsonDecode(response.body);
@@ -7283,7 +7638,11 @@ class ApiService {
         headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
       ).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
     } catch (e) {
       debugPrint('Fetch assignment history API notice: $e');
@@ -7990,24 +8349,69 @@ class ApiService {
   // ─────────────────────────────────────────────
 
   /// Patient: Fetch My Referrals & Stats
-  Future<Map<String, dynamic>> fetchMyReferrals({String? userId, String? userPhone, String? referralCode}) async {
+  Future<Map<String, dynamic>> fetchMyReferrals({
+    String? userId,
+    String? userPhone,
+    String? referralCode,
+    int? page,
+    int? limit,
+  }) async {
     // 1. Primary Express backend API attempt
     try {
-      final queryParam = userId != null ? '?userId=$userId' : '';
-      final url = Uri.parse('${ApiConstants.myReferrals}$queryParam');
-      final response = await http.get(
-        url,
-        headers: {
-          ..._headers,
-          if (userId != null) 'x-user-id': userId,
-        },
-      ).timeout(const Duration(seconds: 15));
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, Map<String, dynamic> rawData, bool ok})> loadPage(int targetPage) async {
+        final baseUri = Uri.parse(ApiConstants.myReferrals);
+        final qp = <String, String>{
+          ...baseUri.queryParameters,
+          if (userId != null && userId.isNotEmpty) 'userId': userId,
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        };
+        final url = qp.isEmpty ? baseUri : baseUri.replace(queryParameters: qp);
+        final response = await http.get(
+          url,
+          headers: {
+            ..._headers,
+            if (userId != null) 'x-user-id': userId,
+          },
+        ).timeout(const Duration(seconds: 15));
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true && data['referrals'] is List) {
-          return data;
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          if (data is Map && data['success'] == true && data['referrals'] is List) {
+            ApiPaginationMeta? meta;
+            if (data['pagination'] is Map) {
+              meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+              _recordPagination('my_referrals', data['pagination']);
+            }
+            return (
+              items: List<dynamic>.from(data['referrals'] as List),
+              meta: meta,
+              rawData: Map<String, dynamic>.from(data),
+              ok: true,
+            );
+          }
         }
+        return (items: <dynamic>[], meta: null, rawData: <String, dynamic>{}, ok: false);
+      }
+
+      final first = await loadPage(page ?? 1);
+      if (first.ok) {
+        final allItems = (page != null && page > 0)
+            ? first.items
+            : await fetchRemainingPaginatedPages<dynamic>(
+                firstPageItems: first.items,
+                firstPageMeta: first.meta,
+                idOf: (r) => r is Map ? (r['id'] ?? r['referralCode'] ?? '').toString() : '',
+                fetchPage: (nextPage) async {
+                  final r = await loadPage(nextPage);
+                  return (items: r.items, meta: r.meta);
+                },
+              );
+        return {
+          ...first.rawData,
+          'referrals': allItems,
+          'count': allItems.length,
+        };
       }
     } catch (e) {
       debugPrint('⚠️ Express fetch my referrals notice: $e');
@@ -8079,9 +8483,15 @@ class ApiService {
         }
       }
 
-      // Fetch appointments & problem requests to evaluate live status
-      final allAppts = await client.from('appointments').select('*').catchError((_) => []);
-      final allProblems = await client.from('patient_problem_requests').select('*').catchError((_) => []);
+      // Fetch appointments & problem requests to evaluate live status (projected columns only)
+      final allAppts = await client
+          .from('appointments')
+          .select('id, patient_id, patient_phone, status')
+          .catchError((_) => []);
+      final allProblems = await client
+          .from('patient_problem_requests')
+          .select('id, patient_id, patient_phone')
+          .catchError((_) => []);
 
       final referralsList = <Map<String, dynamic>>[];
       int registeredCount = 0;
@@ -8158,22 +8568,62 @@ class ApiService {
   static Future<Map<String, dynamic>> Function()? debugAdminReferralsOverride;
 
   /// Admin: Fetch All Platform Referrals (Comprehensive: Dedicated Referrals + Fallback Payloads + Growth Invites)
-  Future<Map<String, dynamic>> fetchAllReferralsAdmin() async {
+  Future<Map<String, dynamic>> fetchAllReferralsAdmin({int? page, int? limit}) async {
     final override = debugAdminReferralsOverride;
     if (override != null) return override();
 
     // 1. Primary Express Backend Call
     try {
-      final url = Uri.parse(ApiConstants.allReferralsAdmin);
-      final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        return {'success': false, 'statusCode': response.statusCode, 'referrals': const <dynamic>[]};
-      }
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['success'] == true && data['referrals'] is List) {
-          return data;
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, Map<String, dynamic> rawData, int statusCode})> loadPage(int targetPage) async {
+        final baseUri = Uri.parse(ApiConstants.allReferralsAdmin);
+        final qp = <String, String>{
+          ...baseUri.queryParameters,
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        };
+        final url = qp.isEmpty ? baseUri : baseUri.replace(queryParameters: qp);
+        final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+        if (response.statusCode != 200) {
+          return (items: <dynamic>[], meta: null, rawData: <String, dynamic>{}, statusCode: response.statusCode);
         }
+        final data = jsonDecode(response.body);
+        if (data is Map && data['success'] == true && data['referrals'] is List) {
+          ApiPaginationMeta? meta;
+          if (data['pagination'] is Map) {
+            meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+            _recordPagination('admin_referrals', data['pagination']);
+          }
+          return (
+            items: List<dynamic>.from(data['referrals'] as List),
+            meta: meta,
+            rawData: Map<String, dynamic>.from(data),
+            statusCode: 200,
+          );
+        }
+        return (items: <dynamic>[], meta: null, rawData: <String, dynamic>{}, statusCode: 200);
+      }
+
+      final first = await loadPage(page ?? 1);
+      if (first.statusCode == 401 || first.statusCode == 403) {
+        return {'success': false, 'statusCode': first.statusCode, 'referrals': const <dynamic>[]};
+      }
+      if (first.statusCode == 200 && first.rawData.isNotEmpty) {
+        final allItems = (page != null && page > 0)
+            ? first.items
+            : await fetchRemainingPaginatedPages<dynamic>(
+                firstPageItems: first.items,
+                firstPageMeta: first.meta,
+                idOf: (r) => r is Map ? (r['id'] ?? r['referralCode'] ?? '').toString() : '',
+                fetchPage: (nextPage) async {
+                  final r = await loadPage(nextPage);
+                  return (items: r.items, meta: r.meta);
+                },
+              );
+        return {
+          ...first.rawData,
+          'referrals': allItems,
+          'count': allItems.length,
+        };
       }
     } catch (e) {
       debugPrint('⚠️ Express admin referrals notice: $e');
@@ -8755,28 +9205,59 @@ class ApiService {
   }
 
   /// Patient: Fetch Referrals created by the logged-in patient
-  Future<List<dynamic>> fetchMyPatientReferrals({String? userId}) async {
+  Future<List<dynamic>> fetchMyPatientReferrals({
+    String? userId,
+    int? page,
+    int? limit,
+  }) async {
     final effectiveUserId = (userId != null && userId.isNotEmpty)
         ? userId
         : (SessionService().currentSession?.userId ?? SupabaseService.safeCurrentUser?.id ?? '');
 
     // 1. Primary Express Backend Call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/my-referrals').replace(queryParameters: {
-        if (effectiveUserId.isNotEmpty) 'userId': effectiveUserId,
-      });
-      final response = await http.get(
-        url,
-        headers: {
-          ..._headers,
-          if (effectiveUserId.isNotEmpty) 'x-user-id': effectiveUserId,
-        },
-      ).timeout(const Duration(seconds: 35));
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, bool ok})> loadPage(int targetPage) async {
+        final url = Uri.parse('${ApiConstants.baseUrl}/referrals/my-referrals').replace(queryParameters: {
+          if (effectiveUserId.isNotEmpty) 'userId': effectiveUserId,
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        });
+        final response = await http.get(
+          url,
+          headers: {
+            ..._headers,
+            if (effectiveUserId.isNotEmpty) 'x-user-id': effectiveUserId,
+          },
+        ).timeout(const Duration(seconds: 35));
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data['referrals'] ?? [];
-        if (list is List) return list;
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          if (data is Map && data['pagination'] is Map) {
+            _recordPagination('patient_referrals', data['pagination']);
+          }
+          final list = data['referrals'] ?? [];
+          if (list is List) {
+            final meta = (data is Map && data['pagination'] is Map)
+                ? ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map))
+                : null;
+            return (items: List<dynamic>.from(list), meta: meta, ok: true);
+          }
+        }
+        return (items: <dynamic>[], meta: null, ok: false);
+      }
+
+      final first = await loadPage(page ?? 1);
+      if (first.ok) {
+        if (page != null && page > 0) return first.items;
+        return await fetchRemainingPaginatedPages<dynamic>(
+          firstPageItems: first.items,
+          firstPageMeta: first.meta,
+          idOf: (r) => r is Map ? (r['id'] ?? r['referralCode'] ?? '').toString() : '',
+          fetchPage: (nextPage) async {
+            final r = await loadPage(nextPage);
+            return (items: r.items, meta: r.meta);
+          },
+        );
       }
     } catch (e) {
       debugPrint('⚠️ Express fetch my referrals notice: $e');
@@ -8860,6 +9341,8 @@ class ApiService {
     String? doctorId,
     String? search,
     String? status,
+    int? page,
+    int? limit,
   }) async {
     final override = debugFetchDoctorReferralsOverride;
     if (override != null) {
@@ -8883,37 +9366,65 @@ class ApiService {
 
     // 1. Primary Express Backend Call (backend derives logged-in doctor strictly from authenticated token/session)
     try {
-      final qp = <String, String>{};
-      if (isAdminSession && effectiveDocId.isNotEmpty) {
-        qp['doctorId'] = effectiveDocId;
-      }
-      if (search != null && search.trim().isNotEmpty) {
-        qp['search'] = search.trim();
-      }
-      if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all') {
-        qp['status'] = status.trim();
-      }
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/doctor').replace(
-        queryParameters: qp.isEmpty ? null : qp,
-      );
-      final response = await http.get(
-        url,
-        headers: {
-          ..._headersWithUser(authUserId),
-          'Cache-Control': 'no-cache',
-          'Pragma': 'no-cache',
-        },
-      ).timeout(const Duration(seconds: 35));
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadPage(int targetPage) async {
+        final qp = <String, String>{};
+        if (isAdminSession && effectiveDocId.isNotEmpty) {
+          qp['doctorId'] = effectiveDocId;
+        }
+        if (search != null && search.trim().isNotEmpty) {
+          qp['search'] = search.trim();
+        }
+        if (status != null && status.trim().isNotEmpty && status.trim().toLowerCase() != 'all') {
+          qp['status'] = status.trim();
+        }
+        if (targetPage > 1 || page != null) {
+          qp['page'] = '$targetPage';
+        }
+        if (limit != null && limit > 0) {
+          qp['limit'] = '$limit';
+        }
+        final url = Uri.parse('${ApiConstants.baseUrl}/referrals/doctor').replace(
+          queryParameters: qp.isEmpty ? null : qp,
+        );
+        final response = await http.get(
+          url,
+          headers: {
+            ..._headersWithUser(authUserId),
+            'Cache-Control': 'no-cache',
+            'Pragma': 'no-cache',
+          },
+        ).timeout(const Duration(seconds: 35));
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
+        if (response.statusCode != 200) {
+          return (items: <dynamic>[], meta: null, statusCode: response.statusCode);
+        }
+        final data = jsonDecode(response.body);
+        ApiPaginationMeta? meta;
+        if (data is Map && data['pagination'] is Map) {
+          meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+          _recordPagination('doctor_referrals', data['pagination']);
+        }
+        final list = data is Map ? (data['referrals'] ?? const []) : const [];
+        return (items: list is List ? List<dynamic>.from(list) : <dynamic>[], meta: meta, statusCode: 200);
+      }
+
+      final first = await loadPage(page ?? 1);
+      if (first.statusCode == 401 || first.statusCode == 403) {
         return (succeeded: true, referrals: const <dynamic>[]);
       }
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data['referrals'] ?? [];
-        if (list is List) {
-          return (succeeded: true, referrals: List<dynamic>.from(list));
-        }
+      if (first.statusCode == 200) {
+        final allItems = (page != null && page > 0)
+            ? first.items
+            : await fetchRemainingPaginatedPages<dynamic>(
+                firstPageItems: first.items,
+                firstPageMeta: first.meta,
+                idOf: (r) => r is Map ? (r['id'] ?? r['referralCode'] ?? '').toString() : '',
+                fetchPage: (nextPage) async {
+                  final r = await loadPage(nextPage);
+                  return (items: r.items, meta: r.meta);
+                },
+              );
+        return (succeeded: true, referrals: allItems);
       }
     } catch (e) {
       debugPrint('⚠️ Express fetch doctor referrals notice: $e');
@@ -9117,7 +9628,12 @@ class ApiService {
   static Future<List<dynamic>> Function({String? clinicId, String? clinicName})? debugFetchClinicReferralsOverride;
 
   /// Clinic: Fetch Referrals routed to doctors of this clinic
-  Future<List<dynamic>> fetchClinicPatientReferrals({String? clinicId, String? clinicName}) async {
+  Future<List<dynamic>> fetchClinicPatientReferrals({
+    String? clinicId,
+    String? clinicName,
+    int? page,
+    int? limit,
+  }) async {
     final override = debugFetchClinicReferralsOverride;
     if (override != null) {
       return override(clinicId: clinicId, clinicName: clinicName);
@@ -9131,23 +9647,47 @@ class ApiService {
 
     // 1. Primary Express Backend Call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/clinic').replace(queryParameters: {
-        if (effectiveId.isNotEmpty) 'clinicId': effectiveId,
-        if (cleanName.isNotEmpty) 'clinicName': cleanName,
-      });
-      final response = await http.get(
-        url,
-        headers: {
-          ..._headers,
-          if (effectiveId.isNotEmpty) 'x-user-id': effectiveId,
-        },
-      ).timeout(const Duration(seconds: 35));
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, bool ok})> loadPage(int targetPage) async {
+        final url = Uri.parse('${ApiConstants.baseUrl}/referrals/clinic').replace(queryParameters: {
+          if (effectiveId.isNotEmpty) 'clinicId': effectiveId,
+          if (cleanName.isNotEmpty) 'clinicName': cleanName,
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        });
+        final response = await http.get(
+          url,
+          headers: {
+            ..._headers,
+            if (effectiveId.isNotEmpty) 'x-user-id': effectiveId,
+          },
+        ).timeout(const Duration(seconds: 35));
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data['referrals'] is List) {
-          return List<dynamic>.from(data['referrals']);
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          if (data is Map && data['referrals'] is List) {
+            ApiPaginationMeta? meta;
+            if (data['pagination'] is Map) {
+              meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+              _recordPagination('clinic_referrals', data['pagination']);
+            }
+            return (items: List<dynamic>.from(data['referrals'] as List), meta: meta, ok: true);
+          }
         }
+        return (items: <dynamic>[], meta: null, ok: false);
+      }
+
+      final first = await loadPage(page ?? 1);
+      if (first.ok) {
+        if (page != null && page > 0) return first.items;
+        return await fetchRemainingPaginatedPages<dynamic>(
+          firstPageItems: first.items,
+          firstPageMeta: first.meta,
+          idOf: (r) => r is Map ? (r['id'] ?? r['referralCode'] ?? '').toString() : '',
+          fetchPage: (nextPage) async {
+            final r = await loadPage(nextPage);
+            return (items: r.items, meta: r.meta);
+          },
+        );
       }
     } catch (e) {
       debugPrint('⚠️ Express fetch clinic referrals notice: $e');
@@ -9195,7 +9735,12 @@ class ApiService {
   }
 
   /// Patient: Fetch Referrals where this patient is the referred person
-  Future<List<dynamic>> fetchReceivedPatientReferrals({String? patientId, String? patientPhone}) async {
+  Future<List<dynamic>> fetchReceivedPatientReferrals({
+    String? patientId,
+    String? patientPhone,
+    int? page,
+    int? limit,
+  }) async {
     final effectiveId = (patientId != null && patientId.isNotEmpty)
         ? patientId
         : (SessionService().currentSession?.userId ?? SupabaseService.safeCurrentUser?.id ?? '');
@@ -9205,21 +9750,47 @@ class ApiService {
 
     // 1. Primary Express Backend Call
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/referrals/for-me').replace(queryParameters: {
-        if (effectiveId.isNotEmpty) 'userId': effectiveId,
-        if (effectivePhone.isNotEmpty) 'phone': effectivePhone,
-      });
-      final response = await http.get(
-        url,
-        headers: {
-          ..._headers,
-          if (effectiveId.isNotEmpty) 'x-user-id': effectiveId,
-        },
-      ).timeout(const Duration(seconds: 35));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data['referrals'] ?? [];
-        if (list is List) return list;
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, bool ok})> loadPage(int targetPage) async {
+        final url = Uri.parse('${ApiConstants.baseUrl}/referrals/for-me').replace(queryParameters: {
+          if (effectiveId.isNotEmpty) 'userId': effectiveId,
+          if (effectivePhone.isNotEmpty) 'phone': effectivePhone,
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        });
+        final response = await http.get(
+          url,
+          headers: {
+            ..._headers,
+            if (effectiveId.isNotEmpty) 'x-user-id': effectiveId,
+          },
+        ).timeout(const Duration(seconds: 35));
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          final list = data['referrals'] ?? [];
+          if (list is List) {
+            ApiPaginationMeta? meta;
+            if (data is Map && data['pagination'] is Map) {
+              meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+              _recordPagination('received_referrals', data['pagination']);
+            }
+            return (items: List<dynamic>.from(list), meta: meta, ok: true);
+          }
+        }
+        return (items: <dynamic>[], meta: null, ok: false);
+      }
+
+      final first = await loadPage(page ?? 1);
+      if (first.ok) {
+        if (page != null && page > 0) return first.items;
+        return await fetchRemainingPaginatedPages<dynamic>(
+          firstPageItems: first.items,
+          firstPageMeta: first.meta,
+          idOf: (r) => r is Map ? (r['id'] ?? r['referralCode'] ?? '').toString() : '',
+          fetchPage: (nextPage) async {
+            final r = await loadPage(nextPage);
+            return (items: r.items, meta: r.meta);
+          },
+        );
       }
     } catch (e) {
       debugPrint('⚠️ Express fetch received referrals notice: $e');
@@ -9310,7 +9881,11 @@ class ApiService {
       ).timeout(const Duration(seconds: 35));
 
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
       try {
         final body = jsonDecode(response.body);
@@ -9359,7 +9934,11 @@ class ApiService {
       ).timeout(const Duration(seconds: 35));
 
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
       try {
         final body = jsonDecode(response.body);
@@ -9414,7 +9993,11 @@ class ApiService {
       ).timeout(const Duration(seconds: 35));
 
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
       try {
         final body = jsonDecode(response.body);
@@ -9495,7 +10078,11 @@ class ApiService {
       ).timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
     } catch (_) {}
 
@@ -9639,7 +10226,12 @@ class ApiService {
 
   /// Fetch in-app notifications from Express backend first (with RBAC, token refresh retry & Doctor ID resolution),
   /// with Direct 24/7 Supabase Cloud Fallback when an authenticated Supabase session is present.
-  Future<List<Map<String, dynamic>>> fetchNotifications({String? role, String? userId}) async {
+  Future<List<Map<String, dynamic>>> fetchNotifications({
+    String? role,
+    String? userId,
+    int? page,
+    int? limit,
+  }) async {
     final override = debugFetchNotificationsOverride;
     if (override != null) {
       lastFetchNotificationsSucceeded = true;
@@ -9665,65 +10257,93 @@ class ApiService {
 
     // 1. Primary Express Backend Call (with automatic 401/403 expired-token refresh & single retry)
     try {
-      final url = Uri.parse('${ApiConstants.baseUrl}/notifications').replace(queryParameters: {
-        if (role != null && role.isNotEmpty) 'role': role,
-        if (effectiveUserId.isNotEmpty) 'userId': effectiveUserId,
-      });
+      Future<({List<Map<String, dynamic>> items, ApiPaginationMeta? meta, bool ok})> loadNotifPage(int targetPage) async {
+        final url = Uri.parse('${ApiConstants.baseUrl}/notifications').replace(queryParameters: {
+          if (role != null && role.isNotEmpty) 'role': role,
+          if (effectiveUserId.isNotEmpty) 'userId': effectiveUserId,
+          if (targetPage > 1 || page != null) 'page': '$targetPage',
+          if (limit != null && limit > 0) 'limit': '$limit',
+        });
 
-      Future<http.Response> sendGet() => _httpGet(
-            url,
-            headers: {
-              ..._headers,
-              if (effectiveUserId.isNotEmpty) 'x-user-id': effectiveUserId,
-            },
-          ).timeout(const Duration(seconds: 35));
+        Future<http.Response> sendGet() => _httpGet(
+              url,
+              headers: {
+                ..._headers,
+                if (effectiveUserId.isNotEmpty) 'x-user-id': effectiveUserId,
+              },
+            ).timeout(const Duration(seconds: 35));
 
-      final sentToken = (currentToken ?? '').trim();
-      var response = await sendGet();
+        final sentToken = (currentToken ?? '').trim();
+        var response = await sendGet();
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        Map<String, dynamic>? errBody;
-        try {
-          final decoded = jsonDecode(response.body);
-          if (decoded is Map) errBody = Map<String, dynamic>.from(decoded);
-        } catch (_) {}
-        _handlePossibleSessionRevocation(response.statusCode, errBody);
-        final errCode = (errBody?['code'] ?? '').toString().trim().toUpperCase();
-        final errMsg = (errBody?['message'] ?? '').toString().trim().toLowerCase();
-        final isRevoked = response.statusCode == 401 &&
-            (errCode == 'SESSION_REVOKED' || errCode == 'SESSION_EXPIRED');
-        final bool isTokenAuthErr = response.statusCode == 401 ||
-            errCode == 'TOKEN_EXPIRED' ||
-            errCode == 'INVALID_TOKEN' ||
-            errMsg.contains('invalid or expired token') ||
-            errMsg.contains('token expired') ||
-            errMsg.contains('jwt expired') ||
-            errMsg.contains('invalid signature');
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          Map<String, dynamic>? errBody;
+          try {
+            final decoded = jsonDecode(response.body);
+            if (decoded is Map) errBody = Map<String, dynamic>.from(decoded);
+          } catch (_) {}
+          _handlePossibleSessionRevocation(response.statusCode, errBody);
+          final errCode = (errBody?['code'] ?? '').toString().trim().toUpperCase();
+          final errMsg = (errBody?['message'] ?? '').toString().trim().toLowerCase();
+          final isRevoked = response.statusCode == 401 &&
+              (errCode == 'SESSION_REVOKED' || errCode == 'SESSION_EXPIRED');
+          final bool isTokenAuthErr = response.statusCode == 401 ||
+              errCode == 'TOKEN_EXPIRED' ||
+              errCode == 'INVALID_TOKEN' ||
+              errMsg.contains('invalid or expired token') ||
+              errMsg.contains('token expired') ||
+              errMsg.contains('jwt expired') ||
+              errMsg.contains('invalid signature');
 
-        if (!isRevoked && isTokenAuthErr && SessionService().currentSession != null) {
-          final latestToken = (SessionService().currentSession?.token ?? currentToken ?? '').trim();
-          if (latestToken.isNotEmpty && sentToken.isNotEmpty && latestToken != sentToken) {
-            setAuthToken(latestToken);
-            response = await sendGet();
-          } else {
-            final refreshed = await SessionService().refreshAccessTokenIfNeeded(force: true);
-            if (refreshed != null &&
-                refreshed.token.trim().isNotEmpty &&
-                SessionService().lastRefreshOutcome == AuthRefreshOutcome.succeeded) {
-              setAuthToken(refreshed.token);
+          if (!isRevoked && isTokenAuthErr && SessionService().currentSession != null) {
+            final latestToken = (SessionService().currentSession?.token ?? currentToken ?? '').trim();
+            if (latestToken.isNotEmpty && sentToken.isNotEmpty && latestToken != sentToken) {
+              setAuthToken(latestToken);
               response = await sendGet();
+            } else {
+              final refreshed = await SessionService().refreshAccessTokenIfNeeded(force: true);
+              if (refreshed != null &&
+                  refreshed.token.trim().isNotEmpty &&
+                  SessionService().lastRefreshOutcome == AuthRefreshOutcome.succeeded) {
+                setAuthToken(refreshed.token);
+                response = await sendGet();
+              }
             }
           }
         }
+
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          final list = data['notifications'] ?? data['data'] ?? [];
+          if (list is List) {
+            ApiPaginationMeta? meta;
+            if (data is Map && data['pagination'] is Map) {
+              meta = ApiPaginationMeta.fromJson(Map<String, dynamic>.from(data['pagination'] as Map));
+              _recordPagination('notifications', data['pagination']);
+            }
+            return (
+              items: list.map((e) => Map<String, dynamic>.from(e)).toList(),
+              meta: meta,
+              ok: true,
+            );
+          }
+        }
+        return (items: <Map<String, dynamic>>[], meta: null, ok: false);
       }
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final list = data['notifications'] ?? data['data'] ?? [];
-        if (list is List) {
-          lastFetchNotificationsSucceeded = true;
-          return list.map((e) => Map<String, dynamic>.from(e)).toList();
-        }
+      final first = await loadNotifPage(page ?? 1);
+      if (first.ok) {
+        lastFetchNotificationsSucceeded = true;
+        if (page != null && page > 0) return first.items;
+        return await fetchRemainingPaginatedPages<Map<String, dynamic>>(
+          firstPageItems: first.items,
+          firstPageMeta: first.meta,
+          idOf: (n) => (n['id'] ?? '').toString(),
+          fetchPage: (nextPage) async {
+            final r = await loadNotifPage(nextPage);
+            return (items: r.items, meta: r.meta);
+          },
+        );
       }
     } catch (e) {
       debugPrint('Express fetch notifications notice: $e');
@@ -9735,7 +10355,9 @@ class ApiService {
       return [];
     }
     try {
-      var query = client.from('notifications').select('*');
+      var query = client.from('notifications').select(
+            'id, recipient_role, recipient_id, title, message, type, is_read, read, referral_id, appointment_id, request_id, district_id, district, data, created_at',
+          );
       if (isAdminQuery) {
         final conds = <String>[
           'recipient_role.eq.Admin',
@@ -9981,7 +10603,11 @@ class ApiService {
           .replace(queryParameters: {'dentistId': dentistId});
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
     } catch (e) {
       debugPrint('Express fetchDoctorSchedule notice: $e');
@@ -10252,7 +10878,11 @@ class ApiService {
           .replace(queryParameters: {'dentistId': dentistId});
       final response = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
     } catch (e) {
       debugPrint('Express fetchBlockedDates notice: $e');
@@ -10440,7 +11070,11 @@ class ApiService {
           .replace(queryParameters: {'dentistId': dentistId, 'date': cleanDate});
       final response = await http.delete(uri, headers: _headers).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['pagination'] is Map) {
+          _recordPagination('assignment_history', decoded['pagination']);
+        }
+        return decoded;
       }
       if (response.statusCode == 400 || response.statusCode == 403) {
         return jsonDecode(response.body);
@@ -10484,22 +11118,8 @@ class ApiService {
   // MULTI-SPECIALTY HEALTHCARE PLATFORM APIs (Medical Specialties, Profiles & Departments)
   // =========================================================================
 
-  /// Fetch all medical specialties (Express API with 24/7 Supabase & Default Catalog Fallback)
+  /// Fetch all medical specialties (Cached Express API first, 24/7 Supabase & Default Catalog Fallback)
   Future<List<Map<String, dynamic>>> fetchMedicalSpecialties({bool activeOnly = false}) async {
-    try {
-      final client = Supabase.instance.client;
-      var query = client.from('medical_specialties').select('*');
-      if (activeOnly) {
-        query = query.eq('is_active', true);
-      }
-      final rows = await query.order('display_order', ascending: true);
-      if (rows.isNotEmpty) {
-        return List<Map<String, dynamic>>.from(rows);
-      }
-    } catch (e) {
-      debugPrint('Supabase direct fetchMedicalSpecialties notice: $e');
-    }
-
     try {
       final uri = Uri.parse('${ApiConstants.baseUrl}/specialties').replace(
         queryParameters: {if (activeOnly) 'activeOnly': 'true'},
@@ -10513,6 +11133,22 @@ class ApiService {
       }
     } catch (e) {
       debugPrint('Express fetchMedicalSpecialties notice: $e');
+    }
+
+    try {
+      final client = Supabase.instance.client;
+      var query = client.from('medical_specialties').select(
+            'id, code, name, department, description, icon, default_qualifications, consultation_types, sub_specialties, is_active, display_order',
+          );
+      if (activeOnly) {
+        query = query.eq('is_active', true);
+      }
+      final rows = await query.order('display_order', ascending: true);
+      if (rows.isNotEmpty) {
+        return List<Map<String, dynamic>>.from(rows);
+      }
+    } catch (e) {
+      debugPrint('Supabase direct fetchMedicalSpecialties notice: $e');
     }
 
     const defaults = MedicalSpecialtyModel.defaultSpecialties;

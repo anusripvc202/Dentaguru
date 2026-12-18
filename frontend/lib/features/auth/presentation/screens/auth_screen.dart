@@ -628,6 +628,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   }
 
   Future<void> _handleSendLoginCode() async {
+    if (_isSendingLoginCode) return;
     final rawInput = _loginEmailController.text.trim();
     if (rawInput.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -712,13 +713,27 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           ),
         );
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(res['message'] ?? 'Failed to send OTP SMS. Please check your mobile number.'),
-            backgroundColor: const Color(0xFFFE3434),
-            duration: const Duration(seconds: 5),
-          ),
-        );
+        final bool isRetryable = res['retryable'] == true;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(res['message'] ?? 'Failed to send OTP SMS. Please check your mobile number.'),
+              backgroundColor: const Color(0xFFFE3434),
+              duration: Duration(seconds: isRetryable ? 8 : 5),
+              action: isRetryable
+                  ? SnackBarAction(
+                      label: 'Retry',
+                      textColor: Colors.white,
+                      onPressed: () {
+                        if (mounted && !_isSendingLoginCode) {
+                          _handleSendLoginCode();
+                        }
+                      },
+                    )
+                  : null,
+            ),
+          );
       }
     } catch (e) {
       if (!mounted) return;
@@ -735,6 +750,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   }
 
   Future<void> _handleVerifyLoginCode() async {
+    if (_isVerifyingLoginCode || _isLoggingIn) return;
     final code = _getEnteredOtp();
     if (code.length < 6) {
       setState(() {

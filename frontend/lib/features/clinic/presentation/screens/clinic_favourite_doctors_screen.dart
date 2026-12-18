@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/screens/doctor_profile_screen.dart' as public_profile;
@@ -143,12 +144,13 @@ class _ClinicFavouriteDoctorsScreenState extends State<ClinicFavouriteDoctorsScr
     if (photoUrl.isNotEmpty) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(16),
-        child: Image.network(
-          photoUrl,
+        child: GsCachedNetworkImage(
+          imageUrl: photoUrl,
           width: size,
           height: size,
+          cacheWidth: (size * 2).round(),
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _avatarFallback(doc, size),
+          errorWidget: _avatarFallback(doc, size),
         ),
       );
     }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/api_service.dart';
@@ -1853,12 +1854,12 @@ class _DoctorVisitsCalendarSectionState extends State<DoctorVisitsCalendarSectio
     if (str.isNotEmpty && str.toLowerCase() != 'null') {
       if (str.startsWith('http://') || str.startsWith('https://')) {
         return ClipOval(
-          child: Image.network(
-            str,
+          child: GsCachedNetworkImage(
+            imageUrl: str,
             width: 40,
             height: 40,
             fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => fallbackAvatar(),
+            errorWidget: fallbackAvatar(),
           ),
         );
       }

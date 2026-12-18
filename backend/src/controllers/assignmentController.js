@@ -15,6 +15,7 @@ const {
     ASSIGNMENT_SOURCES
 } = require('../models/Schemas');
 const { resolveCallerAccessContext } = require('../middleware/auth');
+const { parsePaginationParams, paginateArray } = require('../utils/paginationHelper');
 
 const COORDINATOR_OR_SUBADMIN_ROLES = new Set([
     'sub-admin',
@@ -507,10 +508,15 @@ exports.getAssignmentHistory = async (req, res) => {
             );
         }
 
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: pagedHistory, pagination } = paginateArray(history, pageParams);
+
         res.json({
             success: true,
-            count: history.length,
-            history
+            count: pagedHistory.length,
+            totalCount: pagination.total,
+            pagination,
+            history: pagedHistory
         });
     } catch (err) {
         console.error('Get Assignment History Error:', err.message);

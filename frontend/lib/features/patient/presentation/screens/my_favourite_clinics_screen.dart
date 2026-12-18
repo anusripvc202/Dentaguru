@@ -4,6 +4,7 @@ import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
 import '../widgets/book_visit_flow_dialog.dart';
@@ -175,12 +176,13 @@ class _MyFavouriteClinicsScreenState extends State<MyFavouriteClinicsScreen> {
     if (url.isNotEmpty) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(14),
-        child: Image.network(
-          url,
+        child: GsCachedNetworkImage(
+          imageUrl: url,
           width: size,
           height: size,
+          cacheWidth: (size * 2).round(),
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _clinicFallbackAvatar(size),
+          errorWidget: _clinicFallbackAvatar(size),
         ),
       );
     }

@@ -55,7 +55,8 @@ class AdminWebCoordinatorShellScreen extends StatefulWidget {
 }
 
 class _AdminWebCoordinatorShellScreenState
-    extends State<AdminWebCoordinatorShellScreen> {
+    extends State<AdminWebCoordinatorShellScreen>
+    with WidgetsBindingObserver {
   static const Color _canvasBg = Color(0xFFF4F7FB);
   static const Color _outerBackdrop = Color(0xFFE2E8F0);
   static const Color _borderColor = Color(0xFFE2E8F0);
@@ -74,6 +75,9 @@ class _AdminWebCoordinatorShellScreenState
   RealtimeChannel? _realtimeChannel;
   bool _isBackgroundSyncing = false;
   bool _redirectingToLogin = false;
+  bool _isAppActive = true;
+  bool _realtimeConnected = false;
+  bool _realtimeDisconnected = false;
 
   // Search & filter states
   String _requestSearch = '';
@@ -86,6 +90,7 @@ class _AdminWebCoordinatorShellScreenState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _service.addListener(_onServiceUpdate);
 
     AdminWebSessionGuard()
@@ -108,16 +113,11 @@ class _AdminWebCoordinatorShellScreenState
         },
       );
 
-      _autoSyncTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
-        if (!mounted || _isBackgroundSyncing) return;
+      // Fallback polling (90s, lightweight operational feeds only) — paused when tab is inactive or Realtime is connected
+      _autoSyncTimer = Timer.periodic(const Duration(seconds: 90), (_) async {
+        if (!mounted || !_isAppActive || _realtimeConnected || _isBackgroundSyncing) return;
         if (SessionService().currentSession == null) return;
-        _isBackgroundSyncing = true;
-        try {
-          await _service.syncAllDataFromApi();
-          await _refreshOverviewAppointmentsQuietly();
-        } finally {
-          _isBackgroundSyncing = false;
-        }
+        await _syncOperationalFeedsQuietly();
       });
 
       unawaited(_initRealtime());
@@ -133,6 +133,7 @@ class _AdminWebCoordinatorShellScreenState
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _autoSyncTimer?.cancel();
     _sessionMaintenanceTimer?.cancel();
     if (_realtimeChannel != null) {
@@ -157,11 +158,41 @@ class _AdminWebCoordinatorShellScreenState
     if (mounted) setState(() {});
   }
 
+  Future<void> _syncOperationalFeedsQuietly() async {
+    if (!mounted || _isBackgroundSyncing) return;
+    _isBackgroundSyncing = true;
+    try {
+      await Future.wait([
+        _service.syncProblemRequestsFromApi(),
+        _service.syncNotificationsFromApi(role: 'Admin'),
+        _refreshOverviewAppointmentsQuietly(),
+      ]);
+    } finally {
+      _isBackgroundSyncing = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _isAppActive = true;
+      if (mounted && widget.enableAutoSync && SessionService().currentSession != null) {
+        unawaited(_syncOperationalFeedsQuietly());
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppActive = false;
+    }
+  }
+
   Future<void> _initRealtime() async {
+    if (_realtimeChannel != null) return;
     try {
       await SessionService().bindRealtimeSession();
     } catch (_) {}
-    if (!mounted) return;
+    if (!mounted || _realtimeChannel != null) return;
     try {
       _realtimeChannel = Supabase.instance.client
           .channel(
@@ -174,8 +205,32 @@ class _AdminWebCoordinatorShellScreenState
               if (mounted) _service.syncProblemRequestsFromApi();
             },
           )
-          .subscribe();
-    } catch (_) {}
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'notifications',
+            callback: (_) {
+              if (mounted) _service.syncNotificationsFromApi(role: 'Admin');
+            },
+          )
+          .subscribe((status, err) {
+            if (status == RealtimeSubscribeStatus.subscribed) {
+              final wasDisconnected = _realtimeDisconnected;
+              _realtimeConnected = true;
+              _realtimeDisconnected = false;
+              if (wasDisconnected && mounted) {
+                unawaited(_syncOperationalFeedsQuietly());
+              }
+            } else if (status == RealtimeSubscribeStatus.channelError ||
+                status == RealtimeSubscribeStatus.timedOut ||
+                status == RealtimeSubscribeStatus.closed) {
+              _realtimeConnected = false;
+              _realtimeDisconnected = true;
+            }
+          });
+    } catch (_) {
+      _realtimeConnected = false;
+    }
   }
 
   void _handleCrossTabSessionChange() {

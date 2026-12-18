@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -1159,12 +1160,12 @@ class _PatientClinicProfileScreenState
               ClipRRect(
                 borderRadius: BorderRadius.circular(12),
                 child: imageUrl.isNotEmpty
-                    ? Image.network(
-                        imageUrl,
+                    ? GsCachedNetworkImage(
+                        imageUrl: imageUrl,
                         width: 52,
                         height: 52,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => _doctorInitialsAvatar(doc.name),
+                        errorWidget: _doctorInitialsAvatar(doc.name),
                       )
                     : _doctorInitialsAvatar(doc.name),
               ),
@@ -1287,12 +1288,12 @@ class _PatientClinicProfileScreenState
     if (url.isNotEmpty) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(16),
-        child: Image.network(
-          url,
+        child: GsCachedNetworkImage(
+          imageUrl: url,
           width: size,
           height: size,
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _clinicFallbackAvatar(size),
+          errorWidget: _clinicFallbackAvatar(size),
         ),
       );
     }

@@ -35,6 +35,7 @@ class _DoctorAppointmentsCalendarScreenState extends State<DoctorAppointmentsCal
   final PatientProblemService _patientService = PatientProblemService();
   bool _isRefreshing = false;
   RealtimeChannel? _calendarRealtimeChannel;
+  Timer? _realtimeDebounceTimer;
 
   @override
   void initState() {
@@ -49,40 +50,52 @@ class _DoctorAppointmentsCalendarScreenState extends State<DoctorAppointmentsCal
     } catch (_) {}
     if (!mounted) return;
     try {
-      final channelName = 'doctor_cal_${widget.doctorId}_${DateTime.now().microsecondsSinceEpoch}';
+      if (_calendarRealtimeChannel != null) {
+        try {
+          await Supabase.instance.client.removeChannel(_calendarRealtimeChannel!);
+        } catch (_) {}
+        _calendarRealtimeChannel = null;
+      }
+      if (!mounted) return;
+      final currentDocId = (_patientService.currentDoctor?.id ?? '').trim();
+      final targetDentistId = currentDocId.isNotEmpty ? currentDocId : widget.doctorId.trim();
+      if (targetDentistId.isEmpty) return;
+
+      final dentistFilter = PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'dentist_id',
+        value: targetDentistId,
+      );
+      final channelName = 'doctor_cal_${targetDentistId}_${DateTime.now().microsecondsSinceEpoch}';
       _calendarRealtimeChannel = Supabase.instance.client
           .channel(channelName)
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'appointments',
-            callback: (_) {
-              if (mounted) unawaited(_refreshData());
-            },
+            filter: dentistFilter,
+            callback: (_) => _scheduleCalendarRefresh(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'doctor_availability',
-            callback: (_) {
-              if (mounted) unawaited(_refreshData());
-            },
+            filter: dentistFilter,
+            callback: (_) => _scheduleCalendarRefresh(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'released_slots',
-            callback: (_) {
-              if (mounted) unawaited(_refreshData());
-            },
+            filter: dentistFilter,
+            callback: (_) => _scheduleCalendarRefresh(),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'doctor_scheduling_settings',
-            callback: (_) {
-              if (mounted) unawaited(_refreshData());
-            },
+            filter: dentistFilter,
+            callback: (_) => _scheduleCalendarRefresh(),
           )
           .subscribe();
     } catch (_) {
@@ -90,12 +103,22 @@ class _DoctorAppointmentsCalendarScreenState extends State<DoctorAppointmentsCal
     }
   }
 
+  void _scheduleCalendarRefresh() {
+    if (!mounted) return;
+    _realtimeDebounceTimer?.cancel();
+    _realtimeDebounceTimer = Timer(const Duration(milliseconds: 400), () {
+      if (mounted) unawaited(_refreshData());
+    });
+  }
+
   @override
   void dispose() {
+    _realtimeDebounceTimer?.cancel();
     if (_calendarRealtimeChannel != null) {
       try {
         Supabase.instance.client.removeChannel(_calendarRealtimeChannel!);
       } catch (_) {}
+      _calendarRealtimeChannel = null;
     }
     _patientService.removeListener(_onServiceChanged);
     super.dispose();

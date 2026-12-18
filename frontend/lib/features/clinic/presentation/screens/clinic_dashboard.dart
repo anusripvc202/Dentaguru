@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/services/supabase_service.dart';
@@ -15,6 +16,7 @@ import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
+import '../../../../core/utils/realtime_filter_helper.dart';
 import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../admin/presentation/widgets/doctor_slot_management_dialog.dart';
 import '../../../patient/presentation/screens/doctor_profile_screen.dart';
@@ -216,10 +218,15 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     }
     _problemService.addListener(_onServiceUpdate);
     _loadSavedProcedurePrices();
-    _problemService.syncAppointmentsFromApi();
-    _problemService.syncClinicReferralsFromApi();
-    _problemService.syncNotificationsFromApi(role: 'Clinic');
+    // Single deduplicated startup sync (avoids 3 duplicate pre-sync calls)
     _problemService.syncAllDataFromApi();
+
+    // Fallback polling (90s, lightweight operational feeds only) — paused when inactive or while Realtime is connected
+    _fallbackSyncTimer = Timer.periodic(const Duration(seconds: 90), (_) async {
+      if (!mounted || !_isAppActive || _clinicRealtimeConnected || _isBackgroundSyncing) return;
+      if (SessionService().currentSession == null) return;
+      await _syncClinicOperationalFeedsQuietly();
+    });
 
     // Debounced Supabase Realtime listener for live bookings, referrals, shared records, doctors, clinics & notifications
     unawaited(_initClinicRealtime());
@@ -231,20 +238,89 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     });
   }
 
-  Future<void> _initClinicRealtime() async {
+  Timer? _fallbackSyncTimer;
+  bool _isAppActive = true;
+  bool _clinicRealtimeConnected = false;
+  bool _isBackgroundSyncing = false;
+  String? _boundRealtimeClinicId;
+  bool _realtimeInitInFlight = false;
+
+  Future<void> _syncClinicOperationalFeedsQuietly() async {
+    if (!mounted || _isBackgroundSyncing) return;
+    _isBackgroundSyncing = true;
     try {
-      await SessionService().bindRealtimeSession();
-    } catch (_) {}
-    if (!mounted) return;
-    final sbClient = SupabaseService.safeClient;
-    if (sbClient != null) {
+      await Future.wait([
+        _problemService.syncAppointmentsFromApi(),
+        _problemService.syncClinicReferralsFromApi(),
+        _problemService.syncNotificationsFromApi(role: 'Clinic'),
+      ]);
+    } finally {
+      _isBackgroundSyncing = false;
+    }
+  }
+
+  Future<void> _disposeClinicRealtimeChannel() async {
+    final existing = _realtimeChannel;
+    _realtimeChannel = null;
+    if (existing != null) {
       try {
+        await SupabaseService.safeClient?.removeChannel(existing);
+      } catch (_) {}
+    }
+    _clinicRealtimeConnected = false;
+  }
+
+  Future<void> _initClinicRealtime({bool forceRebind = false}) async {
+    if (_realtimeInitInFlight) return;
+    final sess = SessionService().currentSession;
+    final resolvedClinic = _problemService.resolveClinic();
+    final resolvedClinicId = (resolvedClinic != null && resolvedClinic.id.trim().isNotEmpty)
+        ? resolvedClinic.id.trim()
+        : (_problemService.authenticatedClinicId.trim().isNotEmpty
+            ? _problemService.authenticatedClinicId.trim()
+            : (sess?.metadata['clinicId']?.toString() ?? '').trim());
+    final sessionUserId = (sess?.userId ?? '').trim();
+    final hasValidClinicUuid = RealtimeFilterHelper.isValidUuid(resolvedClinicId);
+
+    if (!forceRebind && _realtimeChannel != null) {
+      // L-1: Rebind once clinic entity ID finishes hydrating if initially unavailable
+      if (hasValidClinicUuid && _boundRealtimeClinicId != resolvedClinicId) {
+        await _initClinicRealtime(forceRebind: true);
+      }
+      return;
+    }
+
+    _realtimeInitInFlight = true;
+    try {
+      if (forceRebind) {
+        await _disposeClinicRealtimeChannel();
+      }
+      try {
+        await SessionService().bindRealtimeSession();
+      } catch (_) {}
+      if (!mounted || _realtimeChannel != null) return;
+      final sbClient = SupabaseService.safeClient;
+      if (sbClient != null) {
+        final recipientIds = RealtimeFilterHelper.buildClinicNotificationRecipients(
+          clinicId: hasValidClinicUuid ? resolvedClinicId : null,
+          userId: RealtimeFilterHelper.isValidUuid(sessionUserId) ? sessionUserId : null,
+        );
+        final notifFilter = RealtimeFilterHelper.buildRecipientIdFilter(recipientIds);
+        _boundRealtimeClinicId = hasValidClinicUuid ? resolvedClinicId : null;
+
         _realtimeChannel = sbClient
             .channel('clinic_dashboard_${DateTime.now().millisecondsSinceEpoch}')
             .onPostgresChanges(
               event: PostgresChangeEvent.all,
               schema: 'public',
               table: 'appointments',
+              filter: hasValidClinicUuid
+                  ? PostgresChangeFilter(
+                      type: PostgresChangeFilterType.eq,
+                      column: 'clinic_id',
+                      value: resolvedClinicId,
+                    )
+                  : null,
               callback: (_) => _scheduleClinicRealtimeRefresh('appointments'),
             )
             .onPostgresChanges(
@@ -262,37 +338,32 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
             .onPostgresChanges(
               event: PostgresChangeEvent.all,
               schema: 'public',
-              table: 'dentists',
-              callback: (_) => _scheduleClinicRealtimeRefresh('dentists'),
-            )
-            .onPostgresChanges(
-              event: PostgresChangeEvent.all,
-              schema: 'public',
-              table: 'clinics',
-              callback: (_) => _scheduleClinicRealtimeRefresh('clinics'),
-            )
-            .onPostgresChanges(
-              event: PostgresChangeEvent.all,
-              schema: 'public',
               table: 'notifications',
+              filter: notifFilter,
               callback: (_) => _scheduleClinicRealtimeRefresh('notifications'),
             )
             .subscribe((status, err) {
               if (status == RealtimeSubscribeStatus.channelError ||
                   status == RealtimeSubscribeStatus.timedOut ||
                   status == RealtimeSubscribeStatus.closed) {
+                _clinicRealtimeConnected = false;
                 _realtimeDisconnected = true;
                 debugPrint('⚠️ Clinic Realtime status: $status ($err)');
-              } else if (status == RealtimeSubscribeStatus.subscribed && _realtimeDisconnected) {
+              } else if (status == RealtimeSubscribeStatus.subscribed) {
+                final wasDisconnected = _realtimeDisconnected;
+                _clinicRealtimeConnected = true;
                 _realtimeDisconnected = false;
-                if (mounted) {
-                  _problemService.syncAllDataFromApi(forceRefresh: true);
+                if (wasDisconnected && mounted) {
+                  // Targeted operational recovery on reconnect (avoids full-DB sync storm)
+                  unawaited(_syncClinicOperationalFeedsQuietly());
                 }
               }
             });
-      } catch (e) {
-        debugPrint('Clinic Realtime Channel Notice: $e');
       }
+    } catch (e) {
+      debugPrint('Clinic Realtime Channel Notice: $e');
+    } finally {
+      _realtimeInitInFlight = false;
     }
   }
 
@@ -327,8 +398,16 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      _problemService.syncAllDataFromApi(forceRefresh: true);
+    if (state == AppLifecycleState.resumed) {
+      _isAppActive = true;
+      if (mounted) {
+        unawaited(_syncClinicOperationalFeedsQuietly());
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppActive = false;
     }
   }
 
@@ -352,6 +431,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _fallbackSyncTimer?.cancel();
     _realtimeDebounceTimer?.cancel();
     _problemService.removeListener(_onServiceUpdate);
     if (_realtimeChannel != null) {
@@ -364,6 +444,12 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
   }
 
   void _onServiceUpdate() {
+    final hydratedClinicId = (_problemService.resolveClinic()?.id ?? _problemService.authenticatedClinicId).trim();
+    if (RealtimeFilterHelper.isValidUuid(hydratedClinicId) &&
+        _boundRealtimeClinicId != hydratedClinicId &&
+        !_realtimeInitInFlight) {
+      unawaited(_initClinicRealtime(forceRebind: true));
+    }
     if (mounted) setState(() {});
   }
 
@@ -1370,10 +1456,11 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                       width: double.infinity,
                       child: coverImageBytes != null
                           ? Image.memory(coverImageBytes, fit: BoxFit.cover)
-                          : Image.network(
-                              coverImageUrl.trim(),
+                          : GsCachedNetworkImage(
+                              imageUrl: coverImageUrl.trim(),
                               fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                              cacheWidth: 800,
+                              errorWidget: const SizedBox.shrink(),
                             ),
                     ),
                   ),

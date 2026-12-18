@@ -267,8 +267,11 @@ const User = {
             return normUserRole === String(roleQuery || '').trim().toLowerCase();
         };
 
+        // Explicit safe column projection for directory queries: NEVER fetches `password`, `refresh_tokens`, or base64 `biometric_token`
+        const USER_LIST_COLUMNS = 'id, name, email, phone, role, status, city, state, pincode, district, district_id, age, gender, languages, latitude, longitude, referral_code, fcm_token, device_token, created_at, updated_at';
+
         try {
-            let req = supabaseAdmin.from('users').select('*');
+            let req = supabaseAdmin.from('users').select(USER_LIST_COLUMNS);
             if (query.role) {
                 if (typeof query.role === 'object' && Array.isArray(query.role.$in)) {
                     req = req.in('role', query.role.$in);
@@ -277,14 +280,22 @@ const User = {
                 }
             }
             for (const [key, val] of Object.entries(query)) {
-                if (key !== 'role') {
+                if (key !== 'role' && key !== 'limit' && key !== 'offset') {
                     req = req.eq(key, val);
                 }
             }
-            const { data, error } = await req.order('created_at', { ascending: false });
+            req = req.order('created_at', { ascending: false });
+            if (Number.isFinite(Number(query.limit)) && Number(query.limit) > 0) {
+                const start = Math.max(0, Number(query.offset) || 0);
+                req = req.range(start, start + Number(query.limit) - 1);
+            }
+            let { data, error } = await req;
             if (error) {
-                console.warn('⚠️ User find query error, falling back to simple select:', error.message);
-                const simple = await supabaseAdmin.from('users').select('*');
+                console.warn('⚠️ User find query error, falling back to core column select:', error.message);
+                const simple = await supabaseAdmin
+                    .from('users')
+                    .select('id, name, email, phone, role, city, state, pincode, age, gender, referral_code, device_token, created_at')
+                    .order('created_at', { ascending: false });
                 let result = simple.data || [];
                 if (query.role) {
                     result = result.filter(u => matchesRoleFilter(u.role, query.role));
@@ -293,8 +304,11 @@ const User = {
             }
             return (data || []).map(unpackUser);
         } catch (e) {
-            console.warn('⚠️ User find exception, falling back to simple select:', e.message);
-            const simple = await supabaseAdmin.from('users').select('*');
+            console.warn('⚠️ User find exception, falling back to core column select:', e.message);
+            const simple = await supabaseAdmin
+                .from('users')
+                .select('id, name, email, phone, role, city, state, pincode, age, gender, referral_code, device_token, created_at')
+                .order('created_at', { ascending: false });
             let result = simple.data || [];
             if (query.role) {
                 result = result.filter(u => matchesRoleFilter(u.role, query.role));
@@ -499,7 +513,7 @@ const User = {
         if (!id || !cleanToken || cleanToken.startsWith('{')) {
             return null;
         }
-        await this.detachFcmTokenFromOtherUsers(id, cleanToken).catch(() => {});
+        await this.detachFcmTokenFromOtherUsers(id, cleanToken).catch(() => { });
         const existing = await supabaseAdmin.from('users').select('device_token').eq('id', id).maybeSingle();
         const mergedDeviceToken = mergeDeviceTokenPayload(existing.data?.device_token, { fcmToken: cleanToken });
         const { data, error } = await supabaseAdmin
@@ -541,7 +555,7 @@ const User = {
                     .eq('user_id', cleanUid)
                     .eq('fcm_token', cleanToken);
             }
-        } catch (_) {}
+        } catch (_) { }
         return unpacked;
     },
     async clearAllFcmTokens(id) {
@@ -571,7 +585,7 @@ const User = {
                     .update({ fcm_token: null })
                     .eq('user_id', cleanUid);
             }
-        } catch (_) {}
+        } catch (_) { }
         return unpacked;
     },
 
@@ -842,7 +856,7 @@ const District = {
             try {
                 const { data, error } = await supabaseAdmin
                     .from('districts')
-                    .select('*')
+                    .select('id, name, state, country, is_active, created_at, updated_at')
                     .order('name', { ascending: true });
                 if (!error && Array.isArray(data) && data.length > 0) {
                     for (const row of data) {
@@ -874,7 +888,7 @@ const District = {
             await this.ensureHydrated({ forceRefresh: true });
         } else {
             try {
-                let req = supabaseAdmin.from('districts').select('*');
+                let req = supabaseAdmin.from('districts').select('id, name, state, country, is_active, created_at, updated_at');
                 if (query.is_active !== undefined) req = req.eq('is_active', query.is_active);
                 if (query.state) req = req.eq('state', query.state);
                 req = req.order('name', { ascending: true });
@@ -901,7 +915,7 @@ const District = {
     async findById(id) {
         if (!id) return null;
         try {
-            const { data, error } = await supabaseAdmin.from('districts').select('*').eq('id', id).maybeSingle();
+            const { data, error } = await supabaseAdmin.from('districts').select('id, name, state, country, is_active, created_at, updated_at').eq('id', id).maybeSingle();
             if (!error && data) return _syncDistrictToMemory(data);
         } catch (_) { }
         return _inMemoryDistricts.find(d => d.id === id || d.legacy_id === id) || null;
@@ -909,7 +923,7 @@ const District = {
 
     async findOne(query = {}) {
         try {
-            let req = supabaseAdmin.from('districts').select('*');
+            let req = supabaseAdmin.from('districts').select('id, name, state, country, is_active, created_at, updated_at');
             for (const [k, v] of Object.entries(query)) {
                 req = req.eq(k, v);
             }
@@ -1751,9 +1765,10 @@ const PatientAssignmentHistory = {
     },
 
     async getHistory(filters = {}) {
+        const ASSIGNMENT_HISTORY_COLUMNS = 'id, patient_id, doctor_id, appointment_id, request_id, assigned_by_user_id, assigned_by_name, assigned_by_role, assignment_source, district_id, district_name, previous_assignment_id, assignment_reason, status, created_at';
         let dbRows = [];
         try {
-            let req = supabaseAdmin.from('patient_assignment_history').select('*');
+            let req = supabaseAdmin.from('patient_assignment_history').select(ASSIGNMENT_HISTORY_COLUMNS);
             if (filters.patientId) req = req.eq('patient_id', filters.patientId);
             if (filters.doctorId) req = req.eq('doctor_id', filters.doctorId);
             if (filters.districtId) req = req.eq('district_id', filters.districtId);
@@ -1762,7 +1777,14 @@ const PatientAssignmentHistory = {
             if (filters.assignmentSource) req = req.eq('assignment_source', filters.assignmentSource);
             if (filters.status) req = req.eq('status', filters.status);
             req = req.order('created_at', { ascending: false });
-            const { data, error } = await req;
+            let { data, error } = await req;
+            if (error && (String(error.message || '').toLowerCase().includes('column') || error.code === '42703')) {
+                let fbReq = supabaseAdmin.from('patient_assignment_history').select('*').order('created_at', { ascending: false });
+                if (filters.patientId) fbReq = fbReq.eq('patient_id', filters.patientId);
+                if (filters.doctorId) fbReq = fbReq.eq('doctor_id', filters.doctorId);
+                if (filters.districtId) fbReq = fbReq.eq('district_id', filters.districtId);
+                ({ data, error } = await fbReq);
+            }
             if (!error && Array.isArray(data)) {
                 dbRows = data;
             }
@@ -5030,7 +5052,7 @@ const Notification = {
                 if (notifData.skipPush !== true && payload.read !== true) {
                     Promise.resolve(
                         require('../services/notificationService').dispatchNotificationPush(data, notifData)
-                    ).catch(() => {});
+                    ).catch(() => { });
                 }
                 return data;
             }
@@ -5044,7 +5066,7 @@ const Notification = {
                 if (d2 && notifData.skipPush !== true && payload.read !== true) {
                     Promise.resolve(
                         require('../services/notificationService').dispatchNotificationPush(d2, notifData)
-                    ).catch(() => {});
+                    ).catch(() => { });
                 }
                 return d2;
             }
@@ -5056,8 +5078,13 @@ const Notification = {
     },
 
     async find(query = {}) {
+        const NOTIFICATION_LIST_COLUMNS = 'id, recipient_role, recipient_id, title, message, type, is_read, read, referral_id, appointment_id, request_id, district_id, district, data, created_at';
+        const safeLimit = Number.isFinite(Number(query.limit)) && Number(query.limit) > 0
+            ? Math.min(Number(query.limit), 200)
+            : 100;
+        const safeOffset = Math.max(0, Number(query.offset) || 0);
         try {
-            let req = supabaseAdmin.from('notifications').select('*');
+            let req = supabaseAdmin.from('notifications').select(NOTIFICATION_LIST_COLUMNS);
             if (query.recipient_role || query.recipientRole) {
                 req = req.eq('recipient_role', query.recipient_role || query.recipientRole);
             }
@@ -5068,7 +5095,22 @@ const Notification = {
             if (query.referral_id || query.referralId) {
                 req = req.eq('referral_id', query.referral_id || query.referralId);
             }
-            const { data, error } = await req.order('created_at', { ascending: false });
+            let { data, error } = await req
+                .order('created_at', { ascending: false })
+                .range(safeOffset, safeOffset + safeLimit - 1);
+            if (error && (String(error.message || '').toLowerCase().includes('column') || error.code === '42703')) {
+                let fbReq = supabaseAdmin.from('notifications').select('id, recipient_role, recipient_id, title, message, read, created_at');
+                if (query.recipient_role || query.recipientRole) {
+                    fbReq = fbReq.eq('recipient_role', query.recipient_role || query.recipientRole);
+                }
+                if (query.recipient_id || query.recipientId) {
+                    const target = query.recipient_id || query.recipientId;
+                    fbReq = fbReq.or(`recipient_id.eq.${target},recipient_id.eq.ALL`);
+                }
+                ({ data, error } = await fbReq
+                    .order('created_at', { ascending: false })
+                    .range(safeOffset, safeOffset + safeLimit - 1));
+            }
             if (!error && data) return data;
         } catch (e) {
             console.warn('⚠️ Notifications query notice:', e.message);
@@ -5183,7 +5225,7 @@ const Notification = {
                 if (resolvedP) candidateUserIds.add(String(resolvedP));
             }
 
-            let req = supabaseAdmin.from('notifications').select('*');
+            let req = supabaseAdmin.from('notifications').select('id, recipient_role, recipient_id, is_read, read, district_id, district, data, created_at');
             const safeIds = Array.from(candidateUserIds).filter(id => /^[a-zA-Z0-9_-]+$/.test(id));
             const supportsSqlScoping = typeof req.in === 'function' && typeof req.or === 'function';
             if (supportsSqlScoping) {
@@ -8687,7 +8729,7 @@ const MedicalSpecialty = {
     async find(query = {}) {
         const onlyActive = query.is_active === true || query.activeOnly === true;
         try {
-            let req = supabaseAdmin.from('medical_specialties').select('*');
+            let req = supabaseAdmin.from('medical_specialties').select('id, code, name, department, description, icon, default_qualifications, consultation_types, sub_specialties, is_active, display_order, created_at, updated_at');
             const { data, error } = await req.order('name', { ascending: true });
             if (!error && data && data.length > 0) {
                 // Merge DB records over master defaults so newly introduced masterdata specialties

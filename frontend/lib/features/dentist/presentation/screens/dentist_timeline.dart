@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -15,6 +16,7 @@ import '../../../../core/services/firebase_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
+import '../../../../core/utils/realtime_filter_helper.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 import '../../../../core/widgets/doctor_appointment_whatsapp_dialog.dart';
 import '../../../../core/utils/appointment_whatsapp_helper.dart';
@@ -178,22 +180,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       }
     });
 
-    // ⏱️ Auto-sync polling timer (every 20s, non-overlapping) as a lightweight fallback alongside Supabase Realtime
-    _autoSyncTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
-      if (!mounted || _isBackgroundSyncing) return;
+    // ⏱️ Fallback polling timer (90s, non-overlapping) — paused when app/tab is inactive or while Supabase Realtime is connected
+    _autoSyncTimer = Timer.periodic(const Duration(seconds: 90), (_) async {
+      if (!mounted || !_isAppActive || _dentistRealtimeConnected || _isBackgroundSyncing) return;
       if (SessionService().currentSession == null) return;
-      _isBackgroundSyncing = true;
-      try {
-        await Future.wait([
-          _patientService.syncAppointmentsFromApi(),
-          _patientService.syncDentistAssignedRequestsFromApi(),
-          _patientService.syncDoctorReferralsFromApi(),
-          _patientService.syncReferralsFromApi(),
-          _patientService.syncNotificationsFromApi(role: 'Dentist'),
-        ]);
-      } finally {
-        _isBackgroundSyncing = false;
-      }
+      await _syncDentistOperationalFeedsQuietly();
     });
 
     // ⚡ Debounced Supabase Realtime Postgres Changes listener for instant dentist dashboard updates
@@ -218,24 +209,101 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     });
   }
 
-  Future<void> _initDentistRealtime() async {
+  bool _isAppActive = true;
+  bool _dentistRealtimeConnected = false;
+  String? _boundRealtimeDocId;
+  bool _realtimeInitInFlight = false;
+
+  Future<void> _syncDentistOperationalFeedsQuietly() async {
+    if (!mounted || _isBackgroundSyncing) return;
+    _isBackgroundSyncing = true;
     try {
-      await SessionService().bindRealtimeSession();
-    } catch (_) {}
-    if (!mounted) return;
+      await Future.wait([
+        _patientService.syncAppointmentsFromApi(),
+        _patientService.syncDentistAssignedRequestsFromApi(),
+        _patientService.syncDoctorReferralsFromApi(),
+        _patientService.syncReferralsFromApi(),
+        _patientService.syncNotificationsFromApi(role: 'Dentist'),
+      ]);
+    } finally {
+      _isBackgroundSyncing = false;
+    }
+  }
+
+  Future<void> _disposeDentistRealtimeChannel() async {
+    final existing = _realtimeChannel;
+    _realtimeChannel = null;
+    if (existing != null) {
+      try {
+        await Supabase.instance.client.removeChannel(existing);
+      } catch (_) {}
+    }
+    _dentistRealtimeConnected = false;
+  }
+
+  Future<void> _initDentistRealtime({bool forceRebind = false}) async {
+    if (_realtimeInitInFlight) return;
+    final sess = SessionService().currentSession;
+    final resolvedDocId = (_resolveCurrentDoctor()?.id ??
+            _patientService.currentDoctor?.id ??
+            sess?.metadata['dentistId']?.toString() ??
+            '')
+        .trim();
+    final sessionUserId = (sess?.userId ?? '').trim();
+    final hasValidDocUuid = RealtimeFilterHelper.isValidUuid(resolvedDocId);
+
+    if (!forceRebind && _realtimeChannel != null) {
+      // L-1: If profile hydrated after an initial unfiltered/partial subscription, rebind cleanly
+      if (hasValidDocUuid && _boundRealtimeDocId != resolvedDocId) {
+        await _initDentistRealtime(forceRebind: true);
+      }
+      return;
+    }
+
+    _realtimeInitInFlight = true;
     try {
+      if (forceRebind) {
+        await _disposeDentistRealtimeChannel();
+      }
+      try {
+        await SessionService().bindRealtimeSession();
+      } catch (_) {}
+      if (!mounted) return;
+      if (_realtimeChannel != null) return;
+
+      final recipientIds = RealtimeFilterHelper.buildDoctorNotificationRecipients(
+        dentistId: hasValidDocUuid ? resolvedDocId : null,
+        userId: RealtimeFilterHelper.isValidUuid(sessionUserId) ? sessionUserId : null,
+      );
+      final notifFilter = RealtimeFilterHelper.buildRecipientIdFilter(recipientIds);
+      _boundRealtimeDocId = hasValidDocUuid ? resolvedDocId : null;
+
       _realtimeChannel = Supabase.instance.client
           .channel('dentist_dashboard_${DateTime.now().millisecondsSinceEpoch}')
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'patient_problem_requests',
+            filter: hasValidDocUuid
+                ? PostgresChangeFilter(
+                    type: PostgresChangeFilterType.eq,
+                    column: 'suggested_dentist_id',
+                    value: resolvedDocId,
+                  )
+                : null,
             callback: (_) => _scheduleDentistRealtimeRefresh('patient_problem_requests'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'appointments',
+            filter: hasValidDocUuid
+                ? PostgresChangeFilter(
+                    type: PostgresChangeFilterType.eq,
+                    column: 'dentist_id',
+                    value: resolvedDocId,
+                  )
+                : null,
             callback: (_) => _scheduleDentistRealtimeRefresh('appointments'),
           )
           .onPostgresChanges(
@@ -253,36 +321,31 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
-            table: 'dentists',
-            callback: (_) => _scheduleDentistRealtimeRefresh('dentists'),
-          )
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
-            table: 'clinics',
-            callback: (_) => _scheduleDentistRealtimeRefresh('clinics'),
-          )
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
             table: 'notifications',
+            filter: notifFilter,
             callback: (_) => _scheduleDentistRealtimeRefresh('notifications'),
           )
           .subscribe((status, err) {
             if (status == RealtimeSubscribeStatus.channelError ||
                 status == RealtimeSubscribeStatus.timedOut ||
                 status == RealtimeSubscribeStatus.closed) {
+              _dentistRealtimeConnected = false;
               _realtimeDisconnected = true;
               debugPrint('⚠️ Dentist Realtime status: $status ($err)');
-            } else if (status == RealtimeSubscribeStatus.subscribed && _realtimeDisconnected) {
+            } else if (status == RealtimeSubscribeStatus.subscribed) {
+              final wasDisconnected = _realtimeDisconnected;
+              _dentistRealtimeConnected = true;
               _realtimeDisconnected = false;
-              if (mounted) {
-                _patientService.syncAllDataFromApi(forceRefresh: true);
+              if (wasDisconnected && mounted) {
+                // Targeted operational recovery on reconnect (preserves recent patient activity without full-DB sync)
+                unawaited(_syncDentistOperationalFeedsQuietly());
               }
             }
           });
     } catch (e) {
       debugPrint('Dentist Realtime Channel Notice: $e');
+    } finally {
+      _realtimeInitInFlight = false;
     }
   }
 
@@ -410,9 +473,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      setState(() {});
-      _patientService.syncAllDataFromApi(forceRefresh: true);
+    if (state == AppLifecycleState.resumed) {
+      _isAppActive = true;
+      if (mounted) {
+        setState(() {});
+        unawaited(_syncDentistOperationalFeedsQuietly());
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppActive = false;
     }
   }
 
@@ -423,6 +494,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     _realtimeDebounceTimer?.cancel();
     _autoSyncTimer?.cancel();
     _idleAvailabilityTimer?.cancel();
+    unawaited(_disposeDentistRealtimeChannel());
     _patientSearchCtrl.dispose();
     _referralSearchCtrl.dispose();
     _referPatientNameCtrl.dispose();
@@ -463,6 +535,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   void _onServiceUpdate() {
+    final hydratedDocId = (_resolveCurrentDoctor()?.id ?? _patientService.currentDoctor?.id ?? '').trim();
+    if (RealtimeFilterHelper.isValidUuid(hydratedDocId) &&
+        _boundRealtimeDocId != hydratedDocId &&
+        !_realtimeInitInFlight) {
+      unawaited(_initDentistRealtime(forceRebind: true));
+    }
     if (_patientService.pendingReferralPatient != null) {
       _selectPatientForReferral(_patientService.pendingReferralPatient!);
       _patientService.clearPendingReferralPatient();
@@ -7564,10 +7642,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 child: doc.photoBytes != null && doc.photoBytes!.isNotEmpty
                     ? Image.memory(doc.photoBytes!, fit: BoxFit.cover)
                     : (doc.profileImageUrl != null && doc.profileImageUrl!.trim().isNotEmpty)
-                        ? Image.network(
-                            doc.profileImageUrl!.trim(),
+                        ? GsCachedNetworkImage(
+                            imageUrl: doc.profileImageUrl!.trim(),
                             fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => Center(
+                            cacheWidth: 160,
+                            cacheHeight: 160,
+                            errorWidget: Center(
                               child: Text(
                                 doc.name.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().isNotEmpty
                                     ? doc.name.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim()[0].toUpperCase()

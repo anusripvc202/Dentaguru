@@ -5,6 +5,7 @@ const { isCloudEnv } = require('../config/secrets');
 const supabaseStorageService = require('../services/supabaseStorageService');
 const { resolveStrictClinicScope } = require('../utils/clinicPatientAccessHelper');
 const { resolveCallerAccessContext } = require('../middleware/auth');
+const { parsePaginationParams, paginateArray } = require('../utils/paginationHelper');
 const {
     User,
     Clinic,
@@ -937,24 +938,22 @@ exports.getClinics = async (req, res) => {
             );
         }
 
-        const totalItems = formatted.length;
-        const hasPagination = page !== undefined || pageSize !== undefined || limit !== undefined;
-        let paginated = formatted;
-        let pagination = null;
-        if (hasPagination) {
-            const safePageSize = Math.min(100, Math.max(1, parseInt(pageSize || limit, 10) || 25));
-            const totalPages = Math.max(1, Math.ceil(totalItems / safePageSize));
-            const safePage = Math.min(Math.max(1, parseInt(page, 10) || 1), totalPages);
-            const start = (safePage - 1) * safePageSize;
-            paginated = formatted.slice(start, start + safePageSize);
-            pagination = { page: safePage, pageSize: safePageSize, totalItems, totalPages };
-        }
+        const pageParams = parsePaginationParams(
+            { page, limit: limit ?? pageSize },
+            { defaultLimit: 50, maxLimit: 100 }
+        );
+        const { items: paginated, pagination: pageMeta } = paginateArray(formatted, pageParams);
+        const pagination = {
+            ...pageMeta,
+            pageSize: pageMeta.limit,
+            totalItems: pageMeta.total,
+        };
 
         res.json({
             success: true,
             count: paginated.length,
-            totalCount: totalItems,
-            ...(pagination ? { pagination } : {}),
+            totalCount: pageMeta.total,
+            pagination,
             clinics: paginated
         });
     } catch (err) {
@@ -1632,31 +1631,24 @@ exports.getAllDentists = async (req, res) => {
                 );
         }
 
-        const totalMatched = formattedDentists.length;
-        const parsedLimit = rawLimit !== undefined && rawLimit !== '' ? parseInt(String(rawLimit), 10) : null;
-        const parsedPage = rawPage !== undefined && rawPage !== '' ? parseInt(String(rawPage), 10) : 1;
-        const validLimit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : null;
-        const validPage = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
-
-        let pagedDentists = formattedDentists;
-        let hasMore = false;
-        if (validLimit !== null) {
-            const startIdx = (validPage - 1) * validLimit;
-            pagedDentists = formattedDentists.slice(startIdx, startIdx + validLimit);
-            hasMore = startIdx + pagedDentists.length < totalMatched;
-        }
+        const pageParams = parsePaginationParams(
+            { page: rawPage, limit: rawLimit },
+            { defaultLimit: 50, maxLimit: 100 }
+        );
+        const { items: pagedDentists, pagination } = paginateArray(formattedDentists, pageParams);
 
         res.json({
             success: true,
             scope: isAdminCaller ? 'admin_all' : 'public_approved',
             isAdminView: isAdminCaller,
             count: pagedDentists.length,
-            total: totalMatched,
+            total: pagination.total,
             totalEligibleDoctors,
             pendingApprovalCount,
-            page: validPage,
-            limit: validLimit || totalMatched,
-            hasMore,
+            page: pagination.page,
+            limit: pagination.limit,
+            hasMore: pagination.hasMore,
+            pagination,
             dentists: pagedDentists,
             doctors: pagedDentists,
             availableLanguages

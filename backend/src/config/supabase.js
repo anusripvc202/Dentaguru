@@ -116,21 +116,50 @@ const initializeStorageBucket = async () => {
 };
 
 /**
- * Lightweight health check helper to test live Supabase PostgreSQL connectivity
+ * Lightweight health check helper to test live Supabase PostgreSQL connectivity.
+ * Bounded by a strict timeout so `/health` fails fast with HTTP 503 instead of hanging
+ * indefinitely when the upstream Supabase PostgreSQL instance is paused or saturated.
  */
-const checkSupabaseHealth = async () => {
+const checkSupabaseHealth = async (timeoutMs = 8000) => {
+    let timeoutHandle = null;
     try {
         if (!process.env.SUPABASE_URL || process.env.SUPABASE_URL.includes('placeholder')) {
             return { configured: false, status: 'unconfigured', message: 'SUPABASE_URL environment variable is not configured.' };
         }
-        const { error } = await supabaseAdmin.from('users').select('id', { count: 'exact', head: true });
+        const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 8000;
+        const probePromise = supabaseAdmin
+            .from('users')
+            .select('id', { count: 'exact', head: true });
+        const timeoutPromise = new Promise((_, reject) => {
+            timeoutHandle = setTimeout(() => {
+                const err = new Error(`Database connectivity check timed out after ${safeTimeoutMs}ms.`);
+                err.code = 'SUPABASE_HEALTH_TIMEOUT';
+                reject(err);
+            }, safeTimeoutMs);
+            if (typeof timeoutHandle.unref === 'function') {
+                timeoutHandle.unref();
+            }
+        });
+        const { error } = await Promise.race([probePromise, timeoutPromise]);
         if (error && !(error.code === 'PGRST205' || String(error.message || '').includes('public.users'))) {
             throw error;
         }
         return { configured: true, status: 'connected' };
     } catch (err) {
+        const isTimeout = err?.code === 'SUPABASE_HEALTH_TIMEOUT' ||
+            String(err?.message || '').toLowerCase().includes('timed out');
         console.error('Supabase health check failed:', err?.message || err);
-        return { configured: true, status: 'error', message: 'Database connectivity check failed.' };
+        return {
+            configured: true,
+            status: isTimeout ? 'timeout' : 'error',
+            message: isTimeout
+                ? 'Database connectivity check timed out.'
+                : 'Database connectivity check failed.',
+        };
+    } finally {
+        if (timeoutHandle) {
+            clearTimeout(timeoutHandle);
+        }
     }
 };
 

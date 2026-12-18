@@ -16,6 +16,7 @@ import '../models/doctor_availability.dart';
 import '../models/medical_specialty_model.dart';
 import '../models/specialty_clinical_config.dart';
 import '../utils/clinic_directions_helper.dart';
+import '../widgets/gs_cached_network_image.dart';
 
 /// Model representing a Doctor/Dentist registered in DentaGuru platform
 class DoctorModel {
@@ -8038,6 +8039,7 @@ class PatientProblemService extends ChangeNotifier {
         ? 'data:image/png;base64,${base64Encode(cachedPhoto)}'
         : effectiveImageUrl;
 
+    final previousPatientPhotoUrl = currentPatient.profileImageUrl;
     final apiRes = await _api.updatePatientProfileApi(
       patientId: effectiveId,
       name: cleanName,
@@ -8063,6 +8065,9 @@ class PatientProblemService extends ChangeNotifier {
         if (apiRes['code'] != null) 'code': apiRes['code'],
         'message': apiRes['message']?.toString() ?? 'Failed to save patient profile. Please try again.',
       };
+    }
+    if (photoPayload != null && photoPayload.isNotEmpty) {
+      GsImageCacheManager.evictImageUrl(previousPatientPhotoUrl);
     }
 
     final returnedUser = apiRes['user'] is Map
@@ -8231,6 +8236,7 @@ class PatientProblemService extends ChangeNotifier {
         ? city.trim()
         : currentPatient.city;
 
+    final previousPatientPhotoUrl = currentPatient.profileImageUrl;
     final apiRes = await _api.updatePatientProfileApi(
       patientId: existingPatientId,
       pincode: cleanPin,
@@ -8251,6 +8257,9 @@ class PatientProblemService extends ChangeNotifier {
         'success': false,
         'message': apiRes['message']?.toString() ?? 'Failed to save profile details.',
       };
+    }
+    if (photoData.isNotEmpty) {
+      GsImageCacheManager.evictImageUrl(previousPatientPhotoUrl);
     }
 
     updatePatientProfile(
@@ -13268,6 +13277,7 @@ class PatientProblemService extends ChangeNotifier {
         'profilePhoto': profileImageUrl.trim(),
     };
 
+    final previousDocPhotoUrl = baseDoc.profileImageUrl;
     final apiRes = await ApiService().updateDoctorProfileWithResult(doctorId, payload);
     if (apiRes['success'] != true) {
       return {
@@ -13291,6 +13301,12 @@ class PatientProblemService extends ChangeNotifier {
       if (parsed.bytes != null && parsed.bytes!.isNotEmpty) {
         resolvedPhotoBytes = parsed.bytes;
       }
+    }
+    if (removeProfilePhoto ||
+        (profilePhotoDataUri != null && profilePhotoDataUri.trim().isNotEmpty) ||
+        (resolvedImageUrl != null && resolvedImageUrl != previousDocPhotoUrl)) {
+      GsImageCacheManager.evictImageUrl(previousDocPhotoUrl);
+      GsImageCacheManager.evictImageUrl(resolvedImageUrl);
     }
 
     final nextSameFlag = useSameContactNumber ?? baseDoc.useSameContactNumber;

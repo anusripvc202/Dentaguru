@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/constants/permissions.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
@@ -805,13 +806,13 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                               fit: BoxFit.cover,
                             )
                           : (doc.profileImageUrl != null && doc.profileImageUrl!.trim().isNotEmpty)
-                              ? Image.network(
-                                  doc.profileImageUrl!.trim(),
+                              ? GsCachedNetworkImage(
                                   key: Key('doctor_profile_avatar_network_${doc.id}'),
+                                  imageUrl: doc.profileImageUrl!.trim(),
                                   width: 84,
                                   height: 84,
                                   fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => Container(
+                                  errorWidget: Container(
                                     width: 84,
                                     height: 84,
                                     decoration: const BoxDecoration(

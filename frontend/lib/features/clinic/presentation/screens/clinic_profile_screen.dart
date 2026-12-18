@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1176,10 +1177,11 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
                           ),
                           child: clinicCoverBytes != null
                               ? Image.memory(clinicCoverBytes, fit: BoxFit.cover)
-                              : Image.network(
-                                  clinicCoverUrl.trim(),
+                              : GsCachedNetworkImage(
+                                  imageUrl: clinicCoverUrl.trim(),
                                   fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => const Center(
+                                  cacheWidth: 800,
+                                  errorWidget: const Center(
                                     child: Icon(
                                       Icons.local_hospital_outlined,
                                       size: 32,

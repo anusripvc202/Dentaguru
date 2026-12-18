@@ -1,6 +1,7 @@
 const { supabaseAdmin } = require('../config/supabase');
 const { isCloudEnv } = require('../config/secrets');
 const { resolveCallerAccessContext } = require('../middleware/auth');
+const { parsePaginationParams, paginateArray } = require('../utils/paginationHelper');
 const {
     Appointment,
     AppointmentSlotLock,
@@ -1235,12 +1236,26 @@ exports.getAppointments = async (req, res) => {
             return sanitizeAppointmentDoctorForViewer(enriched, req);
         }));
 
+        const effectiveLimit = (Number.isFinite(Number(req.query.limit)) && Number(req.query.limit) > 0)
+            ? Math.min(Number(req.query.limit), 100)
+            : 50;
+        const effectivePage = Math.floor(safeOffset / effectiveLimit) + 1;
+        const totalPages = totalCount === 0 ? 0 : Math.ceil(totalCount / effectiveLimit);
+        const hasMore = safeOffset + enrichedList.length < totalCount;
+
         res.json({
             success: true,
             count: enrichedList.length,
             totalCount,
             offset: safeOffset,
-            hasMore: safeOffset + enrichedList.length < totalCount,
+            hasMore,
+            pagination: {
+                page: effectivePage,
+                limit: effectiveLimit,
+                total: totalCount,
+                totalPages,
+                hasMore,
+            },
             appointments: enrichedList
         });
     } catch (err) {
@@ -2996,12 +3011,16 @@ exports.getNotifications = async (req, res) => {
             assignedDistrictNames,
         });
         const unreadCount = list.filter(n => !n.read).length;
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: pagedNotifications, pagination } = paginateArray(list, pageParams);
 
         res.json({
             success: true,
-            count: list.length,
+            count: pagedNotifications.length,
+            totalCount: pagination.total,
             unreadCount,
-            notifications: list
+            pagination,
+            notifications: pagedNotifications
         });
     } catch (err) {
         console.error('Get Notifications Error:', err.message);

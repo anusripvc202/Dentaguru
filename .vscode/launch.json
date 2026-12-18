@@ -1,0 +1,39 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "GS HEALTH Web (Chrome + Staging Backend)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "frontend",
+      "program": "lib/main.dart",
+      "deviceId": "chrome",
+      "args": [
+        "--web-port=5173",
+        "--dart-define-from-file=.dart_tool/staging_dart_defines.json"
+      ]
+    },
+    {
+      "name": "GS HEALTH App (Active Device + Staging Backend)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "frontend",
+      "program": "lib/main.dart",
+      "args": [
+        "--dart-define-from-file=.dart_tool/staging_dart_defines.json"
+      ]
+    },
+    {
+      "name": "GS HEALTH Web (Chrome + Local Backend)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "frontend",
+      "program": "lib/main.dart",
+      "deviceId": "chrome",
+      "preLaunchTask": "Start Local OTP Backend",
+      "args": [
+        "--dart-define-from-file=.dart_tool/dev_dart_defines.json"
+      ]
+    }
+  ]
+}

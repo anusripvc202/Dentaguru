@@ -167,7 +167,7 @@ class AdminWebMetricsService extends ChangeNotifier {
       return Future.value(_snapshot);
     }
 
-    final future = _runRefresh();
+    final future = _runRefresh(force: force);
     _inFlight = future;
     future.whenComplete(() {
       if (identical(_inFlight, future)) {
@@ -177,14 +177,14 @@ class AdminWebMetricsService extends ChangeNotifier {
     return future;
   }
 
-  Future<AdminWebMetricsSnapshot?> _runRefresh() async {
+  Future<AdminWebMetricsSnapshot?> _runRefresh({bool force = false}) async {
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
 
     try {
       final res = await AdminWebSessionGuard().executeAuthenticatedCall(
-        _fetchMetricsRaw,
+        () => _fetchMetricsRaw(forceRefresh: force),
       );
 
       if (res['success'] == true) {
@@ -212,7 +212,7 @@ class AdminWebMetricsService extends ChangeNotifier {
     }
   }
 
-  Future<Map<String, dynamic>> _fetchMetricsRaw() async {
+  Future<Map<String, dynamic>> _fetchMetricsRaw({bool forceRefresh = false}) async {
     final override = debugFetchMetricsOverride;
     if (override != null) {
       return override();
@@ -228,7 +228,9 @@ class AdminWebMetricsService extends ChangeNotifier {
       };
     }
 
-    final uri = Uri.parse('${ApiConstants.baseUrl}/admin/dashboard-metrics');
+    final uri = Uri.parse(
+      '${ApiConstants.baseUrl}/admin/dashboard-metrics${forceRefresh ? '?refresh=true' : ''}',
+    );
     final response = await http.get(
       uri,
       headers: {

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -454,11 +455,13 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                           fit: BoxFit.cover,
                                         )
                                       : hasExistingUrl
-                                          ? Image.network(
-                                              doc.profileImageUrl!.trim(),
+                                          ? GsCachedNetworkImage(
                                               key: const Key('edit_doctor_photo_preview_network'),
+                                              imageUrl: doc.profileImageUrl!.trim(),
                                               fit: BoxFit.cover,
-                                              errorBuilder: (_, __, ___) => const Icon(
+                                              cacheWidth: 240,
+                                              cacheHeight: 240,
+                                              errorWidget: const Icon(
                                                 Icons.person_rounded,
                                                 size: 34,
                                                 color: AppTheme.gsNavy,
@@ -1383,11 +1386,13 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                       fit: BoxFit.cover,
                                     )
                                   : (doc.profileImageUrl != null && doc.profileImageUrl!.trim().isNotEmpty)
-                                      ? Image.network(
-                                          doc.profileImageUrl!.trim(),
+                                      ? GsCachedNetworkImage(
                                           key: const Key('doctor_own_profile_avatar_network'),
+                                          imageUrl: doc.profileImageUrl!.trim(),
                                           fit: BoxFit.cover,
-                                          errorBuilder: (_, __, ___) => const Center(
+                                          cacheWidth: 240,
+                                          cacheHeight: 240,
+                                          errorWidget: const Center(
                                             child: Icon(
                                               Icons.person_rounded,
                                               color: Colors.white,

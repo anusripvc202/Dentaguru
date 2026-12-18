@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'gs_cached_network_image.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/referral_model.dart';
@@ -1180,10 +1181,10 @@ class _ReferralAttachmentsSectionState extends State<_ReferralAttachmentsSection
                     maxHeight: MediaQuery.of(dCtx).size.height * 0.65,
                   ),
                   child: InteractiveViewer(
-                    child: Image.network(
-                      signedUrl,
+                    child: GsCachedNetworkImage(
+                      imageUrl: signedUrl,
                       fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => const Padding(
+                      errorWidget: const Padding(
                         padding: EdgeInsets.all(24),
                         child: Text(
                           'Unable to preview this image.',

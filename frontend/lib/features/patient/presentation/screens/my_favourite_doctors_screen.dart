@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -387,12 +388,12 @@ class _MyFavouriteDoctorsScreenState extends State<MyFavouriteDoctorsScreen> {
                         )
                       : (doc.profileImageUrl != null &&
                               doc.profileImageUrl!.trim().isNotEmpty)
-                          ? Image.network(
-                              doc.profileImageUrl!.trim(),
+                          ? GsCachedNetworkImage(
+                              imageUrl: doc.profileImageUrl!.trim(),
                               width: 48,
                               height: 48,
                               fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => Text(
+                              errorWidget: Text(
                                 initial,
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w800,

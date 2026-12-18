@@ -108,6 +108,7 @@ const corsOptions = {
     maxAge: 600
 };
 const crypto = require('crypto');
+const { shouldLogHttpRequest } = require('./utils/logger');
 
 // Safe structured request logger with correlation ID (runs before body parsers so even 400/413 carry X-Request-Id)
 app.use((req, res, next) => {
@@ -120,7 +121,17 @@ app.use((req, res, next) => {
         if (process.env.NODE_ENV === 'test') return;
         const durationMs = Date.now() - startedAt;
         const cleanPath = (req.originalUrl || req.url || '').split('?')[0];
-        console.log(`[HTTP] [${req.id}] ${req.method} ${cleanPath} -> ${res.statusCode} (${durationMs}ms)`);
+        if (!shouldLogHttpRequest({ method: req.method, path: cleanPath, statusCode: res.statusCode })) {
+            return;
+        }
+        const line = `[HTTP] [${req.id}] ${req.method} ${cleanPath} -> ${res.statusCode} (${durationMs}ms)`;
+        if (res.statusCode >= 500) {
+            console.error(line);
+        } else if (res.statusCode >= 400) {
+            console.warn(line);
+        } else {
+            console.log(line);
+        }
     });
     next();
 });
@@ -312,9 +323,41 @@ app.use('/api/v1', apiRoutes);
 const { isPostgresConnected, isConnected } = require('./config/db');
 const { checkSupabaseHealth } = require('./config/supabase');
 
-// Health check endpoint with live Supabase PostgreSQL diagnostic status (returns HTTP 503 when unhealthy)
+const HEALTH_CACHE_TTL_MS = 60 * 1000; // 60s cache for healthy probes (cuts 24/7 Render /health DB queries by ~98%)
+const HEALTH_UNHEALTHY_CACHE_TTL_MS = 10 * 1000; // 10s cache for unhealthy/timeout probes to detect recovery promptly without hammering DB
+let _healthCacheEntry = null;
+let _healthProbeInFlight = null;
+
+async function getCachedSupabaseHealth({ forceRefresh = false } = {}) {
+    const now = Date.now();
+    if (!forceRefresh && _healthCacheEntry && now < _healthCacheEntry.expiresAt) {
+        return { ..._healthCacheEntry.value, cached: true };
+    }
+    if (_healthProbeInFlight) {
+        return _healthProbeInFlight;
+    }
+    _healthProbeInFlight = (async () => {
+        try {
+            const result = await checkSupabaseHealth();
+            const ttl = result && result.status === 'connected'
+                ? HEALTH_CACHE_TTL_MS
+                : HEALTH_UNHEALTHY_CACHE_TTL_MS;
+            _healthCacheEntry = {
+                value: result,
+                expiresAt: Date.now() + ttl,
+            };
+            return { ...result, cached: false };
+        } finally {
+            _healthProbeInFlight = null;
+        }
+    })();
+    return _healthProbeInFlight;
+}
+
+// Health check endpoint with 60s cached Supabase PostgreSQL diagnostic status (returns HTTP 503 when unhealthy)
 app.get('/health', async (req, res) => {
-    const supabaseHealth = await checkSupabaseHealth();
+    const forceRefresh = String(req.query?.refresh || '').trim().toLowerCase() === 'true';
+    const supabaseHealth = await getCachedSupabaseHealth({ forceRefresh });
     const dbHealthy = supabaseHealth.status === 'connected';
     const postgresStatus = (isPostgresConnected() || dbHealthy) ? 'connected' : 'disconnected';
 
@@ -395,5 +438,9 @@ app.isLoopbackOrigin = isLoopbackOrigin;
 app.isLoopbackIp = isLoopbackIp;
 app.isAuthApiPath = isAuthApiPath;
 app.buildRateLimitConfig = buildRateLimitConfig;
+app.resetHealthCache = () => {
+    _healthCacheEntry = null;
+    _healthProbeInFlight = null;
+};
 
 module.exports = app;

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -230,38 +231,46 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               SessionService().currentSession?.userId ??
               _patientService.currentPatient.id)
           .trim();
-      final channelName = 'patient_dashboard_${uid.isNotEmpty ? uid : 'anon'}_${DateTime.now().millisecondsSinceEpoch}';
-      final notifFilter = uid.isNotEmpty
-          ? PostgresChangeFilter(
-              type: PostgresChangeFilterType.eq,
-              column: 'recipient_id',
-              value: uid,
-            )
-          : null;
+      if (uid.isEmpty) return;
+      final channelName = 'patient_dashboard_${uid}_${DateTime.now().millisecondsSinceEpoch}';
+      final patientFilter = PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'patient_id',
+        value: uid,
+      );
+      final notifFilter = PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'recipient_id',
+        value: uid,
+      );
       _realtimeChannel = client
           .channel(channelName)
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'appointments',
+            filter: patientFilter,
             callback: (_) => _scheduleRealtimeRefresh('appointments'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'medical_records',
+            filter: patientFilter,
             callback: (_) => _scheduleRealtimeRefresh('medical_records'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'referrals',
+            filter: patientFilter,
             callback: (_) => _scheduleRealtimeRefresh('referrals'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'patient_problem_requests',
+            filter: patientFilter,
             callback: (_) => _scheduleRealtimeRefresh('patient_problem_requests'),
           )
           .onPostgresChanges(
@@ -270,12 +279,6 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             table: 'notifications',
             filter: notifFilter,
             callback: (_) => _scheduleRealtimeRefresh('notifications'),
-          )
-          .onPostgresChanges(
-            event: PostgresChangeEvent.all,
-            schema: 'public',
-            table: 'dentists',
-            callback: (_) => _scheduleRealtimeRefresh('dentists'),
           )
           .subscribe((status, err) {
             if (status == RealtimeSubscribeStatus.channelError ||
@@ -291,7 +294,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               _realtimeReconnectTimer?.cancel();
               if (wasDisconnected && mounted) {
                 unawaited(_patientService.syncNotificationsFromApi(role: 'Patient', userId: uid));
-                unawaited(_patientService.syncAllDataFromApi(forceRefresh: true));
+                unawaited(_patientService.syncAppointmentsFromApi());
+                unawaited(_patientService.syncProblemRequestsFromApi());
               }
             }
           });
@@ -319,7 +323,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       await _subscribePatientRealtime(userIdOverride: uid);
     }
     if (mounted) {
-      unawaited(_patientService.syncAllDataFromApi(forceRefresh: true));
+      unawaited(_patientService.syncAppointmentsFromApi());
+      unawaited(_patientService.syncProblemRequestsFromApi());
     }
   }
 
@@ -1198,12 +1203,12 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               : (patient.profileImageUrl != null &&
                                       patient.profileImageUrl!.trim().isNotEmpty)
                                   ? ClipOval(
-                                      child: Image.network(
-                                        patient.profileImageUrl!,
+                                      child: GsCachedNetworkImage(
+                                        imageUrl: patient.profileImageUrl!,
                                         width: 40,
                                         height: 40,
                                         fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) => const Icon(
+                                        errorWidget: const Icon(
                                           Icons.person_outline_rounded,
                                           color: AppTheme.gsNavy,
                                           size: 24,
@@ -4040,12 +4045,12 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                 )
                               : (doctorPhotoUrl != null && doctorPhotoUrl.trim().isNotEmpty)
                                   ? ClipOval(
-                                      child: Image.network(
-                                        doctorPhotoUrl.trim(),
+                                      child: GsCachedNetworkImage(
+                                        imageUrl: doctorPhotoUrl.trim(),
                                         width: 40,
                                         height: 40,
                                         fit: BoxFit.cover,
-                                        errorBuilder: (_, __, ___) => Center(
+                                        errorWidget: Center(
                                           child: Text(
                                             doctorName.replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '').trim().isNotEmpty
                                                 ? doctorName.replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '').trim()[0].toUpperCase()
@@ -8283,8 +8288,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                 } else if (signedUrl.isNotEmpty) {
                                   return ClipRRect(
                                     borderRadius: BorderRadius.circular(14),
-                                    child: Image.network(
-                                      signedUrl,
+                                    child: GsCachedNetworkImage(
+                                      imageUrl: signedUrl,
                                       height: 240,
                                       width: double.infinity,
                                       fit: BoxFit.contain,

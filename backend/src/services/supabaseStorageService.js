@@ -21,6 +21,7 @@ class SupabaseStorageService {
                 .from(bucket)
                 .upload(fileName, fileBuffer, {
                     contentType: mimeType,
+                    cacheControl: '86400',
                     upsert: true
                 });
 
@@ -69,7 +70,8 @@ class SupabaseStorageService {
     }
 
     /**
-     * Upload a private file (e.g. verification certificates) WITHOUT exposing a public URL.
+     * Upload a private file (e.g. verification certificates, medical reports) WITHOUT exposing a public URL.
+     * Uses conservative private cacheControl ('0' -> max-age=0) separate from public image uploads ('86400').
      * Falls back to defaultBucket under a private prefix if the dedicated private bucket does not exist yet.
      */
     async uploadPrivateFile(fileBuffer, fileName, mimeType, bucket = 'verification-certificates') {
@@ -79,6 +81,7 @@ class SupabaseStorageService {
                 .from(targetBucket)
                 .upload(fileName, fileBuffer, {
                     contentType: mimeType,
+                    cacheControl: '0',
                     upsert: true
                 });
 
@@ -90,6 +93,7 @@ class SupabaseStorageService {
                         .from(this.defaultBucket)
                         .upload(fallbackPath, fileBuffer, {
                             contentType: mimeType,
+                            cacheControl: '0',
                             upsert: true
                         });
                     if (fb.error) throw fb.error;

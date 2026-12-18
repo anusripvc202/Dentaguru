@@ -83,6 +83,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   Timer? _liveCalendarClockTimer;
   RealtimeChannel? _realtimeChannel;
   bool _isBackgroundSyncing = false;
+  bool _isAppActive = true;
+  bool _adminRealtimeConnected = false;
 
   late AnimationController _entryController;
   late AnimationController _pulseController;
@@ -98,9 +100,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     _problemService.setAdminMode(true);
     _refreshOverviewData();
 
-    // ⏱️ Auto-sync timer: polls cleanly without overlapping in-flight requests
-    _autoSyncTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
-      if (!mounted || _isBackgroundSyncing) return;
+    // ⏱️ Fallback auto-sync timer (90s) — paused when inactive/backgrounded or while Supabase Realtime is connected
+    _autoSyncTimer = Timer.periodic(const Duration(seconds: 90), (_) async {
+      if (!mounted || !_isAppActive || _adminRealtimeConnected || _isBackgroundSyncing) return;
       _isBackgroundSyncing = true;
       try {
         await Future.wait([
@@ -113,11 +115,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       }
     });
 
-    // 🕒 Live 30-second clock & schedule recalculation timer for Current / Next Patient
+    // 🕒 Live 30-second local clock tick for Current / Next Patient countdown (only queries DB when Realtime is disconnected)
     _liveCalendarClockTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
-      if (!mounted) return;
+      if (!mounted || !_isAppActive) return;
       setState(() {});
-      await _syncLiveAppointmentsAndScheduleQuietly();
+      if (!_adminRealtimeConnected) {
+        await _syncLiveAppointmentsAndScheduleQuietly();
+      }
     });
 
     // ⚡ Supabase Realtime Postgres Changes listener for instant multi-device sync
@@ -219,12 +223,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             if (status == RealtimeSubscribeStatus.channelError ||
                 status == RealtimeSubscribeStatus.timedOut ||
                 status == RealtimeSubscribeStatus.closed) {
+              _adminRealtimeConnected = false;
               _adminRealtimeDisconnected = true;
               debugPrint('⚠️ Admin Realtime status: $status ($err)');
-            } else if (status == RealtimeSubscribeStatus.subscribed && _adminRealtimeDisconnected) {
+            } else if (status == RealtimeSubscribeStatus.subscribed) {
+              final wasDisconnected = _adminRealtimeDisconnected;
+              _adminRealtimeConnected = true;
               _adminRealtimeDisconnected = false;
-              if (mounted) {
-                _problemService.syncAllDataFromApi(forceRefresh: true);
+              if (wasDisconnected && mounted) {
+                unawaited(Future.wait([
+                  _problemService.syncProblemRequestsFromApi(),
+                  _problemService.syncAdminReferralsFromApi(),
+                  _problemService.syncNotificationsFromApi(role: 'Admin'),
+                  _syncLiveAppointmentsAndScheduleQuietly(),
+                ]));
                 if (_isAdminWebPortal) {
                   _adminWebMetrics.scheduleDebouncedRefresh(force: true);
                 }
@@ -250,15 +262,23 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      setState(() {});
-      _syncLiveAppointmentsAndScheduleQuietly();
-      if (_isAdminWebPortal) {
-        _adminWebMetrics.scheduleDebouncedRefresh(
-          delay: const Duration(milliseconds: 250),
-          force: true,
-        );
+    if (state == AppLifecycleState.resumed) {
+      _isAppActive = true;
+      if (mounted) {
+        setState(() {});
+        _syncLiveAppointmentsAndScheduleQuietly();
+        if (_isAdminWebPortal) {
+          _adminWebMetrics.scheduleDebouncedRefresh(
+            delay: const Duration(milliseconds: 250),
+            force: true,
+          );
+        }
       }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isAppActive = false;
     }
   }
 

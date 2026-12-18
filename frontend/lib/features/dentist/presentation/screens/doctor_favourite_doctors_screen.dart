@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
@@ -793,10 +794,12 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
       child: hasBytes
           ? Image.memory(doc.photoBytes!, fit: BoxFit.cover)
           : (hasUrl
-              ? Image.network(
-                  doc.profileImageUrl!.trim(),
+              ? GsCachedNetworkImage(
+                  imageUrl: doc.profileImageUrl!.trim(),
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => _buildInitialsAvatar(doc),
+                  cacheWidth: 160,
+                  cacheHeight: 160,
+                  errorWidget: _buildInitialsAvatar(doc),
                 )
               : _buildInitialsAvatar(doc)),
     );

@@ -18,6 +18,7 @@ const {
 const { isCloudEnv } = require('../config/secrets');
 const { sendPushNotification } = require('../services/notificationService');
 const { resolveCallerAccessContext } = require('../middleware/auth');
+const { parsePaginationParams, paginateArray } = require('../utils/paginationHelper');
 const {
     sendNewReferralWhatsApp,
     sendReferralAcceptedWhatsApp,
@@ -2509,16 +2510,14 @@ exports.getDoctorReferrals = async (req, res) => {
             return tB - tA;
         });
 
-        const totalCount = populated.length;
-        const rawLimit = parseInt(req.query?.limit, 10);
-        const resultReferrals = (Number.isFinite(rawLimit) && rawLimit > 0)
-            ? populated.slice(0, rawLimit)
-            : populated;
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: resultReferrals, pagination } = paginateArray(populated, pageParams);
 
         return res.status(200).json({
             success: true,
             count: resultReferrals.length,
-            totalCount,
+            totalCount: pagination.total,
+            pagination,
             doctorId: dentistId || userId || caller.id,
             referrals: resultReferrals
         });
@@ -2724,10 +2723,15 @@ exports.getReferralsForReferredPatient = async (req, res) => {
             if (item && !isReferralForDeletedAccount(item)) populated.push(item);
         }
 
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: pagedReferrals, pagination } = paginateArray(populated, pageParams);
+
         return res.status(200).json({
             success: true,
-            count: populated.length,
-            referrals: populated
+            count: pagedReferrals.length,
+            totalCount: pagination.total,
+            pagination,
+            referrals: pagedReferrals
         });
     } catch (err) {
         console.error('❌ Error fetching referred patient referrals:', err);
@@ -3782,20 +3786,14 @@ exports.getAllReferralsAdmin = async (req, res) => {
             return tB - tA;
         });
 
-        const totalCount = populatedList.length;
-        const rawLimit = parseInt(req.query.limit, 10);
-        const rawPage = parseInt(req.query.page, 10);
-        let resultReferrals = populatedList;
-        if (Number.isFinite(rawLimit) && rawLimit > 0) {
-            const page = (Number.isFinite(rawPage) && rawPage > 0) ? rawPage : 1;
-            const start = (page - 1) * rawLimit;
-            resultReferrals = populatedList.slice(start, start + rawLimit);
-        }
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: resultReferrals, pagination } = paginateArray(populatedList, pageParams);
 
         return res.status(200).json({
             success: true,
             count: resultReferrals.length,
-            totalCount,
+            totalCount: pagination.total,
+            pagination,
             referrals: resultReferrals
         });
     } catch (err) {

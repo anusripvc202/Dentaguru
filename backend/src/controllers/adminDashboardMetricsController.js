@@ -83,8 +83,27 @@ function isRequestAwaitingDoctor(reqRow) {
     );
 }
 
+const METRICS_TABLE_COLUMNS = {
+    users: 'id, role, status, city, state, pincode, district, district_id, created_at',
+    dentists: 'id, user_id, clinic_id, speciality, verification_status, availability_status, status, city, state, pincode, district, district_id, created_at',
+    clinics: 'id, user_id, clinic_name, status, verification_status, city, state, pincode, district, district_id, created_at',
+    appointments: 'id, patient_id, dentist_id, clinic_id, status, appointment_date, created_at',
+    referrals: 'id, patient_id, referring_doctor_id, referred_doctor_id, referring_clinic_id, referred_clinic_id, status, district_id, created_at',
+    patient_problem_requests: 'id, patient_id, suggested_dentist_id, assigned_doctor_id, status, district, district_id, created_at',
+    districts: 'id, name, state, is_active, created_at',
+    patient_assignment_history: 'id, patient_id, dentist_id, request_id, status, district, district_id, created_at',
+};
+
 async function fetchAllTableRows(client, tableName, { optional = false } = {}) {
-    const { data, error } = await client.from(tableName).select('*');
+    const projectedCols = METRICS_TABLE_COLUMNS[tableName];
+    let { data, error } = await client.from(tableName).select(projectedCols || '*');
+    // Safe fallback if a staging table is missing an optional projected column
+    if (error && projectedCols) {
+        const errMsg = String(error.message || '').toLowerCase();
+        if (errMsg.includes('column') || error.code === '42703' || error.code === 'PGRST204') {
+            ({ data, error } = await client.from(tableName).select('*'));
+        }
+    }
     if (error) {
         const msg = String(error.message || '').toLowerCase();
         if (optional && (msg.includes('does not exist') || msg.includes('could not find') || error.code === '42P01')) {

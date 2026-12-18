@@ -11,6 +11,7 @@ const {
 const supabaseStorageService = require('../services/supabaseStorageService');
 const { resolveCallerAccessContext } = require('../middleware/auth');
 const { isPatientAuthorizedForDoctor } = require('../utils/doctorPatientAccessHelper');
+const { parsePaginationParams, paginateArray } = require('../utils/paginationHelper');
 
 function normalizeCallerRole(role) {
     return String(role || '').trim().toLowerCase();
@@ -64,7 +65,7 @@ function parseRecordNotes(r) {
     }
 }
 
-function formatRecord(r) {
+function formatRecord(r, { listView = false } = {}) {
     const parsedNotes = parseRecordNotes(r);
     const patientObj = r.patient && typeof r.patient === 'object' ? r.patient : {};
     const storageKey = parsedNotes.storageKey ||
@@ -82,6 +83,19 @@ function formatRecord(r) {
     const description = parsedNotes.description !== undefined
         ? parsedNotes.description
         : (parsedNotes.subtitle || '');
+
+    const isInlineDataUri = (val) => typeof val === 'string' && val.trim().toLowerCase().startsWith('data:');
+    const rawAttachments = Array.isArray(parsedNotes.attachments)
+        ? parsedNotes.attachments
+        : [
+            ...(Array.isArray(r.xray_urls) ? r.xray_urls : []),
+            ...(Array.isArray(r.lab_report_urls) ? r.lab_report_urls : [])
+        ].filter(Boolean);
+    const hasInlineDocument = isInlineDataUri(storageKey) || rawAttachments.some(isInlineDataUri);
+    const safeStorageKey = (listView && isInlineDataUri(storageKey)) ? '' : storageKey;
+    const safeAttachments = listView
+        ? rawAttachments.filter((a) => !isInlineDataUri(a))
+        : rawAttachments;
 
     return {
         id: r.id,
@@ -101,12 +115,7 @@ function formatRecord(r) {
         treatment: parsedNotes.treatment || parsedNotes.treatmentPlan || parsedNotes.treatmentNotes || '',
         treatmentPlan: parsedNotes.treatmentPlan || parsedNotes.treatment || '',
         treatmentNotes: parsedNotes.treatmentNotes || parsedNotes.description || '',
-        attachments: Array.isArray(parsedNotes.attachments)
-            ? parsedNotes.attachments
-            : [
-                ...(Array.isArray(r.xray_urls) ? r.xray_urls : []),
-                ...(Array.isArray(r.lab_report_urls) ? r.lab_report_urls : [])
-            ].filter(Boolean),
+        attachments: safeAttachments,
         clinicalSections: parsedNotes.clinicalSections && typeof parsedNotes.clinicalSections === 'object' ? parsedNotes.clinicalSections : {},
         followUpDate: parsedNotes.followUpDate || '',
         instructions: parsedNotes.instructions || '',
@@ -124,11 +133,12 @@ function formatRecord(r) {
         fileType: (parsedNotes.fileType || '').toString().toUpperCase(),
         mimeType: parsedNotes.mimeType || '',
         fileSize: Number(parsedNotes.fileSize || 0),
-        storageKey,
+        storageKey: safeStorageKey,
         storageProvider: parsedNotes.storageProvider || 'supabase',
+        ...(listView && hasInlineDocument ? { hasInlineDocument: true, requiresDetailFetch: true } : {}),
         sharedWith: Array.isArray(parsedNotes.sharedWith) ? parsedNotes.sharedWith : [],
         sharedWithClinics: Array.isArray(parsedNotes.sharedWithClinics) ? parsedNotes.sharedWithClinics : [],
-        shareAuditLog: Array.isArray(parsedNotes.shareAuditLog) ? parsedNotes.shareAuditLog : [],
+        shareAuditLog: listView ? [] : (Array.isArray(parsedNotes.shareAuditLog) ? parsedNotes.shareAuditLog : []),
         date: parsedNotes.uploadedAt || r.created_at,
         uploadedAt: parsedNotes.uploadedAt || r.created_at,
         updatedAt: parsedNotes.updatedAt || r.updated_at || r.created_at,
@@ -411,12 +421,16 @@ exports.getPatientRecords = async (req, res) => {
         }
 
         const records = await MedicalRecord.find({ patient_id: resolvedTargetUuid || patientId });
-        const formatted = records.map(formatRecord);
+        const formatted = records.map((rec) => formatRecord(rec, { listView: true }));
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: pagedRecords, pagination } = paginateArray(formatted, pageParams);
 
         return res.json({
             success: true,
-            count: formatted.length,
-            records: formatted
+            count: pagedRecords.length,
+            totalCount: pagination.total,
+            pagination,
+            records: pagedRecords
         });
     } catch (err) {
         console.error('Get Medical Records Error:', err.message);
@@ -470,13 +484,17 @@ exports.getSharedRecordsForDoctor = async (req, res) => {
 
         const allRecords = await MedicalRecord.find(query);
         const sharedRecords = allRecords
-            .map(formatRecord)
+            .map((rec) => formatRecord(rec, { listView: true }))
             .filter(rec => isDoctorAuthorizedForRecord(rec, docIdSet));
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: pagedShared, pagination } = paginateArray(sharedRecords, pageParams);
 
         return res.json({
             success: true,
-            count: sharedRecords.length,
-            records: sharedRecords
+            count: pagedShared.length,
+            totalCount: pagination.total,
+            pagination,
+            records: pagedShared
         });
     } catch (err) {
         console.error('Get Shared Records For Doctor Error:', err.message);
@@ -1584,12 +1602,15 @@ exports.getSharedRecordsForClinic = async (req, res) => {
 
         const allRecords = await MedicalRecord.find(query);
         const authorized = allRecords
-            .map(formatRecord)
+            .map((rec) => formatRecord(rec, { listView: true }))
             .filter(rec => isClinicAuthorizedForRecord(rec, clinicIdSet));
 
-        // Enrich patientName from User if missing
+        const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
+        const { items: pagedAuthorized, pagination } = paginateArray(authorized, pageParams);
+
+        // Enrich patientName from User only for the current page
         const enriched = [];
-        for (const rec of authorized) {
+        for (const rec of pagedAuthorized) {
             const sanitized = sanitizeRecordForClinicViewer(rec, clinicIdSet);
             if ((!sanitized.patientName || sanitized.patientName === 'Patient') && sanitized.patientId) {
                 const pUser = await User.findById(sanitized.patientId).catch(() => null);
@@ -1603,6 +1624,8 @@ exports.getSharedRecordsForClinic = async (req, res) => {
         return res.json({
             success: true,
             count: enriched.length,
+            totalCount: pagination.total,
+            pagination,
             records: enriched
         });
     } catch (err) {
