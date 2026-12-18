@@ -2309,7 +2309,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         return 'System Settings';
       case 9:
         return 'Coordinator Management';
-        return 'Coordinator Management & Permissions';
       case 10:
         return 'Patient-Doctor Chats';
       case 11:
