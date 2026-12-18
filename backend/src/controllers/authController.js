@@ -4,6 +4,7 @@ const { supabase, supabaseAdmin } = require('../config/supabase');
 const { User, Dentist, Clinic, ClinicDoctor, Referral, Notification, PatientProblemRequest, Appointment, MedicalRecord, PatientAssignmentHistory, AppointmentStatusHistory, DentistSuggestion, District, SubAdminDistrict, comparePassword, getDefaultQualificationForSpecialty, resolveMedicalSpecialtyRecord, resolveClinicDepartmentsSelection, isDoctorRecordAvailable, extractDoctorLanguages, canonicalPhone10 } = require('../models/Schemas');
 const { resolveCallerAccessContext } = require('../middleware/auth');
 const admin = require('firebase-admin');
+const https = require('https');
 const { sendOtpEmail } = require('../services/emailService');
 const { sendRealSmsOtp, normalizePhoneNumber } = require('../services/smsService');
 const { isCloudEnv, getJwtSecret, getRefreshSecret, isAuthorizedStagingOtpRequest, isAuthorizedStagingAdminWebOrigin } = require('../config/secrets');
@@ -4044,6 +4045,111 @@ async function verifyStoredOtp(identifier, code) {
     return otpStoreService.verifyOtp(identifier, code);
 }
 
+let msg91VerifyAccessTokenOverride = null;
+
+/**
+ * Verify a JWT access token returned by the MSG91 OTP Widget on the server.
+ * Reads MSG91_AUTHKEY (or legacy MSG91_AUTH_KEY) from server env only.
+ */
+async function verifyMsg91WidgetAccessToken(accessToken, { expectedPhone = '', expectedEmail = '' } = {}) {
+    const cleanToken = String(accessToken || '').trim();
+    if (!cleanToken) {
+        return { valid: false, status: 400, message: 'Missing MSG91 verification access token.' };
+    }
+
+    const authkey = (process.env.MSG91_AUTHKEY || process.env.MSG91_AUTH_KEY || '').trim();
+    if (!authkey) {
+        return { valid: false, status: 500, message: 'MSG91_AUTHKEY is not configured on the server.' };
+    }
+
+    let httpRes;
+    if (typeof msg91VerifyAccessTokenOverride === 'function') {
+        httpRes = await msg91VerifyAccessTokenOverride({ authkey, accessToken: cleanToken });
+    } else {
+        const postBody = JSON.stringify({
+            authkey,
+            'access-token': cleanToken,
+        });
+        httpRes = await new Promise((resolve) => {
+            const req = https.request(
+                {
+                    hostname: 'control.msg91.com',
+                    path: '/api/v5/widget/verifyAccessToken',
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'Content-Length': Buffer.byteLength(postBody),
+                    },
+                    timeout: 15000,
+                },
+                (res) => {
+                    let raw = '';
+                    res.on('data', (chunk) => { raw += chunk; });
+                    res.on('end', () => {
+                        let parsed = null;
+                        try { parsed = JSON.parse(raw); } catch (_) {}
+                        resolve({
+                            ok: res.statusCode >= 200 && res.statusCode < 300,
+                            statusCode: res.statusCode,
+                            data: parsed || {},
+                        });
+                    });
+                }
+            );
+            req.on('timeout', () => {
+                req.destroy(new Error('MSG91 verifyAccessToken request timed out.'));
+            });
+            req.on('error', (err) => {
+                resolve({ ok: false, statusCode: 502, data: { type: 'error', message: err.message } });
+            });
+            req.write(postBody);
+            req.end();
+        });
+    }
+
+    const data = httpRes?.data || {};
+    const typeLower = String(data.type || '').trim().toLowerCase();
+    if (!httpRes?.ok || typeLower !== 'success') {
+        return {
+            valid: false,
+            status: 401,
+            message: String(data.message || 'MSG91 verification token is invalid or expired.'),
+        };
+    }
+
+    const rawVerifiedMsg = String(
+        data.message || data.identifier || data.data?.mobile || data.data?.email || ''
+    ).trim();
+
+    if (expectedPhone) {
+        const expected10 = canonicalPhone10(expectedPhone);
+        const verified10 = canonicalPhone10(rawVerifiedMsg);
+        if (expected10 && verified10 && expected10 !== verified10) {
+            return {
+                valid: false,
+                status: 401,
+                message: 'Verified mobile number does not match the requested login number.',
+            };
+        }
+    }
+    if (expectedEmail && rawVerifiedMsg.includes('@')) {
+        if (rawVerifiedMsg.toLowerCase() !== String(expectedEmail).trim().toLowerCase()) {
+            return {
+                valid: false,
+                status: 401,
+                message: 'Verified email does not match the requested email.',
+            };
+        }
+    }
+
+    return {
+        valid: true,
+        verifiedIdentifier: rawVerifiedMsg,
+        data,
+    };
+}
+
 /**
  * Resolve a collision-free email for auto-created Patient stubs before consuming an OTP challenge.
  * If another user (for example an Admin whose mobile was changed) still holds `user_<phone>@dentaguru.internal`,
@@ -4180,6 +4286,23 @@ exports.requestOTP = async (req, res) => {
             }
         }
 
+        const otpDeliveryMode = (process.env.OTP_DELIVERY_MODE || '').trim().toLowerCase();
+        const hasMsg91ServerKey = Boolean((process.env.MSG91_AUTHKEY || process.env.MSG91_AUTH_KEY || '').trim());
+        const useMsg91WidgetPreflight = !isOnScreenOtpTestMode() &&
+            hasMsg91ServerKey &&
+            (otpDeliveryMode === 'msg91_widget' ||
+                req.body?.provider === 'msg91_widget' ||
+                req.body?.widgetMode === true);
+        if (useMsg91WidgetPreflight) {
+            return res.json({
+                success: true,
+                deliveryMode: 'msg91_widget',
+                message: 'Ready to send OTP via MSG91 widget.',
+                isAdmin: isAdmin,
+                ...(isSubAdmin ? { isSubAdmin: true } : {})
+            });
+        }
+
         const realOtp = generateRandomOtp();
 
         // Atomically enforce cooldown + rate limits and store HMAC-hashed OTP before SMS dispatch
@@ -4248,11 +4371,37 @@ exports.requestOTP = async (req, res) => {
 
 exports.verifyOTP = async (req, res) => {
     const { phone, email, code } = req.body;
+    const rawMsg91Token = (
+        req.body?.msg91AccessToken ||
+        req.body?.['access-token'] ||
+        req.body?.accessToken ||
+        ''
+    ).toString().trim();
     let otpTargetKey = '';
     let otpWasConsumedValid = false;
     try {
-        const pNum = phone ? phone.trim() : '';
-        const eMail = email ? email.trim() : '';
+        let pNum = phone ? phone.trim() : '';
+        let eMail = email ? email.trim() : '';
+        let verification = { valid: false, message: 'Phone number or email is required.' };
+
+        if (rawMsg91Token) {
+            verification = await verifyMsg91WidgetAccessToken(rawMsg91Token, {
+                expectedPhone: pNum,
+                expectedEmail: eMail,
+            });
+            if (!verification.valid) {
+                return res.status(verification.status || 401).json({
+                    success: false,
+                    code: 'MSG91_VERIFICATION_FAILED',
+                    message: verification.message || 'MSG91 OTP verification failed or expired.'
+                });
+            }
+            const verifiedId = String(verification.verifiedIdentifier || '').trim();
+            if (!pNum && !eMail && verifiedId) {
+                if (verifiedId.includes('@')) eMail = verifiedId;
+                else pNum = verifiedId;
+            }
+        }
 
         const normalizedPhone = normalizeAdminPhone(pNum);
         otpTargetKey = normalizeKey(pNum || eMail);
@@ -4274,18 +4423,19 @@ exports.verifyOTP = async (req, res) => {
             }
         }
 
-        let verification = { valid: false, message: 'Phone number or email is required.' };
-        if (otpTargetKey) {
-            verification = await verifyStoredOtp(otpTargetKey, code);
-        }
+        if (!rawMsg91Token) {
+            if (otpTargetKey) {
+                verification = await verifyStoredOtp(otpTargetKey, code);
+            }
 
-        if (!verification.valid) {
-            return res.status(400).json({
-                success: false,
-                message: verification.message || 'Invalid or expired OTP.'
-            });
+            if (!verification.valid) {
+                return res.status(400).json({
+                    success: false,
+                    message: verification.message || 'Invalid or expired OTP.'
+                });
+            }
+            otpWasConsumedValid = true;
         }
-        otpWasConsumedValid = true;
 
         const isForRegistration = req.body.forRegistration === true;
         const isReqSubAdmin = isSubAdminRole(requestedRoleLower);
@@ -5157,6 +5307,23 @@ exports.forgotPassword = async (req, res) => {
             return;
         }
 
+        const otpDeliveryMode = (process.env.OTP_DELIVERY_MODE || '').trim().toLowerCase();
+        const hasMsg91ServerKey = Boolean((process.env.MSG91_AUTHKEY || process.env.MSG91_AUTH_KEY || '').trim());
+        const useMsg91WidgetPreflight = !isOnScreenOtpTestMode() &&
+            hasMsg91ServerKey &&
+            (otpDeliveryMode === 'msg91_widget' ||
+                req.body?.provider === 'msg91_widget' ||
+                req.body?.widgetMode === true);
+        if (useMsg91WidgetPreflight) {
+            return res.json({
+                success: true,
+                deliveryMode: 'msg91_widget',
+                message: 'Ready to send OTP via MSG91 widget.',
+                isAdmin: isAdmin,
+                ...(isSubAdmin ? { isSubAdmin: true } : {})
+            });
+        }
+
         const realOtp = generateRandomOtp();
         if (user.phone && user.phone.length >= 10) {
             const pStore = await otpStoreService.requestAndStoreOtp(user.phone, realOtp);
@@ -5555,4 +5722,8 @@ exports._evaluateMainAdminAuthorization = evaluateMainAdminAuthorization;
 exports._getConfiguredEnvAdminPhones = getConfiguredEnvAdminPhones;
 exports._isMainAdminRole = isMainAdminRole;
 exports._isAccountActive = isAccountActive;
+exports._verifyMsg91WidgetAccessToken = verifyMsg91WidgetAccessToken;
+exports._setMsg91VerifyAccessTokenOverride = (fn) => {
+    msg91VerifyAccessTokenOverride = fn;
+};
 

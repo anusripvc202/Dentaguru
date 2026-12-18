@@ -11,6 +11,7 @@ import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/gs_health_hero_banner.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/services/msg91_otp_widget_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/supabase_service.dart';
 import '../../../../core/services/analytics_service.dart';
@@ -84,6 +85,14 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   bool _isSendingLoginCode = false;
   bool _isVerifyingLoginCode = false;
   String? _loginOtpErrorMessage;
+  bool _isLoginOtpExpired = false;
+  bool _usingMsg91LoginWidget = false;
+  String? _msg91LoginReqId;
+  int _loginOtpLength = 6;
+  int _resendDurationSeconds = 30;
+  bool _usingMsg91RegWidget = false;
+  String? _msg91RegReqId;
+  int _regOtpLength = 6;
   String? _currentLoginOtp;
   late final List<TextEditingController> _otpDigitControllers;
   late final List<FocusNode> _otpDigitFocusNodes;
@@ -442,10 +451,13 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     return d;
   }
 
-  void _startResendTimer() {
+  void _startResendTimer({int? durationSeconds}) {
+    final seconds = (durationSeconds != null && durationSeconds > 0)
+        ? durationSeconds
+        : _resendDurationSeconds;
     _resendTimer?.cancel();
     setState(() {
-      _resendCountdown = 30;
+      _resendCountdown = seconds;
       _canResendOtp = false;
     });
     _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -468,29 +480,32 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   }
 
   String _getEnteredOtp() {
-    return _otpDigitControllers.map((c) => c.text.trim()).join();
+    return _otpDigitControllers
+        .take(_loginOtpLength)
+        .map((c) => c.text.trim())
+        .join();
   }
 
   void _handleOtpDigitChange(String val, int index) {
     if (val.length > 1) {
       final digits = val.replaceAll(RegExp(r'[^0-9]'), '');
-      for (int i = 0; i < 6; i++) {
+      for (int i = 0; i < _loginOtpLength; i++) {
         if (i < digits.length) {
           _otpDigitControllers[i].text = digits[i];
         }
       }
-      final nextIdx = digits.length >= 6 ? 5 : digits.length;
+      final nextIdx = digits.length >= _loginOtpLength ? _loginOtpLength - 1 : digits.length;
       _otpDigitFocusNodes[nextIdx].requestFocus();
-      if (digits.length >= 6) {
+      if (digits.length >= _loginOtpLength) {
         _handleVerifyLoginCode();
       }
       return;
     }
 
-    if (val.isNotEmpty && index < 5) {
+    if (val.isNotEmpty && index < _loginOtpLength - 1) {
       _otpDigitFocusNodes[index + 1].requestFocus();
     }
-    if (_getEnteredOtp().length == 6) {
+    if (_getEnteredOtp().length == _loginOtpLength) {
       _handleVerifyLoginCode();
     }
   }
@@ -499,13 +514,13 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     if (otp == null || otp.isEmpty) return;
     final digits = otp.replaceAll(RegExp(r'[^0-9]'), '');
     for (int i = 0; i < _otpDigitControllers.length; i++) {
-      if (i < digits.length) {
+      if (i < digits.length && i < _loginOtpLength) {
         _otpDigitControllers[i].text = digits[i];
       } else {
         _otpDigitControllers[i].clear();
       }
     }
-    if (digits.length >= 6) {
+    if (digits.length >= _loginOtpLength) {
       _handleVerifyLoginCode();
     }
   }
@@ -563,12 +578,13 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   Widget _buildSixDigitOtpInput() {
     return LayoutBuilder(
       builder: (context, constraints) {
+        final boxCount = _loginOtpLength.clamp(4, 6);
         final totalWidth = constraints.maxWidth;
         final spacing = (totalWidth < 360) ? 5.0 : 8.0;
-        final boxWidth = ((totalWidth - (spacing * 5)) / 6).clamp(36.0, 56.0);
+        final boxWidth = ((totalWidth - (spacing * (boxCount - 1))) / boxCount).clamp(36.0, 56.0);
         return Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: List.generate(6, (index) {
+          children: List.generate(boxCount, (index) {
             return SizedBox(
               width: boxWidth,
               height: 54,
@@ -627,7 +643,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     );
   }
 
-  Future<void> _handleSendLoginCode() async {
+  Future<void> _handleSendLoginCode({bool isResend = false}) async {
     if (_isSendingLoginCode) return;
     final rawInput = _loginEmailController.text.trim();
     if (rawInput.isEmpty) {
@@ -654,6 +670,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     setState(() {
       _isSendingLoginCode = true;
       _loginOtpErrorMessage = null;
+      _isLoginOtpExpired = false;
     });
 
     try {
@@ -663,17 +680,57 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       );
 
       if (!mounted) return;
-      setState(() {
-        _isSendingLoginCode = false;
-      });
 
       if (res['success'] == true) {
+        final bool isMsg91WidgetMode = res['deliveryMode'] == 'msg91_widget';
+        String? widgetReqId = _msg91LoginReqId;
+        int resolvedOtpLength = 6;
+        int resolvedResendSeconds = 30;
+        if (isMsg91WidgetMode) {
+          final widgetSvc = Msg91OtpWidgetService();
+          final widgetRes = (isResend && _msg91LoginReqId != null && !_isLoginOtpExpired)
+              ? await widgetSvc.retryOtp(reqId: _msg91LoginReqId)
+              : await widgetSvc.sendOtp(normalized);
+          final meta = await widgetSvc.getWidgetMetadata();
+          if (meta.otpLength != null) {
+            resolvedOtpLength = meta.otpLength!.clamp(4, 6);
+          }
+          if (meta.resendTimerSeconds != null && meta.resendTimerSeconds! > 0) {
+            resolvedResendSeconds = meta.resendTimerSeconds!;
+          }
+          if (!mounted) return;
+          if (!widgetRes.success) {
+            setState(() {
+              _isSendingLoginCode = false;
+              _isLoginOtpExpired = widgetRes.isExpired;
+              _loginOtpErrorMessage = widgetRes.message;
+            });
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text(widgetRes.message),
+                  backgroundColor: const Color(0xFFFE3434),
+                  duration: const Duration(seconds: 5),
+                ),
+              );
+            return;
+          }
+          widgetReqId = widgetRes.reqId;
+        }
+
         final bool isAuthorizedAdminMatch = res['isAdmin'] == true;
         final bool isAuthorizedSubAdminMatch = res['isSubAdmin'] == true;
         final bool canShowOnScreenOtp = ApiConstants.allowOnScreenOtpDisplay &&
             res['deliveryMode'] == 'on_screen';
         final String? returnedOtp = canShowOnScreenOtp ? res['otp']?.toString().trim() : null;
         setState(() {
+          _isSendingLoginCode = false;
+          _usingMsg91LoginWidget = isMsg91WidgetMode;
+          _msg91LoginReqId = isMsg91WidgetMode ? widgetReqId : null;
+          _loginOtpLength = isMsg91WidgetMode ? resolvedOtpLength : 6;
+          _resendDurationSeconds = isMsg91WidgetMode ? resolvedResendSeconds : 30;
+          _isLoginOtpExpired = false;
           _isLoginOtpSent = true;
           _currentLoginOtp = (returnedOtp != null && RegExp(r'^\d{6}$').hasMatch(returnedOtp))
               ? returnedOtp
@@ -693,7 +750,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             c.clear();
           }
         });
-        _startResendTimer();
+        _startResendTimer(durationSeconds: _resendDurationSeconds);
 
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (_otpDigitFocusNodes.isNotEmpty && mounted) {
@@ -706,13 +763,16 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             content: Text(
               _currentLoginOtp != null
                   ? 'Test verification code: $_currentLoginOtp'
-                  : (res['message']?.toString() ?? 'OTP sent successfully to your mobile number.'),
+                  : (isMsg91WidgetMode
+                      ? 'Verification code sent to +91 $normalized.'
+                      : (res['message']?.toString() ?? 'OTP sent successfully to your mobile number.')),
             ),
             backgroundColor: AppTheme.gsNavy,
             duration: const Duration(seconds: 4),
           ),
         );
       } else {
+        setState(() => _isSendingLoginCode = false);
         final bool isRetryable = res['retryable'] == true;
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
@@ -727,7 +787,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                       textColor: Colors.white,
                       onPressed: () {
                         if (mounted && !_isSendingLoginCode) {
-                          _handleSendLoginCode();
+                          _handleSendLoginCode(isResend: isResend);
                         }
                       },
                     )
@@ -752,9 +812,9 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   Future<void> _handleVerifyLoginCode() async {
     if (_isVerifyingLoginCode || _isLoggingIn) return;
     final code = _getEnteredOtp();
-    if (code.length < 6) {
+    if (code.length < _loginOtpLength) {
       setState(() {
-        _loginOtpErrorMessage = 'Please enter all 6 digits of the verification code.';
+        _loginOtpErrorMessage = 'Please enter all $_loginOtpLength digits of the verification code.';
       });
       return;
     }
@@ -762,12 +822,39 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     setState(() {
       _isVerifyingLoginCode = true;
       _loginOtpErrorMessage = null;
+      _isLoginOtpExpired = false;
     });
 
     final rawInput = _loginEmailController.text.trim();
     final normalized = _normalizePhone(rawInput);
 
     try {
+      String? msg91AccessToken;
+      if (_usingMsg91LoginWidget) {
+        final widgetVerify = await Msg91OtpWidgetService().verifyOtp(
+          otp: code,
+          reqId: _msg91LoginReqId,
+        );
+        if (!mounted) return;
+        if (!widgetVerify.success || (widgetVerify.accessToken ?? '').isEmpty) {
+          setState(() {
+            _isVerifyingLoginCode = false;
+            _isLoginOtpExpired = widgetVerify.isExpired;
+            _loginOtpErrorMessage = widgetVerify.isExpired
+                ? 'OTP has expired. Please tap Resend code for a new OTP.'
+                : widgetVerify.message;
+            if (widgetVerify.isExpired) {
+              _canResendOtp = true;
+              for (final c in _otpDigitControllers) {
+                c.clear();
+              }
+            }
+          });
+          return;
+        }
+        msg91AccessToken = widgetVerify.accessToken;
+      }
+
       final bool isPatientSignIn = !_isAdminMode && _selectedRole == UserRole.patient;
       final String selectedRoleForOtp = _isAdminMode
           ? _selectedAdminRoleType
@@ -780,6 +867,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         code: code,
         role: selectedRoleForOtp,
         autoCreatePatient: isPatientSignIn,
+        msg91AccessToken: msg91AccessToken,
       );
       final bool verified = res['success'] == true;
 
@@ -798,6 +886,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           setState(() {
             _isLoggingIn = false;
             _loginOtpErrorMessage = null;
+            _isLoginOtpExpired = false;
             _isLoginOtpSent = false;
             _verifiedPhone = normalized;
             _isOtpVerified = true;
@@ -820,8 +909,12 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           verifiedOtpResponse: res,
         );
       } else {
+        final errMsg = res['message']?.toString() ?? 'Invalid or expired OTP code.';
+        final expired = isMsg91ExpiredOtpMessage(errMsg);
         setState(() {
-          _loginOtpErrorMessage = res['message']?.toString() ?? 'Invalid or expired OTP code.';
+          _isLoginOtpExpired = expired;
+          if (expired) _canResendOtp = true;
+          _loginOtpErrorMessage = errMsg;
         });
       }
     } catch (e) {
@@ -2074,21 +2167,42 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     String successMsg = '';
     String? receivedOtp;
 
-    // 1. Mobile Phone SMS OTP via Backend SMS Gateway & Supabase (or testing-only on-screen mode)
+    // 1. Mobile Phone SMS OTP via Backend SMS Gateway & Supabase (or MSG91 widget / testing-only on-screen mode)
     if (phone.isNotEmpty) {
       final backendRes = await ApiService().requestOtp(phone: phone, email: email);
       sendSuccess = backendRes['success'] == true;
 
       if (sendSuccess) {
-        final bool canShowOnScreenOtp = ApiConstants.allowOnScreenOtpDisplay &&
-            backendRes['deliveryMode'] == 'on_screen';
-        final rawCode = canShowOnScreenOtp ? backendRes['otp']?.toString().trim() : null;
-        if (rawCode != null && RegExp(r'^\d{6}$').hasMatch(rawCode)) {
-          receivedOtp = rawCode;
+        final bool isMsg91Mode = backendRes['deliveryMode'] == 'msg91_widget';
+        if (isMsg91Mode) {
+          final widgetSvc = Msg91OtpWidgetService();
+          final wRes = await widgetSvc.sendOtp(phone);
+          final wMeta = await widgetSvc.getWidgetMetadata();
+          _usingMsg91RegWidget = true;
+          _msg91RegReqId = wRes.reqId;
+          if (wMeta.otpLength != null) {
+            _regOtpLength = wMeta.otpLength!.clamp(4, 6);
+          }
+          sendSuccess = wRes.success;
+          if (sendSuccess) {
+            successMsg = 'Verification code sent to +91 $phone.';
+          } else {
+            _otpErrorMessage = wRes.message;
+          }
+        } else {
+          _usingMsg91RegWidget = false;
+          _msg91RegReqId = null;
+          _regOtpLength = 6;
+          final bool canShowOnScreenOtp = ApiConstants.allowOnScreenOtpDisplay &&
+              backendRes['deliveryMode'] == 'on_screen';
+          final rawCode = canShowOnScreenOtp ? backendRes['otp']?.toString().trim() : null;
+          if (rawCode != null && RegExp(r'^\d{6}$').hasMatch(rawCode)) {
+            receivedOtp = rawCode;
+          }
+          successMsg = receivedOtp != null
+              ? 'Test verification code: $receivedOtp'
+              : (backendRes['message']?.toString() ?? 'OTP sent successfully to your mobile number.');
         }
-        successMsg = receivedOtp != null
-            ? 'Test verification code: $receivedOtp'
-            : (backendRes['message']?.toString() ?? 'OTP sent successfully to your mobile number.');
       } else {
         _otpErrorMessage = backendRes['message']?.toString() ?? 'Failed to send OTP SMS. Please check your mobile number.';
       }
@@ -2135,8 +2249,8 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
 
   Future<void> _handleVerifyOtp() async {
     final code = _otpController.text.trim();
-    if (code.length != 6) {
-      setState(() => _otpErrorMessage = 'Please enter the 6-digit OTP code.');
+    if (code.length < _regOtpLength) {
+      setState(() => _otpErrorMessage = 'Please enter the $_regOtpLength-digit OTP code.');
       return;
     }
 
@@ -2171,8 +2285,27 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     String? errorReason;
     Map<String, dynamic>? verifiedResponse;
 
-    // 1. Mobile Phone SMS OTP verification via Backend API
+    // 1. Mobile Phone SMS OTP verification via Backend API (+ MSG91 Widget access token if active)
     if (phone.isNotEmpty) {
+      String? msg91AccessToken;
+      if (_usingMsg91RegWidget) {
+        final wVerify = await Msg91OtpWidgetService().verifyOtp(
+          otp: code,
+          reqId: _msg91RegReqId,
+        );
+        if (!wVerify.success || (wVerify.accessToken ?? '').isEmpty) {
+          if (!mounted) return;
+          setState(() {
+            _isVerifyingOtp = false;
+            _otpErrorMessage = wVerify.isExpired
+                ? 'OTP has expired. Please tap Resend OTP for a new verification code.'
+                : wVerify.message;
+          });
+          return;
+        }
+        msg91AccessToken = wVerify.accessToken;
+      }
+
       final String regRoleForOtp = _selectedRole == UserRole.clinic
           ? 'Clinic'
           : (_selectedRole == UserRole.dentist ? 'Dentist' : 'Patient');
@@ -2182,6 +2315,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         code: code,
         role: regRoleForOtp,
         forRegistration: true,
+        msg91AccessToken: msg91AccessToken,
       );
       verified = res['success'] == true;
       if (verified) {
@@ -2998,7 +3132,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                     ),
                   ),
                 ),
-                if (!_canResendOtp)
+                if (!_canResendOtp && !_isLoginOtpExpired)
                   Flexible(
                     child: Text(
                       'Resend code in ${_resendCountdown}s',
@@ -3009,15 +3143,16 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                 else
                   Flexible(
                     child: TextButton(
-                      onPressed: _isSendingLoginCode ? null : _handleSendLoginCode,
+                      key: const Key('login_resend_otp_button'),
+                      onPressed: _isSendingLoginCode ? null : () => _handleSendLoginCode(isResend: true),
                       style: TextButton.styleFrom(
                         padding: EdgeInsets.zero,
                         minimumSize: const Size(50, 30),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
-                      child: const Text(
-                        'Resend code',
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF012A58)),
+                      child: Text(
+                        _isSendingLoginCode ? 'Sending...' : 'Resend code',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF012A58)),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),

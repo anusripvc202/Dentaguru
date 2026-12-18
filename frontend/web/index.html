@@ -54,5 +54,164 @@
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
   <script src="flutter_bootstrap.js" async></script>
+  <div id="msg91-captcha-container" style="display:none"></div>
+  <script type="text/javascript">
+    (function () {
+      var scriptLoadPromise = null;
+      var initializedKey = null;
+
+      function loadMsg91ScriptWithFallback(urls) {
+        if (window.__gsMsg91ScriptLoaded && typeof window.initSendOTP === 'function') {
+          return Promise.resolve();
+        }
+        if (scriptLoadPromise) return scriptLoadPromise;
+
+        scriptLoadPromise = new Promise(function (resolve, reject) {
+          var i = 0;
+          function attempt() {
+            if (typeof window.initSendOTP === 'function') {
+              window.__gsMsg91ScriptLoaded = true;
+              resolve();
+              return;
+            }
+            var s = document.createElement('script');
+            s.src = urls[i];
+            s.async = true;
+            s.onload = function () {
+              if (typeof window.initSendOTP === 'function') {
+                window.__gsMsg91ScriptLoaded = true;
+                resolve();
+              } else {
+                i++;
+                if (i < urls.length) {
+                  attempt();
+                } else {
+                  scriptLoadPromise = null;
+                  reject(new Error('MSG91 widget script loaded without initSendOTP.'));
+                }
+              }
+            };
+            s.onerror = function () {
+              i++;
+              if (i < urls.length) {
+                attempt();
+              } else {
+                scriptLoadPromise = null;
+                reject(new Error('Unable to load MSG91 OTP widget script.'));
+              }
+            };
+            document.head.appendChild(s);
+          }
+          attempt();
+        });
+        return scriptLoadPromise;
+      }
+
+      function normalizeError(err, fallbackMsg) {
+        if (!err) return fallbackMsg || 'MSG91 OTP error.';
+        if (typeof err === 'string') return err;
+        return err.message || err.reason || JSON.stringify(err);
+      }
+
+      window.__gsMsg91 = {
+        ensureInitialized: function (widgetId, tokenAuth) {
+          return loadMsg91ScriptWithFallback([
+            'https://verify.msg91.com/otp-provider.js',
+            'https://verify.phone91.com/otp-provider.js'
+          ]).then(function () {
+            var key = String(widgetId || '') + '::' + String(tokenAuth || '');
+            if (initializedKey !== key && typeof window.initSendOTP === 'function') {
+              // Custom UI: exposeMethods is boolean true; omit configuration.success/failure so callbacks don't double-fire.
+              var configuration = {
+                widgetId: String(widgetId || ''),
+                tokenAuth: String(tokenAuth || ''),
+                identifier: '',
+                exposeMethods: true,
+                captchaRenderId: 'msg91-captcha-container'
+              };
+              window.initSendOTP(configuration);
+              initializedKey = key;
+            }
+            return JSON.stringify({ type: 'success' });
+          });
+        },
+        sendOtp: function (identifier) {
+          return new Promise(function (resolve) {
+            if (typeof window.sendOtp !== 'function') {
+              resolve(JSON.stringify({ type: 'error', message: 'MSG91 sendOtp method is not ready.' }));
+              return;
+            }
+            window.sendOtp(
+              String(identifier || ''),
+              function (data) {
+                resolve(JSON.stringify(data || { type: 'success' }));
+              },
+              function (error) {
+                resolve(JSON.stringify({ type: 'error', message: normalizeError(error, 'Failed to send OTP.') }));
+              }
+            );
+          });
+        },
+        verifyOtp: function (otp, reqId) {
+          return new Promise(function (resolve) {
+            if (typeof window.verifyOtp !== 'function') {
+              resolve(JSON.stringify({ type: 'error', message: 'MSG91 verifyOtp method is not ready.' }));
+              return;
+            }
+            var onSuccess = function (data) {
+              resolve(JSON.stringify(data || { type: 'error', message: 'Verification failed.' }));
+            };
+            var onError = function (error) {
+              resolve(JSON.stringify({ type: 'error', message: normalizeError(error, 'Invalid or expired OTP.') }));
+            };
+            var cleanOtp = String(otp || '').trim();
+            var otpArg = /^\d+$/.test(cleanOtp) ? Number(cleanOtp) : cleanOtp;
+            if (reqId && String(reqId).trim().length > 0) {
+              window.verifyOtp(otpArg, onSuccess, onError, String(reqId).trim());
+            } else {
+              window.verifyOtp(otpArg, onSuccess, onError);
+            }
+          });
+        },
+        retryOtp: function (channel, reqId) {
+          return new Promise(function (resolve) {
+            if (typeof window.retryOtp !== 'function') {
+              resolve(JSON.stringify({ type: 'error', message: 'MSG91 retryOtp method is not ready.' }));
+              return;
+            }
+            var onSuccess = function (data) {
+              resolve(JSON.stringify(data || { type: 'success' }));
+            };
+            var onError = function (error) {
+              resolve(JSON.stringify({ type: 'error', message: normalizeError(error, 'Failed to resend OTP.') }));
+            };
+            var chArg = (channel === null || channel === undefined || channel === '') ? null : String(channel);
+            if (reqId && String(reqId).trim().length > 0) {
+              window.retryOtp(chArg, onSuccess, onError, String(reqId).trim());
+            } else {
+              window.retryOtp(chArg, onSuccess, onError);
+            }
+          });
+        },
+        getWidgetData: function () {
+          try {
+            if (typeof window.getWidgetData === 'function') {
+              var info = window.getWidgetData();
+              return JSON.stringify(info || {});
+            }
+          } catch (_) {}
+          return JSON.stringify({});
+        },
+        isCaptchaVerified: function () {
+          try {
+            if (typeof window.isCaptchaVerified === 'function') {
+              return Boolean(window.isCaptchaVerified());
+            }
+          } catch (_) {}
+          return true;
+        }
+      };
+    })();
+  </script>
 </body>
 </html>

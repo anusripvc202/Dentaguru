@@ -23,6 +23,7 @@ dependencies:
 
   # API Networking
   http: ^1.2.0
+  sendotp_flutter_sdk: ^0.0.2
 
   # Biometric Auth Security
   local_auth: ^2.1.8

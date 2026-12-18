@@ -1202,11 +1202,15 @@ class ApiService {
           if (response.statusCode == 200 && data['success'] == true) {
             final bool isOnScreenTestOtp = ApiConstants.allowOnScreenOtpDisplay &&
                 data['deliveryMode'] == 'on_screen';
+            final String deliveryMode = data['deliveryMode']?.toString().trim() ?? '';
             return {
               'success': true,
               'message': data['message'] ?? 'OTP sent successfully to your mobile number.',
               if (isOnScreenTestOtp && data['otp'] != null) 'otp': data['otp'].toString(),
-              if (isOnScreenTestOtp) 'deliveryMode': 'on_screen',
+              if (isOnScreenTestOtp)
+                'deliveryMode': 'on_screen'
+              else if (deliveryMode.isNotEmpty)
+                'deliveryMode': deliveryMode,
               'isAdmin': data['isAdmin'] == true,
               if (data['isSubAdmin'] == true) 'isSubAdmin': true,
             };
@@ -1311,12 +1315,19 @@ class ApiService {
   @visibleForTesting
   static Future<Map<String, dynamic>> Function({required String phone, String email, required String code})? debugVerifyOtpOverride;
 
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function({
+    required String phone,
+    String email,
+    required String msg91AccessToken,
+  })? debugVerifyMsg91AccessTokenOverride;
+
   String _cleanField(dynamic val) {
     final s = (val ?? '').toString().trim();
     return s.toLowerCase() == 'null' ? '' : s;
   }
 
-  /// Verify 6-Digit Mobile & Email OTP Code via Backend (with 24/7 isolated testing Supabase fallback on localhost)
+  /// Verify 6-Digit Mobile & Email OTP Code (or MSG91 Widget JWT Access Token) via Backend
   Future<Map<String, dynamic>> verifyOtp({
     required String phone,
     String email = '',
@@ -1324,13 +1335,24 @@ class ApiService {
     String? role,
     bool autoCreatePatient = false,
     bool forRegistration = false,
+    String? msg91AccessToken,
     http.Client? client,
   }) async {
+    final cleanMsg91Token = (msg91AccessToken ?? '').trim();
+    if (cleanMsg91Token.isNotEmpty && debugVerifyMsg91AccessTokenOverride != null) {
+      return debugVerifyMsg91AccessTokenOverride!(
+        phone: phone,
+        email: email,
+        msg91AccessToken: cleanMsg91Token,
+      );
+    }
     if (debugVerifyOtpOverride != null) {
       return debugVerifyOtpOverride!(phone: phone, email: email, code: code);
     }
 
-    final urls = _candidateEndpointUrls('/auth/otp/verify');
+    final urls = _candidateEndpointUrls(
+      cleanMsg91Token.isNotEmpty ? '/auth/msg91/verify-access-token' : '/auth/otp/verify',
+    );
     final deviceMeta = await SessionService().getDeviceMetadata();
     Object? lastError;
     for (final url in urls) {
@@ -1345,7 +1367,8 @@ class ApiService {
         final payload = jsonEncode({
           'phone': phone,
           'email': email,
-          'code': code.trim(),
+          if (code.trim().isNotEmpty) 'code': code.trim(),
+          if (cleanMsg91Token.isNotEmpty) 'msg91AccessToken': cleanMsg91Token,
           'deviceId': deviceMeta['deviceId'],
           'deviceName': deviceMeta['deviceName'],
           'deviceType': deviceMeta['deviceType'],
@@ -1422,8 +1445,8 @@ class ApiService {
       }
     }
 
-    // 24/7 Isolated Testing Supabase Cloud OTP verification fallback
-    if (_canUseIsolatedTestingOtpFallback) {
+    // 24/7 Isolated Testing Supabase Cloud OTP verification fallback (never bypassed when verifying an MSG91 token)
+    if (cleanMsg91Token.isEmpty && _canUseIsolatedTestingOtpFallback) {
       final rawId = phone.trim().isNotEmpty ? phone.trim() : email.trim();
       final normKey = _normalizePhoneOrEmailIdentifier(rawId);
       final challenge = _localTestingOtpChallenges[normKey];
