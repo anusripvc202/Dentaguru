@@ -1728,6 +1728,80 @@ async function runTests() {
         }
     });
 
+    await asyncTest('MSG91 SendOTP v5 dispatches OTP with authkey & template_id, handles error, and is blocked in on_screen mode', async () => {
+        const prevEnv = process.env.NODE_ENV;
+        const prevMode = process.env.OTP_DELIVERY_MODE;
+        const prevMsg91Key = process.env.MSG91_AUTH_KEY;
+        const prevMsg91Tpl = process.env.MSG91_TEMPLATE_ID;
+        const prevFast2Sms = process.env.FAST2SMS_API_KEY;
+        const prevTwilio = process.env.TWILIO_ACCOUNT_SID;
+        const prevHttpsRequest = https.request;
+
+        process.env.NODE_ENV = 'test';
+        delete process.env.OTP_DELIVERY_MODE;
+        process.env.MSG91_AUTH_KEY = 'test_msg91_auth_key';
+        process.env.MSG91_TEMPLATE_ID = 'test_msg91_template_id';
+        delete process.env.FAST2SMS_API_KEY;
+        delete process.env.TWILIO_ACCOUNT_SID;
+
+        let capturedOpts = null;
+        let modeShouldFail = false;
+
+        https.request = (opts, cb) => {
+            capturedOpts = opts;
+            const req = new EventEmitter();
+            req.write = () => {};
+            req.end = () => {
+                const res = new EventEmitter();
+                res.statusCode = modeShouldFail ? 401 : 200;
+                cb(res);
+                res.emit(
+                    'data',
+                    JSON.stringify(
+                        modeShouldFail
+                            ? { type: 'error', message: 'Invalid authkey' }
+                            : { type: 'success', message: 'msg91-req-123' }
+                    )
+                );
+                res.emit('end');
+            };
+            return req;
+        };
+
+        try {
+            const okRes = await sendRealSmsOtp('9063663180', '482910');
+            assert.strictEqual(okRes.success, true);
+            assert.strictEqual(okRes.gateway, 'MSG91');
+            assert.strictEqual(capturedOpts.hostname, 'control.msg91.com');
+            assert.strictEqual(capturedOpts.headers.authkey, 'test_msg91_auth_key');
+            assert.ok(capturedOpts.path.includes('template_id=test_msg91_template_id'));
+            assert.ok(capturedOpts.path.includes('mobile=919063663180'));
+            assert.ok(capturedOpts.path.includes('otp=482910'));
+
+            modeShouldFail = true;
+            const failRes = await sendRealSmsOtp('9063663180', '482910');
+            assert.strictEqual(failRes.success, false);
+            assert.strictEqual(failRes.gateway, 'MSG91');
+            assert.strictEqual(failRes.error, 'Invalid authkey');
+
+            // on_screen testing mode must still hard-block MSG91 HTTP calls
+            capturedOpts = null;
+            process.env.OTP_DELIVERY_MODE = 'on_screen';
+            const blockedRes = await sendRealSmsOtp('9063663180', '482910');
+            assert.strictEqual(blockedRes.success, true);
+            assert.strictEqual(blockedRes.blockedRealSms, true);
+            assert.strictEqual(capturedOpts, null);
+        } finally {
+            https.request = prevHttpsRequest;
+            if (prevEnv !== undefined) process.env.NODE_ENV = prevEnv; else delete process.env.NODE_ENV;
+            if (prevMode !== undefined) process.env.OTP_DELIVERY_MODE = prevMode; else delete process.env.OTP_DELIVERY_MODE;
+            if (prevMsg91Key !== undefined) process.env.MSG91_AUTH_KEY = prevMsg91Key; else delete process.env.MSG91_AUTH_KEY;
+            if (prevMsg91Tpl !== undefined) process.env.MSG91_TEMPLATE_ID = prevMsg91Tpl; else delete process.env.MSG91_TEMPLATE_ID;
+            if (prevFast2Sms !== undefined) process.env.FAST2SMS_API_KEY = prevFast2Sms; else delete process.env.FAST2SMS_API_KEY;
+            if (prevTwilio !== undefined) process.env.TWILIO_ACCOUNT_SID = prevTwilio; else delete process.env.TWILIO_ACCOUNT_SID;
+        }
+    });
+
     console.log('\n=================================================');
     console.log(`RESULTS: ${passed} Passed, ${failed} Failed`);
     console.log('=================================================\n');

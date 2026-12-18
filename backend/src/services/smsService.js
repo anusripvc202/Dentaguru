@@ -33,7 +33,7 @@ function normalizePhoneNumber(phone) {
 }
 
 /**
- * Send Real Mobile SMS via Fast2SMS (India +91) or Twilio (Global / E.164)
+ * Send Real Mobile SMS via MSG91 (SendOTP v5), Fast2SMS (India +91), or Twilio (Global / E.164)
  * @param {string} phone - Target mobile number (e.g. +919988776655 or 9988776655)
  * @param {string} otpCode - 6-digit OTP code
  * @param {object} [options] - Additional dispatch options (e.g. { route: 'q' | 'otp' })
@@ -50,7 +50,7 @@ const sendRealSmsOtp = async (phone, otpCode, options = {}) => {
     const smsBody = buildOtpMessage(otpCode);
 
     // 0. Local Testing-Only On-Screen OTP Mode (NODE_ENV !== 'production' && OTP_DELIVERY_MODE === 'on_screen')
-    // Hard-blocks ALL Fast2SMS and Twilio HTTP calls whenever active, even if SMS credentials exist in env.
+    // Hard-blocks ALL SMS gateway HTTP calls (MSG91, Fast2SMS, Twilio) whenever active, even if credentials exist in env.
     if (isOnScreenOtpTestMode()) {
         const maskedTarget = phone10Digit.length >= 5 ? `+91 ${phone10Digit.slice(0, 5)}*****` : '*****';
         console.log(`🧪 [On-Screen OTP Test Mode] Real SMS blocked for [${maskedTarget}]; returning OTP for on-screen testing.`);
@@ -64,7 +64,99 @@ const sendRealSmsOtp = async (phone, otpCode, options = {}) => {
         };
     }
 
-    // 1. Fast2SMS Integration (India +91 Numbers)
+    // 1. MSG91 SendOTP v5 Integration
+    const msg91AuthKey = (process.env.MSG91_AUTH_KEY || '').trim();
+    const msg91TemplateId = (process.env.MSG91_TEMPLATE_ID || '').trim();
+    if (msg91AuthKey && msg91TemplateId) {
+        const msg91Mobile = e164.replace(/[^0-9]/g, '') || (isIndia ? `91${phone10Digit}` : cleanDigits);
+        const maskedMsg91 = msg91Mobile.length > 5 ? `${msg91Mobile.slice(0, -5)}*****` : '*****';
+        try {
+            const expiryMinutes = String(process.env.MSG91_OTP_EXPIRY || '5').trim() || '5';
+            const queryParams = new URLSearchParams({
+                template_id: msg91TemplateId,
+                mobile: msg91Mobile,
+                otp: String(otpCode).trim(),
+                otp_expiry: expiryMinutes,
+            });
+            const senderId = (process.env.MSG91_SENDER_ID || '').trim();
+            if (senderId) {
+                queryParams.set('sender', senderId);
+            }
+
+            const otpParamName = (process.env.MSG91_OTP_PARAM || '').trim();
+            const postBody = JSON.stringify(
+                otpParamName ? { [otpParamName]: String(otpCode).trim() } : {}
+            );
+
+            console.log(`📱 [MSG91] Dispatching OTP SMS to [${maskedMsg91}]...`);
+            const requestOptions = {
+                hostname: 'control.msg91.com',
+                path: `/api/v5/otp?${queryParams.toString()}`,
+                method: 'POST',
+                headers: {
+                    'authkey': msg91AuthKey,
+                    'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(postBody),
+                },
+            };
+
+            const result = await new Promise((resolve) => {
+                const req = https.request(requestOptions, (res) => {
+                    let body = '';
+                    res.on('data', chunk => body += chunk);
+                    res.on('end', () => {
+                        let parsed = null;
+                        try {
+                            parsed = JSON.parse(body);
+                        } catch (_) {}
+
+                        const typeLower = (parsed?.type || '').toString().trim().toLowerCase();
+                        const isSuccess = res.statusCode >= 200 && res.statusCode < 300 && (parsed ? typeLower === 'success' : true);
+                        if (isSuccess) {
+                            console.log(`✅ [MSG91] Dispatched successfully to [${maskedMsg91}]`);
+                        } else {
+                            console.warn(`⚠️ [MSG91] Gateway response code ${res.statusCode}: ${body}`);
+                        }
+                        resolve({
+                            success: isSuccess,
+                            gateway: 'MSG91',
+                            statusCode: res.statusCode,
+                            response: body,
+                            parsed,
+                        });
+                    });
+                });
+                req.on('error', (err) => {
+                    console.error('❌ [MSG91] Network error:', err.message);
+                    resolve({ success: false, error: err.message, gateway: 'MSG91' });
+                });
+                req.write(postBody);
+                req.end();
+            });
+
+            if (result.success) {
+                return result;
+            }
+
+            const errorMessage = result.parsed?.message || 'MSG91 OTP dispatch failed';
+            if (!process.env.FAST2SMS_API_KEY && !process.env.TWILIO_ACCOUNT_SID) {
+                return {
+                    success: false,
+                    gateway: 'MSG91',
+                    statusCode: result.statusCode,
+                    error: errorMessage,
+                    response: result.response,
+                };
+            }
+        } catch (err) {
+            console.error('❌ [MSG91] Exception:', err.message);
+            if (!process.env.FAST2SMS_API_KEY && !process.env.TWILIO_ACCOUNT_SID) {
+                return { success: false, gateway: 'MSG91', error: err.message };
+            }
+        }
+    }
+
+    // 2. Fast2SMS Integration (India +91 Numbers)
     const fast2smsKey = process.env.FAST2SMS_API_KEY;
     if (fast2smsKey && isIndia) {
         try {
@@ -168,7 +260,7 @@ const sendRealSmsOtp = async (phone, otpCode, options = {}) => {
         }
     }
 
-    // 2. Twilio SMS Integration (Global & India Numbers)
+    // 3. Twilio SMS Integration (Global & India Numbers)
     const twilioAccountSid = process.env.TWILIO_ACCOUNT_SID;
     const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN;
     const twilioFromNumber = process.env.TWILIO_PHONE_NUMBER;
@@ -228,9 +320,9 @@ const sendRealSmsOtp = async (phone, otpCode, options = {}) => {
         }
     }
 
-    // 3. Production Guard vs Development Simulation Mode
+    // 4. Production Guard vs Development Simulation Mode
     if (process.env.NODE_ENV === 'production') {
-        console.error('❌ [SMS Production Error] No live SMS gateway credentials (FAST2SMS_API_KEY / TWILIO_ACCOUNT_SID) configured.');
+        console.error('❌ [SMS Production Error] No live SMS gateway credentials (MSG91_AUTH_KEY / FAST2SMS_API_KEY / TWILIO_ACCOUNT_SID) configured.');
         return {
             success: false,
             simulated: false,
@@ -240,7 +332,7 @@ const sendRealSmsOtp = async (phone, otpCode, options = {}) => {
     }
 
     const maskedTarget = phone10Digit.length >= 5 ? `+91 ${phone10Digit.slice(0, 5)}*****` : '*****';
-    console.log(`ℹ️ [SMS Simulation] OTP code dispatched to [${maskedTarget}]. To send via live carrier, configure FAST2SMS_API_KEY or TWILIO_ACCOUNT_SID in environment.`);
+    console.log(`ℹ️ [SMS Simulation] OTP code dispatched to [${maskedTarget}]. To send via live carrier, configure MSG91_AUTH_KEY + MSG91_TEMPLATE_ID, FAST2SMS_API_KEY, or TWILIO_ACCOUNT_SID in environment.`);
     return { success: true, simulated: true, gateway: 'Simulator' };
 };
 

@@ -6275,15 +6275,15 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  const Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.local_hospital_rounded,
                         size: 14,
                         color: AppTheme.gsNavy,
                       ),
-                      const SizedBox(width: 6),
-                      const Expanded(
+                      SizedBox(width: 6),
+                      Expanded(
                         child: Text(
                           'Shared with Favourite Clinics',
                           style: TextStyle(
