@@ -4347,6 +4347,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   onPressed: () => _guardServiceAccess(
                     context,
                     serviceTitle: 'Doctor Chat',
+                    allowWithExistingHistory: true,
                     onAllowed: () => _showChatModal(context, request: req),
                   ),
                   icon: Icon(
@@ -4372,6 +4373,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 onPressed: () => _guardServiceAccess(
                   context,
                   serviceTitle: 'Visit Details',
+                  allowWithExistingHistory: true,
                   onAllowed: () => AppointmentManagementDialog.show(
                     context,
                     appointment: req,
@@ -4398,6 +4400,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   onPressed: () => _guardServiceAccess(
                     context,
                     serviceTitle: 'Reschedule Visit',
+                    allowWithExistingHistory: true,
                     onAllowed: () => AppointmentManagementDialog.show(
                       context,
                       appointment: req,
@@ -4425,6 +4428,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       : () => _guardServiceAccess(
                             context,
                             serviceTitle: 'Cancel Visit',
+                            allowWithExistingHistory: true,
                             onAllowed: () => _confirmAndCancelVisit(context, req, doctorName),
                           ),
                   borderRadius: BorderRadius.circular(12),
@@ -6121,26 +6125,28 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: fileType == 'PDF'
-                                  ? const Color(0x14FE3434)
-                                  : const Color(0x14FE3434),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              fileType,
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
+                          if (fileType.trim().isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
                                 color: fileType == 'PDF'
-                                    ? const Color(0xFFFE3434)
-                                    : const Color(0xFFFE3434),
+                                    ? const Color(0x14FE3434)
+                                    : const Color(0x14012A58),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                fileType,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: fileType == 'PDF'
+                                      ? const Color(0xFFFE3434)
+                                      : AppTheme.gsNavy,
+                                ),
                               ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 5),
@@ -8330,6 +8336,40 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                     ),
                                   );
                                 }
+                                return Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(16),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF8FAFC),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      const Icon(
+                                        Icons.image_outlined,
+                                        size: 44,
+                                        color: AppTheme.gsNavy,
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        fileName.isNotEmpty ? fileName : title,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13,
+                                          color: AppTheme.textDark,
+                                        ),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        (res['message'] ?? 'Image preview unavailable. Tap Download to open.').toString(),
+                                        style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ],
+                                  ),
+                                );
                               }
 
                               // PDF Preview Card

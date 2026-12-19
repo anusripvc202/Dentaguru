@@ -5693,16 +5693,35 @@ class ApiService {
 
     final storageKey = (targetRecord['storageKey'] ?? '').toString();
     Uint8List? fileBytes = getCachedRecordBytes(storageKey);
+    String signedUrl = '';
 
     if (fileBytes == null && storageKey.isNotEmpty) {
-      try {
-        final downloaded = await Supabase.instance.client.storage.from('dentaguru-storage').download(storageKey);
-        if (downloaded.isNotEmpty) {
-          fileBytes = downloaded;
-          cacheRecordBytes(storageKey, downloaded);
+      if (storageKey.startsWith('http://') || storageKey.startsWith('https://')) {
+        signedUrl = storageKey;
+      } else {
+        try {
+          final downloaded = await Supabase.instance.client.storage.from('dentaguru-storage').download(storageKey);
+          if (downloaded.isNotEmpty) {
+            fileBytes = downloaded;
+            cacheRecordBytes(storageKey, downloaded);
+          }
+        } catch (e) {
+          debugPrint('Storage download notice: $e');
         }
-      } catch (e) {
-        debugPrint('Storage download notice: $e');
+        if (fileBytes == null) {
+          try {
+            final cleanKey = storageKey.replaceFirst(RegExp(r'^/+'), '');
+            final publicUrl = Supabase.instance.client.storage
+                .from('dentaguru-storage')
+                .getPublicUrl(cleanKey)
+                .trim();
+            if (publicUrl.isNotEmpty) {
+              signedUrl = publicUrl;
+            }
+          } catch (e) {
+            debugPrint('Storage URL resolution notice: $e');
+          }
+        }
       }
     }
 
@@ -5713,6 +5732,7 @@ class ApiService {
       'record': targetRecord,
       'bytes': fileBytes,
       'fileBytes': fileBytes,
+      if (signedUrl.isNotEmpty) 'signedUrl': signedUrl,
     };
   }
 
