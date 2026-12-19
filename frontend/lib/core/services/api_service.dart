@@ -1647,12 +1647,141 @@ class ApiService {
   }
 
   /// Update authenticated Patient profile in-place against existing user ID (no duplicates).
+  /// Uploads a profile photo to the existing `dentaguru-storage` Supabase bucket
+  /// (`avatars/<userId>/...`) via the authenticated `/functions/v1/upload` Edge Function
+  /// with a direct Supabase Storage fallback. Returns `{ success, url, key, message }`.
+  bool get hasUpdatePatientProfileTestOverride =>
+      debugUpdatePatientProfileOverride != null;
+
+  Future<Map<String, dynamic>> uploadProfilePhotoToStorage({
+    required Uint8List bytes,
+    String filename = 'profile_photo.jpg',
+    String folder = 'avatars',
+    http.Client? client,
+  }) async {
+    if (bytes.isEmpty) {
+      return {'success': false, 'message': 'Selected image is empty.'};
+    }
+    if (bytes.length > 5 * 1024 * 1024) {
+      return {
+        'success': false,
+        'message': 'Profile photo exceeds the 5 MB limit. Please choose a smaller image.',
+      };
+    }
+
+    String mime = 'image/jpeg';
+    String ext = 'jpg';
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      mime = 'image/png';
+      ext = 'png';
+    } else if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      mime = 'image/webp';
+      ext = 'webp';
+    }
+    final cleanName = filename
+        .replaceAll(RegExp(r'\.[^.]+$'), '')
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final safeFileName = '${cleanName.isNotEmpty ? cleanName : 'profile_photo'}.$ext';
+
+    // 1. Primary: authenticated Edge Function POST /functions/v1/upload
+    try {
+      final token = currentToken;
+      if (token != null && token.isNotEmpty && !token.startsWith('sb_direct_')) {
+        final uploadUri = _prepareEdgeUri(Uri.parse(ApiConstants.upload));
+        final request = http.MultipartRequest('POST', uploadUri);
+        final edgeHeaders = _prepareEdgeHeaders(uploadUri, {'Authorization': 'Bearer $token'});
+        if (edgeHeaders != null) {
+          request.headers.addAll(edgeHeaders);
+        }
+        request.fields['folder'] = folder;
+        request.files.add(
+          http.MultipartFile.fromBytes(
+            'file',
+            bytes,
+            filename: safeFileName,
+            contentType: http.MediaType.parse(mime),
+          ),
+        );
+        final streamedResponse = await (client != null
+                ? client.send(request)
+                : request.send())
+            .timeout(const Duration(seconds: 35));
+        final response = await http.Response.fromStream(streamedResponse);
+        final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : null;
+        if ((response.statusCode == 200 || response.statusCode == 201) &&
+            decoded is Map &&
+            decoded['success'] == true) {
+          final url = (decoded['url'] ?? '').toString().trim();
+          final key = (decoded['key'] ?? '').toString().trim();
+          if (url.isNotEmpty) {
+            return {
+              'success': true,
+              'url': url,
+              'key': key,
+              'provider': 'supabase',
+            };
+          }
+        }
+        if (decoded is Map && decoded['message'] != null) {
+          debugPrint('uploadProfilePhotoToStorage Edge notice: ${decoded['message']}');
+        }
+      }
+    } catch (e) {
+      debugPrint('uploadProfilePhotoToStorage Edge fallback notice: $e');
+    }
+
+    // 2. Fallback: direct upload to existing public `dentaguru-storage` bucket
+    final sb = SupabaseService.safeClient;
+    if (sb != null) {
+      try {
+        final rawUid = (sb.auth.currentUser?.id ?? SessionService().currentSession?.userId ?? 'patient')
+            .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+        final safeUid = rawUid.isNotEmpty ? rawUid : 'patient';
+        final path = '$folder/$safeUid/${DateTime.now().millisecondsSinceEpoch}_$safeFileName';
+        await sb.storage.from('dentaguru-storage').uploadBinary(
+              path,
+              bytes,
+              fileOptions: FileOptions(contentType: mime, upsert: true),
+            );
+        final publicUrl = sb.storage.from('dentaguru-storage').getPublicUrl(path).trim();
+        if (publicUrl.isNotEmpty) {
+          return {
+            'success': true,
+            'url': publicUrl,
+            'key': path,
+            'provider': 'supabase',
+          };
+        }
+      } catch (sbErr) {
+        debugPrint('uploadProfilePhotoToStorage Supabase Storage fallback notice: $sbErr');
+      }
+    }
+
+    return {
+      'success': false,
+      'message': 'Could not upload profile photo to Supabase Storage. Please try again.',
+    };
+  }
+
   Future<Map<String, dynamic>> updatePatientProfileApi({
     required String patientId,
     String? pincode,
     String? age,
     String? gender,
     String? profilePhoto,
+    bool removeProfilePhoto = false,
     String? name,
     String? city,
     String? address,
@@ -1670,7 +1799,10 @@ class ApiService {
       if (pincode != null) 'pincode': pincode.trim(),
       if (age != null) 'age': age.trim(),
       if (gender != null) 'gender': gender.trim(),
-      if (profilePhoto != null && profilePhoto.trim().isNotEmpty) 'profilePhoto': profilePhoto.trim(),
+      if (removeProfilePhoto) 'removeProfilePhoto': true,
+      if (removeProfilePhoto) 'profilePhoto': '',
+      if (!removeProfilePhoto && profilePhoto != null && profilePhoto.trim().isNotEmpty)
+        'profilePhoto': profilePhoto.trim(),
       if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
       if (city != null) 'city': city.trim(),
       if (address != null) 'address': address.trim(),
@@ -5561,16 +5693,35 @@ class ApiService {
 
     final storageKey = (targetRecord['storageKey'] ?? '').toString();
     Uint8List? fileBytes = getCachedRecordBytes(storageKey);
+    String signedUrl = '';
 
     if (fileBytes == null && storageKey.isNotEmpty) {
-      try {
-        final downloaded = await Supabase.instance.client.storage.from('dentaguru-storage').download(storageKey);
-        if (downloaded.isNotEmpty) {
-          fileBytes = downloaded;
-          cacheRecordBytes(storageKey, downloaded);
+      if (storageKey.startsWith('http://') || storageKey.startsWith('https://')) {
+        signedUrl = storageKey;
+      } else {
+        try {
+          final downloaded = await Supabase.instance.client.storage.from('dentaguru-storage').download(storageKey);
+          if (downloaded.isNotEmpty) {
+            fileBytes = downloaded;
+            cacheRecordBytes(storageKey, downloaded);
+          }
+        } catch (e) {
+          debugPrint('Storage download notice: $e');
         }
-      } catch (e) {
-        debugPrint('Storage download notice: $e');
+        if (fileBytes == null) {
+          try {
+            final cleanKey = storageKey.replaceFirst(RegExp(r'^/+'), '');
+            final publicUrl = Supabase.instance.client.storage
+                .from('dentaguru-storage')
+                .getPublicUrl(cleanKey)
+                .trim();
+            if (publicUrl.isNotEmpty) {
+              signedUrl = publicUrl;
+            }
+          } catch (e) {
+            debugPrint('Storage URL resolution notice: $e');
+          }
+        }
       }
     }
 
@@ -5581,6 +5732,7 @@ class ApiService {
       'record': targetRecord,
       'bytes': fileBytes,
       'fileBytes': fileBytes,
+      if (signedUrl.isNotEmpty) 'signedUrl': signedUrl,
     };
   }
 

@@ -5039,8 +5039,12 @@ exports.updatePatientProfile = async (req, res) => {
             age,
             gender,
             profilePhoto,
+            removeProfilePhoto,
             completeProfile
         } = req.body || {};
+
+        const shouldRemovePhoto = removeProfilePhoto === true ||
+            String(removeProfilePhoto || '').trim().toLowerCase() === 'true';
 
         const incomingPreferredLang = preferredLanguage !== undefined ? preferredLanguage : preferred_language;
         const requireComplete = completeProfile !== false;
@@ -5054,13 +5058,15 @@ exports.updatePatientProfile = async (req, res) => {
         const nextGender = gender !== undefined
             ? String(gender || '').trim()
             : String(existingUser.gender || existingMeta.gender || '').trim();
+        const existingPhotoUrl = String(existingUser.biometric_token || existingMeta.profilePhoto || '').trim();
         const incomingPhoto = profilePhoto !== undefined && profilePhoto !== null
             ? String(profilePhoto).trim()
             : '';
-        if (incomingPhoto.length > 0 && incomingPhoto.toLowerCase() !== 'null') {
+        let resolvedIncomingPhoto = '';
+        if (!shouldRemovePhoto && incomingPhoto.length > 0 && incomingPhoto.toLowerCase() !== 'null') {
             const photoResolution = await resolveAndUploadProfilePhoto(incomingPhoto, {
-                roleFolder: 'patients',
-                storageService: null
+                roleFolder: 'avatars',
+                storageService: supabaseStorageService
             });
             if (!photoResolution.ok) {
                 return res.status(photoResolution.status || 400).json({
@@ -5069,10 +5075,11 @@ exports.updatePatientProfile = async (req, res) => {
                     message: photoResolution.message || 'Failed to process profile image.'
                 });
             }
+            resolvedIncomingPhoto = String(photoResolution.photoUrl || incomingPhoto).trim();
         }
-        const nextPhoto = incomingPhoto.length > 0
-            ? incomingPhoto
-            : String(existingUser.biometric_token || existingMeta.profilePhoto || '').trim();
+        const nextPhoto = shouldRemovePhoto
+            ? ''
+            : (resolvedIncomingPhoto.length > 0 ? resolvedIncomingPhoto : existingPhotoUrl);
         const nextName = name !== undefined
             ? String(name || '').trim()
             : String(existingUser.name || existingMeta.name || '').trim();
@@ -5171,6 +5178,9 @@ exports.updatePatientProfile = async (req, res) => {
             preferredLanguage: nextPreferredLanguage,
             ...(nextPhoto ? { profilePhoto: nextPhoto } : {})
         };
+        if (shouldRemovePhoto) {
+            delete nextMeta.profilePhoto;
+        }
 
         const updatePayload = {
             pincode: nextPincode,
@@ -5178,7 +5188,9 @@ exports.updatePatientProfile = async (req, res) => {
             gender: nextGender,
             device_token: JSON.stringify(nextMeta)
         };
-        if (nextPhoto.length > 0) {
+        if (shouldRemovePhoto) {
+            updatePayload.biometric_token = null;
+        } else if (nextPhoto.length > 0) {
             updatePayload.biometric_token = nextPhoto;
         }
         if (name !== undefined && String(name).trim().length > 0) {
@@ -5222,6 +5234,21 @@ exports.updatePatientProfile = async (req, res) => {
                 success: false,
                 message: 'Failed to persist patient profile changes.'
             });
+        }
+        // Best-effort cleanup of replaced/deleted avatar stored in dentaguru-storage for this user
+        const storageRemovedUrl = (shouldRemovePhoto || (resolvedIncomingPhoto && resolvedIncomingPhoto !== existingPhotoUrl))
+            ? existingPhotoUrl
+            : '';
+        if (storageRemovedUrl && storageRemovedUrl.includes('/dentaguru-storage/')) {
+            try {
+                const marker = '/dentaguru-storage/';
+                const rawPath = storageRemovedUrl.split(marker)[1]?.split('?')[0] || '';
+                const decodedPath = decodeURIComponent(rawPath).replace(/^\/+/, '');
+                const safeUserId = String(existingUser.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+                if (decodedPath && safeUserId && (decodedPath.startsWith(`avatars/${safeUserId}/`) || decodedPath.startsWith(`patients/${safeUserId}/`))) {
+                    await supabaseStorageService.deleteFile(decodedPath, 'dentaguru-storage').catch(() => { });
+                }
+            } catch (_) { }
         }
         return res.json({
             success: true,

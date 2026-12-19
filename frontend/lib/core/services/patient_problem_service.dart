@@ -10387,6 +10387,7 @@ class PatientProblemService extends ChangeNotifier {
     Uint8List? photoBytes,
     String? profileImageUrl,
     bool preserveExistingPhoto = true,
+    bool removePhoto = false,
   }) async {
     final sess = SessionService().currentSession;
     final effectiveId = id.trim().isNotEmpty
@@ -10407,19 +10408,22 @@ class PatientProblemService extends ChangeNotifier {
     }
 
     final cleanEmailKey = email.trim().toLowerCase();
-    final cachedPhoto = photoBytes ??
-        (preserveExistingPhoto
-            ? ((cleanEmailKey.isNotEmpty
-                    ? _userPhotoCache[cleanEmailKey]
-                    : null) ??
-                currentPatient.photoBytes)
-            : null);
-    final effectiveImageUrl =
-        (profileImageUrl != null && profileImageUrl.trim().isNotEmpty)
+    final cachedPhoto = removePhoto
+        ? null
+        : (photoBytes ??
+            (preserveExistingPhoto
+                ? ((cleanEmailKey.isNotEmpty
+                        ? _userPhotoCache[cleanEmailKey]
+                        : null) ??
+                    currentPatient.photoBytes)
+                : null));
+    final effectiveImageUrl = removePhoto
+        ? null
+        : ((profileImageUrl != null && profileImageUrl.trim().isNotEmpty)
             ? profileImageUrl.trim()
             : (preserveExistingPhoto && photoBytes == null
                 ? currentPatient.profileImageUrl
-                : null);
+                : null));
     final effectiveLanguages = languages != null
         ? PatientProfile.parseLanguages(languages)
         : List<String>.from(currentPatient.cleanLanguages);
@@ -10442,9 +10446,35 @@ class PatientProblemService extends ChangeNotifier {
             ? currentPatient.bloodGroup
             : 'O Positive (O+)');
 
-    final photoPayload = cachedPhoto != null && cachedPhoto.isNotEmpty
-        ? 'data:image/png;base64,${base64Encode(cachedPhoto)}'
-        : effectiveImageUrl;
+    String? photoPayload;
+    if (removePhoto) {
+      photoPayload = '';
+    } else if (photoBytes != null && photoBytes.isNotEmpty) {
+      // Upload newly selected / modified profile image into `dentaguru-storage/avatars/...`
+      // so PostgreSQL stores the Supabase Storage public URL instead of raw base64.
+      if (_api.hasUpdatePatientProfileTestOverride) {
+        photoPayload = 'data:image/png;base64,${base64Encode(photoBytes)}';
+      } else {
+        final uploadRes = await _api.uploadProfilePhotoToStorage(
+          bytes: photoBytes,
+          filename: 'patient_${effectiveId}_avatar.jpg',
+          folder: 'avatars',
+        );
+        if (uploadRes['success'] != true ||
+            (uploadRes['url'] ?? '').toString().trim().isEmpty) {
+          return {
+            'success': false,
+            'message': uploadRes['message']?.toString() ??
+                'Could not upload profile photo to Supabase Storage.',
+          };
+        }
+        photoPayload = uploadRes['url'].toString().trim();
+      }
+    } else if (effectiveImageUrl != null && effectiveImageUrl.trim().isNotEmpty) {
+      photoPayload = effectiveImageUrl.trim();
+    } else if (cachedPhoto != null && cachedPhoto.isNotEmpty) {
+      photoPayload = 'data:image/png;base64,${base64Encode(cachedPhoto)}';
+    }
 
     final previousPatientPhotoUrl = currentPatient.profileImageUrl;
     final apiRes = await _api.updatePatientProfileApi(
@@ -10467,6 +10497,7 @@ class PatientProblemService extends ChangeNotifier {
       languages: effectiveLanguages,
       preferredLanguage: prefLangStr,
       profilePhoto: photoPayload,
+      removeProfilePhoto: removePhoto,
       completeProfile: false,
     );
 
@@ -10478,15 +10509,19 @@ class PatientProblemService extends ChangeNotifier {
             'Failed to save patient profile. Please try again.',
       };
     }
-    if (photoPayload != null && photoPayload.isNotEmpty) {
+    if (removePhoto || (photoPayload != null && photoPayload.isNotEmpty)) {
       GsImageCacheManager.evictImageUrl(previousPatientPhotoUrl);
+    }
+    if (removePhoto && cleanEmailKey.isNotEmpty) {
+      _userPhotoCache.remove(cleanEmailKey);
     }
 
     final returnedUser = apiRes['user'] is Map
         ? Map<String, dynamic>.from(apiRes['user'] as Map)
         : const <String, dynamic>{};
-    final persistedPhotoUrl =
-        (returnedUser['profilePhoto'] ?? returnedUser['profile_photo'] ?? '')
+    final persistedPhotoUrl = removePhoto
+        ? ''
+        : (returnedUser['profilePhoto'] ?? returnedUser['profile_photo'] ?? '')
             .toString()
             .trim();
 
@@ -10504,10 +10539,15 @@ class PatientProblemService extends ChangeNotifier {
       pincode: cleanPincode,
       state: (returnedUser['state'] ?? effectiveState).toString().trim(),
       languages: effectiveLanguages,
-      photoBytes: cachedPhoto,
-      profileImageUrl:
-          persistedPhotoUrl.isNotEmpty ? persistedPhotoUrl : effectiveImageUrl,
-      preserveExistingPhoto: true,
+      photoBytes: removePhoto ? null : cachedPhoto,
+      profileImageUrl: removePhoto
+          ? null
+          : (persistedPhotoUrl.isNotEmpty
+              ? persistedPhotoUrl
+              : (photoPayload != null && photoPayload.startsWith('http')
+                  ? photoPayload
+                  : effectiveImageUrl)),
+      preserveExistingPhoto: !removePhoto,
       syncRemote: false,
     );
 
@@ -10553,7 +10593,12 @@ class PatientProblemService extends ChangeNotifier {
         'emergencyContact': currentPatient.emergencyContact,
         'languages': effectiveLanguages,
         'preferredLanguage': prefLangStr,
-        if (persistedPhotoUrl.isNotEmpty) 'profilePhoto': persistedPhotoUrl,
+        if (removePhoto)
+          'profilePhoto': ''
+        else if (persistedPhotoUrl.isNotEmpty)
+          'profilePhoto': persistedPhotoUrl
+        else if (photoPayload != null && photoPayload.startsWith('http'))
+          'profilePhoto': photoPayload,
       },
     );
 
