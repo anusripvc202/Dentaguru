@@ -10,6 +10,7 @@ import '../../../../core/services/firebase_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/app_back_navigation_handler.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
 import '../widgets/admin_global_visits_calendar.dart';
@@ -309,6 +310,19 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
 
   @override
   Widget build(BuildContext context) {
+    return RootBackNavigationScope(
+      onBackPressed: () {
+        if (_selectedTabIndex != 0) {
+          setState(() => _selectedTabIndex = 0);
+          return true;
+        }
+        return false;
+      },
+      child: _buildSubAdminDashboardContent(context),
+    );
+  }
+
+  Widget _buildSubAdminDashboardContent(BuildContext context) {
     final permittedModules = _getPermittedModules();
     final tabs = permittedModules.isEmpty
         ? const <_NavModule>[]

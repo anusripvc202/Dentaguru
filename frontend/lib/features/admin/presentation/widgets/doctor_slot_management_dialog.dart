@@ -1099,6 +1099,7 @@ class _DoctorSlotManagementDialogState extends State<DoctorSlotManagementDialog>
                                 firstDate: today,
                                 lastDate: today.add(const Duration(days: 180)),
                               );
+                              if (!mounted) return;
                               if (picked != null) {
                                 setState(() => _selectedDate = DateTime(picked.year, picked.month, picked.day));
                                 _loadAvailabilityForSelectedDoctorAndDate();

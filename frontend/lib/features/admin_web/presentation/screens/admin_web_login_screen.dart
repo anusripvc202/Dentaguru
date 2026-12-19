@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/constants/api_constants.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -388,13 +389,27 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
                 ),
                 Expanded(
                   flex: 6,
-                  child: Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 460),
-                        child: _buildSignInCard(),
-                      ),
+                  child: SafeArea(
+                    top: false,
+                    left: false,
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: Center(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 460),
+                                child: _buildSignInCard(),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.fromLTRB(24, 4, 24, 16),
+                          child: _DeveloperCreditFooter(),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -403,24 +418,28 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
           }
 
           // Tablet / compact desktop layout (e.g., 768x1024)
-          return Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const DentaGuruLogo(height: 54),
-                    const SizedBox(height: 10),
-                    const Text(
-                      'GS HEALTH — Admin Web Console',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
-                    ),
-                    const SizedBox(height: 18),
-                    _buildSignInCard(),
-                  ],
+          return SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const DentaGuruLogo(height: 54),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'GS HEALTH — Admin Web Console',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+                      ),
+                      const SizedBox(height: 18),
+                      _buildSignInCard(),
+                      const SizedBox(height: 20),
+                      const _DeveloperCreditFooter(),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -829,6 +848,76 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _DeveloperCreditFooter extends StatefulWidget {
+  const _DeveloperCreditFooter();
+
+  static const String companyUrl = 'https://thepatternscompany.com/';
+
+  @override
+  State<_DeveloperCreditFooter> createState() => _DeveloperCreditFooterState();
+}
+
+class _DeveloperCreditFooterState extends State<_DeveloperCreditFooter> {
+  bool _isHovered = false;
+
+  Future<void> _openCompanyWebsite() async {
+    final uri = Uri.parse(_DeveloperCreditFooter.companyUrl);
+    try {
+      await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+        webOnlyWindowName: '_blank',
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final linkColor = _isHovered ? AppTheme.gsNavy : const Color(0xFF475569);
+    return Center(
+      child: Wrap(
+        key: const Key('admin_web_developer_credit'),
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          const Text(
+            'Developed by ',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w400,
+              color: Color(0xFF64748B),
+            ),
+          ),
+          Semantics(
+            link: true,
+            label: 'The Patterns Company',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              onEnter: (_) => setState(() => _isHovered = true),
+              onExit: (_) => setState(() => _isHovered = false),
+              child: GestureDetector(
+                key: const Key('admin_web_developer_credit_link'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _openCompanyWebsite,
+                child: Text(
+                  'The Patterns Company',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: linkColor,
+                    decoration: _isHovered ? TextDecoration.underline : TextDecoration.none,
+                    decorationColor: AppTheme.gsNavy,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

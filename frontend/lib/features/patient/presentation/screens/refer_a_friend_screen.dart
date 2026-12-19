@@ -53,6 +53,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   DoctorModel? _selectedDoctor;
   ClinicModel? _selectedClinic;
   String _selectedSpecialty = 'All';
+  bool _specialtyAutoSetByDoctor = false;
   String _searchQuery = '';
 
   // Step 1: Registered Patient B lookup state
@@ -80,6 +81,14 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   List<ClinicModel> _remoteSearchClinics = const [];
   final Map<String, List<String>> _remoteClinicDoctorNames = {};
 
+  // Authoritative Selected-Clinic Doctors State (strictly scoped by clinic ID / clinic_doctors)
+  bool _isLoadingClinicDoctors = false;
+  String? _clinicDoctorsError;
+  int _clinicDoctorsEpoch = 0;
+  String? _loadedClinicDoctorsClinicId;
+  List<DoctorModel> _remoteClinicDoctors = const [];
+  Set<String> _remoteClinicDoctorIds = const {};
+
   // Attachments State (max 5)
   final List<PickedRecordFile> _attachments = [];
   final ImagePicker _picker = ImagePicker();
@@ -104,6 +113,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     } else if (widget.preselectedClinic != null) {
       _selectedClinic = widget.preselectedClinic;
       _selectedDoctor = null;
+      _loadDoctorsForSelectedClinic(widget.preselectedClinic!);
     } else {
       _selectedDoctor = null;
       _selectedClinic = null;
@@ -157,16 +167,233 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     }
   }
 
+  String _canonicalClinicKey(ClinicModel clinic) {
+    final id = clinic.id.trim();
+    if (id.isNotEmpty) return id;
+    return clinic.userId.trim();
+  }
+
+  /// Strictly matches a doctor to a clinic using IDs (`clinicId` / `associatedClinics`
+  /// / authoritative `fetchClinicDentists` junction IDs). Never matches solely by
+  /// clinic name or specialty.
+  bool _isDoctorAssociatedWithClinic(
+    DoctorModel doc,
+    ClinicModel clinic, {
+    Set<String>? verifiedClinicDoctorIds,
+  }) {
+    final targetIds = <String>{
+      if (clinic.id.trim().isNotEmpty) clinic.id.trim(),
+      if (clinic.userId.trim().isNotEmpty) clinic.userId.trim(),
+    };
+    if (targetIds.isEmpty) return false;
+
+    final docId = doc.id.trim();
+    if (verifiedClinicDoctorIds != null &&
+        docId.isNotEmpty &&
+        verifiedClinicDoctorIds.contains(docId)) {
+      return true;
+    }
+
+    final primaryClinicId = doc.clinicId.trim();
+    if (primaryClinicId.isNotEmpty && targetIds.contains(primaryClinicId)) {
+      return true;
+    }
+
+    for (final ac in doc.associatedClinics) {
+      final acId = (ac['clinicId'] ?? ac['clinic_id'] ?? '').trim();
+      if (acId.isNotEmpty && targetIds.contains(acId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _resetSelectedClinicDoctorsState() {
+    _clinicDoctorsEpoch++;
+    _isLoadingClinicDoctors = false;
+    _clinicDoctorsError = null;
+    _loadedClinicDoctorsClinicId = null;
+    _remoteClinicDoctors = const [];
+    _remoteClinicDoctorIds = const {};
+  }
+
+  Future<void> _loadDoctorsForSelectedClinic(ClinicModel clinic) async {
+    final clinicKey = _canonicalClinicKey(clinic);
+    if (clinicKey.isEmpty) {
+      if (mounted) {
+        setState(() => _resetSelectedClinicDoctorsState());
+      }
+      return;
+    }
+
+    final int reqEpoch = ++_clinicDoctorsEpoch;
+    if (mounted) {
+      setState(() {
+        _isLoadingClinicDoctors = true;
+        _clinicDoctorsError = null;
+        _loadedClinicDoctorsClinicId = null;
+        _remoteClinicDoctors = const [];
+        _remoteClinicDoctorIds = const {};
+      });
+    }
+
+    try {
+      final api = ApiService();
+      final rawList = await api.fetchClinicDentists(
+        clinicKey,
+        includeUnavailable: false,
+      );
+      if (!mounted || reqEpoch != _clinicDoctorsEpoch) return;
+
+      final activeClinic = _selectedClinic;
+      if (activeClinic == null || _canonicalClinicKey(activeClinic) != clinicKey) {
+        return;
+      }
+
+      if (!api.lastFetchClinicDentistsSucceeded) {
+        setState(() {
+          _isLoadingClinicDoctors = false;
+          _loadedClinicDoctorsClinicId = null;
+          _remoteClinicDoctors = const [];
+          _remoteClinicDoctorIds = const {};
+          // Only show an error banner if strict local clinic-ID matching also has no doctors
+          final localMatches = _associatedDoctorsForClinic(activeClinic);
+          _clinicDoctorsError = localMatches.isEmpty
+              ? 'Unable to load doctors for ${activeClinic.clinicName}. Please retry.'
+              : null;
+        });
+        return;
+      }
+
+      final parsedDocs = <DoctorModel>[];
+      final verifiedIds = <String>{};
+      for (final item in rawList) {
+        if (item is Map) {
+          try {
+            final doc = DoctorModel.fromJson(Map<String, dynamic>.from(item));
+            if (!doc.isAvailable || !doc.isPubliclyEligible) continue;
+            if (doc.id.trim().isNotEmpty) {
+              verifiedIds.add(doc.id.trim());
+            }
+            if (!parsedDocs.any((d) =>
+                (doc.id.isNotEmpty && d.id == doc.id) ||
+                (doc.userId.isNotEmpty && d.userId == doc.userId))) {
+              parsedDocs.add(doc);
+            }
+          } catch (_) {}
+        }
+      }
+
+      setState(() {
+        _isLoadingClinicDoctors = false;
+        _clinicDoctorsError = null;
+        _loadedClinicDoctorsClinicId = clinicKey;
+        _remoteClinicDoctors = parsedDocs;
+        _remoteClinicDoctorIds = verifiedIds;
+        // Clear any previously selected doctor who does not belong to the active clinic
+        if (_selectedDoctor != null &&
+            !_isDoctorAssociatedWithClinic(
+              _selectedDoctor!,
+              activeClinic,
+              verifiedClinicDoctorIds: verifiedIds,
+            )) {
+          _selectedDoctor = null;
+          _selectedTimeSlot = null;
+          _slotConflictWarning = null;
+        }
+      });
+    } catch (_) {
+      if (!mounted || reqEpoch != _clinicDoctorsEpoch) return;
+      final activeClinic = _selectedClinic;
+      if (activeClinic == null || _canonicalClinicKey(activeClinic) != clinicKey) {
+        return;
+      }
+      setState(() {
+        _isLoadingClinicDoctors = false;
+        _loadedClinicDoctorsClinicId = null;
+        _remoteClinicDoctors = const [];
+        _remoteClinicDoctorIds = const {};
+        final localMatches = _associatedDoctorsForClinic(activeClinic);
+        _clinicDoctorsError = localMatches.isEmpty
+            ? 'Unable to load doctors for ${activeClinic.clinicName}. Please retry.'
+            : null;
+      });
+    }
+  }
+
+  void _selectClinic(ClinicModel clinic) {
+    final prevKey = _selectedClinic != null ? _canonicalClinicKey(_selectedClinic!) : '';
+    final nextKey = _canonicalClinicKey(clinic);
+    final keepDoctor = _selectedDoctor != null &&
+        _isDoctorAssociatedWithClinic(
+          _selectedDoctor!,
+          clinic,
+          verifiedClinicDoctorIds:
+              prevKey == nextKey && _loadedClinicDoctorsClinicId == nextKey
+                  ? _remoteClinicDoctorIds
+                  : null,
+        );
+
+    setState(() {
+      _selectedClinic = clinic;
+      if (!keepDoctor) {
+        _selectedDoctor = null;
+        _selectedTimeSlot = null;
+        _slotConflictWarning = null;
+        if (prevKey != nextKey && _specialtyAutoSetByDoctor) {
+          _selectedSpecialty = 'All';
+          _specialtyAutoSetByDoctor = false;
+        }
+      }
+      _errorMessage = null;
+    });
+
+    if (prevKey != nextKey || _loadedClinicDoctorsClinicId != nextKey) {
+      _loadDoctorsForSelectedClinic(clinic);
+    }
+
+    final activeQuery = _searchController.text.trim();
+    if (activeQuery.isNotEmpty) {
+      _performBackendSearch(activeQuery);
+    }
+  }
+
   List<DoctorModel> _associatedDoctorsForClinic(ClinicModel clinic) {
-    final cId = clinic.id.trim();
-    final cNameLower = clinic.clinicName.trim().toLowerCase();
-    final allDocs = _patientService.availableDoctors;
+    final clinicKey = _canonicalClinicKey(clinic);
+    final hasVerifiedRemote =
+        clinicKey.isNotEmpty && _loadedClinicDoctorsClinicId == clinicKey;
+    final verifiedIds = hasVerifiedRemote ? _remoteClinicDoctorIds : null;
+
     final matched = <DoctorModel>[];
-    for (final doc in allDocs) {
-      final byId = cId.isNotEmpty && doc.clinicId.trim() == cId;
-      final byName = cNameLower.isNotEmpty && doc.clinicName.trim().toLowerCase() == cNameLower;
-      if ((byId || byName) && !matched.any((d) => d.id == doc.id)) {
+    void addIfEligibleAndUnique(DoctorModel doc) {
+      if (!doc.isAvailable || !doc.isPubliclyEligible) return;
+      final alreadyIn = matched.any((d) =>
+          (doc.id.isNotEmpty && d.id == doc.id) ||
+          (doc.userId.isNotEmpty && d.userId == doc.userId));
+      if (!alreadyIn) {
         matched.add(doc);
+      }
+    }
+
+    // 1. Authoritative backend clinic_doctors / clinic_id records for this clinic
+    if (hasVerifiedRemote) {
+      for (final doc in _remoteClinicDoctors) {
+        addIfEligibleAndUnique(doc);
+      }
+    }
+
+    // 2. Local doctors strictly matched by clinic ID / associatedClinics / verified junction IDs
+    final localPool = <DoctorModel>[
+      ..._patientService.myDoctors,
+      ..._patientService.availableDoctors,
+    ];
+    for (final doc in localPool) {
+      if (_isDoctorAssociatedWithClinic(
+        doc,
+        clinic,
+        verifiedClinicDoctorIds: verifiedIds,
+      )) {
+        addIfEligibleAndUnique(doc);
       }
     }
     return matched;
@@ -325,6 +552,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
 
   @override
   void dispose() {
+    _clinicDoctorsEpoch++;
     _searchDebounce?.cancel();
     _mobileController.removeListener(_onMobileChanged);
     _patientService.removeListener(_onServiceChanged);
@@ -352,27 +580,36 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   }
 
   List<DoctorModel> _getLocalFilteredDoctors() {
-    final allDocs = _patientService.availableDoctors
-        .where((d) => d.isAvailable && d.isPubliclyEligible)
-        .toList();
-    final favDocs = _patientService.myDoctors
-        .where((d) => d.isAvailable && d.isPubliclyEligible)
-        .toList();
+    final activeClinic = _selectedClinic;
+    final List<DoctorModel> orderedDocs;
 
-    final orderedDocs = <DoctorModel>[];
-    if (widget.preselectedDoctor != null &&
-        widget.preselectedDoctor!.isAvailable &&
-        widget.preselectedDoctor!.isPubliclyEligible) {
-      orderedDocs.add(widget.preselectedDoctor!);
-    }
-    for (final doc in favDocs) {
-      if (!orderedDocs.any((d) => d.id == doc.id || (d.name == doc.name && d.clinicName == doc.clinicName))) {
-        orderedDocs.add(doc);
+    if (activeClinic != null) {
+      // Strictly restrict to doctors associated with the selected clinic
+      // (never include unrelated global doctors or favourites from other clinics).
+      orderedDocs = _associatedDoctorsForClinic(activeClinic);
+    } else {
+      final allDocs = _patientService.availableDoctors
+          .where((d) => d.isAvailable && d.isPubliclyEligible)
+          .toList();
+      final favDocs = _patientService.myDoctors
+          .where((d) => d.isAvailable && d.isPubliclyEligible)
+          .toList();
+
+      orderedDocs = <DoctorModel>[];
+      if (widget.preselectedDoctor != null &&
+          widget.preselectedDoctor!.isAvailable &&
+          widget.preselectedDoctor!.isPubliclyEligible) {
+        orderedDocs.add(widget.preselectedDoctor!);
       }
-    }
-    for (final doc in allDocs) {
-      if (!orderedDocs.any((d) => d.id == doc.id || (d.name == doc.name && d.clinicName == doc.clinicName))) {
-        orderedDocs.add(doc);
+      for (final doc in favDocs) {
+        if (!orderedDocs.any((d) => d.id == doc.id || (d.name == doc.name && d.clinicName == doc.clinicName))) {
+          orderedDocs.add(doc);
+        }
+      }
+      for (final doc in allDocs) {
+        if (!orderedDocs.any((d) => d.id == doc.id || (d.name == doc.name && d.clinicName == doc.clinicName))) {
+          orderedDocs.add(doc);
+        }
       }
     }
 
@@ -397,10 +634,31 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   }
 
   List<DoctorModel> _getFilteredDoctors() {
+    final activeClinic = _selectedClinic;
+    final activeClinicKey = activeClinic != null ? _canonicalClinicKey(activeClinic) : '';
+    final verifiedIds = (activeClinic != null && _loadedClinicDoctorsClinicId == activeClinicKey)
+        ? _remoteClinicDoctorIds
+        : null;
+
+    final rawQuery = _searchController.text.trim();
     final merged = List<DoctorModel>.from(_getLocalFilteredDoctors());
     if (_searchQuery.isNotEmpty && _remoteSearchDoctors.isNotEmpty) {
       for (final rDoc in _remoteSearchDoctors) {
         if (!rDoc.isAvailable || !rDoc.isPubliclyEligible) continue;
+        // When a clinic is selected, remote search doctors MUST belong to that clinic
+        // AND match the current search query.
+        if (activeClinic != null) {
+          if (!_isDoctorAssociatedWithClinic(
+            rDoc,
+            activeClinic,
+            verifiedClinicDoctorIds: verifiedIds,
+          )) {
+            continue;
+          }
+          if (rawQuery.isNotEmpty && !DoctorSearchHelper.matchesDoctorModel(rDoc, rawQuery)) {
+            continue;
+          }
+        }
         if (_selectedSpecialty != 'All' &&
             !MedicalSpecialtyModel.matchesSpecialtyFilter(
               rDoc.specialty,
@@ -437,7 +695,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       if (!ordered.any((x) => x.id == c.id)) ordered.add(c);
     }
 
-    final specialtyFiltered = _selectedSpecialty == 'All'
+    final specialtyFiltered = (_selectedSpecialty == 'All' || (_selectedClinic != null && _searchQuery.isEmpty))
         ? ordered
         : ordered.where((clinic) {
             final docs = _patientService.getDoctorsForClinic(clinic);
@@ -485,9 +743,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   }
 
   List<String> _associatedDoctorLabelsForClinic(ClinicModel clinic) {
-    final localDocs = _patientService.getDoctorsForClinic(clinic);
-    if (localDocs.isNotEmpty) {
-      return localDocs
+    final docs = _associatedDoctorsForClinic(clinic);
+    if (docs.isNotEmpty) {
+      return docs
           .map((d) => d.specialty.trim().isNotEmpty ? '${d.name} (${d.specialty})' : d.name)
           .toList();
     }
@@ -564,6 +822,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     }
     try {
       final file = await RecordFileHelper.pickRecordFile();
+      if (!mounted) return;
       if (file != null) {
         final validationError = RecordFileHelper.validatePickedFile(file);
         if (validationError != null) {
@@ -1384,6 +1643,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                                 onSelected: (_) {
                                   setState(() {
                                     _selectedSpecialty = spec;
+                                    _specialtyAutoSetByDoctor = false;
                                     _errorMessage = null;
                                   });
                                   final activeQuery = _searchController.text.trim();
@@ -1413,6 +1673,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                           setState(() {
                             _selectedDoctor = null;
                             _selectedClinic = null;
+                            _selectedTimeSlot = null;
+                            _slotConflictWarning = null;
+                            _resetSelectedClinicDoctorsState();
                             if (_selectedSpecialty == 'All') {
                               _selectedSpecialty = 'General Physician / MBBS';
                             }
@@ -1556,7 +1819,137 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       ],
 
                       // Unified Doctor + Clinic Results
-                      if (filteredDoctors.isEmpty && filteredClinics.isEmpty && !_isSearchingBackend)
+                      if (_selectedClinic != null) ...[
+                        Container(
+                          key: const Key('referral_clinic_associated_doctors_section'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppTheme.gsNavy.withValues(alpha: 0.04),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.groups_rounded, size: 16, color: AppTheme.gsNavy),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      'Doctors at ${_selectedClinic!.clinicName} (${filteredDoctors.length})',
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppTheme.gsNavy,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              if (_isLoadingClinicDoctors && filteredDoctors.isEmpty)
+                                const Padding(
+                                  key: Key('referral_clinic_doctors_loading'),
+                                  padding: EdgeInsets.symmetric(vertical: 12),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.gsNavy),
+                                      ),
+                                      SizedBox(width: 8),
+                                      Flexible(
+                                        child: Text(
+                                          'Loading doctors for this clinic...',
+                                          style: TextStyle(fontSize: 12.5, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else if (_clinicDoctorsError != null && filteredDoctors.isEmpty)
+                                Container(
+                                  key: const Key('referral_clinic_doctors_error'),
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x14FE3434),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: const Color(0x40FE3434)),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.error_outline_rounded, color: AppTheme.gsRed, size: 18),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          _clinicDoctorsError!,
+                                          style: const TextStyle(fontSize: 12, color: Color(0xFFB91C1C)),
+                                        ),
+                                      ),
+                                      TextButton(
+                                        key: const Key('referral_clinic_doctors_retry_btn'),
+                                        onPressed: () => _loadDoctorsForSelectedClinic(_selectedClinic!),
+                                        child: Text(PatientLocaleService().t('retry'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else if (filteredDoctors.isEmpty)
+                                const Padding(
+                                  key: Key('referral_clinic_no_doctors'),
+                                  padding: EdgeInsets.symmetric(vertical: 8),
+                                  child: Text(
+                                    'No doctors available in this clinic.',
+                                    style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B), fontWeight: FontWeight.w600),
+                                  ),
+                                )
+                              else
+                                ListView.separated(
+                                  shrinkWrap: true,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  itemCount: filteredDoctors.length,
+                                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                                  itemBuilder: (_, idx) {
+                                    final cDoc = filteredDoctors[idx];
+                                    final isSel = _selectedDoctor != null &&
+                                        (_selectedDoctor!.id == cDoc.id ||
+                                            (_selectedDoctor!.userId.isNotEmpty &&
+                                                _selectedDoctor!.userId == cDoc.userId));
+                                    return _buildDoctorCard(cDoc, isSel, _isDoctorFavourite(cDoc));
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (filteredClinics.isNotEmpty) ...[
+                          const SizedBox(height: 14),
+                          _buildResultGroupHeader(
+                            icon: Icons.local_hospital_rounded,
+                            title: 'Clinics (${filteredClinics.length})',
+                            accentColor: AppTheme.gsNavy,
+                          ),
+                          const SizedBox(height: 8),
+                          ListView.separated(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: filteredClinics.length > 4 && _searchQuery.isEmpty ? 3 : filteredClinics.length,
+                            separatorBuilder: (_, __) => const SizedBox(height: 10),
+                            itemBuilder: (context, index) {
+                              final clinic = filteredClinics[index];
+                              final isSelected = _canonicalClinicKey(_selectedClinic!) == _canonicalClinicKey(clinic);
+                              return _buildClinicCard(clinic, isSelected);
+                            },
+                          ),
+                        ],
+                      ] else if (filteredDoctors.isEmpty && filteredClinics.isEmpty && !_isSearchingBackend)
                         Container(
                           key: const Key('referral_search_no_results'),
                           width: double.infinity,
@@ -1603,8 +1996,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                             },
                           ),
                         ],
-                        if (filteredClinics.isNotEmpty &&
-                            (_searchQuery.isNotEmpty || _selectedClinic != null || filteredClinics.isNotEmpty)) ...[
+                        if (filteredClinics.isNotEmpty) ...[
                           if (filteredDoctors.isNotEmpty) const SizedBox(height: 14),
                           _buildResultGroupHeader(
                             icon: Icons.local_hospital_rounded,
@@ -1624,63 +2016,6 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                                       _selectedClinic!.clinicName.toLowerCase() ==
                                           clinic.clinicName.toLowerCase());
                               return _buildClinicCard(clinic, isSelected);
-                            },
-                          ),
-                        ],
-                        if (_selectedClinic != null) ...[
-                          const SizedBox(height: 12),
-                          Builder(
-                            builder: (_) {
-                              final clinicDocs = _associatedDoctorsForClinic(_selectedClinic!);
-                              return Container(
-                                key: const Key('referral_clinic_associated_doctors_section'),
-                                width: double.infinity,
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: AppTheme.gsNavy.withValues(alpha: 0.04),
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        const Icon(Icons.groups_rounded, size: 16, color: AppTheme.gsNavy),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            'Doctors at ${_selectedClinic!.clinicName} (${clinicDocs.length})',
-                                            style: const TextStyle(
-                                              fontSize: 12.5,
-                                              fontWeight: FontWeight.w800,
-                                              color: AppTheme.gsNavy,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    if (clinicDocs.isEmpty)
-                                      const Text(
-                                        'No individual doctors listed yet — referral will be routed to this clinic directly.',
-                                        style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                                      )
-                                    else
-                                      ListView.separated(
-                                        shrinkWrap: true,
-                                        physics: const NeverScrollableScrollPhysics(),
-                                        itemCount: clinicDocs.length,
-                                        separatorBuilder: (_, __) => const SizedBox(height: 8),
-                                        itemBuilder: (_, idx) {
-                                          final cDoc = clinicDocs[idx];
-                                          final isSel = _selectedDoctor?.id == cDoc.id;
-                                          return _buildDoctorCard(cDoc, isSel, _isDoctorFavourite(cDoc));
-                                        },
-                                      ),
-                                  ],
-                                ),
-                              );
                             },
                           ),
                         ],
@@ -2258,6 +2593,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
               setState(() {
                 _selectedDoctor = null;
                 _selectedClinic = null;
+                _selectedTimeSlot = null;
+                _slotConflictWarning = null;
+                _resetSelectedClinicDoctorsState();
               });
             },
             icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
@@ -2281,13 +2619,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
 
     return InkWell(
       key: Key('referral_clinic_result_${clinic.id}'),
-      onTap: () {
-        setState(() {
-          _selectedClinic = clinic;
-          _selectedDoctor = null;
-          _errorMessage = null;
-        });
-      },
+      onTap: () => _selectClinic(clinic),
       borderRadius: BorderRadius.circular(16),
       child: Container(
         padding: const EdgeInsets.all(12),
@@ -2482,6 +2814,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
           _selectedConsultationMode = doc.supportsInPersonConsultation ? 'In-Person' : 'Online';
           if (doc.specialty.trim().isNotEmpty && _selectedSpecialty == 'All') {
             _selectedSpecialty = doc.specialty.trim();
+            _specialtyAutoSetByDoctor = true;
           }
           _errorMessage = null;
         });

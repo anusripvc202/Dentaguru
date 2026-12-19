@@ -428,7 +428,9 @@ class SessionService {
 
   /// Reloads the latest session from encrypted persistent storage so sibling browser
   /// tabs immediately adopt access/refresh tokens rotated in another tab.
-  Future<UserSession?> reloadSessionFromStorage() {
+  Future<UserSession?> reloadSessionFromStorage({
+    bool clearCacheWhenMissing = true,
+  }) {
     ensureCrossTabSyncInitialized();
     if (_reloadInFlight != null) return _reloadInFlight!;
     final future = () async {
@@ -437,7 +439,7 @@ class SessionService {
       final stored = await _readStoredSessionDirect();
 
       if (stored == null) {
-        if (previous != null) {
+        if (clearCacheWhenMissing && previous != null) {
           _clearInMemorySessionCacheOnly();
         }
         return null;
@@ -579,7 +581,18 @@ class SessionService {
       final preLockRefreshToken = (preLockSession?.refreshToken ?? '').trim();
 
       return CrossTabSessionSync().runWithRefreshLock(() async {
-        final latestStored = await reloadSessionFromStorage();
+        // Always check persistent storage under the lock so sibling tabs/processes
+        // adopt rotated tokens and avoid duplicate /auth/refresh calls. On mobile
+        // (!kIsWeb) when no cross-tab invalidation occurred, keep the valid
+        // in-memory session if storage transiently returns null (e.g. Keystore glitch
+        // or MissingPluginException in unit tests).
+        final shouldClearOnMissing =
+            kIsWeb || CrossTabSessionSync().needsStorageReload;
+        final reloaded = await reloadSessionFromStorage(
+          clearCacheWhenMissing: shouldClearOnMissing,
+        );
+        final latestStored =
+            reloaded ?? (!shouldClearOnMissing ? preLockSession : null);
         if (latestStored != null && !latestStored.isExpired) {
           final latestToken = latestStored.token.trim();
           final latestRt = (latestStored.refreshToken ?? '').trim();

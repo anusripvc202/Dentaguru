@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/constants/api_constants.dart';
@@ -176,6 +177,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   Future<void> _pickRegistrationCertificate() async {
     try {
       final picked = await RecordFileHelper.pickRecordFile();
+      if (!mounted) return;
       if (picked == null) return;
       final ext = picked.extension.trim().toUpperCase();
       if (!const ['PDF', 'JPG', 'JPEG', 'PNG'].contains(ext)) {
@@ -3552,6 +3554,9 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               ],
             ),
           ),
+          const SizedBox(height: 16),
+          const _MobileDeveloperCreditFooter(),
+          SizedBox(height: MediaQuery.of(context).padding.bottom > 0 ? 12 : 4),
         ],
       ),
     );
@@ -3910,6 +3915,79 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           ),
         );
       },
+    );
+  }
+}
+
+class _MobileDeveloperCreditFooter extends StatefulWidget {
+  const _MobileDeveloperCreditFooter();
+
+  static const String companyUrl = 'https://thepatternscompany.com/';
+
+  @override
+  State<_MobileDeveloperCreditFooter> createState() => _MobileDeveloperCreditFooterState();
+}
+
+class _MobileDeveloperCreditFooterState extends State<_MobileDeveloperCreditFooter> {
+  bool _isHovered = false;
+
+  Future<void> _openCompanyWebsite() async {
+    final uri = Uri.parse(_MobileDeveloperCreditFooter.companyUrl);
+    try {
+      await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+        webOnlyWindowName: '_blank',
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final linkColor = _isHovered ? AppTheme.gsNavy.withValues(alpha: 0.78) : const Color(0xFF012A58);
+    return Center(
+      child: Wrap(
+        key: const Key('mobile_login_developer_credit'),
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          const Text(
+            'Developed by ',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w400,
+              color: Color(0xFF94A3B8),
+            ),
+          ),
+          Semantics(
+            link: true,
+            label: 'The Patterns Company',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              onEnter: (_) => setState(() => _isHovered = true),
+              onExit: (_) => setState(() => _isHovered = false),
+              child: InkWell(
+                key: const Key('mobile_login_developer_credit_link'),
+                onTap: _openCompanyWebsite,
+                borderRadius: BorderRadius.circular(4),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                  child: Text(
+                    'The Patterns Company',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: linkColor,
+                      decoration: TextDecoration.underline,
+                      decorationColor: linkColor,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

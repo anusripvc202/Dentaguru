@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/app_back_navigation_handler.dart';
 import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/verification_status_banner.dart';
@@ -67,7 +68,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   final DateTime _baseCalendarDate = DateTime.now();
   bool _isDentistAvailableNow = true;
   bool _isUpdatingAvailability = false;
-  String _visitPeriodFilter = 'All'; // 'All' | 'Today' | 'Upcoming' | 'Previous'
+  String _visitPeriodFilter =
+      'All'; // 'All' | 'Today' | 'Upcoming' | 'Previous'
   DoctorScheduleModel _doctorSchedule = const DoctorScheduleModel();
   List<DoctorAvailabilityModel> _doctorBlockedDates = const [];
   bool _hasSyncedDoctorSchedule = false;
@@ -157,7 +159,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    SessionService().remoteRevocationMessage.addListener(_onRemoteSessionRevoked);
+    SessionService()
+        .remoteRevocationMessage
+        .addListener(_onRemoteSessionRevoked);
     _currentIndex = widget.initialTabIndex;
     _patientService.addListener(_onServiceUpdate);
     _patientService.setDentistMode(true);
@@ -182,7 +186,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
     // ⏱️ Fallback polling timer (90s, non-overlapping) — paused when app/tab is inactive or while Supabase Realtime is connected
     _autoSyncTimer = Timer.periodic(const Duration(seconds: 90), (_) async {
-      if (!mounted || !_isAppActive || _dentistRealtimeConnected || _isBackgroundSyncing) return;
+      if (!mounted ||
+          !_isAppActive ||
+          _dentistRealtimeConnected ||
+          _isBackgroundSyncing) {
+        return;
+      }
       if (SessionService().currentSession == null) return;
       await _syncDentistOperationalFeedsQuietly();
     });
@@ -271,11 +280,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       if (!mounted) return;
       if (_realtimeChannel != null) return;
 
-      final recipientIds = RealtimeFilterHelper.buildDoctorNotificationRecipients(
+      final recipientIds =
+          RealtimeFilterHelper.buildDoctorNotificationRecipients(
         dentistId: hasValidDocUuid ? resolvedDocId : null,
-        userId: RealtimeFilterHelper.isValidUuid(sessionUserId) ? sessionUserId : null,
+        userId: RealtimeFilterHelper.isValidUuid(sessionUserId)
+            ? sessionUserId
+            : null,
       );
-      final notifFilter = RealtimeFilterHelper.buildRecipientIdFilter(recipientIds);
+      final notifFilter =
+          RealtimeFilterHelper.buildRecipientIdFilter(recipientIds);
       _boundRealtimeDocId = hasValidDocUuid ? resolvedDocId : null;
 
       _realtimeChannel = Supabase.instance.client
@@ -291,7 +304,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     value: resolvedDocId,
                   )
                 : null,
-            callback: (_) => _scheduleDentistRealtimeRefresh('patient_problem_requests'),
+            callback: (_) =>
+                _scheduleDentistRealtimeRefresh('patient_problem_requests'),
           )
           .onPostgresChanges(
             event: PostgresChangeEvent.all,
@@ -326,22 +340,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             callback: (_) => _scheduleDentistRealtimeRefresh('notifications'),
           )
           .subscribe((status, err) {
-            if (status == RealtimeSubscribeStatus.channelError ||
-                status == RealtimeSubscribeStatus.timedOut ||
-                status == RealtimeSubscribeStatus.closed) {
-              _dentistRealtimeConnected = false;
-              _realtimeDisconnected = true;
-              debugPrint('⚠️ Dentist Realtime status: $status ($err)');
-            } else if (status == RealtimeSubscribeStatus.subscribed) {
-              final wasDisconnected = _realtimeDisconnected;
-              _dentistRealtimeConnected = true;
-              _realtimeDisconnected = false;
-              if (wasDisconnected && mounted) {
-                // Targeted operational recovery on reconnect (preserves recent patient activity without full-DB sync)
-                unawaited(_syncDentistOperationalFeedsQuietly());
-              }
-            }
-          });
+        if (status == RealtimeSubscribeStatus.channelError ||
+            status == RealtimeSubscribeStatus.timedOut ||
+            status == RealtimeSubscribeStatus.closed) {
+          _dentistRealtimeConnected = false;
+          _realtimeDisconnected = true;
+          debugPrint('⚠️ Dentist Realtime status: $status ($err)');
+        } else if (status == RealtimeSubscribeStatus.subscribed) {
+          final wasDisconnected = _realtimeDisconnected;
+          _dentistRealtimeConnected = true;
+          _realtimeDisconnected = false;
+          if (wasDisconnected && mounted) {
+            // Targeted operational recovery on reconnect (preserves recent patient activity without full-DB sync)
+            unawaited(_syncDentistOperationalFeedsQuietly());
+          }
+        }
+      });
     } catch (e) {
       debugPrint('Dentist Realtime Channel Notice: $e');
     } finally {
@@ -361,12 +375,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     _idleAvailabilityTimer?.cancel();
 
     DoctorModel? doc = _resolveCurrentDoctor();
-    if (doc == null || doc.id.isEmpty || doc.id.toUpperCase().startsWith('DOC-')) {
+    if (doc == null ||
+        doc.id.isEmpty ||
+        doc.id.toUpperCase().startsWith('DOC-')) {
       await _patientService.syncDoctorsFromApi(includeUnavailable: true);
       doc = _resolveCurrentDoctor();
     }
     final sess = SessionService().currentSession;
-    final String targetDoctorId = (doc != null && doc.id.isNotEmpty && !doc.id.toUpperCase().startsWith('DOC-'))
+    final String targetDoctorId = (doc != null &&
+            doc.id.isNotEmpty &&
+            !doc.id.toUpperCase().startsWith('DOC-'))
         ? doc.id
         : ((sess?.metadata['dentistId']?.toString().trim().isNotEmpty == true)
             ? sess!.metadata['dentistId'].toString().trim()
@@ -396,7 +414,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(result['message']?.toString() ?? 'Failed to update presence status.'),
+          content: Text(result['message']?.toString() ??
+              'Failed to update presence status.'),
           backgroundColor: const Color(0xFFFE3434),
           duration: const Duration(seconds: 3),
         ),
@@ -404,7 +423,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
   }
 
-  Future<void> _toggleDentistAvailability(bool value, {bool isAutoIdle = false}) async {
+  Future<void> _toggleDentistAvailability(bool value,
+      {bool isAutoIdle = false}) async {
     if (_isUpdatingAvailability) return;
     final previousValue = _isDentistAvailableNow;
     setState(() {
@@ -414,18 +434,25 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     _idleAvailabilityTimer?.cancel();
 
     DoctorModel? doc = _resolveCurrentDoctor();
-    if (doc == null || doc.id.isEmpty || doc.id.toUpperCase().startsWith('DOC-')) {
+    if (doc == null ||
+        doc.id.isEmpty ||
+        doc.id.toUpperCase().startsWith('DOC-')) {
       await _patientService.syncDoctorsFromApi(includeUnavailable: true);
       doc = _resolveCurrentDoctor();
     }
     final sess = SessionService().currentSession;
-    final String targetDoctorId = (doc != null && doc.id.isNotEmpty && !doc.id.toUpperCase().startsWith('DOC-'))
+    final String targetDoctorId = (doc != null &&
+            doc.id.isNotEmpty &&
+            !doc.id.toUpperCase().startsWith('DOC-'))
         ? doc.id
         : ((sess?.metadata['dentistId']?.toString().trim().isNotEmpty == true)
             ? sess!.metadata['dentistId'].toString().trim()
             : ((sess?.userId.trim().isNotEmpty == true)
                 ? sess!.userId.trim()
-                : (doc?.id ?? (_patientService.allDoctors.isNotEmpty ? _patientService.allDoctors.first.id : ''))));
+                : (doc?.id ??
+                    (_patientService.allDoctors.isNotEmpty
+                        ? _patientService.allDoctors.first.id
+                        : ''))));
 
     Map<String, dynamic> result = {'success': true};
     if (targetDoctorId.isNotEmpty) {
@@ -443,7 +470,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(result['message']?.toString() ?? 'Failed to update availability status.'),
+          content: Text(result['message']?.toString() ??
+              'Failed to update availability status.'),
           backgroundColor: const Color(0xFFFE3434),
           duration: const Duration(seconds: 3),
         ),
@@ -464,7 +492,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 ? 'Availability ON — your profile is now visible to patients and open for bookings.'
                 : 'Availability OFF — hidden from patient search & new bookings. Existing appointments remain intact.',
           ),
-          backgroundColor: value ? const Color(0xFF012A58) : const Color(0xFF475569),
+          backgroundColor:
+              value ? const Color(0xFF012A58) : const Color(0xFF475569),
           duration: const Duration(seconds: 3),
         ),
       );
@@ -489,7 +518,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
   @override
   void dispose() {
-    SessionService().remoteRevocationMessage.removeListener(_onRemoteSessionRevoked);
+    SessionService()
+        .remoteRevocationMessage
+        .removeListener(_onRemoteSessionRevoked);
     WidgetsBinding.instance.removeObserver(this);
     _realtimeDebounceTimer?.cancel();
     _autoSyncTimer?.cancel();
@@ -535,7 +566,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   void _onServiceUpdate() {
-    final hydratedDocId = (_resolveCurrentDoctor()?.id ?? _patientService.currentDoctor?.id ?? '').trim();
+    final hydratedDocId =
+        (_resolveCurrentDoctor()?.id ?? _patientService.currentDoctor?.id ?? '')
+            .trim();
     if (RealtimeFilterHelper.isValidUuid(hydratedDocId) &&
         _boundRealtimeDocId != hydratedDocId &&
         !_realtimeInitInFlight) {
@@ -564,12 +597,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   void _showPrescriptionModal(BuildContext context, dynamic reqOrName) {
-    final String pName = reqOrName is PatientConsultationRequest ? reqOrName.patientName : reqOrName.toString();
-    final String rawPatientId = reqOrName is PatientConsultationRequest ? (reqOrName.patientId ?? '').trim() : '';
+    final String pName = reqOrName is PatientConsultationRequest
+        ? reqOrName.patientName
+        : reqOrName.toString();
+    final String rawPatientId = reqOrName is PatientConsultationRequest
+        ? (reqOrName.patientId ?? '').trim()
+        : '';
     final String pId = rawPatientId.isNotEmpty ? rawPatientId : pName;
-    final String? apptId = reqOrName is PatientConsultationRequest ? reqOrName.id : null;
-    final String? initialDiag = reqOrName is PatientConsultationRequest ? reqOrName.problemCategory : null;
-    final String? initialSym = reqOrName is PatientConsultationRequest ? reqOrName.symptoms : null;
+    final String? apptId =
+        reqOrName is PatientConsultationRequest ? reqOrName.id : null;
+    final String? initialDiag = reqOrName is PatientConsultationRequest
+        ? reqOrName.problemCategory
+        : null;
+    final String? initialSym =
+        reqOrName is PatientConsultationRequest ? reqOrName.symptoms : null;
 
     final currentDoc = _patientService.currentDoctor;
     final effectiveSpecialty = (currentDoc?.specialty.trim().isNotEmpty == true)
@@ -592,7 +633,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('E-Prescription issued to $pName ($effectiveSpecialty)! Live in Patient Locker.'),
+            content: Text(
+                'E-Prescription issued to $pName ($effectiveSpecialty)! Live in Patient Locker.'),
             backgroundColor: AppTheme.gsNavy,
             duration: const Duration(seconds: 4),
             action: SnackBarAction(
@@ -600,7 +642,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               textColor: Colors.white,
               onPressed: () {
                 if (mounted) {
-                  PrescriptionPdfGenerator.showPreviewDialog(context, record: savedRecord);
+                  PrescriptionPdfGenerator.showPreviewDialog(context,
+                      record: savedRecord);
                 }
               },
             ),
@@ -610,7 +653,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     );
   }
 
-  void _showDoctorChatModal(BuildContext context, String patientName, String roomId, {String? patientId, String? doctorNameOverride, String? doctorIdOverride}) {
+  void _showDoctorChatModal(
+      BuildContext context, String patientName, String roomId,
+      {String? patientId,
+      String? doctorNameOverride,
+      String? doctorIdOverride}) {
     final doctor = _resolveCurrentDoctor() ?? _patientService.currentDoctor;
     final resolvedDocName = (doctor?.name.trim().isNotEmpty == true)
         ? doctor!.name.trim()
@@ -624,10 +671,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         : ((doctorIdOverride != null && doctorIdOverride.trim().isNotEmpty)
             ? doctorIdOverride.trim()
             : SessionService().currentSession?.userId);
-    String? resolvedPatientId = (patientId != null && patientId.trim().isNotEmpty) ? patientId.trim() : null;
+    String? resolvedPatientId =
+        (patientId != null && patientId.trim().isNotEmpty)
+            ? patientId.trim()
+            : null;
     if (resolvedPatientId == null && patientName.trim().isNotEmpty) {
       final matchP = _patientService.allPatients
-          .where((p) => p.name.trim().toLowerCase() == patientName.trim().toLowerCase())
+          .where((p) =>
+              p.name.trim().toLowerCase() == patientName.trim().toLowerCase())
           .firstOrNull;
       if (matchP != null && matchP.id.trim().isNotEmpty) {
         resolvedPatientId = matchP.id.trim();
@@ -635,7 +686,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
     final effectiveRoomId = roomId.trim().isNotEmpty
         ? roomId.trim()
-        : ApiService.getChatRoomId(patientIdOrName: patientName, dentistIdOrName: resolvedDocName);
+        : ApiService.getChatRoomId(
+            patientIdOrName: patientName, dentistIdOrName: resolvedDocName);
 
     WhatsAppChatModal.show(
       context,
@@ -660,9 +712,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             final unreadCount = notifs.where((n) => !n.isRead).length;
 
             return Dialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20)),
               child: Container(
-                constraints: const BoxConstraints(maxWidth: 460, maxHeight: 540),
+                constraints:
+                    const BoxConstraints(maxWidth: 460, maxHeight: 540),
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -676,16 +730,23 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               Container(
                                 padding: const EdgeInsets.all(8),
                                 decoration: BoxDecoration(
-                                  color: AppTheme.primaryBlue.withValues(alpha: 0.1),
+                                  color: AppTheme.primaryBlue
+                                      .withValues(alpha: 0.1),
                                   shape: BoxShape.circle,
                                 ),
-                                child: const Icon(Icons.notifications_active_rounded, color: AppTheme.primaryBlue, size: 20),
+                                child: const Icon(
+                                    Icons.notifications_active_rounded,
+                                    color: AppTheme.primaryBlue,
+                                    size: 20),
                               ),
                               const SizedBox(width: 10),
                               const Expanded(
                                 child: Text(
                                   'In-App Notifications',
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppTheme.textDark),
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                      color: AppTheme.textDark),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
@@ -695,10 +756,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         if (unreadCount > 0)
                           TextButton(
                             onPressed: () async {
-                              await _patientService.markAllNotificationsRead(role);
+                              await _patientService
+                                  .markAllNotificationsRead(role);
                               setModalState(() {});
                             },
-                            child: const Text('Mark all read', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+                            child: const Text('Mark all read',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: AppTheme.primaryBlue)),
                           ),
                         IconButton(
                           icon: const Icon(Icons.close_rounded, size: 20),
@@ -713,11 +779,21 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.notifications_none_rounded, size: 48, color: Colors.grey.withValues(alpha: 0.4)),
+                              Icon(Icons.notifications_none_rounded,
+                                  size: 48,
+                                  color: Colors.grey.withValues(alpha: 0.4)),
                               const SizedBox(height: 10),
-                              const Text('No new notifications.', style: TextStyle(color: Colors.grey, fontSize: 13, fontWeight: FontWeight.w600)),
+                              const Text('No new notifications.',
+                                  style: TextStyle(
+                                      color: Colors.grey,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600)),
                               const SizedBox(height: 4),
-                              const Text('New patient referrals and consultations will alert you here.', style: TextStyle(color: Colors.grey, fontSize: 11), textAlign: TextAlign.center),
+                              const Text(
+                                  'New patient referrals and consultations will alert you here.',
+                                  style: TextStyle(
+                                      color: Colors.grey, fontSize: 11),
+                                  textAlign: TextAlign.center),
                             ],
                           ),
                         ),
@@ -735,10 +811,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             if (n.title.toLowerCase().contains('referral')) {
                               itemIcon = Icons.group_add_rounded;
                               iconColor = const Color(0xFFFE3434);
-                            } else if (n.title.toLowerCase().contains('consultation') || n.title.toLowerCase().contains('assigned')) {
+                            } else if (n.title
+                                    .toLowerCase()
+                                    .contains('consultation') ||
+                                n.title.toLowerCase().contains('assigned')) {
                               itemIcon = Icons.medical_services_rounded;
                               iconColor = const Color(0xFFFE3434);
-                            } else if (n.title.toLowerCase().contains('prescription')) {
+                            } else if (n.title
+                                .toLowerCase()
+                                .contains('prescription')) {
                               itemIcon = Icons.receipt_long_rounded;
                               iconColor = const Color(0xFF012A58);
                             }
@@ -746,15 +827,19 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             return InkWell(
                               onTap: () async {
                                 if (isUnread) {
-                                  await _patientService.markNotificationRead(n.id);
+                                  await _patientService
+                                      .markNotificationRead(n.id);
                                   setModalState(() {});
                                 }
-                                final textLower = '${n.title} ${n.message}'.toLowerCase();
+                                final textLower =
+                                    '${n.title} ${n.message}'.toLowerCase();
                                 if (ctx.mounted) Navigator.pop(ctx);
                                 if (!mounted) return;
-                                if (textLower.contains('referral') || textLower.contains('assigned')) {
+                                if (textLower.contains('referral') ||
+                                    textLower.contains('assigned')) {
                                   setState(() => _currentIndex = 2);
-                                } else if (textLower.contains('appointment') || textLower.contains('booking')) {
+                                } else if (textLower.contains('appointment') ||
+                                    textLower.contains('booking')) {
                                   setState(() => _currentIndex = 0);
                                 }
                               },
@@ -763,10 +848,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 margin: const EdgeInsets.only(bottom: 10),
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
-                                  color: isUnread ? const Color(0x14FE3434) : const Color(0xFFF8FAFC),
+                                  color: isUnread
+                                      ? const Color(0x14FE3434)
+                                      : const Color(0xFFF8FAFC),
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(
-                                    color: isUnread ? const Color(0x40FE3434) : const Color(0xFFE2E8F0),
+                                    color: isUnread
+                                        ? const Color(0x40FE3434)
+                                        : const Color(0xFFE2E8F0),
                                     width: isUnread ? 1.5 : 1.0,
                                   ),
                                 ),
@@ -776,18 +865,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                     Container(
                                       padding: const EdgeInsets.all(7),
                                       decoration: BoxDecoration(
-                                        color: iconColor.withValues(alpha: 0.12),
+                                        color:
+                                            iconColor.withValues(alpha: 0.12),
                                         shape: BoxShape.circle,
                                       ),
-                                      child: Icon(itemIcon, size: 16, color: iconColor),
+                                      child: Icon(itemIcon,
+                                          size: 16, color: iconColor),
                                     ),
                                     const SizedBox(width: 10),
                                     Expanded(
                                       child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
                                         children: [
                                           Row(
-                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.spaceBetween,
                                             children: [
                                               Expanded(
                                                 child: Text(
@@ -795,31 +888,52 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                                   style: TextStyle(
                                                     fontWeight: FontWeight.bold,
                                                     fontSize: 13,
-                                                    color: isUnread ? const Color(0xFF012A58) : AppTheme.textDark,
+                                                    color: isUnread
+                                                        ? const Color(
+                                                            0xFF012A58)
+                                                        : AppTheme.textDark,
                                                   ),
                                                   maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
                                                 ),
                                               ),
                                               if (isUnread) ...[
                                                 const SizedBox(width: 6),
                                                 Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2),
                                                   decoration: BoxDecoration(
-                                                    color: const Color(0xFFFE3434),
-                                                    borderRadius: BorderRadius.circular(8),
+                                                    color:
+                                                        const Color(0xFFFE3434),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            8),
                                                   ),
-                                                  child: const Text('NEW', style: TextStyle(fontSize: 8.5, color: Colors.white, fontWeight: FontWeight.bold)),
+                                                  child: const Text('NEW',
+                                                      style: TextStyle(
+                                                          fontSize: 8.5,
+                                                          color: Colors.white,
+                                                          fontWeight:
+                                                              FontWeight.bold)),
                                                 ),
                                               ],
                                             ],
                                           ),
                                           const SizedBox(height: 3),
-                                          Text(n.message, style: const TextStyle(fontSize: 11.5, color: AppTheme.textDark, height: 1.3)),
+                                          Text(n.message,
+                                              style: const TextStyle(
+                                                  fontSize: 11.5,
+                                                  color: AppTheme.textDark,
+                                                  height: 1.3)),
                                           const SizedBox(height: 6),
                                           Text(
                                             '${n.timestamp.day}/${n.timestamp.month} • ${n.timestamp.hour.toString().padLeft(2, '0')}:${n.timestamp.minute.toString().padLeft(2, '0')}',
-                                            style: const TextStyle(fontSize: 9.5, color: Colors.grey),
+                                            style: const TextStyle(
+                                                fontSize: 9.5,
+                                                color: Colors.grey),
                                           ),
                                         ],
                                       ),
@@ -843,6 +957,19 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
   @override
   Widget build(BuildContext context) {
+    return RootBackNavigationScope(
+      onBackPressed: () {
+        if (_currentIndex != 0) {
+          setState(() => _currentIndex = 0);
+          return true;
+        }
+        return false;
+      },
+      child: _buildDentistTimelineContent(context),
+    );
+  }
+
+  Widget _buildDentistTimelineContent(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
       body: SafeArea(
@@ -892,27 +1019,32 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
           items: const [
             BottomNavigationBarItem(
               icon: Icon(Icons.calendar_today_outlined, size: 22),
-              activeIcon: Icon(Icons.calendar_today_rounded, color: AppTheme.gsNavy, size: 22),
+              activeIcon: Icon(Icons.calendar_today_rounded,
+                  color: AppTheme.gsNavy, size: 22),
               label: 'Today',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.people_outline_rounded, size: 22),
-              activeIcon: Icon(Icons.people_rounded, color: AppTheme.gsNavy, size: 22),
+              activeIcon:
+                  Icon(Icons.people_rounded, color: AppTheme.gsNavy, size: 22),
               label: 'Patients',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.inbox_outlined, size: 22),
-              activeIcon: Icon(Icons.inbox_rounded, color: AppTheme.gsNavy, size: 22),
+              activeIcon:
+                  Icon(Icons.inbox_rounded, color: AppTheme.gsNavy, size: 22),
               label: 'Requests',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.medical_services_outlined, size: 22),
-              activeIcon: Icon(Icons.medical_services_rounded, color: AppTheme.gsNavy, size: 22),
+              activeIcon: Icon(Icons.medical_services_rounded,
+                  color: AppTheme.gsNavy, size: 22),
               label: 'Refer',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.description_outlined, size: 22),
-              activeIcon: Icon(Icons.description_rounded, color: AppTheme.gsNavy, size: 22),
+              activeIcon: Icon(Icons.description_rounded,
+                  color: AppTheme.gsNavy, size: 22),
               label: 'Rx',
             ),
           ],
@@ -952,7 +1084,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   Future<void> _syncDoctorScheduleAndBlockedDates() async {
     final doc = _resolveCurrentDoctor() ?? _patientService.currentDoctor;
     final sess = SessionService().currentSession;
-    final targetId = (doc != null && doc.id.isNotEmpty && !doc.id.toUpperCase().startsWith('DOC-'))
+    final targetId = (doc != null &&
+            doc.id.isNotEmpty &&
+            !doc.id.toUpperCase().startsWith('DOC-'))
         ? doc.id
         : ((sess?.metadata['dentistId']?.toString().trim().isNotEmpty == true)
             ? sess!.metadata['dentistId'].toString().trim()
@@ -978,20 +1112,28 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     if (days.isEmpty) return 'Mon - Fri';
     const shortOrder = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const map = {
-      'monday': 'Mon', 'mon': 'Mon',
-      'tuesday': 'Tue', 'tue': 'Tue',
-      'wednesday': 'Wed', 'wed': 'Wed',
-      'thursday': 'Thu', 'thu': 'Thu',
-      'friday': 'Fri', 'fri': 'Fri',
-      'saturday': 'Sat', 'sat': 'Sat',
-      'sunday': 'Sun', 'sun': 'Sun',
+      'monday': 'Mon',
+      'mon': 'Mon',
+      'tuesday': 'Tue',
+      'tue': 'Tue',
+      'wednesday': 'Wed',
+      'wed': 'Wed',
+      'thursday': 'Thu',
+      'thu': 'Thu',
+      'friday': 'Fri',
+      'fri': 'Fri',
+      'saturday': 'Sat',
+      'sat': 'Sat',
+      'sunday': 'Sun',
+      'sun': 'Sun',
     };
     final normalized = <String>[];
     for (final d in days) {
       final s = map[d.trim().toLowerCase()];
       if (s != null && !normalized.contains(s)) normalized.add(s);
     }
-    normalized.sort((a, b) => shortOrder.indexOf(a).compareTo(shortOrder.indexOf(b)));
+    normalized
+        .sort((a, b) => shortOrder.indexOf(a).compareTo(shortOrder.indexOf(b)));
     if (normalized.isEmpty) return 'Mon - Fri';
     if (normalized.length == 5 &&
         normalized[0] == 'Mon' &&
@@ -1019,59 +1161,91 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     // When an authenticated doctor session is active, NEVER mix stale currentDoctor or stale Supabase auth IDs from another account.
     final candidateIds = <String>{
       if (sess?.userId != null && sess!.userId.isNotEmpty) sess.userId.trim(),
-      if (sess?.metadata['dentistId'] != null && sess!.metadata['dentistId'].toString().trim().isNotEmpty)
+      if (sess?.metadata['dentistId'] != null &&
+          sess!.metadata['dentistId'].toString().trim().isNotEmpty)
         sess.metadata['dentistId'].toString().trim(),
-      if (sess?.metadata['userId'] != null && sess!.metadata['userId'].toString().trim().isNotEmpty)
+      if (sess?.metadata['userId'] != null &&
+          sess!.metadata['userId'].toString().trim().isNotEmpty)
         sess.metadata['userId'].toString().trim(),
-      if (!hasDoctorSession && authUser?.id != null && authUser!.id.isNotEmpty) authUser.id.trim(),
-      if (!hasDoctorSession && currentDoc != null && currentDoc.id.isNotEmpty && !currentDoc.id.toUpperCase().startsWith('DOC-'))
+      if (!hasDoctorSession && authUser?.id != null && authUser!.id.isNotEmpty)
+        authUser.id.trim(),
+      if (!hasDoctorSession &&
+          currentDoc != null &&
+          currentDoc.id.isNotEmpty &&
+          !currentDoc.id.toUpperCase().startsWith('DOC-'))
         currentDoc.id.trim(),
-      if (!hasDoctorSession && currentDoc != null && currentDoc.userId.isNotEmpty) currentDoc.userId.trim(),
+      if (!hasDoctorSession &&
+          currentDoc != null &&
+          currentDoc.userId.isNotEmpty)
+        currentDoc.userId.trim(),
     };
 
     final candidateEmails = <String>{
-      if (sess?.email != null && sess!.email!.isNotEmpty) sess.email!.trim().toLowerCase(),
-      if (!hasDoctorSession && authUser?.email != null && authUser!.email!.isNotEmpty) authUser.email!.trim().toLowerCase(),
-      if (!hasDoctorSession && currentDoc != null && currentDoc.email.isNotEmpty && currentDoc.email != 'doctor@dentaguru.com')
+      if (sess?.email != null && sess!.email!.isNotEmpty)
+        sess.email!.trim().toLowerCase(),
+      if (!hasDoctorSession &&
+          authUser?.email != null &&
+          authUser!.email!.isNotEmpty)
+        authUser.email!.trim().toLowerCase(),
+      if (!hasDoctorSession &&
+          currentDoc != null &&
+          currentDoc.email.isNotEmpty &&
+          currentDoc.email != 'doctor@dentaguru.com')
         currentDoc.email.trim().toLowerCase(),
     };
 
     final candidatePhones = <String>{
       if (sess?.phone != null && sess!.phone!.isNotEmpty)
         sess.phone!.replaceAll(RegExp(r'[^0-9]'), ''),
-      if (!hasDoctorSession && currentDoc != null && currentDoc.phone.isNotEmpty)
+      if (!hasDoctorSession &&
+          currentDoc != null &&
+          currentDoc.phone.isNotEmpty)
         currentDoc.phone.replaceAll(RegExp(r'[^0-9]'), ''),
     }..removeWhere((p) => p.isEmpty);
 
     // Discard stale currentDoctor if it does not match the active authenticated doctor session
     if (hasDoctorSession && currentDoc != null) {
-      final curMatches =
-          (currentDoc.id.trim().isNotEmpty && candidateIds.contains(currentDoc.id.trim())) ||
-          (currentDoc.userId.trim().isNotEmpty && candidateIds.contains(currentDoc.userId.trim())) ||
-          (currentDoc.email.trim().isNotEmpty && candidateEmails.contains(currentDoc.email.trim().toLowerCase()));
+      final curMatches = (currentDoc.id.trim().isNotEmpty &&
+              candidateIds.contains(currentDoc.id.trim())) ||
+          (currentDoc.userId.trim().isNotEmpty &&
+              candidateIds.contains(currentDoc.userId.trim())) ||
+          (currentDoc.email.trim().isNotEmpty &&
+              candidateEmails.contains(currentDoc.email.trim().toLowerCase()));
       if (!curMatches) {
         currentDoc = null;
         _patientService.currentDoctor = null;
       }
     }
 
-    final candidateName = (
-      sess?.name ??
-      authUser?.userMetadata?['name']?.toString() ??
-      currentDoc?.name ??
-      ''
-    ).replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().toLowerCase();
+    final candidateName = (sess?.name ??
+            authUser?.userMetadata?['name']?.toString() ??
+            currentDoc?.name ??
+            '')
+        .replaceAll('Dr.', '')
+        .replaceAll('Dr. ', '')
+        .trim()
+        .toLowerCase();
 
     final match = _patientService.allDoctors.where((d) {
       if (d.id.isNotEmpty && candidateIds.contains(d.id.trim())) return true;
-      if (d.userId.isNotEmpty && candidateIds.contains(d.userId.trim())) return true;
-      if (d.email.isNotEmpty && candidateEmails.contains(d.email.trim().toLowerCase())) return true;
-      final dPhone = d.phone.replaceAll(RegExp(r'[^0-9]'), '');
-      if (dPhone.length >= 10 &&
-          candidatePhones.any((cp) => cp.length >= 10 && dPhone.endsWith(cp.substring(cp.length - 10)))) {
+      if (d.userId.isNotEmpty && candidateIds.contains(d.userId.trim())) {
         return true;
       }
-      final dName = d.name.replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
+      if (d.email.isNotEmpty &&
+          candidateEmails.contains(d.email.trim().toLowerCase())) {
+        return true;
+      }
+      final dPhone = d.phone.replaceAll(RegExp(r'[^0-9]'), '');
+      if (dPhone.length >= 10 &&
+          candidatePhones.any((cp) =>
+              cp.length >= 10 &&
+              dPhone.endsWith(cp.substring(cp.length - 10)))) {
+        return true;
+      }
+      final dName = d.name
+          .replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '')
+          .trim()
+          .toLowerCase();
       if (candidateIds.isEmpty &&
           candidateEmails.isEmpty &&
           candidatePhones.isEmpty &&
@@ -1097,10 +1271,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final authUser = _safeAuthUser;
     final sess = SessionService().currentSession;
 
-    final currentDocName = (currentDoc?.name ?? sess?.name ?? '').replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
+    final currentDocName = (currentDoc?.name ?? sess?.name ?? '')
+        .replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '')
+        .trim()
+        .toLowerCase();
     final currentDocId = (currentDoc?.id ?? '').trim();
     final currentDocUserId = (currentDoc?.userId ?? '').trim();
-    final currentDocEmail = (currentDoc?.email ?? sess?.email ?? '').trim().toLowerCase();
+    final currentDocEmail =
+        (currentDoc?.email ?? sess?.email ?? '').trim().toLowerCase();
     final authUserId = (authUser?.id ?? '').trim();
     final authEmail = (authUser?.email ?? '').trim().toLowerCase();
     final sessUserId = (sess?.userId ?? '').trim();
@@ -1133,8 +1311,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       if (aId != null && aId.isNotEmpty) {
         return myDoctorIds.contains(aId);
       }
-      final aName = r.assignedDoctorName?.replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
-      return currentDocName.isNotEmpty && aName != null && aName.isNotEmpty && aName == currentDocName;
+      final aName = r.assignedDoctorName
+          ?.replaceAll(RegExp(r'^dr\.?\s*', caseSensitive: false), '')
+          .trim()
+          .toLowerCase();
+      return currentDocName.isNotEmpty &&
+          aName != null &&
+          aName.isNotEmpty &&
+          aName == currentDocName;
     }
 
     final Map<String, PatientConsultationRequest> uniqueMap = {};
@@ -1163,9 +1347,18 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     return uniqueMap.values.toList();
   }
 
-  static const List<String> _shortWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  static const List<String> _shortWeekdays = [
+    'Mon',
+    'Tue',
+    'Wed',
+    'Thu',
+    'Fri',
+    'Sat',
+    'Sun'
+  ];
 
-  String _formatDayAbbrev(DateTime dt) => _shortWeekdays[(dt.weekday - 1).clamp(0, 6)];
+  String _formatDayAbbrev(DateTime dt) =>
+      _shortWeekdays[(dt.weekday - 1).clamp(0, 6)];
 
   // ==========================================
   // TAB 0: TODAY – DEFAULT LANDING SCREEN
@@ -1173,7 +1366,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   Widget _buildTodayTab() {
     final currentDoc = _resolveCurrentDoctor();
     final authUser = _safeAuthUser;
-    final rawDocName = (currentDoc?.name ?? (authUser?.userMetadata?['name'] ?? '')).toString().trim();
+    final rawDocName =
+        (currentDoc?.name ?? (authUser?.userMetadata?['name'] ?? ''))
+            .toString()
+            .trim();
     final docName = rawDocName.isNotEmpty
         ? (rawDocName.startsWith('Dr.') ? rawDocName : 'Dr. $rawDocName')
         : 'Dentist';
@@ -1182,13 +1378,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final unreadCount = notifs.where((n) => !n.isRead).length;
 
     final allMyRequests = _getDentistAssignedAndScheduledRequests();
-    final selectedDate = _baseCalendarDate.add(Duration(days: _selectedDateIndex));
-    final appointmentsForSelectedDate = _getAppointmentsForDate(allMyRequests, selectedDate, _selectedDateIndex);
-    final allBookedAppointments = allMyRequests.where((req) => _isBookedOrConfirmedAppointment(req)).toList();
+    final selectedDate =
+        _baseCalendarDate.add(Duration(days: _selectedDateIndex));
+    final appointmentsForSelectedDate = _getAppointmentsForDate(
+        allMyRequests, selectedDate, _selectedDateIndex);
+    final allBookedAppointments = allMyRequests
+        .where((req) => _isBookedOrConfirmedAppointment(req))
+        .toList();
 
     final upcomingVisitsCount = allMyRequests.where((r) {
       final st = r.status.trim().toUpperCase();
-      return st != 'COMPLETED' && st != 'CANCELLED' && st != 'REJECTED' && st != 'NO_SHOW';
+      return st != 'COMPLETED' &&
+          st != 'CANCELLED' &&
+          st != 'REJECTED' &&
+          st != 'NO_SHOW';
     }).length;
     final completedVisitsCount = allMyRequests.where((r) {
       return r.status.trim().toUpperCase() == 'COMPLETED';
@@ -1197,7 +1400,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     for (final r in allMyRequests) {
       final pid = (r.patientId ?? '').trim();
       final digits = r.patientPhone.replaceAll(RegExp(r'\D'), '');
-      final ph10 = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
+      final ph10 =
+          digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
       final nameKey = r.patientName.trim().toLowerCase();
       if (pid.isNotEmpty) {
         uniquePatientKeys.add('id:$pid');
@@ -1226,7 +1430,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 4),
                   child: Center(
-                    child: GsHealthLogo(height: 64, alignment: Alignment.center),
+                    child:
+                        GsHealthLogo(height: 64, alignment: Alignment.center),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -1275,7 +1480,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         decoration: BoxDecoration(
                           color: Colors.white,
                           shape: BoxShape.circle,
-                          border: Border.all(color: const Color(0xFFE2E8F0), width: 1.2),
+                          border: Border.all(
+                              color: const Color(0xFFE2E8F0), width: 1.2),
                         ),
                         child: Stack(
                           clipBehavior: Clip.none,
@@ -1291,11 +1497,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 top: 4,
                                 right: 3,
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 5, vertical: 1.5),
                                   decoration: BoxDecoration(
                                     color: AppTheme.gsRed,
                                     borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: Colors.white, width: 1.5),
+                                    border: Border.all(
+                                        color: Colors.white, width: 1.5),
                                   ),
                                   child: Text(
                                     unreadCount > 9 ? '9+' : '$unreadCount',
@@ -1316,7 +1524,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     InkWell(
                       key: const Key('dentist_profile_button'),
                       onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const DoctorProfileScreen()),
+                        MaterialPageRoute(
+                            builder: (_) => const DoctorProfileScreen()),
                       ),
                       borderRadius: BorderRadius.circular(24),
                       child: Container(
@@ -1325,7 +1534,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         decoration: BoxDecoration(
                           color: Colors.white,
                           shape: BoxShape.circle,
-                          border: Border.all(color: const Color(0xFFE2E8F0), width: 1.2),
+                          border: Border.all(
+                              color: const Color(0xFFE2E8F0), width: 1.2),
                         ),
                         child: const Center(
                           child: Icon(
@@ -1340,14 +1550,18 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 ),
                 const SizedBox(height: 16),
 
-                if ((_patientService.currentDoctor?.id ?? SessionService().currentSession?.userId ?? '').isNotEmpty)
+                if ((_patientService.currentDoctor?.id ??
+                        SessionService().currentSession?.userId ??
+                        '')
+                    .isNotEmpty)
                   VerificationStatusBanner(
                     entityType: 'doctor',
                     entityId: _patientService.currentDoctor?.id ??
                         SessionService().currentSession?.userId ??
                         '',
                     specialty: _patientService.currentDoctor?.specialty,
-                    onStatusUpdated: () => _patientService.syncDoctorsFromApi(includeUnavailable: true),
+                    onStatusUpdated: () => _patientService.syncDoctorsFromApi(
+                        includeUnavailable: true),
                   ),
 
                 // 2. Horizontally Scrollable Date Selector
@@ -1360,13 +1574,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       children: List.generate(7, (index) {
                         final dt = _baseCalendarDate.add(Duration(days: index));
                         final dtKey = _formatDateYmdLocal(dt);
-                        final isBlockedDay = _doctorBlockedDates.any((b) => b.date == dtKey);
+                        final isBlockedDay =
+                            _doctorBlockedDates.any((b) => b.date == dtKey);
                         final isSelected = _selectedDateIndex == index;
                         return Padding(
                           padding: EdgeInsets.only(right: index == 6 ? 0 : 10),
                           child: InkWell(
                             key: Key('dentist_date_card_$index'),
-                            onTap: () => setState(() => _selectedDateIndex = index),
+                            onTap: () =>
+                                setState(() => _selectedDateIndex = index),
                             borderRadius: BorderRadius.circular(18),
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 180),
@@ -1374,19 +1590,30 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               height: 78,
                               decoration: BoxDecoration(
                                 color: isSelected
-                                    ? (isBlockedDay ? const Color(0xFFFE3434) : AppTheme.gsNavy)
-                                    : (isBlockedDay ? const Color(0x14FE3434) : Colors.white),
+                                    ? (isBlockedDay
+                                        ? const Color(0xFFFE3434)
+                                        : AppTheme.gsNavy)
+                                    : (isBlockedDay
+                                        ? const Color(0x14FE3434)
+                                        : Colors.white),
                                 borderRadius: BorderRadius.circular(18),
                                 border: Border.all(
                                   color: isSelected
-                                      ? (isBlockedDay ? const Color(0xFFFE3434) : AppTheme.gsNavy)
-                                      : (isBlockedDay ? const Color(0x40FE3434) : const Color(0xFFE2E8F0)),
+                                      ? (isBlockedDay
+                                          ? const Color(0xFFFE3434)
+                                          : AppTheme.gsNavy)
+                                      : (isBlockedDay
+                                          ? const Color(0x40FE3434)
+                                          : const Color(0xFFE2E8F0)),
                                   width: 1.2,
                                 ),
                                 boxShadow: isSelected
                                     ? [
                                         BoxShadow(
-                                          color: (isBlockedDay ? const Color(0xFFFE3434) : AppTheme.gsNavy).withValues(alpha: 0.2),
+                                          color: (isBlockedDay
+                                                  ? const Color(0xFFFE3434)
+                                                  : AppTheme.gsNavy)
+                                              .withValues(alpha: 0.2),
                                           blurRadius: 8,
                                           offset: const Offset(0, 3),
                                         ),
@@ -1405,8 +1632,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                           fontSize: 12.5,
                                           fontWeight: FontWeight.w600,
                                           color: isSelected
-                                              ? Colors.white.withValues(alpha: 0.9)
-                                              : (isBlockedDay ? const Color(0xFFFE3434) : const Color(0xFF64748B)),
+                                              ? Colors.white
+                                                  .withValues(alpha: 0.9)
+                                              : (isBlockedDay
+                                                  ? const Color(0xFFFE3434)
+                                                  : const Color(0xFF64748B)),
                                         ),
                                       ),
                                       const SizedBox(height: 4),
@@ -1417,7 +1647,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                           fontWeight: FontWeight.w800,
                                           color: isSelected
                                               ? Colors.white
-                                              : (isBlockedDay ? const Color(0xFFFE3434) : const Color(0xFF0F172A)),
+                                              : (isBlockedDay
+                                                  ? const Color(0xFFFE3434)
+                                                  : const Color(0xFF0F172A)),
                                         ),
                                       ),
                                     ],
@@ -1427,11 +1659,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                       top: 5,
                                       right: 6,
                                       child: Container(
-                                        key: Key('dentist_date_blocked_badge_$dtKey'),
+                                        key: Key(
+                                            'dentist_date_blocked_badge_$dtKey'),
                                         width: 8,
                                         height: 8,
                                         decoration: BoxDecoration(
-                                          color: isSelected ? Colors.white : const Color(0xFFFE3434),
+                                          color: isSelected
+                                              ? Colors.white
+                                              : const Color(0xFFFE3434),
                                           shape: BoxShape.circle,
                                         ),
                                       ),
@@ -1460,7 +1695,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 Container(
                   key: const Key('dentist_availability_card'),
                   width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                   decoration: BoxDecoration(
                     color: _isDentistAvailableNow
                         ? const Color(0x14012A58)
@@ -1480,7 +1716,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         width: 12,
                         height: 12,
                         decoration: BoxDecoration(
-                          color: _isDentistAvailableNow ? const Color(0xFF012A58) : const Color(0xFF94A3B8),
+                          color: _isDentistAvailableNow
+                              ? const Color(0xFF012A58)
+                              : const Color(0xFF94A3B8),
                           shape: BoxShape.circle,
                         ),
                       ),
@@ -1504,8 +1742,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 ),
                                 const SizedBox(width: 8),
                                 Container(
-                                  key: const Key('dentist_availability_status_badge'),
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  key: const Key(
+                                      'dentist_availability_status_badge'),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2),
                                   decoration: BoxDecoration(
                                     color: _isDentistAvailableNow
                                         ? const Color(0xFF012A58)
@@ -1567,10 +1807,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       'Busy',
                       'Unavailable',
                     ].map((state) {
-                      final currentPresence = _resolveCurrentDoctor()?.onlineStatus ??
-                          (_isDentistAvailableNow ? 'Available' : 'Unavailable');
-                      final isSelected = currentPresence.toLowerCase() == state.toLowerCase() ||
-                          (state == 'Available' && currentPresence.isEmpty && _isDentistAvailableNow);
+                      final currentPresence =
+                          _resolveCurrentDoctor()?.onlineStatus ??
+                              (_isDentistAvailableNow
+                                  ? 'Available'
+                                  : 'Unavailable');
+                      final isSelected = currentPresence.toLowerCase() ==
+                              state.toLowerCase() ||
+                          (state == 'Available' &&
+                              currentPresence.isEmpty &&
+                              _isDentistAvailableNow);
                       return Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: ChoiceChip(
@@ -1582,9 +1828,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           labelStyle: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: isSelected ? Colors.white : const Color(0xFF334155),
+                            color: isSelected
+                                ? Colors.white
+                                : const Color(0xFF334155),
                           ),
-                          onSelected: _isUpdatingAvailability ? null : (_) => _setDoctorPresenceState(state),
+                          onSelected: _isUpdatingAvailability
+                              ? null
+                              : (_) => _setDoctorPresenceState(state),
                         ),
                       );
                     }).toList(),
@@ -1660,11 +1910,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   borderRadius: BorderRadius.circular(18),
                   child: Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 14),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
+                      border: Border.all(
+                          color: AppTheme.gsNavy.withValues(alpha: 0.2)),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.025),
@@ -1717,7 +1969,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         ),
                         const SizedBox(width: 8),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
                             color: AppTheme.gsNavy,
                             borderRadius: BorderRadius.circular(10),
@@ -1734,7 +1987,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 ),
                               ),
                               SizedBox(width: 2),
-                              Icon(Icons.chevron_right_rounded, size: 16, color: Colors.white),
+                              Icon(Icons.chevron_right_rounded,
+                                  size: 16, color: Colors.white),
                             ],
                           ),
                         ),
@@ -1747,7 +2001,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 // 4c-2. Doctor Quick Action: My Favourite Doctors (Opens dedicated Favourite Doctors screen)
                 Builder(
                   builder: (context) {
-                    final favDocsCount = _patientService.doctorFavouriteDoctors.length;
+                    final favDocsCount =
+                        _patientService.doctorFavouriteDoctors.length;
                     return InkWell(
                       key: const Key('dentist_open_favourite_doctors_card'),
                       onTap: () {
@@ -1770,11 +2025,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       borderRadius: BorderRadius.circular(18),
                       child: Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 14),
                         decoration: BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
+                          border: Border.all(
+                              color: AppTheme.gsNavy.withValues(alpha: 0.2)),
                           boxShadow: [
                             BoxShadow(
                               color: Colors.black.withValues(alpha: 0.025),
@@ -1830,8 +2087,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             const SizedBox(width: 8),
                             if (favDocsCount > 0) ...[
                               Container(
-                                key: const Key('dentist_fav_doctors_summary_badge'),
-                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                key: const Key(
+                                    'dentist_fav_doctors_summary_badge'),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 9, vertical: 4),
                                 decoration: BoxDecoration(
                                   color: AppTheme.gsRed.withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(12),
@@ -1848,7 +2107,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               const SizedBox(width: 6),
                             ],
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
                               decoration: BoxDecoration(
                                 color: AppTheme.gsNavy,
                                 borderRadius: BorderRadius.circular(10),
@@ -1865,7 +2125,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                     ),
                                   ),
                                   SizedBox(width: 2),
-                                  Icon(Icons.chevron_right_rounded, size: 16, color: Colors.white),
+                                  Icon(Icons.chevron_right_rounded,
+                                      size: 16, color: Colors.white),
                                 ],
                               ),
                             ),
@@ -1880,7 +2141,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 // 4c-3. Doctor Quick Action: My Favourite Clinics (Opens dedicated Favourite Clinics screen)
                 Builder(
                   builder: (context) {
-                    final favClinicsCount = _patientService.doctorFavouriteClinics.length;
+                    final favClinicsCount =
+                        _patientService.doctorFavouriteClinics.length;
                     return InkWell(
                       key: const Key('dentist_open_favourite_clinics_card'),
                       onTap: () {
@@ -1912,11 +2174,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       borderRadius: BorderRadius.circular(18),
                       child: Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 14),
                         decoration: BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
+                          border: Border.all(
+                              color: AppTheme.gsNavy.withValues(alpha: 0.2)),
                           boxShadow: [
                             BoxShadow(
                               color: Colors.black.withValues(alpha: 0.025),
@@ -1972,8 +2236,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             const SizedBox(width: 8),
                             if (favClinicsCount > 0) ...[
                               Container(
-                                key: const Key('dentist_fav_clinics_summary_badge'),
-                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                key: const Key(
+                                    'dentist_fav_clinics_summary_badge'),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 9, vertical: 4),
                                 decoration: BoxDecoration(
                                   color: AppTheme.gsRed.withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(12),
@@ -1990,7 +2256,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               const SizedBox(width: 6),
                             ],
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
                               decoration: BoxDecoration(
                                 color: AppTheme.gsNavy,
                                 borderRadius: BorderRadius.circular(10),
@@ -2007,7 +2274,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                     ),
                                   ),
                                   SizedBox(width: 2),
-                                  Icon(Icons.chevron_right_rounded, size: 16, color: Colors.white),
+                                  Icon(Icons.chevron_right_rounded,
+                                      size: 16, color: Colors.white),
                                 ],
                               ),
                             ),
@@ -2026,11 +2294,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   borderRadius: BorderRadius.circular(18),
                   child: Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 14),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.2)),
+                      border: Border.all(
+                          color: AppTheme.gsNavy.withValues(alpha: 0.2)),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.025),
@@ -2085,7 +2355,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         ),
                         const SizedBox(width: 8),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
                             color: AppTheme.gsNavy,
                             borderRadius: BorderRadius.circular(10),
@@ -2093,7 +2364,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           child: const Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.share_rounded, size: 14, color: Colors.white),
+                              Icon(Icons.share_rounded,
+                                  size: 14, color: Colors.white),
                               SizedBox(width: 4),
                               Text(
                                 'Share',
@@ -2138,7 +2410,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       ),
                       style: TextButton.styleFrom(
                         foregroundColor: AppTheme.gsNavy,
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
                         minimumSize: const Size(0, 32),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
@@ -2154,7 +2427,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             ),
                           ),
                           SizedBox(width: 2),
-                          Icon(Icons.chevron_right_rounded, size: 18, color: AppTheme.gsNavy),
+                          Icon(Icons.chevron_right_rounded,
+                              size: 18, color: AppTheme.gsNavy),
                         ],
                       ),
                     ),
@@ -2166,7 +2440,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   Container(
                     key: const Key('dentist_no_appointments_empty_state'),
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 28, horizontal: 20),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(20),
@@ -2217,7 +2492,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
-                      children: ['All', 'Today', 'Upcoming', 'Previous'].map((period) {
+                      children: ['All', 'Today', 'Upcoming', 'Previous']
+                          .map((period) {
                         final selected = _visitPeriodFilter == period;
                         return Padding(
                           padding: const EdgeInsets.only(right: 8, bottom: 12),
@@ -2230,9 +2506,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             labelStyle: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: selected ? Colors.white : const Color(0xFF334155),
+                              color: selected
+                                  ? Colors.white
+                                  : const Color(0xFF334155),
                             ),
-                            onSelected: (_) => setState(() => _visitPeriodFilter = period),
+                            onSelected: (_) =>
+                                setState(() => _visitPeriodFilter = period),
                           ),
                         );
                       }).toList(),
@@ -2241,14 +2520,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   Builder(
                     builder: (_) {
                       final nowYmd = _formatDateYmdLocal(DateTime.now());
-                      final baseList = (_selectedDateIndex == 0 && appointmentsForSelectedDate.isEmpty)
+                      final baseList = (_selectedDateIndex == 0 &&
+                              appointmentsForSelectedDate.isEmpty)
                           ? allBookedAppointments
                           : appointmentsForSelectedDate;
                       final filtered = baseList.where((req) {
                         final st = req.status.trim().toUpperCase();
-                        final d = (req.confirmedDate ?? '').split('T').first.trim();
+                        final d =
+                            (req.confirmedDate ?? '').split('T').first.trim();
                         if (_visitPeriodFilter == 'Today') {
-                          return st != 'COMPLETED' && (d.isEmpty || d == nowYmd);
+                          return st != 'COMPLETED' &&
+                              (d.isEmpty || d == nowYmd);
                         }
                         if (_visitPeriodFilter == 'Upcoming') {
                           return st != 'COMPLETED';
@@ -2262,7 +2544,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       if (filtered.isEmpty) {
                         return Container(
                           width: double.infinity,
-                          padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+                          padding: const EdgeInsets.symmetric(
+                              vertical: 20, horizontal: 16),
                           decoration: BoxDecoration(
                             color: Colors.white,
                             borderRadius: BorderRadius.circular(14),
@@ -2270,23 +2553,27 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           ),
                           child: Text(
                             'No $_visitPeriodFilter appointments found.',
-                            style: const TextStyle(fontSize: 13.5, color: Color(0xFF64748B)),
+                            style: const TextStyle(
+                                fontSize: 13.5, color: Color(0xFF64748B)),
                             textAlign: TextAlign.center,
                           ),
                         );
                       }
 
-                      final previewAppointments = takeLatestPreviewRecords<PatientConsultationRequest>(
+                      final previewAppointments =
+                          takeLatestPreviewRecords<PatientConsultationRequest>(
                         filtered,
                         limit: kDashboardRecentPreviewLimit,
-                        compareDesc: (a, b) => b.submittedAt.compareTo(a.submittedAt),
+                        compareDesc: (a, b) =>
+                            b.submittedAt.compareTo(a.submittedAt),
                       );
 
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           InkWell(
-                            key: const Key('dentist_appointments_section_header'),
+                            key: const Key(
+                                'dentist_appointments_section_header'),
                             onTap: () => _openDoctorAppointmentsCalendar(
                               context,
                               currentDoc: currentDoc,
@@ -2319,37 +2606,63 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           const SizedBox(height: 10),
                           ...previewAppointments.asMap().entries.map((entry) {
                             final req = entry.value;
-                            final slot = (req.confirmedTimeSlot != null && req.confirmedTimeSlot!.trim().isNotEmpty)
+                            final slot = (req.confirmedTimeSlot != null &&
+                                    req.confirmedTimeSlot!.trim().isNotEmpty)
                                 ? req.confirmedTimeSlot!
                                 : '11:00 AM';
                             final nowIst = BookingRulesConfig.nowInIst();
-                            final todayIstYmd = BookingRulesConfig.formatYmd(nowIst);
+                            final todayIstYmd =
+                                BookingRulesConfig.formatYmd(nowIst);
                             final nowMin = nowIst.hour * 60 + nowIst.minute;
-                            final reqStartMin = BookingRulesConfig.parseClockSlotMinutes(slot) ?? -1;
+                            final reqStartMin =
+                                BookingRulesConfig.parseClockSlotMinutes(
+                                        slot) ??
+                                    -1;
                             final upcomingCandidates = filtered.where((cand) {
                               if (cand.id == req.id) return false;
-                              if (cand.patientName.trim().toLowerCase() == req.patientName.trim().toLowerCase()) {
+                              if (cand.patientName.trim().toLowerCase() ==
+                                  req.patientName.trim().toLowerCase()) {
                                 return false;
                               }
-                              if (!BookingRulesConfig.isEligibleForNextConsultation(
+                              if (!BookingRulesConfig
+                                  .isEligibleForNextConsultation(
                                 cand.status,
                                 actualEndAt: cand.actualEndAt,
                               )) {
                                 return false;
                               }
-                              final candDate = BookingRulesConfig.normalizeDateToIstYmd(cand.confirmedDate);
-                              if (candDate.isNotEmpty && candDate != todayIstYmd) return false;
-                              final candStartMin = BookingRulesConfig.parseClockSlotMinutes(cand.confirmedTimeSlot ?? '');
+                              final candDate =
+                                  BookingRulesConfig.normalizeDateToIstYmd(
+                                      cand.confirmedDate);
+                              if (candDate.isNotEmpty &&
+                                  candDate != todayIstYmd) {
+                                return false;
+                              }
+                              final candStartMin =
+                                  BookingRulesConfig.parseClockSlotMinutes(
+                                      cand.confirmedTimeSlot ?? '');
                               if (candStartMin == null) return false;
-                              return candStartMin > nowMin && candStartMin > reqStartMin;
+                              return candStartMin > nowMin &&
+                                  candStartMin > reqStartMin;
                             }).toList()
                               ..sort((a, b) {
-                                final ma = BookingRulesConfig.parseClockSlotMinutes(a.confirmedTimeSlot ?? '') ?? 9999;
-                                final mb = BookingRulesConfig.parseClockSlotMinutes(b.confirmedTimeSlot ?? '') ?? 9999;
+                                final ma =
+                                    BookingRulesConfig.parseClockSlotMinutes(
+                                            a.confirmedTimeSlot ?? '') ??
+                                        9999;
+                                final mb =
+                                    BookingRulesConfig.parseClockSlotMinutes(
+                                            b.confirmedTimeSlot ?? '') ??
+                                        9999;
                                 return ma.compareTo(mb);
                               });
-                            final nextUpcoming = upcomingCandidates.isNotEmpty ? upcomingCandidates.first : null;
-                            return _buildTimelineNode(req: req, time: slot, nextAppointment: nextUpcoming);
+                            final nextUpcoming = upcomingCandidates.isNotEmpty
+                                ? upcomingCandidates.first
+                                : null;
+                            return _buildTimelineNode(
+                                req: req,
+                                time: slot,
+                                nextAppointment: nextUpcoming);
                           }),
                         ],
                       );
@@ -2497,13 +2810,19 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         statusUpper == 'APPROVED' ||
         statusUpper == 'BOOKED' ||
         statusUpper == 'RESCHEDULED';
-    final isInProgress = statusUpper == 'IN_PROGRESS' || statusUpper == 'STARTED';
+    final isInProgress =
+        statusUpper == 'IN_PROGRESS' || statusUpper == 'STARTED';
     final isDelayed = statusUpper == 'DELAYED' || req.delayMinutes > 0;
     final isNoShow = statusUpper == 'NO_SHOW' || statusUpper == 'NOSHOW';
     final isCompleted = statusUpper == 'COMPLETED';
     final hasSlot = (req.confirmedTimeSlot ?? '').trim().isNotEmpty ||
         (req.confirmedDate ?? '').trim().isNotEmpty;
-    return isBookedStatus || isInProgress || isDelayed || isNoShow || isCompleted || hasSlot;
+    return isBookedStatus ||
+        isInProgress ||
+        isDelayed ||
+        isNoShow ||
+        isCompleted ||
+        hasSlot;
   }
 
   List<PatientConsultationRequest> _getAppointmentsForDate(
@@ -2593,7 +2912,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
                               decoration: BoxDecoration(
                                 color: Colors.black.withValues(alpha: 0.55),
                                 borderRadius: BorderRadius.circular(12),
@@ -2653,7 +2973,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   ),
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
                     color: Colors.black.withValues(alpha: 0.55),
                     child: const Row(
                       children: [
@@ -2750,8 +3071,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   Widget _buildManageAvailabilitySection() {
     final currentDoc = _resolveCurrentDoctor() ??
         _patientService.currentDoctor ??
-        (_patientService.allDoctors.isNotEmpty ? _patientService.allDoctors.first : null);
-    final docId = (currentDoc != null && currentDoc.id.isNotEmpty) ? currentDoc.id : '';
+        (_patientService.allDoctors.isNotEmpty
+            ? _patientService.allDoctors.first
+            : null);
+    final docId =
+        (currentDoc != null && currentDoc.id.isNotEmpty) ? currentDoc.id : '';
     final schedule = docId.isNotEmpty
         ? (_patientService.getCachedDoctorSchedule(docId) ?? _doctorSchedule)
         : _doctorSchedule;
@@ -2796,7 +3120,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   color: AppTheme.primaryBlue.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Icon(Icons.event_available_rounded, color: AppTheme.primaryBlue, size: 22),
+                child: const Icon(Icons.event_available_rounded,
+                    color: AppTheme.primaryBlue, size: 22),
               ),
               const SizedBox(width: 12),
               const Expanded(
@@ -2805,13 +3130,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   children: [
                     Text(
                       'Manage Availability & Consultation Slots',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppTheme.textDark),
+                      style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                          color: AppTheme.textDark),
                       overflow: TextOverflow.ellipsis,
                     ),
                     SizedBox(height: 2),
                     Text(
                       'Configure working days, hours, lunch breaks & publish booking slots',
-                      style: TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
+                      style:
+                          TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
@@ -2863,12 +3192,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.event_busy_rounded, size: 15, color: Color(0xFFFE3434)),
+                  const Icon(Icons.event_busy_rounded,
+                      size: 15, color: Color(0xFFFE3434)),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'Blocked Holidays (${blockedDates.length}): ${blockedDates.take(3).map((b) => b.date).join(', ')}${blockedDates.length > 3 ? ' +${blockedDates.length - 3} more' : ''}',
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFFFE3434)),
+                      style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFFFE3434)),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -2894,15 +3227,21 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   );
                   await _syncDoctorScheduleAndBlockedDates();
                 },
-                icon: const Icon(Icons.edit_calendar_rounded, size: 16, color: Colors.white),
+                icon: const Icon(Icons.edit_calendar_rounded,
+                    size: 16, color: Colors.white),
                 label: const Text(
                   'Configure Working Days & Slots',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white),
                 ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.primaryBlue,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
                 ),
               ),
               OutlinedButton.icon(
@@ -2916,15 +3255,21 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   );
                   await _syncDoctorScheduleAndBlockedDates();
                 },
-                icon: const Icon(Icons.block_rounded, size: 16, color: Color(0xFFFE3434)),
+                icon: const Icon(Icons.block_rounded,
+                    size: 16, color: Color(0xFFFE3434)),
                 label: const Text(
                   'Block Date / Mark Holiday',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFFFE3434)),
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFFFE3434)),
                 ),
                 style: OutlinedButton.styleFrom(
                   side: const BorderSide(color: Color(0x40FE3434)),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
                 ),
               ),
             ],
@@ -2937,7 +3282,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               Expanded(
                 child: Text(
                   'Schedule changes sync instantly to Patient Dashboards & Profile booking slots',
-                  style: TextStyle(fontSize: 10.5, color: Color(0xFF012A58), fontWeight: FontWeight.w600),
+                  style: TextStyle(
+                      fontSize: 10.5,
+                      color: Color(0xFF012A58),
+                      fontWeight: FontWeight.w600),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -2969,8 +3317,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(label, style: const TextStyle(fontSize: 9.5, color: AppTheme.textMuted)),
-              Text(value, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppTheme.textDark)),
+              Text(label,
+                  style: const TextStyle(
+                      fontSize: 9.5, color: AppTheme.textMuted)),
+              Text(value,
+                  style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: AppTheme.textDark)),
             ],
           ),
         ],
@@ -2979,7 +3333,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   String _formatDoctorApptDate(String? rawDate, DateTime fallback) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
+    ];
     DateTime dt = fallback;
     if (rawDate != null && rawDate.trim().isNotEmpty) {
       final parsed = DateTime.tryParse(rawDate.trim());
@@ -2990,7 +3357,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   String _formatDoctorBookingCreated(DateTime dt) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
+    ];
     final local = dt.toLocal();
     final month = months[(local.month - 1).clamp(0, 11)];
     final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
@@ -2999,7 +3379,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     return '${local.day} $month ${local.year}, $hour12:$minStr $amPm';
   }
 
-  Future<void> _handleAcceptTimelineAppointment(PatientConsultationRequest req, String patientName) async {
+  Future<void> _handleAcceptTimelineAppointment(
+      PatientConsultationRequest req, String patientName) async {
     if (_acceptingRequestIds.contains(req.id)) return;
     setState(() => _acceptingRequestIds.add(req.id));
     try {
@@ -3008,7 +3389,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            res['message']?.toString() ?? '✅ Appointment confirmed for $patientName!',
+            res['message']?.toString() ??
+                '✅ Appointment confirmed for $patientName!',
           ),
           backgroundColor: const Color(0xFF012A58),
           duration: const Duration(seconds: 3),
@@ -3021,7 +3403,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
   }
 
-  Future<void> _handleRejectTimelineAppointment(PatientConsultationRequest req, String patientName) async {
+  Future<void> _handleRejectTimelineAppointment(
+      PatientConsultationRequest req, String patientName) async {
     if (_acceptingRequestIds.contains(req.id)) return;
     setState(() => _acceptingRequestIds.add(req.id));
     try {
@@ -3030,7 +3413,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            res['message']?.toString() ?? 'Appointment declined for $patientName.',
+            res['message']?.toString() ??
+                'Appointment declined for $patientName.',
           ),
           backgroundColor: const Color(0xFF475569),
           duration: const Duration(seconds: 3),
@@ -3043,7 +3427,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
   }
 
-  Future<void> _handleCompleteTimelineAppointment(PatientConsultationRequest req, String patientName) async {
+  Future<void> _handleCompleteTimelineAppointment(
+      PatientConsultationRequest req, String patientName) async {
     if (_completingAppointmentIds.contains(req.id)) return;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -3051,17 +3436,23 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: const Text(
           'Mark Consultation Completed',
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+          style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+              color: AppTheme.gsNavy),
         ),
         content: const Text(
           'Are you sure you want to mark this consultation as completed?',
-          style: TextStyle(fontSize: 13.5, color: Color(0xFF475569), height: 1.4),
+          style:
+              TextStyle(fontSize: 13.5, color: Color(0xFF475569), height: 1.4),
         ),
         actions: [
           TextButton(
             key: Key('cancel_complete_appt_dialog_${req.id}'),
             onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF475569))),
+            child: const Text('Cancel',
+                style: TextStyle(
+                    fontWeight: FontWeight.w700, color: Color(0xFF475569))),
           ),
           ElevatedButton(
             key: Key('confirm_complete_appt_dialog_${req.id}'),
@@ -3070,14 +3461,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               backgroundColor: const Color(0xFF047857),
               foregroundColor: Colors.white,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
             ),
-            child: const Text('Mark as Completed', style: TextStyle(fontWeight: FontWeight.w700)),
+            child: const Text('Mark as Completed',
+                style: TextStyle(fontWeight: FontWeight.w700)),
           ),
         ],
       ),
     );
-    if (confirmed != true || !mounted || _completingAppointmentIds.contains(req.id)) return;
+    if (confirmed != true ||
+        !mounted ||
+        _completingAppointmentIds.contains(req.id)) {
+      return;
+    }
 
     setState(() => _completingAppointmentIds.add(req.id));
     try {
@@ -3088,10 +3485,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         SnackBar(
           content: Text(
             ok
-                ? (res['message']?.toString() ?? 'Consultation marked as completed for $patientName.')
-                : (res['message']?.toString() ?? 'Could not mark consultation as completed.'),
+                ? (res['message']?.toString() ??
+                    'Consultation marked as completed for $patientName.')
+                : (res['message']?.toString() ??
+                    'Could not mark consultation as completed.'),
           ),
-          backgroundColor: ok ? const Color(0xFF047857) : const Color(0xFFFE3434),
+          backgroundColor:
+              ok ? const Color(0xFF047857) : const Color(0xFFFE3434),
           duration: const Duration(seconds: 3),
         ),
       );
@@ -3121,7 +3521,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(res['message']?.toString() ?? fallbackMessage),
-          backgroundColor: res['success'] == true ? const Color(0xFF012A58) : const Color(0xFFFE3434),
+          backgroundColor: res['success'] == true
+              ? const Color(0xFF012A58)
+              : const Color(0xFFFE3434),
           duration: const Duration(seconds: 3),
         ),
       );
@@ -3154,7 +3556,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Patient mobile number is missing or invalid for WhatsApp.'),
+          content:
+              Text('Patient mobile number is missing or invalid for WhatsApp.'),
           backgroundColor: Color(0xFFFE3434),
         ),
       );
@@ -3184,8 +3587,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }) {
     final reqPid = (req.patientId ?? '').trim();
     final rawReqName = req.patientName.trim();
-    final isUuidLike = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}$').hasMatch(rawReqName) ||
-        (rawReqName.contains('-') && rawReqName.length > 20);
+    final isUuidLike =
+        RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}$').hasMatch(rawReqName) ||
+            (rawReqName.contains('-') && rawReqName.length > 20);
     String resolvedReqName = (!isUuidLike &&
             rawReqName.isNotEmpty &&
             rawReqName.toLowerCase() != 'patient')
@@ -3193,17 +3597,26 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         : '';
     if (resolvedReqName.isEmpty && reqPid.isNotEmpty) {
       final matchDocPat = _patientService.doctorOwnedPatients
-          .where((p) => p.id.trim() == reqPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+          .where((p) =>
+              p.id.trim() == reqPid &&
+              p.name.trim().isNotEmpty &&
+              p.name.trim().toLowerCase() != 'patient')
           .firstOrNull;
       final matchAllPat = _patientService.allPatients
-          .where((p) => p.id.trim() == reqPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+          .where((p) =>
+              p.id.trim() == reqPid &&
+              p.name.trim().isNotEmpty &&
+              p.name.trim().toLowerCase() != 'patient')
           .firstOrNull;
       resolvedReqName = (matchDocPat ?? matchAllPat)?.name.trim() ?? '';
     }
-    final patientName = resolvedReqName.isNotEmpty ? resolvedReqName : 'Patient';
+    final patientName =
+        resolvedReqName.isNotEmpty ? resolvedReqName : 'Patient';
 
     final reqDigits = req.patientPhone.replaceAll(RegExp(r'\D'), '');
-    final reqPhone10 = reqDigits.length >= 10 ? reqDigits.substring(reqDigits.length - 10) : reqDigits;
+    final reqPhone10 = reqDigits.length >= 10
+        ? reqDigits.substring(reqDigits.length - 10)
+        : reqDigits;
     PatientProfile? matchPatientIn(List<PatientProfile> pool) {
       if (reqPid.isNotEmpty) {
         final byId = pool.where((p) => p.id.trim() == reqPid).firstOrNull;
@@ -3218,20 +3631,27 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         if (byPhone != null) return byPhone;
       }
       return pool
-          .where((p) => p.name.isNotEmpty && p.name.trim().toLowerCase() == patientName.trim().toLowerCase())
+          .where((p) =>
+              p.name.isNotEmpty &&
+              p.name.trim().toLowerCase() == patientName.trim().toLowerCase())
           .firstOrNull;
     }
 
-    final matchedPatient = matchPatientIn(_patientService.doctorOwnedPatients) ??
-        matchPatientIn(_patientService.allPatients);
+    final matchedPatient =
+        matchPatientIn(_patientService.doctorOwnedPatients) ??
+            matchPatientIn(_patientService.allPatients);
 
     final formattedContact = req.getFormattedPatientPhone(isAuthorized: true);
     final patientCity = req.city.trim().isNotEmpty
         ? req.city.trim()
-        : (matchedPatient?.city.trim().isNotEmpty == true ? matchedPatient!.city.trim() : '');
+        : (matchedPatient?.city.trim().isNotEmpty == true
+            ? matchedPatient!.city.trim()
+            : '');
     final patientPincode = req.pincode.trim().isNotEmpty
         ? req.pincode.trim()
-        : (matchedPatient?.pincode.trim().isNotEmpty == true ? matchedPatient!.pincode.trim() : '');
+        : (matchedPatient?.pincode.trim().isNotEmpty == true
+            ? matchedPatient!.pincode.trim()
+            : '');
     final patientAge = matchedPatient?.age.trim() ?? '';
     final patientGender = matchedPatient?.gender.trim() ?? '';
     final patientBlood = matchedPatient?.bloodGroup.trim() ?? '';
@@ -3239,9 +3659,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       _patientService.allPatients,
       doctorOwnedPatients: _patientService.doctorOwnedPatients,
     );
-    final resolvedPatientLangList = matchedPatient != null && matchedPatient.hasPreferredLanguage
-        ? matchedPatient.cleanLanguages
-        : req.cleanPatientLanguages;
+    final resolvedPatientLangList =
+        matchedPatient != null && matchedPatient.hasPreferredLanguage
+            ? matchedPatient.cleanLanguages
+            : req.cleanPatientLanguages;
     final profileParts = <String>[
       if (patientAge.isNotEmpty) '$patientAge yrs',
       if (patientGender.isNotEmpty) patientGender,
@@ -3253,7 +3674,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
     final targetPatientProfile = matchedPatient ??
         PatientProfile(
-          id: (req.patientId != null && req.patientId!.isNotEmpty) ? req.patientId! : 'pat_${patientName.hashCode}',
+          id: (req.patientId != null && req.patientId!.isNotEmpty)
+              ? req.patientId!
+              : 'pat_${patientName.hashCode}',
           name: patientName,
           phone: req.patientPhone,
           city: patientCity,
@@ -3278,18 +3701,27 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             ? currentDoc.formattedClinicContact
             : '');
 
-    final formattedApptDate = _formatDoctorApptDate(req.confirmedDate, req.submittedAt);
-    final formattedBookingCreated = _formatDoctorBookingCreated(req.submittedAt);
+    final formattedApptDate =
+        _formatDoctorApptDate(req.confirmedDate, req.submittedAt);
+    final formattedBookingCreated =
+        _formatDoctorBookingCreated(req.submittedAt);
     final statusUpper = req.status.trim().toUpperCase();
     final bool isConfirmedOrAccepted = statusUpper == 'CONFIRMED' ||
         statusUpper == 'ACCEPTED' ||
         statusUpper == 'DENTIST_ACCEPTED';
-    final bool isInProgress = statusUpper == 'IN_PROGRESS' || statusUpper == 'STARTED';
+    final bool isInProgress =
+        statusUpper == 'IN_PROGRESS' || statusUpper == 'STARTED';
     final bool isDelayed = statusUpper == 'DELAYED' || req.delayMinutes > 0;
     final bool isNoShow = statusUpper == 'NO_SHOW' || statusUpper == 'NOSHOW';
     final bool isCompleted = statusUpper == 'COMPLETED';
-    final bool isCancelledOrRejected = statusUpper == 'CANCELLED' || statusUpper == 'REJECTED';
-    final bool isPendingAcceptance = !isConfirmedOrAccepted && !isInProgress && !isDelayed && !isNoShow && !isCompleted && !isCancelledOrRejected;
+    final bool isCancelledOrRejected =
+        statusUpper == 'CANCELLED' || statusUpper == 'REJECTED';
+    final bool isPendingAcceptance = !isConfirmedOrAccepted &&
+        !isInProgress &&
+        !isDelayed &&
+        !isNoShow &&
+        !isCompleted &&
+        !isCancelledOrRejected;
     final bool isAccepting = _acceptingRequestIds.contains(req.id);
     final bool isCompleting = _completingAppointmentIds.contains(req.id);
     final String consultModeLabel = req.displayConsultationMode;
@@ -3309,7 +3741,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             ? 'Rescheduled'
                             : (statusUpper == 'CANCELLED'
                                 ? 'Cancelled'
-                                : (statusUpper == 'REJECTED' ? 'Declined' : 'Pending')))))));
+                                : (statusUpper == 'REJECTED'
+                                    ? 'Declined'
+                                    : 'Pending')))))));
 
     return Container(
       key: Key('doctor_appointment_card_${req.id}'),
@@ -3350,7 +3784,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         color: AppTheme.gsNavy.withValues(alpha: 0.1),
                         shape: BoxShape.circle,
                       ),
-                      child: const Icon(Icons.person_rounded, color: AppTheme.gsNavy, size: 20),
+                      child: const Icon(Icons.person_rounded,
+                          color: AppTheme.gsNavy, size: 20),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -3359,14 +3794,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         children: [
                           Text(
                             patientName,
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5, color: AppTheme.textDark),
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15.5,
+                                color: AppTheme.textDark),
                             overflow: TextOverflow.ellipsis,
                           ),
                           if (formattedContact.isNotEmpty) ...[
                             const SizedBox(height: 2),
                             Text(
                               formattedContact,
-                              style: const TextStyle(fontSize: 12, color: AppTheme.textMuted, fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppTheme.textMuted,
+                                  fontWeight: FontWeight.w600),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ],
@@ -3374,7 +3815,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             const SizedBox(height: 2),
                             Text(
                               profileSummary,
-                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569), fontWeight: FontWeight.w500),
+                              style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: Color(0xFF475569),
+                                  fontWeight: FontWeight.w500),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -3391,7 +3835,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 children: [
                   Container(
                     key: Key('doctor_appointment_status_badge_${req.id}'),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
                       color: statusLabel == 'Completed'
                           ? const Color(0xFFDCFCE7)
@@ -3421,7 +3866,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         MaterialPageRoute(
                           builder: (ctx) => DoctorPatientRecordScreen(
                             patient: targetPatientProfile,
-                            onWriteRx: () => _showPrescriptionModal(context, targetPatientProfile.name),
+                            onWriteRx: () => _showPrescriptionModal(
+                                context, targetPatientProfile.name),
                             onRefer: () {
                               Navigator.of(ctx).pop();
                               _selectPatientForReferral(targetPatientProfile);
@@ -3436,7 +3882,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     },
                     borderRadius: BorderRadius.circular(8),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3.5),
                       decoration: BoxDecoration(
                         color: AppTheme.gsNavy.withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(8),
@@ -3444,7 +3891,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.assignment_ind_outlined, size: 12, color: AppTheme.gsNavy),
+                          Icon(Icons.assignment_ind_outlined,
+                              size: 12, color: AppTheme.gsNavy),
                           SizedBox(width: 4),
                           Text(
                             'Patient Details',
@@ -3480,12 +3928,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.badge_outlined, size: 13.5, color: Color(0xFF475569)),
+                    const Icon(Icons.badge_outlined,
+                        size: 13.5, color: Color(0xFF475569)),
                     const SizedBox(width: 4),
                     Flexible(
                       child: Text(
                         'Patient: $patientName',
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+                        style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0F172A)),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -3495,12 +3947,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.phone_outlined, size: 13.5, color: Color(0xFF475569)),
+                      const Icon(Icons.phone_outlined,
+                          size: 13.5, color: Color(0xFF475569)),
                       const SizedBox(width: 4),
                       Flexible(
                         child: SingleLinePhoneText(
                           formattedContact,
-                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                          style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF334155)),
                         ),
                       ),
                     ],
@@ -3509,11 +3965,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.location_on_outlined, size: 13.5, color: Color(0xFF475569)),
+                      const Icon(Icons.location_on_outlined,
+                          size: 13.5, color: Color(0xFF475569)),
                       const SizedBox(width: 3),
                       Text(
-                        patientPincode.isNotEmpty ? '$patientCity ($patientPincode)' : patientCity,
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                        patientPincode.isNotEmpty
+                            ? '$patientCity ($patientPincode)'
+                            : patientCity,
+                        style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF334155)),
                       ),
                     ],
                   ),
@@ -3521,14 +3983,18 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.person_outline_rounded, size: 13.5, color: Color(0xFF475569)),
+                      const Icon(Icons.person_outline_rounded,
+                          size: 13.5, color: Color(0xFF475569)),
                       const SizedBox(width: 3),
                       Text(
                         [
                           if (patientGender.isNotEmpty) patientGender,
                           if (patientAge.isNotEmpty) '$patientAge yrs',
                         ].join(' • '),
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: Color(0xFF475569)),
+                        style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: Color(0xFF475569)),
                       ),
                     ],
                   ),
@@ -3536,17 +4002,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   key: Key('doctor_appt_patient_language_${req.id}'),
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.translate_rounded, size: 13.5, color: Color(0xFF475569)),
+                    const Icon(Icons.translate_rounded,
+                        size: 13.5, color: Color(0xFF475569)),
                     const SizedBox(width: 4),
                     Flexible(
                       child: Text(
                         'Preferred Language: $patientPreferredLanguage',
                         style: TextStyle(
                           fontSize: 11.5,
-                          fontWeight: patientPreferredLanguage == PatientProfile.languageNotProvidedLabel
+                          fontWeight: patientPreferredLanguage ==
+                                  PatientProfile.languageNotProvidedLabel
                               ? FontWeight.w500
                               : FontWeight.w600,
-                          color: patientPreferredLanguage == PatientProfile.languageNotProvidedLabel
+                          color: patientPreferredLanguage ==
+                                  PatientProfile.languageNotProvidedLabel
                               ? const Color(0xFF64748B)
                               : const Color(0xFF012A58),
                         ),
@@ -3570,32 +4039,44 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             ),
             child: Row(
               children: [
-                const Icon(Icons.access_time_filled_rounded, size: 16, color: AppTheme.gsNavy),
+                const Icon(Icons.access_time_filled_rounded,
+                    size: 16, color: AppTheme.gsNavy),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    req.scheduledEndTime != null && req.scheduledEndTime!.isNotEmpty
+                    req.scheduledEndTime != null &&
+                            req.scheduledEndTime!.isNotEmpty
                         ? '$formattedApptDate • $time - ${req.scheduledEndTime}'
                         : '$formattedApptDate • $time',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: AppTheme.gsNavy),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                        color: AppTheme.gsNavy),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 Container(
                   key: Key('doctor_appt_mode_badge_${req.id}'),
                   margin: const EdgeInsets.only(right: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                   decoration: BoxDecoration(
-                    color: isOnlineMode ? const Color(0xFFDBEAFE) : const Color(0xFFECFDF5),
+                    color: isOnlineMode
+                        ? const Color(0xFFDBEAFE)
+                        : const Color(0xFFECFDF5),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        isOnlineMode ? Icons.videocam_outlined : Icons.local_hospital_outlined,
+                        isOnlineMode
+                            ? Icons.videocam_outlined
+                            : Icons.local_hospital_outlined,
                         size: 11,
-                        color: isOnlineMode ? const Color(0xFF1D4ED8) : const Color(0xFF047857),
+                        color: isOnlineMode
+                            ? const Color(0xFF1D4ED8)
+                            : const Color(0xFF047857),
                       ),
                       const SizedBox(width: 3),
                       Text(
@@ -3603,30 +4084,40 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         style: TextStyle(
                           fontSize: 9.5,
                           fontWeight: FontWeight.w800,
-                          color: isOnlineMode ? const Color(0xFF1D4ED8) : const Color(0xFF047857),
+                          color: isOnlineMode
+                              ? const Color(0xFF1D4ED8)
+                              : const Color(0xFF047857),
                         ),
                       ),
                     ],
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: isConfirmedOrAccepted ? const Color(0xFF012A58) : AppTheme.gsNavy,
+                    color: isConfirmedOrAccepted
+                        ? const Color(0xFF012A58)
+                        : AppTheme.gsNavy,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        isConfirmedOrAccepted ? Icons.verified_rounded : Icons.schedule_rounded,
+                        isConfirmedOrAccepted
+                            ? Icons.verified_rounded
+                            : Icons.schedule_rounded,
                         color: Colors.white,
                         size: 12,
                       ),
                       const SizedBox(width: 4),
                       Text(
                         statusLabel,
-                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white),
+                        style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white),
                       ),
                     ],
                   ),
@@ -3644,12 +4135,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.local_hospital_outlined, size: 13.5, color: Color(0xFF475569)),
+                  const Icon(Icons.local_hospital_outlined,
+                      size: 13.5, color: Color(0xFF475569)),
                   const SizedBox(width: 4),
                   Flexible(
                     child: Text(
                       'Clinic: $clinicName',
-                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                      style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF334155)),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -3659,21 +4154,28 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.phone_outlined, size: 13.5, color: Color(0xFF047857)),
+                    const Icon(Icons.phone_outlined,
+                        size: 13.5, color: Color(0xFF047857)),
                     const SizedBox(width: 4),
                     Flexible(
                       child: SingleLinePhoneText(
                         clinicContactNumber,
                         label: 'Clinic Contact: ',
                         textKey: Key('doctor_appt_clinic_phone_${req.id}'),
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF047857)),
+                        style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF047857)),
                       ),
                     ),
                   ],
                 ),
               Text(
                 'Booked: $formattedBookingCreated',
-                style: const TextStyle(fontSize: 11, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFF64748B),
+                    fontWeight: FontWeight.w500),
               ),
             ],
           ),
@@ -3688,20 +4190,28 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             ),
             child: Text(
               'Category: ${req.problemCategory}',
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: AppTheme.gsNavy),
+              style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 11,
+                  color: AppTheme.gsNavy),
             ),
           ),
           const SizedBox(height: 6),
           Text(
             req.problemDescription,
-            style: const TextStyle(fontSize: 12, color: AppTheme.textMedium, height: 1.35),
+            style: const TextStyle(
+                fontSize: 12, color: AppTheme.textMedium, height: 1.35),
           ),
 
-          if (req.cleanAdminGuidance != null && req.cleanAdminGuidance!.trim().isNotEmpty) ...[
+          if (req.cleanAdminGuidance != null &&
+              req.cleanAdminGuidance!.trim().isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
               '${req.isReferral ? "Referral Note" : "Admin Note"}: ${req.cleanAdminGuidance!.trim()}',
-              style: const TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: AppTheme.textMuted),
+              style: const TextStyle(
+                  fontSize: 11,
+                  fontStyle: FontStyle.italic,
+                  color: AppTheme.textMuted),
             ),
           ],
           const SizedBox(height: 14),
@@ -3720,12 +4230,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           ? const SizedBox(
                               width: 14,
                               height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white),
                             )
-                          : const Icon(Icons.check_circle_outline_rounded, size: 16),
+                          : const Icon(Icons.check_circle_outline_rounded,
+                              size: 16),
                       label: Text(
                         isAccepting ? 'Accepting...' : 'Accept Appointment',
-                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w800, fontSize: 12),
                         overflow: TextOverflow.ellipsis,
                       ),
                       style: ElevatedButton.styleFrom(
@@ -3733,11 +4246,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         foregroundColor: Colors.white,
                         elevation: 0,
                         padding: const EdgeInsets.symmetric(horizontal: 10),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
                       ),
                       onPressed: isAccepting
                           ? null
-                          : () => _handleAcceptTimelineAppointment(req, patientName),
+                          : () => _handleAcceptTimelineAppointment(
+                              req, patientName),
                     ),
                   ),
                 ),
@@ -3751,18 +4266,21 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       icon: const Icon(Icons.close_rounded, size: 15),
                       label: const Text(
                         'Decline',
-                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 11.5),
+                        style: TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 11.5),
                         overflow: TextOverflow.ellipsis,
                       ),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: const Color(0xFFFE3434),
                         side: const BorderSide(color: Color(0x40FE3434)),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
                       ),
                       onPressed: isAccepting
                           ? null
-                          : () => _handleRejectTimelineAppointment(req, patientName),
+                          : () => _handleRejectTimelineAppointment(
+                              req, patientName),
                     ),
                   ),
                 ),
@@ -3775,7 +4293,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 key: Key('doctor_delay_banner_${req.id}'),
                 width: double.infinity,
                 margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: const Color(0xFFFEF3C7),
                   borderRadius: BorderRadius.circular(10),
@@ -3783,7 +4302,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 ),
                 child: Text(
                   'Delayed by ${req.delayMinutes > 0 ? req.delayMinutes : 15} mins${nextAppointment != null ? " • Next: ${nextAppointment.patientName} (${nextAppointment.confirmedTimeSlot ?? "Scheduled"})" : ""}',
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                  style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF92400E)),
                 ),
               )
             else if (nextAppointment != null)
@@ -3791,7 +4313,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Text(
                   'Next Appointment: ${nextAppointment.patientName} • ${nextAppointment.confirmedTimeSlot ?? ""} (${nextAppointment.displayConsultationMode})',
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                  style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF475569)),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -3800,7 +4325,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 key: Key('doctor_accepted_badge_${req.id}'),
                 width: double.infinity,
                 margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: const Color(0x14012A58),
                   borderRadius: BorderRadius.circular(10),
@@ -3808,7 +4334,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 ),
                 child: const Row(
                   children: [
-                    Icon(Icons.check_circle_rounded, size: 16, color: Color(0xFF012A58)),
+                    Icon(Icons.check_circle_rounded,
+                        size: 16, color: Color(0xFF012A58)),
                     SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -3835,31 +4362,41 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       ? const SizedBox(
                           width: 13,
                           height: 13,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white),
                         )
                       : const Icon(Icons.task_alt_rounded, size: 15),
                   label: Text(
                     isCompleting ? 'Completing...' : 'Mark as Completed',
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                    style: const TextStyle(
+                        fontSize: 11.5, fontWeight: FontWeight.w700),
                     overflow: TextOverflow.ellipsis,
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF047857),
                     foregroundColor: Colors.white,
                     elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
                   ),
-                  onPressed: isCompleting ? null : () => _handleCompleteTimelineAppointment(req, patientName),
+                  onPressed: isCompleting
+                      ? null
+                      : () =>
+                          _handleCompleteTimelineAppointment(req, patientName),
                 ),
                 OutlinedButton.icon(
                   key: Key('doctor_cancel_consultation_btn_${req.id}'),
                   icon: const Icon(Icons.cancel_outlined, size: 14),
-                  label: const Text('Cancel', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                  label: const Text('Cancel',
+                      style:
+                          TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: const Color(0xFFFE3434),
                     side: const BorderSide(color: Color(0x40FE3434)),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   ),
                   onPressed: isCompleting
                       ? null
@@ -3882,13 +4419,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   child: ElevatedButton.icon(
                     key: Key('doctor_issue_eprescription_btn_${req.id}'),
                     icon: const Icon(Icons.receipt_long_rounded, size: 14),
-                    label: const Text('Issue E-Prescription', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
+                    label: const Text('Issue E-Prescription',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 11)),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppTheme.gsNavy,
                       foregroundColor: Colors.white,
                       padding: EdgeInsets.zero,
                       elevation: 0,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
                     ),
                     onPressed: () => _showPrescriptionModal(context, req),
                   ),
@@ -3900,29 +4440,40 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   height: 38,
                   child: OutlinedButton.icon(
                     key: Key('doctor_chat_btn_${req.id}'),
-                    icon: const Icon(Icons.chat_bubble_outline_rounded, size: 14),
-                    label: const Text('Chat', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
+                    icon:
+                        const Icon(Icons.chat_bubble_outline_rounded, size: 14),
+                    label: const Text('Chat',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 11)),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppTheme.gsNavy,
                       side: const BorderSide(color: AppTheme.gsNavy),
                       padding: EdgeInsets.zero,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
                     ),
                     onPressed: () {
-                      final resolvedDoc = _resolveCurrentDoctor() ?? _patientService.currentDoctor;
-                      final docName = (resolvedDoc?.name.trim().isNotEmpty == true)
+                      final resolvedDoc = _resolveCurrentDoctor() ??
+                          _patientService.currentDoctor;
+                      final docName = (resolvedDoc?.name.trim().isNotEmpty ==
+                              true)
                           ? resolvedDoc!.name.trim()
                           : ((req.assignedDoctorName?.trim().isNotEmpty == true)
                               ? req.assignedDoctorName!.trim()
-                              : (req.displayDoctorName.trim().isNotEmpty ? req.displayDoctorName.trim() : 'DOCTOR'));
-                      final rId = ApiService.getChatRoomId(patientIdOrName: patientName, dentistIdOrName: docName);
+                              : (req.displayDoctorName.trim().isNotEmpty
+                                  ? req.displayDoctorName.trim()
+                                  : 'DOCTOR'));
+                      final rId = ApiService.getChatRoomId(
+                          patientIdOrName: patientName,
+                          dentistIdOrName: docName);
                       _showDoctorChatModal(
                         context,
                         patientName,
                         rId,
                         patientId: req.patientId,
                         doctorNameOverride: docName,
-                        doctorIdOverride: resolvedDoc?.id ?? req.assignedDoctorId,
+                        doctorIdOverride:
+                            resolvedDoc?.id ?? req.assignedDoctorId,
                       );
                     },
                   ),
@@ -3943,7 +4494,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 formattedContact.isNotEmpty
                     ? 'WhatsApp Patient ($formattedContact)'
                     : 'Send WhatsApp to Patient',
-                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5),
+                style: const TextStyle(
+                    fontWeight: FontWeight.w800, fontSize: 11.5),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -3952,15 +4504,19 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 foregroundColor: Colors.white,
                 elevation: 0,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
               ),
               onPressed: () {
-                final resolvedDoc = _resolveCurrentDoctor() ?? _patientService.currentDoctor;
+                final resolvedDoc =
+                    _resolveCurrentDoctor() ?? _patientService.currentDoctor;
                 final docName = (resolvedDoc?.name.trim().isNotEmpty == true)
                     ? resolvedDoc!.name.trim()
                     : ((req.assignedDoctorName?.trim().isNotEmpty == true)
                         ? req.assignedDoctorName!.trim()
-                        : (req.displayDoctorName.trim().isNotEmpty ? req.displayDoctorName.trim() : 'Doctor'));
+                        : (req.displayDoctorName.trim().isNotEmpty
+                            ? req.displayDoctorName.trim()
+                            : 'Doctor'));
                 final rawPatientPhone = req.patientPhone.trim().isNotEmpty
                     ? req.patientPhone.trim()
                     : (matchedPatient?.phone.trim().isNotEmpty == true
@@ -4001,7 +4557,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final currentDoc = _resolveCurrentDoctor();
     final authUser = _safeAuthUser;
 
-    final currentDocName = (currentDoc?.name ?? '').replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().toLowerCase();
+    final currentDocName = (currentDoc?.name ?? '')
+        .replaceAll('Dr.', '')
+        .replaceAll('Dr. ', '')
+        .trim()
+        .toLowerCase();
     final currentDocId = (currentDoc?.id ?? '').trim();
     final currentDocUserId = (currentDoc?.userId ?? '').trim();
     final currentDocEmail = (currentDoc?.email ?? '').trim().toLowerCase();
@@ -4012,17 +4572,21 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final Map<String, Map<String, String>> uniquePatientMap = {};
     String patientKeyFor({String? id, String? phone, required String name}) {
       final cleanId = (id ?? '').trim();
-      if (cleanId.isNotEmpty && !cleanId.startsWith('pat_') && !cleanId.startsWith('assoc_')) {
+      if (cleanId.isNotEmpty &&
+          !cleanId.startsWith('pat_') &&
+          !cleanId.startsWith('assoc_')) {
         return 'id:$cleanId';
       }
       final digits = (phone ?? '').replaceAll(RegExp(r'\D'), '');
-      final p10 = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
+      final p10 =
+          digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
       if (p10.length >= 10) return 'phone:$p10';
       return 'name:${name.trim().toLowerCase()}';
     }
 
     for (final req in allPool) {
-      final k = patientKeyFor(id: req.patientId, phone: req.patientPhone, name: req.patientName);
+      final k = patientKeyFor(
+          id: req.patientId, phone: req.patientPhone, name: req.patientName);
       uniquePatientMap[k] = {
         'name': req.patientName,
         'phone': req.patientPhone,
@@ -4048,7 +4612,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               ? '${ref.referredPatientAge} Yrs${ref.referredPatientGender.isNotEmpty ? " (${ref.referredPatientGender})" : ""}'
               : ref.referredPatientGender,
           'blood': '',
-          'issue': ref.requiredSpecialist.isNotEmpty ? ref.requiredSpecialist : 'Referral Consultation',
+          'issue': ref.requiredSpecialist.isNotEmpty
+              ? ref.requiredSpecialist
+              : 'Referral Consultation',
           'patientId': (ref.referredPatientId ?? '').trim(),
           if (ref.cleanReferredPatientLanguages.isNotEmpty)
             'languages': ref.cleanReferredPatientLanguages.join(', '),
@@ -4062,7 +4628,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     void indexProfile(PatientProfile p, {bool overwrite = false}) {
       final idKey = p.id.trim();
       final digits = p.phone.replaceAll(RegExp(r'\D'), '');
-      final p10 = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
+      final p10 =
+          digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
       final nameKey = p.name.trim().toLowerCase();
       if (idKey.isNotEmpty) {
         if (overwrite || !patientProfileById.containsKey(idKey)) {
@@ -4084,15 +4651,18 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     for (final p in associatedPatients) {
       indexProfile(p, overwrite: true);
       final k = patientKeyFor(id: p.id, phone: p.phone, name: p.name);
-      uniquePatientMap.putIfAbsent(k, () => {
-        'name': p.name,
-        'phone': p.phone,
-        'age': p.age.isNotEmpty ? '${p.age} Yrs' : '',
-        'blood': p.bloodGroup,
-        'issue': 'Consultation',
-        'patientId': p.id,
-        if (p.hasPreferredLanguage) 'languages': p.displayPreferredLanguage,
-      });
+      uniquePatientMap.putIfAbsent(
+          k,
+          () => {
+                'name': p.name,
+                'phone': p.phone,
+                'age': p.age.isNotEmpty ? '${p.age} Yrs' : '',
+                'blood': p.bloodGroup,
+                'issue': 'Consultation',
+                'patientId': p.id,
+                if (p.hasPreferredLanguage)
+                  'languages': p.displayPreferredLanguage,
+              });
     }
     // Build lookup map of known patient profiles strictly for enriching metadata of THIS doctor's patients
     // (NEVER inject unrelated platform patients into uniquePatientMap).
@@ -4103,13 +4673,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final effectiveDocId = currentDocId.isNotEmpty
         ? currentDocId
         : (currentDocUserId.isNotEmpty ? currentDocUserId : authUserId);
-    final effectiveDocUserId = currentDocUserId.isNotEmpty ? currentDocUserId : authUserId;
-    final effectiveDocEmail = currentDocEmail.isNotEmpty ? currentDocEmail : authEmail;
+    final effectiveDocUserId =
+        currentDocUserId.isNotEmpty ? currentDocUserId : authUserId;
+    final effectiveDocEmail =
+        currentDocEmail.isNotEmpty ? currentDocEmail : authEmail;
 
     return FutureBuilder<List<Map<String, dynamic>>>(
       future: (effectiveDocId.isNotEmpty || effectiveDocEmail.isNotEmpty)
           ? ApiService().fetchSharedRecordsForDoctor(
-              doctorId: effectiveDocId.isNotEmpty ? effectiveDocId : effectiveDocEmail,
+              doctorId: effectiveDocId.isNotEmpty
+                  ? effectiveDocId
+                  : effectiveDocEmail,
               doctorUserId: effectiveDocUserId,
               doctorEmail: effectiveDocEmail,
             )
@@ -4134,14 +4708,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
           if (!isAuthorized && currentDocName.isNotEmpty) continue;
 
           final recCopy = Map<String, dynamic>.from(rec);
-          final recPid = (recCopy['patientId'] ?? recCopy['patient_id'] ?? '').toString();
+          final recPid =
+              (recCopy['patientId'] ?? recCopy['patient_id'] ?? '').toString();
           final curPName = (recCopy['patientName'] ?? '').toString();
-          if ((curPName.isEmpty || curPName.toLowerCase() == 'patient') && recPid.isNotEmpty) {
+          if ((curPName.isEmpty || curPName.toLowerCase() == 'patient') &&
+              recPid.isNotEmpty) {
             final matchP = _patientService.doctorOwnedPatients
-                    .where((p) => p.id == recPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+                    .where((p) =>
+                        p.id == recPid &&
+                        p.name.trim().isNotEmpty &&
+                        p.name.trim().toLowerCase() != 'patient')
                     .firstOrNull ??
                 _patientService.allPatients
-                    .where((p) => p.id == recPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+                    .where((p) =>
+                        p.id == recPid &&
+                        p.name.trim().isNotEmpty &&
+                        p.name.trim().toLowerCase() != 'patient')
                     .firstOrNull;
             if (matchP != null && matchP.name.isNotEmpty) {
               recCopy['patientName'] = matchP.name;
@@ -4156,9 +4738,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             uniquePatientMap[pKey] = {
               'name': pName,
               'phone': matchP?.phone ?? '',
-              'age': (matchP?.age.isNotEmpty == true) ? '${matchP!.age} Yrs' : '',
-              'blood': (matchP?.bloodGroup.isNotEmpty == true) ? matchP!.bloodGroup : '',
-              'issue': 'Shared Health Record (${recCopy['category'] ?? 'Record'})',
+              'age':
+                  (matchP?.age.isNotEmpty == true) ? '${matchP!.age} Yrs' : '',
+              'blood': (matchP?.bloodGroup.isNotEmpty == true)
+                  ? matchP!.bloodGroup
+                  : '',
+              'issue':
+                  'Shared Health Record (${recCopy['category'] ?? 'Record'})',
               'patientId': recPid,
             };
           }
@@ -4180,7 +4766,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             address: (p['address'] ?? '').toString(),
             extraIds: [
               if (p['latestRequestId'] != null) p['latestRequestId'].toString(),
-              if (p['latestAppointmentId'] != null) p['latestAppointmentId'].toString(),
+              if (p['latestAppointmentId'] != null)
+                p['latestAppointmentId'].toString(),
             ],
           );
         }).toList();
@@ -4244,14 +4831,18 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             _patientSearchQuery = val.trim();
                           });
                         },
-                        style: const TextStyle(fontSize: 14, color: Color(0xFF0F172A)),
+                        style: const TextStyle(
+                            fontSize: 14, color: Color(0xFF0F172A)),
                         decoration: InputDecoration(
                           hintText: 'Search by name or phone number',
-                          hintStyle: const TextStyle(fontSize: 13.5, color: Color(0xFF94A3B8)),
-                          prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFF94A3B8), size: 22),
+                          hintStyle: const TextStyle(
+                              fontSize: 13.5, color: Color(0xFF94A3B8)),
+                          prefixIcon: const Icon(Icons.search_rounded,
+                              color: Color(0xFF94A3B8), size: 22),
                           suffixIcon: _patientSearchQuery.isNotEmpty
                               ? IconButton(
-                                  icon: const Icon(Icons.close_rounded, color: Color(0xFF94A3B8), size: 18),
+                                  icon: const Icon(Icons.close_rounded,
+                                      color: Color(0xFF94A3B8), size: 18),
                                   onPressed: () {
                                     _patientSearchCtrl.clear();
                                     setState(() => _patientSearchQuery = '');
@@ -4259,7 +4850,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 )
                               : null,
                           border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 14),
                         ),
                       ),
                     ),
@@ -4280,13 +4872,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                _patientSearchQuery.isNotEmpty ? Icons.search_off_rounded : Icons.people_outline_rounded,
+                                _patientSearchQuery.isNotEmpty
+                                    ? Icons.search_off_rounded
+                                    : Icons.people_outline_rounded,
                                 size: 40,
                                 color: const Color(0xFF94A3B8),
                               ),
                               const SizedBox(height: 12),
                               Text(
-                                _patientSearchQuery.isNotEmpty ? 'No patients found' : 'No patients yet',
+                                _patientSearchQuery.isNotEmpty
+                                    ? 'No patients found'
+                                    : 'No patients yet',
                                 style: const TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w700,
@@ -4298,7 +4894,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 _patientSearchQuery.isNotEmpty
                                     ? 'No patient matches "$_patientSearchQuery"'
                                     : 'Patients you care for will appear here.',
-                                style: const TextStyle(color: Color(0xFF64748B), fontSize: 13),
+                                style: const TextStyle(
+                                    color: Color(0xFF64748B), fontSize: 13),
                                 textAlign: TextAlign.center,
                               ),
                             ],
@@ -4307,31 +4904,46 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       )
                     else
                       ...filteredPatients.map((p) {
-                        final pName = (p['name'] ?? 'Patient').toString().trim();
+                        final pName =
+                            (p['name'] ?? 'Patient').toString().trim();
                         final rawPid = (p['patientId'] ?? '').toString().trim();
                         final rawPhone = (p['phone'] ?? '').toString().trim();
-                        final rawPhoneDigits = rawPhone.replaceAll(RegExp(r'\D'), '');
+                        final rawPhoneDigits =
+                            rawPhone.replaceAll(RegExp(r'\D'), '');
                         final rawPhone10 = rawPhoneDigits.length >= 10
-                            ? rawPhoneDigits.substring(rawPhoneDigits.length - 10)
+                            ? rawPhoneDigits
+                                .substring(rawPhoneDigits.length - 10)
                             : rawPhoneDigits;
-                        final profile = (rawPid.isNotEmpty ? patientProfileById[rawPid] : null) ??
-                            (rawPhone10.length >= 10 ? patientProfileByPhone[rawPhone10] : null) ??
+                        final profile = (rawPid.isNotEmpty
+                                ? patientProfileById[rawPid]
+                                : null) ??
+                            (rawPhone10.length >= 10
+                                ? patientProfileByPhone[rawPhone10]
+                                : null) ??
                             patientProfileMap[pName.toLowerCase()];
-                        final pId = rawPid.isNotEmpty ? rawPid : (profile?.id ?? '').trim();
-                        final pPhone = rawPhone.isNotEmpty ? rawPhone : (profile?.phone ?? '').trim();
+                        final pId = rawPid.isNotEmpty
+                            ? rawPid
+                            : (profile?.id ?? '').trim();
+                        final pPhone = rawPhone.isNotEmpty
+                            ? rawPhone
+                            : (profile?.phone ?? '').trim();
                         final pCity = (profile?.city.isNotEmpty == true)
                             ? profile!.city
                             : (p['city']?.isNotEmpty == true ? p['city']! : '');
-                        final resolvedLangs = (profile != null && profile.hasPreferredLanguage)
-                            ? profile.cleanLanguages
-                            : PatientProfile.parseLanguages(p['languages']);
+                        final resolvedLangs =
+                            (profile != null && profile.hasPreferredLanguage)
+                                ? profile.cleanLanguages
+                                : PatientProfile.parseLanguages(p['languages']);
                         final preferredLanguageLabel = resolvedLangs.isNotEmpty
                             ? resolvedLangs.join(', ')
                             : PatientProfile.languageNotProvidedLabel;
 
                         // Compute visits count & last visit date
-                        final cleanDigits = pPhone.replaceAll(RegExp(r'\D'), '');
-                        final raw10 = cleanDigits.length >= 10 ? cleanDigits.substring(cleanDigits.length - 10) : cleanDigits;
+                        final cleanDigits =
+                            pPhone.replaceAll(RegExp(r'\D'), '');
+                        final raw10 = cleanDigits.length >= 10
+                            ? cleanDigits.substring(cleanDigits.length - 10)
+                            : cleanDigits;
                         final nameLower = pName.toLowerCase();
 
                         int visitsCount = 0;
@@ -4339,7 +4951,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
                         for (final req in allPool) {
                           final rPid = (req.patientId ?? '').trim();
-                          final rPhone = req.patientPhone.replaceAll(RegExp(r'\D'), '');
+                          final rPhone =
+                              req.patientPhone.replaceAll(RegExp(r'\D'), '');
                           final rName = req.patientName.trim().toLowerCase();
 
                           if ((pId.isNotEmpty && rPid == pId) ||
@@ -4347,11 +4960,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               (raw10.isNotEmpty && rPhone.contains(raw10))) {
                             visitsCount++;
                             DateTime? d;
-                            if (req.confirmedDate != null && req.confirmedDate!.isNotEmpty) {
+                            if (req.confirmedDate != null &&
+                                req.confirmedDate!.isNotEmpty) {
                               d = DateTime.tryParse(req.confirmedDate!);
                             }
                             d ??= req.submittedAt;
-                            if (lastVisitDate == null || d.isAfter(lastVisitDate)) {
+                            if (lastVisitDate == null ||
+                                d.isAfter(lastVisitDate)) {
                               lastVisitDate = d;
                             }
                           }
@@ -4361,10 +4976,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         String formattedPhone;
                         if (cleanDigits.length == 10) {
                           formattedPhone = '+91 $cleanDigits';
-                        } else if (cleanDigits.length > 10 && cleanDigits.startsWith('91')) {
+                        } else if (cleanDigits.length > 10 &&
+                            cleanDigits.startsWith('91')) {
                           formattedPhone = '+91 ${cleanDigits.substring(2)}';
                         } else if (pPhone.isNotEmpty) {
-                          formattedPhone = pPhone.startsWith('+') ? pPhone : '+$pPhone';
+                          formattedPhone =
+                              pPhone.startsWith('+') ? pPhone : '+$pPhone';
                         } else {
                           formattedPhone = 'Not provided';
                         }
@@ -4372,8 +4989,29 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         // Format last visit date
                         String lastVisitStr = '';
                         if (lastVisitDate != null) {
-                          const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-                          const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                          const weekdays = [
+                            'Mon',
+                            'Tue',
+                            'Wed',
+                            'Thu',
+                            'Fri',
+                            'Sat',
+                            'Sun'
+                          ];
+                          const months = [
+                            'Jan',
+                            'Feb',
+                            'Mar',
+                            'Apr',
+                            'May',
+                            'Jun',
+                            'Jul',
+                            'Aug',
+                            'Sep',
+                            'Oct',
+                            'Nov',
+                            'Dec'
+                          ];
                           final w = weekdays[lastVisitDate.weekday - 1];
                           final m = months[lastVisitDate.month - 1];
                           lastVisitStr = '$w, ${lastVisitDate.day} $m';
@@ -4385,11 +5023,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
                         final targetProfile = profile ??
                             PatientProfile(
-                              id: pId.isNotEmpty ? pId : 'pat_${pName.hashCode}',
+                              id: pId.isNotEmpty
+                                  ? pId
+                                  : 'pat_${pName.hashCode}',
                               name: pName,
                               phone: pPhone,
                               city: pCity,
-                              age: (p['age'] ?? '').toString().replaceAll(RegExp(r'\D'), ''),
+                              age: (p['age'] ?? '')
+                                  .toString()
+                                  .replaceAll(RegExp(r'\D'), ''),
                               gender: '',
                               bloodGroup: p['blood'] ?? '',
                               languages: resolvedLangs,
@@ -4398,13 +5040,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 12),
                           child: InkWell(
-                            key: Key('doctor_patient_card_${pName.toLowerCase().replaceAll(' ', '_')}'),
+                            key: Key(
+                                'doctor_patient_card_${pName.toLowerCase().replaceAll(' ', '_')}'),
                             onTap: () {
                               Navigator.of(context).push(
                                 MaterialPageRoute(
                                   builder: (ctx) => DoctorPatientRecordScreen(
                                     patient: targetProfile,
-                                    onWriteRx: () => _showPrescriptionModal(context, targetProfile.name),
+                                    onWriteRx: () => _showPrescriptionModal(
+                                        context, targetProfile.name),
                                     onRefer: () {
                                       Navigator.of(ctx).pop();
                                       _selectPatientForReferral(targetProfile);
@@ -4423,7 +5067,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               decoration: BoxDecoration(
                                 color: Colors.white,
                                 borderRadius: BorderRadius.circular(20),
-                                border: Border.all(color: const Color(0xFFE2E8F0)),
+                                border:
+                                    Border.all(color: const Color(0xFFE2E8F0)),
                               ),
                               child: Row(
                                 children: [
@@ -4436,8 +5081,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                       borderRadius: BorderRadius.circular(16),
                                     ),
                                     clipBehavior: Clip.antiAlias,
-                                    child: targetProfile.photoBytes != null && targetProfile.photoBytes!.isNotEmpty
-                                        ? Image.memory(targetProfile.photoBytes!, fit: BoxFit.cover)
+                                    child: targetProfile.photoBytes != null &&
+                                            targetProfile.photoBytes!.isNotEmpty
+                                        ? Image.memory(
+                                            targetProfile.photoBytes!,
+                                            fit: BoxFit.cover)
                                         : Center(
                                             child: Text(
                                               _getPatientInitials(pName),
@@ -4453,7 +5101,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                   // Patient Details
                                   Expanded(
                                     child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
                                         Text(
                                           pName,
@@ -4488,7 +5137,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                         ),
                                         const SizedBox(height: 3),
                                         Row(
-                                          key: Key('doctor_patient_card_language_${pId.isNotEmpty ? pId : pName.toLowerCase().replaceAll(' ', '_')}'),
+                                          key: Key(
+                                              'doctor_patient_card_language_${pId.isNotEmpty ? pId : pName.toLowerCase().replaceAll(' ', '_')}'),
                                           children: [
                                             const Icon(
                                               Icons.translate_rounded,
@@ -4501,10 +5151,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                                 'Preferred Language: $preferredLanguageLabel',
                                                 style: TextStyle(
                                                   fontSize: 12,
-                                                  fontWeight: resolvedLangs.isNotEmpty
-                                                      ? FontWeight.w600
-                                                      : FontWeight.w500,
-                                                  color: resolvedLangs.isNotEmpty
+                                                  fontWeight:
+                                                      resolvedLangs.isNotEmpty
+                                                          ? FontWeight.w600
+                                                          : FontWeight.w500,
+                                                  color: resolvedLangs
+                                                          .isNotEmpty
                                                       ? const Color(0xFF334155)
                                                       : const Color(0xFF94A3B8),
                                                 ),
@@ -4623,7 +5275,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 ? Container(
                     key: const Key('dentist_requests_empty_state'),
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 42, horizontal: 20),
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 42, horizontal: 20),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(22),
@@ -4672,10 +5325,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (incomingReferrals.isNotEmpty) ...[
-                        _buildIncomingReferralsSection(incomingReferrals, keyPrefix: 'requests'),
+                        _buildIncomingReferralsSection(incomingReferrals,
+                            keyPrefix: 'requests'),
                         if (allRequests.isNotEmpty) const SizedBox(height: 22),
                       ],
-                      ...allRequests.map((req) => _buildAssignedRequestCard(req, doc)),
+                      ...allRequests
+                          .map((req) => _buildAssignedRequestCard(req, doc)),
                     ],
                   ),
           ),
@@ -4685,9 +5340,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   DateTime _effectiveActivityTimestamp(PatientConsultationRequest r) {
-    final endAt = r.actualEndAt != null ? DateTime.tryParse(r.actualEndAt!) : null;
+    final endAt =
+        r.actualEndAt != null ? DateTime.tryParse(r.actualEndAt!) : null;
     if (endAt != null) return endAt;
-    final startAt = r.actualStartAt != null ? DateTime.tryParse(r.actualStartAt!) : null;
+    final startAt =
+        r.actualStartAt != null ? DateTime.tryParse(r.actualStartAt!) : null;
     if (startAt != null) return startAt;
     return r.submittedAt;
   }
@@ -4703,8 +5360,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final latestActivity = takeLatestPreviewRecords<PatientConsultationRequest>(
       allMyRequests,
       limit: kDashboardRecentPreviewLimit,
-      compareDesc: (a, b) =>
-          _effectiveActivityTimestamp(b).compareTo(_effectiveActivityTimestamp(a)),
+      compareDesc: (a, b) => _effectiveActivityTimestamp(b)
+          .compareTo(_effectiveActivityTimestamp(a)),
     );
 
     return Column(
@@ -4722,7 +5379,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             ),
             child: Row(
               children: [
-                const Icon(Icons.wifi_off_rounded, size: 16, color: Color(0xFFB45309)),
+                const Icon(Icons.wifi_off_rounded,
+                    size: 16, color: Color(0xFFB45309)),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -4738,13 +5396,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 ),
                 TextButton(
                   key: const Key('doctor_recent_patient_activity_retry_btn'),
-                  onPressed: () {
-                    _patientService.syncAppointmentsFromApi();
-                    _patientService.syncDentistAssignedRequestsFromApi();
+                  onPressed: () async {
+                    await SessionService().ensureAuthenticatedSession();
+                    if (!mounted) return;
+                    await Future.wait([
+                      _patientService.syncAppointmentsFromApi(),
+                      _patientService.syncDentistAssignedRequestsFromApi(),
+                    ]);
                   },
                   child: const Text(
                     'Retry',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.gsNavy),
                   ),
                 ),
               ],
@@ -4767,12 +5432,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 SizedBox(
                   width: 16,
                   height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.gsNavy),
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: AppTheme.gsNavy),
                 ),
                 SizedBox(width: 10),
                 Text(
                   'Loading recent patient activity...',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF64748B)),
                 ),
               ],
             ),
@@ -4788,24 +5457,34 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             onViewAll: () => setState(() => _currentIndex = 1),
             emptyIcon: Icons.people_outline_rounded,
             emptyTitle: 'No recent patient activity yet.',
-            emptySubtitle: 'Patient consultations and updates will appear here.',
+            emptySubtitle:
+                'Patient consultations and updates will appear here.',
             previewChildren: latestActivity.asMap().entries.map((entry) {
               final idx = entry.key;
               final req = entry.value;
               final dt = req.submittedAt.toLocal();
-              final dateLabel = (req.confirmedDate != null && req.confirmedDate!.trim().isNotEmpty)
+              final dateLabel = (req.confirmedDate != null &&
+                      req.confirmedDate!.trim().isNotEmpty)
                   ? req.confirmedDate!.split('T').first
                   : '${dt.day}/${dt.month}/${dt.year}';
-              final slotLabel = (req.confirmedTimeSlot != null && req.confirmedTimeSlot!.trim().isNotEmpty)
+              final slotLabel = (req.confirmedTimeSlot != null &&
+                      req.confirmedTimeSlot!.trim().isNotEmpty)
                   ? ' • ${req.confirmedTimeSlot}'
                   : '';
               return RecentUpdatePreviewCard(
                 cardKey: Key('doctor_recent_patient_activity_card_$idx'),
                 leadingIcon: Icons.person_outline_rounded,
-                title: req.patientName.trim().isNotEmpty ? req.patientName.trim() : 'Patient',
-                subtitle: req.problemCategory.trim().isNotEmpty ? req.problemCategory.trim() : 'Consultation',
-                metaLine: '$dateLabel$slotLabel${req.patientPhone.trim().isNotEmpty ? " • ${req.patientPhone.trim()}" : ""}',
-                statusLabel: req.status.trim().isNotEmpty ? req.status.trim() : 'Pending',
+                title: req.patientName.trim().isNotEmpty
+                    ? req.patientName.trim()
+                    : 'Patient',
+                subtitle: req.problemCategory.trim().isNotEmpty
+                    ? req.problemCategory.trim()
+                    : 'Consultation',
+                metaLine:
+                    '$dateLabel$slotLabel${req.patientPhone.trim().isNotEmpty ? " • ${req.patientPhone.trim()}" : ""}',
+                statusLabel: req.status.trim().isNotEmpty
+                    ? req.status.trim()
+                    : 'Pending',
                 onTap: () => setState(() => _currentIndex = 1),
               );
             }).toList(),
@@ -4827,17 +5506,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final filteredReferrals = isFullList
         ? sortedReferrals.where((ref) {
             if (_referralStatusFilter != 'All' &&
-                ref.status.trim().toLowerCase() != _referralStatusFilter.toLowerCase()) {
+                ref.status.trim().toLowerCase() !=
+                    _referralStatusFilter.toLowerCase()) {
               return false;
             }
             if (_referralSearchQuery.trim().isEmpty) return true;
-            return DoctorSearchHelper.matchesReferralModel(ref, _referralSearchQuery);
+            return DoctorSearchHelper.matchesReferralModel(
+                ref, _referralSearchQuery);
           }).toList()
         : sortedReferrals;
 
-    final visibleReferrals = (maxPreviewItems != null && filteredReferrals.length > maxPreviewItems)
-        ? filteredReferrals.sublist(0, maxPreviewItems)
-        : filteredReferrals;
+    final visibleReferrals =
+        (maxPreviewItems != null && filteredReferrals.length > maxPreviewItems)
+            ? filteredReferrals.sublist(0, maxPreviewItems)
+            : filteredReferrals;
 
     return Container(
       key: Key('doctor_${keyPrefix}_incoming_referrals_section'),
@@ -4846,7 +5528,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         children: [
           Row(
             children: [
-              const Icon(Icons.share_outlined, size: 18, color: AppTheme.gsNavy),
+              const Icon(Icons.share_outlined,
+                  size: 18, color: AppTheme.gsNavy),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -4868,7 +5551,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   onPressed: onViewAll,
                   style: TextButton.styleFrom(
                     foregroundColor: AppTheme.gsNavy,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     minimumSize: const Size(0, 32),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
@@ -4884,7 +5568,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         ),
                       ),
                       SizedBox(width: 2),
-                      Icon(Icons.chevron_right_rounded, size: 18, color: AppTheme.gsNavy),
+                      Icon(Icons.chevron_right_rounded,
+                          size: 18, color: AppTheme.gsNavy),
                     ],
                   ),
                 ),
@@ -4897,9 +5582,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               controller: _referralSearchCtrl,
               onChanged: (v) => setState(() => _referralSearchQuery = v),
               decoration: InputDecoration(
-                hintText: 'Search by patient, referral ID, referrer, or speciality...',
-                hintStyle: const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
-                prefixIcon: const Icon(Icons.search_rounded, size: 19, color: AppTheme.gsNavy),
+                hintText:
+                    'Search by patient, referral ID, referrer, or speciality...',
+                hintStyle:
+                    const TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                prefixIcon: const Icon(Icons.search_rounded,
+                    size: 19, color: AppTheme.gsNavy),
                 suffixIcon: _referralSearchQuery.isNotEmpty
                     ? IconButton(
                         icon: const Icon(Icons.clear_rounded, size: 18),
@@ -4912,7 +5600,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 filled: true,
                 fillColor: Colors.white,
                 isDense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
                   borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
@@ -4927,7 +5616,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
-                children: const ['All', 'Pending', 'Accepted', 'Contacted', 'Completed', 'Rejected'].map((st) {
+                children: const [
+                  'All',
+                  'Pending',
+                  'Accepted',
+                  'Contacted',
+                  'Completed',
+                  'Rejected'
+                ].map((st) {
                   final selected = _referralStatusFilter == st;
                   return Padding(
                     padding: const EdgeInsets.only(right: 6),
@@ -4939,10 +5635,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       backgroundColor: Colors.white,
                       labelStyle: TextStyle(
                         fontSize: 11.5,
-                        fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w600,
                         color: selected ? Colors.white : AppTheme.textDark,
                       ),
-                      onSelected: (_) => setState(() => _referralStatusFilter = st),
+                      onSelected: (_) =>
+                          setState(() => _referralStatusFilter = st),
                     ),
                   );
                 }).toList(),
@@ -4962,7 +5660,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               ),
               child: const Row(
                 children: [
-                  Icon(Icons.share_outlined, color: AppTheme.textMuted, size: 20),
+                  Icon(Icons.share_outlined,
+                      color: AppTheme.textMuted, size: 20),
                   SizedBox(width: 12),
                   Expanded(
                     child: Text(
@@ -4978,13 +5677,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               ),
             )
           else
-            ...visibleReferrals.map((ref) => _buildDoctorReceivedReferralCard(ref, keyPrefix: keyPrefix)),
+            ...visibleReferrals.map((ref) =>
+                _buildDoctorReceivedReferralCard(ref, keyPrefix: keyPrefix)),
         ],
       ),
     );
   }
 
-  Future<void> _launchPhoneCall(String rawPhone, {String label = 'Contact'}) async {
+  Future<void> _launchPhoneCall(String rawPhone,
+      {String label = 'Contact'}) async {
     final digits = rawPhone.replaceAll(RegExp(r'[^0-9+]'), '').trim();
     if (digits.isEmpty) return;
     final uri = Uri(scheme: 'tel', path: digits);
@@ -5012,16 +5713,31 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   String _formatReferralDateLabel(DateTime dt) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
+    ];
     return '${dt.day} ${months[dt.month - 1]}, ${dt.year}';
   }
 
   void _showDoctorReferralDetailsSheet(PatientReferral ref) {
     final authorizedRefs = _patientService.doctorReceivedPatientReferrals;
-    if (authorizedRefs.isNotEmpty && !authorizedRefs.any((r) => r.id == ref.id)) {
+    if (authorizedRefs.isNotEmpty &&
+        !authorizedRefs.any((r) => r.id == ref.id)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Access Denied: This referral is not assigned to your doctor account.'),
+          content: Text(
+              'Access Denied: This referral is not assigned to your doctor account.'),
           backgroundColor: AppTheme.gsRed,
           behavior: SnackBarBehavior.floating,
         ),
@@ -5043,17 +5759,23 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         return StatefulBuilder(
           builder: (innerCtx, setSheetState) {
             // Validate authorization & refresh latest patient details (including preferred language)
-            if (!requestedRefresh && ref.id.trim().isNotEmpty && SessionService().currentSession != null) {
+            if (!requestedRefresh &&
+                ref.id.trim().isNotEmpty &&
+                SessionService().currentSession != null) {
               requestedRefresh = true;
               unawaited(
-                ApiService().fetchReferralById(ref.id, scope: 'received').then((res) {
+                ApiService()
+                    .fetchReferralById(ref.id, scope: 'received')
+                    .then((res) {
                   final statusCode = res['statusCode'];
-                  if ((statusCode == 403 || statusCode == 401) && sheetCtx.mounted) {
+                  if ((statusCode == 403 || statusCode == 401) &&
+                      sheetCtx.mounted) {
                     Navigator.of(sheetCtx).pop();
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
-                          content: Text(res['message']?.toString() ?? 'Access Denied: Unauthorized referral.'),
+                          content: Text(res['message']?.toString() ??
+                              'Access Denied: Unauthorized referral.'),
                           backgroundColor: AppTheme.gsRed,
                           behavior: SnackBarBehavior.floating,
                         ),
@@ -5061,7 +5783,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     }
                     return;
                   }
-                  if (res['success'] == true && res['referral'] is Map && innerCtx.mounted) {
+                  if (res['success'] == true &&
+                      res['referral'] is Map &&
+                      innerCtx.mounted) {
                     final freshRef = PatientReferral.fromJson(
                       Map<String, dynamic>.from(res['referral'] as Map),
                     );
@@ -5075,7 +5799,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             return ReferralDetailsContent(
               referral: activeRef,
               scrollKey: Key('doctor_referral_details_sheet_${activeRef.id}'),
-              onCallPhone: (phone, label) => _launchPhoneCall(phone, label: label),
+              onCallPhone: (phone, label) =>
+                  _launchPhoneCall(phone, label: label),
               onClose: () => Navigator.of(sheetCtx).pop(),
             );
           },
@@ -5090,7 +5815,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }) {
     final normalizedStatus = ref.status.trim().toLowerCase();
     final isPending = normalizedStatus == 'pending';
-    final isAccepted = normalizedStatus == 'accepted' || normalizedStatus == 'completed';
+    final isAccepted =
+        normalizedStatus == 'accepted' || normalizedStatus == 'completed';
     final Color badgeBg = isPending
         ? const Color(0x14FE3434)
         : (isAccepted ? const Color(0x14012A58) : const Color(0x14FE3434));
@@ -5167,12 +5893,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         if (ref.referredPatientAccountDeleted) ...[
                           const SizedBox(width: 6),
                           Container(
-                            key: Key('doctor_${keyPrefix}_patient_deleted_badge_${ref.id}'),
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            key: Key(
+                                'doctor_${keyPrefix}_patient_deleted_badge_${ref.id}'),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
                             decoration: BoxDecoration(
                               color: const Color(0x14FE3434),
                               borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: const Color(0x40FE3434)),
+                              border:
+                                  Border.all(color: const Color(0x40FE3434)),
                             ),
                             child: const Text(
                               'Account Deleted',
@@ -5189,7 +5918,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     const SizedBox(height: 2),
                     Text(
                       'Referral ID: ${ref.displayReferralId} • $dateStr',
-                      key: Key('doctor_${keyPrefix}_referral_id_date_${ref.id}'),
+                      key:
+                          Key('doctor_${keyPrefix}_referral_id_date_${ref.id}'),
                       style: const TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -5205,11 +5935,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           child: Text(
                             [
                               'Patient Phone: $patientPhone',
-                              if (ref.referredPatientAge.isNotEmpty && ref.referredPatientAge.toLowerCase() != 'not specified')
+                              if (ref.referredPatientAge.isNotEmpty &&
+                                  ref.referredPatientAge.toLowerCase() !=
+                                      'not specified')
                                 '${ref.referredPatientAge} yrs',
-                              if (ref.referredPatientGender.isNotEmpty && ref.referredPatientGender.toLowerCase() != 'not specified')
+                              if (ref.referredPatientGender.isNotEmpty &&
+                                  ref.referredPatientGender.toLowerCase() !=
+                                      'not specified')
                                 ref.referredPatientGender,
-                              if (ref.referredPatientCity.isNotEmpty && ref.referredPatientCity.toLowerCase() != 'not specified')
+                              if (ref.referredPatientCity.isNotEmpty &&
+                                  ref.referredPatientCity.toLowerCase() !=
+                                      'not specified')
                                 ref.referredPatientCity,
                             ].join(' • '),
                             style: const TextStyle(
@@ -5222,30 +5958,38 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         ),
                         if (ref.hasCallablePatientPhone)
                           InkWell(
-                            key: Key('doctor_${keyPrefix}_call_patient_btn_${ref.id}'),
-                            onTap: () => _launchPhoneCall(ref.referredPatientMobile, label: ref.referredPatientName),
+                            key: Key(
+                                'doctor_${keyPrefix}_call_patient_btn_${ref.id}'),
+                            onTap: () => _launchPhoneCall(
+                                ref.referredPatientMobile,
+                                label: ref.referredPatientName),
                             borderRadius: BorderRadius.circular(16),
                             child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              child: Icon(Icons.call_rounded, size: 15, color: AppTheme.gsNavy),
+                              padding: EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              child: Icon(Icons.call_rounded,
+                                  size: 15, color: AppTheme.gsNavy),
                             ),
                           ),
                       ],
                     ),
                     const SizedBox(height: 3),
                     Row(
-                      key: Key('doctor_${keyPrefix}_referral_patient_language_${ref.id}'),
+                      key: Key(
+                          'doctor_${keyPrefix}_referral_patient_language_${ref.id}'),
                       children: [
-                        const Icon(Icons.translate_rounded, size: 12.5, color: Color(0xFF64748B)),
+                        const Icon(Icons.translate_rounded,
+                            size: 12.5, color: Color(0xFF64748B)),
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(
                             'Preferred Language: ${ref.displayReferredPatientPreferredLanguage}',
                             style: TextStyle(
                               fontSize: 12,
-                              fontWeight: ref.hasReferredPatientPreferredLanguage
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
+                              fontWeight:
+                                  ref.hasReferredPatientPreferredLanguage
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
                               color: ref.hasReferredPatientPreferredLanguage
                                   ? const Color(0xFF334155)
                                   : const Color(0xFF94A3B8),
@@ -5261,7 +6005,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               ),
               const SizedBox(width: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
                   color: badgeBg,
                   borderRadius: BorderRadius.circular(999),
@@ -5294,7 +6039,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.person_pin_outlined, size: 16, color: AppTheme.gsNavy),
+                    const Icon(Icons.person_pin_outlined,
+                        size: 16, color: AppTheme.gsNavy),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -5312,8 +6058,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     const SizedBox(width: 6),
                     if (ref.referrerAccountDeleted) ...[
                       Container(
-                        key: Key('doctor_${keyPrefix}_referrer_deleted_badge_${ref.id}'),
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        key: Key(
+                            'doctor_${keyPrefix}_referrer_deleted_badge_${ref.id}'),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
                         decoration: BoxDecoration(
                           color: const Color(0x14FE3434),
                           borderRadius: BorderRadius.circular(999),
@@ -5332,7 +6080,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     ],
                     Container(
                       key: Key('doctor_${keyPrefix}_referrer_type_${ref.id}'),
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
                       decoration: BoxDecoration(
                         color: AppTheme.gsNavy.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(999),
@@ -5351,12 +6100,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 const SizedBox(height: 6),
                 Row(
                   children: [
-                    const Icon(Icons.call_outlined, size: 14, color: Color(0xFF64748B)),
+                    const Icon(Icons.call_outlined,
+                        size: 14, color: Color(0xFF64748B)),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         'Referrer Phone: $referrerPhone',
-                        key: Key('doctor_${keyPrefix}_referrer_phone_${ref.id}'),
+                        key:
+                            Key('doctor_${keyPrefix}_referrer_phone_${ref.id}'),
                         style: const TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
@@ -5368,11 +6119,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     ),
                     if (ref.hasCallableReferrerPhone)
                       InkWell(
-                        key: Key('doctor_${keyPrefix}_call_referrer_btn_${ref.id}'),
-                        onTap: () => _launchPhoneCall(ref.referrerPatientPhone, label: referrerName),
+                        key: Key(
+                            'doctor_${keyPrefix}_call_referrer_btn_${ref.id}'),
+                        onTap: () => _launchPhoneCall(ref.referrerPatientPhone,
+                            label: referrerName),
                         borderRadius: BorderRadius.circular(8),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
                             color: AppTheme.gsRed.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(8),
@@ -5380,7 +6134,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           child: const Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.call_rounded, size: 13, color: AppTheme.gsRed),
+                              Icon(Icons.call_rounded,
+                                  size: 13, color: AppTheme.gsRed),
                               SizedBox(width: 4),
                               Text(
                                 'Call',
@@ -5396,7 +6151,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       ),
                   ],
                 ),
-                if (ref.requiredSpecialist.isNotEmpty || ref.clinicalComplaint.isNotEmpty) ...[
+                if (ref.requiredSpecialist.isNotEmpty ||
+                    ref.clinicalComplaint.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   const Divider(height: 1, color: Color(0xFFE2E8F0)),
                   const SizedBox(height: 8),
@@ -5415,20 +6171,26 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     const SizedBox(height: 6),
                     Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
                         color: AppTheme.gsNavy.withValues(alpha: 0.06),
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.18)),
+                        border: Border.all(
+                            color: AppTheme.gsNavy.withValues(alpha: 0.18)),
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.schedule_rounded, size: 14, color: AppTheme.gsNavy),
+                          const Icon(Icons.schedule_rounded,
+                              size: 14, color: AppTheme.gsNavy),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
                               'Preferred Slot: ${ref.displayPreferredSlot}',
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.gsNavy),
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.gsNavy),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
@@ -5465,11 +6227,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   label: const Text(
                     'Delete',
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    style:
+                        TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                   ),
                   style: TextButton.styleFrom(
                     foregroundColor: AppTheme.gsRed,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     minimumSize: const Size(0, 32),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
@@ -5478,17 +6242,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               const SizedBox(width: 6),
               Flexible(
                 child: TextButton.icon(
-                  key: Key('doctor_${keyPrefix}_view_referral_details_btn_${ref.id}'),
+                  key: Key(
+                      'doctor_${keyPrefix}_view_referral_details_btn_${ref.id}'),
                   onPressed: () => _showDoctorReferralDetailsSheet(ref),
                   icon: const Icon(Icons.visibility_outlined, size: 16),
                   label: const Text(
                     'View Details',
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    style:
+                        TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                   ),
                   style: TextButton.styleFrom(
                     foregroundColor: AppTheme.gsNavy,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     minimumSize: const Size(0, 32),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
@@ -5508,8 +6275,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       final String? reasonResult = await showDialog<String>(
                         context: context,
                         builder: (dCtx) => AlertDialog(
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                          title: const Text('Decline Referral', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16)),
+                          title: const Text('Decline Referral',
+                              style: TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.bold)),
                           content: SingleChildScrollView(
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
@@ -5517,16 +6287,21 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               children: [
                                 Text(
                                   'Provide a reason for declining ${ref.referredPatientName}\'s referral:',
-                                  style: const TextStyle(fontSize: 13, color: Color(0xFF475569)),
+                                  style: const TextStyle(
+                                      fontSize: 13, color: Color(0xFF475569)),
                                 ),
                                 const SizedBox(height: 10),
                                 TextField(
-                                  key: Key('${keyPrefix}_reject_reason_input_${ref.id}'),
+                                  key: Key(
+                                      '${keyPrefix}_reject_reason_input_${ref.id}'),
                                   controller: reasonCtrl,
                                   maxLines: 2,
                                   decoration: InputDecoration(
-                                    hintText: 'e.g. Slot unavailable, outside specialty, on leave',
-                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                    hintText:
+                                        'e.g. Slot unavailable, outside specialty, on leave',
+                                    border: OutlineInputBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(10)),
                                     contentPadding: const EdgeInsets.all(10),
                                   ),
                                 ),
@@ -5539,11 +6314,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               child: const Text('Cancel'),
                             ),
                             ElevatedButton(
-                              key: Key('${keyPrefix}_confirm_reject_btn_${ref.id}'),
+                              key: Key(
+                                  '${keyPrefix}_confirm_reject_btn_${ref.id}'),
                               onPressed: () => Navigator.of(dCtx).pop(
-                                reasonCtrl.text.trim().isNotEmpty ? reasonCtrl.text.trim() : 'Declined by specialist',
+                                reasonCtrl.text.trim().isNotEmpty
+                                    ? reasonCtrl.text.trim()
+                                    : 'Declined by specialist',
                               ),
-                              style: ElevatedButton.styleFrom(backgroundColor: AppTheme.gsRed, foregroundColor: Colors.white),
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppTheme.gsRed,
+                                  foregroundColor: Colors.white),
                               child: const Text('Confirm Decline'),
                             ),
                           ],
@@ -5551,7 +6331,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       );
                       reasonCtrl.dispose();
                       if (reasonResult == null || !mounted) return;
-                      final ok = await _patientService.rejectPatientReferralByDoctor(
+                      final ok =
+                          await _patientService.rejectPatientReferralByDoctor(
                         ref.id,
                         rejectionReason: reasonResult,
                       );
@@ -5563,7 +6344,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 ? 'Referral declined for ${ref.referredPatientName}.'
                                 : 'Could not update referral status.',
                           ),
-                          backgroundColor: ok ? const Color(0xFF475569) : AppTheme.gsRed,
+                          backgroundColor:
+                              ok ? const Color(0xFF475569) : AppTheme.gsRed,
                           behavior: SnackBarBehavior.floating,
                         ),
                       );
@@ -5572,7 +6354,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       foregroundColor: const Color(0xFFFE3434),
                       side: const BorderSide(color: Color(0x40FE3434)),
                       padding: const EdgeInsets.symmetric(vertical: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
                     ),
                     child: const Text(
                       'Decline',
@@ -5587,11 +6370,19 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   child: ElevatedButton(
                     key: Key('${keyPrefix}_accept_referral_btn_${ref.id}'),
                     onPressed: () async {
-                      final ok = await _patientService.acceptPatientReferralByDoctor(
+                      final ok =
+                          await _patientService.acceptPatientReferralByDoctor(
                         ref.id,
-                        confirmedDate: ref.preferredAppointmentDate.isNotEmpty ? ref.preferredAppointmentDate : null,
-                        confirmedTimeSlot: ref.preferredAppointmentTime.isNotEmpty ? ref.preferredAppointmentTime : null,
-                        consultationMode: ref.consultationMode.isNotEmpty ? ref.consultationMode : null,
+                        confirmedDate: ref.preferredAppointmentDate.isNotEmpty
+                            ? ref.preferredAppointmentDate
+                            : null,
+                        confirmedTimeSlot:
+                            ref.preferredAppointmentTime.isNotEmpty
+                                ? ref.preferredAppointmentTime
+                                : null,
+                        consultationMode: ref.consultationMode.isNotEmpty
+                            ? ref.consultationMode
+                            : null,
                       );
                       if (!mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -5599,18 +6390,21 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           content: Text(
                             ok
                                 ? 'Referral accepted${ref.hasPreferredSlot ? ' & slot confirmed (${ref.displayPreferredSlot})' : ''} for ${ref.referredPatientName}.'
-                                : (_patientService.lastReferralAcceptError ?? 'Could not accept referral.'),
+                                : (_patientService.lastReferralAcceptError ??
+                                    'Could not accept referral.'),
                           ),
-                          backgroundColor: ok ? const Color(0xFF012A58) : AppTheme.gsRed,
+                          backgroundColor:
+                              ok ? const Color(0xFF012A58) : AppTheme.gsRed,
                           behavior: SnackBarBehavior.floating,
                         ),
                       );
                       if (ok) {
-                        final acceptedRef = _patientService.lastAcceptedReferral ??
-                            PatientReferral.fromJson({
-                              ...ref.toJson(),
-                              'status': 'Accepted',
-                            });
+                        final acceptedRef =
+                            _patientService.lastAcceptedReferral ??
+                                PatientReferral.fromJson({
+                                  ...ref.toJson(),
+                                  'status': 'Accepted',
+                                });
                         await AcceptedReferralWhatsAppDialog.show(
                           context,
                           referral: acceptedRef,
@@ -5622,7 +6416,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       foregroundColor: Colors.white,
                       elevation: 0,
                       padding: const EdgeInsets.symmetric(vertical: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
                     ),
                     child: const Text(
                       'Accept Referral',
@@ -5654,27 +6449,33 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           : 'Send WhatsApp Message'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w700, fontSize: 12.5),
                 ),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: const Color(0xFF047857),
                   side: const BorderSide(color: Color(0xFF047857)),
-                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
                 ),
               ),
             ),
           ],
-          if (normalizedStatus == 'accepted' || normalizedStatus == 'contacted') ...[
+          if (normalizedStatus == 'accepted' ||
+              normalizedStatus == 'contacted') ...[
             const SizedBox(height: 10),
             Row(
               children: [
                 if (normalizedStatus == 'accepted')
                   Expanded(
                     child: OutlinedButton(
-                      key: Key('${keyPrefix}_mark_contacted_referral_btn_${ref.id}'),
+                      key: Key(
+                          '${keyPrefix}_mark_contacted_referral_btn_${ref.id}'),
                       onPressed: () async {
-                        final ok = await _patientService.updatePatientReferralStatus(
+                        final ok =
+                            await _patientService.updatePatientReferralStatus(
                           ref.id,
                           status: 'Contacted',
                         );
@@ -5686,19 +6487,23 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                   ? 'Referral marked Contacted.'
                                   : 'Could not update referral status.',
                             ),
-                            backgroundColor: ok ? const Color(0xFF012A58) : AppTheme.gsRed,
+                            backgroundColor:
+                                ok ? const Color(0xFF012A58) : AppTheme.gsRed,
                           ),
                         );
                       },
-                      child: const Text('Mark Contacted', overflow: TextOverflow.ellipsis),
+                      child: const Text('Mark Contacted',
+                          overflow: TextOverflow.ellipsis),
                     ),
                   ),
                 if (normalizedStatus == 'accepted') const SizedBox(width: 10),
                 Expanded(
                   child: ElevatedButton(
-                    key: Key('${keyPrefix}_mark_completed_referral_btn_${ref.id}'),
+                    key: Key(
+                        '${keyPrefix}_mark_completed_referral_btn_${ref.id}'),
                     onPressed: () async {
-                      final ok = await _patientService.updatePatientReferralStatus(
+                      final ok =
+                          await _patientService.updatePatientReferralStatus(
                         ref.id,
                         status: 'Completed',
                       );
@@ -5710,7 +6515,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 ? 'Referral marked Completed.'
                                 : 'Could not update referral status.',
                           ),
-                          backgroundColor: ok ? const Color(0xFF012A58) : AppTheme.gsRed,
+                          backgroundColor:
+                              ok ? const Color(0xFF012A58) : AppTheme.gsRed,
                         ),
                       );
                     },
@@ -5719,7 +6525,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       foregroundColor: Colors.white,
                       elevation: 0,
                     ),
-                    child: const Text('Mark Completed', overflow: TextOverflow.ellipsis),
+                    child: const Text('Mark Completed',
+                        overflow: TextOverflow.ellipsis),
                   ),
                 ),
               ],
@@ -5737,16 +6544,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: const Text(
           'Delete Referral?',
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppTheme.gsNavy),
+          style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+              color: AppTheme.gsNavy),
         ),
         content: Text(
           'Are you sure you want to permanently delete the referral for ${ref.referredPatientName}? This action cannot be undone.',
-          style: const TextStyle(fontSize: 13.5, color: Color(0xFF475569), height: 1.4),
+          style: const TextStyle(
+              fontSize: 13.5, color: Color(0xFF475569), height: 1.4),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('Cancel', style: TextStyle(fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
+            child: const Text('Cancel',
+                style: TextStyle(
+                    fontWeight: FontWeight.w700, color: AppTheme.gsNavy)),
           ),
           ElevatedButton(
             key: Key('confirm_delete_doctor_referral_${ref.id}'),
@@ -5755,9 +6568,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               backgroundColor: AppTheme.gsRed,
               foregroundColor: Colors.white,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
             ),
-            child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.w700)),
+            child: const Text('Delete',
+                style: TextStyle(fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -5778,13 +6593,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     );
   }
 
-  Widget _buildAssignedRequestCard(PatientConsultationRequest req, DoctorModel? doc) {
+  Widget _buildAssignedRequestCard(
+      PatientConsultationRequest req, DoctorModel? doc) {
     final severityUpper = req.severity.trim().toUpperCase();
     final isHighUrgency = severityUpper.contains('SEVERE') ||
         severityUpper.contains('HIGH') ||
         severityUpper.contains('URGENT') ||
         severityUpper.contains('EMERGENCY');
-    final isLowUrgency = severityUpper.contains('LOW') || severityUpper.contains('MILD');
+    final isLowUrgency =
+        severityUpper.contains('LOW') || severityUpper.contains('MILD');
     final urgencyLabel = isHighUrgency
         ? 'HIGH URGENCY'
         : (isLowUrgency ? 'LOW URGENCY' : 'MODERATE URGENCY');
@@ -5793,10 +6610,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         req.status.toLowerCase().contains('accept');
     final isAccepting = _acceptingRequestIds.contains(req.id);
 
-    final bool isAssignedToDoctor = (doc != null && doc.id.isNotEmpty && req.assignedDoctorId == doc.id) ||
-        (doc != null &&
-            req.assignedDoctorName != null &&
-            req.assignedDoctorName!.toLowerCase().contains(doc.name.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().toLowerCase()));
+    final bool isAssignedToDoctor =
+        (doc != null && doc.id.isNotEmpty && req.assignedDoctorId == doc.id) ||
+            (doc != null &&
+                req.assignedDoctorName != null &&
+                req.assignedDoctorName!.toLowerCase().contains(doc.name
+                    .replaceAll('Dr.', '')
+                    .replaceAll('Dr. ', '')
+                    .trim()
+                    .toLowerCase()));
 
     final bool isAuthorized = isAssignedToDoctor ||
         isAccepted ||
@@ -5807,7 +6629,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         ? (req.problemCategory.trim().isNotEmpty
             ? req.problemCategory.trim()
             : 'Patient Referral')
-        : ((req.symptoms.trim().isNotEmpty && req.symptoms.trim() != req.problemDescription.trim())
+        : ((req.symptoms.trim().isNotEmpty &&
+                req.symptoms.trim() != req.problemDescription.trim())
             ? req.symptoms.trim()
             : (req.problemCategory.trim().isNotEmpty
                 ? req.problemCategory.trim()
@@ -5817,16 +6640,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         ? 'Referral Reason: ${req.cleanReferralReason}'
         : req.problemDescription;
 
-    final formattedPhone = req.getFormattedPatientPhone(isAuthorized: isAuthorized);
-    final patientNameClean = req.patientName.trim().isNotEmpty ? req.patientName.trim() : 'Patient';
+    final formattedPhone =
+        req.getFormattedPatientPhone(isAuthorized: isAuthorized);
+    final patientNameClean =
+        req.patientName.trim().isNotEmpty ? req.patientName.trim() : 'Patient';
 
-    final suggestedSpecialty = (req.assignedDoctorSpecialty != null && req.assignedDoctorSpecialty!.trim().isNotEmpty)
+    final suggestedSpecialty = (req.assignedDoctorSpecialty != null &&
+            req.assignedDoctorSpecialty!.trim().isNotEmpty)
         ? req.assignedDoctorSpecialty!.trim()
         : ((doc?.specialty.isNotEmpty == true)
             ? doc!.specialty
-            : (req.problemCategory.isNotEmpty ? req.problemCategory : 'Endodontist'));
+            : (req.problemCategory.isNotEmpty
+                ? req.problemCategory
+                : 'Endodontist'));
 
-    final assignedDocName = (req.assignedDoctorName != null && req.assignedDoctorName!.trim().isNotEmpty)
+    final assignedDocName = (req.assignedDoctorName != null &&
+            req.assignedDoctorName!.trim().isNotEmpty)
         ? req.assignedDoctorName!.trim()
         : ((doc?.name.isNotEmpty == true) ? doc!.name : 'Assigned Doctor');
 
@@ -5858,7 +6687,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
                   color: const Color(0x14FE3434),
                   borderRadius: BorderRadius.circular(20),
@@ -5886,7 +6716,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               ),
               if (isReferral)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
                     color: const Color(0x14FE3434),
                     borderRadius: BorderRadius.circular(20),
@@ -5913,9 +6744,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   ),
                 ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                 decoration: BoxDecoration(
-                  color: isAccepted ? const Color(0x14012A58) : const Color(0x14FE3434),
+                  color: isAccepted
+                      ? const Color(0x14012A58)
+                      : const Color(0x14FE3434),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
@@ -5923,7 +6757,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w700,
-                    color: isAccepted ? const Color(0xFF012A58) : const Color(0xFF012A58),
+                    color: isAccepted
+                        ? const Color(0xFF012A58)
+                        : const Color(0xFF012A58),
                   ),
                 ),
               ),
@@ -5939,7 +6775,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               fontWeight: FontWeight.w800,
               color: Color(0xFF0F172A),
               height: 1.3,
-              fontFamilyFallback: ['Nirmala UI', 'Segoe UI Symbol', 'Segoe UI', 'Roboto'],
+              fontFamilyFallback: [
+                'Nirmala UI',
+                'Segoe UI Symbol',
+                'Segoe UI',
+                'Roboto'
+              ],
             ),
           ),
           const SizedBox(height: 6),
@@ -5991,7 +6832,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 padding: const EdgeInsets.only(top: 14),
                 child: Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   decoration: BoxDecoration(
                     color: const Color(0xFFF8FAFC),
                     borderRadius: BorderRadius.circular(14),
@@ -6009,7 +6851,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           ),
                           const SizedBox(width: 5),
                           Text(
-                            isReferral ? 'REFERRAL INSTRUCTIONS' : 'ADMIN GUIDANCE',
+                            isReferral
+                                ? 'REFERRAL INSTRUCTIONS'
+                                : 'ADMIN GUIDANCE',
                             style: const TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w800,
@@ -6071,7 +6915,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             ),
                           )
                         : Icon(
-                            isAccepted ? Icons.check_circle_outline_rounded : Icons.check_rounded,
+                            isAccepted
+                                ? Icons.check_circle_outline_rounded
+                                : Icons.check_rounded,
                             size: 18,
                             color: Colors.white,
                           ),
@@ -6095,7 +6941,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   height: 46,
                   child: OutlinedButton.icon(
                     key: Key('decline_case_button_${req.id}'),
-                    onPressed: isAccepting ? null : () => _handleDeclineAssignedRequest(req),
+                    onPressed: isAccepting
+                        ? null
+                        : () => _handleDeclineAssignedRequest(req),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFFB91C1C),
                       side: const BorderSide(color: Color(0xFFFCA5A5)),
@@ -6107,7 +6955,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     icon: const Icon(Icons.close_rounded, size: 17),
                     label: const Text(
                       'Decline',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                      style: TextStyle(
+                          fontSize: 13.5, fontWeight: FontWeight.w700),
                     ),
                   ),
                 ),
@@ -6140,16 +6989,19 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     );
   }
 
-  Future<void> _handleAcceptAssignedRequest(PatientConsultationRequest req) async {
+  Future<void> _handleAcceptAssignedRequest(
+      PatientConsultationRequest req) async {
     if (_acceptingRequestIds.contains(req.id)) return;
     setState(() => _acceptingRequestIds.add(req.id));
     try {
-      final targetDate = _baseCalendarDate.add(Duration(days: _selectedDateIndex));
+      final targetDate =
+          _baseCalendarDate.add(Duration(days: _selectedDateIndex));
       final dateStr =
           '${targetDate.year.toString().padLeft(4, '0')}-${targetDate.month.toString().padLeft(2, '0')}-${targetDate.day.toString().padLeft(2, '0')}';
       final res = await _patientService.acceptReferralByDentist(
         req.id,
-        timeSlot: (req.confirmedTimeSlot != null && req.confirmedTimeSlot!.trim().isNotEmpty)
+        timeSlot: (req.confirmedTimeSlot != null &&
+                req.confirmedTimeSlot!.trim().isNotEmpty)
             ? req.confirmedTimeSlot!
             : '11:00 AM',
         date: dateStr,
@@ -6175,14 +7027,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
   }
 
-  Future<void> _handleDeclineAssignedRequest(PatientConsultationRequest req) async {
+  Future<void> _handleDeclineAssignedRequest(
+      PatientConsultationRequest req) async {
     if (_acceptingRequestIds.contains(req.id)) return;
     final reasonCtrl = TextEditingController();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogCtx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text('Decline Assigned Request?', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+        title: const Text('Decline Assigned Request?',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -6197,16 +7051,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               maxLines: 2,
               decoration: InputDecoration(
                 labelText: 'Reason (optional)',
-                hintText: 'e.g., Unavailable slot / Requires another specialist',
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                hintText:
+                    'e.g., Unavailable slot / Requires another specialist',
+                border:
+                    OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
               ),
             ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(dialogCtx).pop(false), child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Cancel')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFB91C1C), foregroundColor: Colors.white),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFB91C1C),
+                foregroundColor: Colors.white),
             onPressed: () => Navigator.of(dialogCtx).pop(true),
             child: const Text('Decline Case'),
           ),
@@ -6273,7 +7133,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
     String keyFor(PatientProfile p) {
       final digits = p.phone.replaceAll(RegExp(r'\D'), '');
-      final last10 = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
+      final last10 =
+          digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
       if (last10.isNotEmpty) return 'p:$last10';
       if (p.id.trim().isNotEmpty) return 'id:${p.id.trim()}';
       return 'n:${p.name.trim().toLowerCase()}';
@@ -6318,7 +7179,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
 
     final list = map.values.toList()
-      ..sort((a, b) => a.name.trim().toLowerCase().compareTo(b.name.trim().toLowerCase()));
+      ..sort((a, b) =>
+          a.name.trim().toLowerCase().compareTo(b.name.trim().toLowerCase()));
     return list;
   }
 
@@ -6345,12 +7207,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
     final digitsA = a.phone.replaceAll(RegExp(r'\D'), '');
     final digitsB = b.phone.replaceAll(RegExp(r'\D'), '');
-    final phoneA = digitsA.length >= 10 ? digitsA.substring(digitsA.length - 10) : digitsA;
-    final phoneB = digitsB.length >= 10 ? digitsB.substring(digitsB.length - 10) : digitsB;
+    final phoneA =
+        digitsA.length >= 10 ? digitsA.substring(digitsA.length - 10) : digitsA;
+    final phoneB =
+        digitsB.length >= 10 ? digitsB.substring(digitsB.length - 10) : digitsB;
     if (phoneA.isNotEmpty && phoneB.isNotEmpty) {
       return phoneA == phoneB;
     }
-    return identical(a, b) || a.name.trim().toLowerCase() == b.name.trim().toLowerCase();
+    return identical(a, b) ||
+        a.name.trim().toLowerCase() == b.name.trim().toLowerCase();
   }
 
   void _startNewPatientReferralEntry() {
@@ -6395,7 +7260,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     });
   }
 
-  void _onReferSpecialistSearchChanged(String rawQuery, {bool immediate = false}) {
+  void _onReferSpecialistSearchChanged(String rawQuery,
+      {bool immediate = false}) {
     _referSpecialistSearchDebounce?.cancel();
     final trimmed = rawQuery.trim();
     if (_referToClinic) {
@@ -6424,14 +7290,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
 
       final currentDoc = _resolveCurrentDoctor();
       final ownIds = <String>{
-        if (currentDoc != null && currentDoc.id.trim().isNotEmpty) currentDoc.id.trim(),
-        if (currentDoc != null && currentDoc.userId.trim().isNotEmpty) currentDoc.userId.trim(),
+        if (currentDoc != null && currentDoc.id.trim().isNotEmpty)
+          currentDoc.id.trim(),
+        if (currentDoc != null && currentDoc.userId.trim().isNotEmpty)
+          currentDoc.userId.trim(),
         if ((SessionService().currentSession?.userId ?? '').trim().isNotEmpty)
           SessionService().currentSession!.userId.trim(),
       };
 
       if (res['success'] == true) {
-        final rawList = res['doctors'] is List ? res['doctors'] as List : const [];
+        final rawList =
+            res['doctors'] is List ? res['doctors'] as List : const [];
         final parsed = rawList
             .whereType<Map>()
             .map(_patientService.parseSpecialistMap)
@@ -6449,7 +7318,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         setState(() {
           _searchedSpecialists = [];
           _isSearchingSpecialists = false;
-          _specialistSearchError = (res['message'] ?? 'Unable to search specialist doctors.').toString();
+          _specialistSearchError =
+              (res['message'] ?? 'Unable to search specialist doctors.')
+                  .toString();
         });
       }
     }
@@ -6457,7 +7328,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     if (immediate) {
       executeSearch();
     } else {
-      _referSpecialistSearchDebounce = Timer(const Duration(milliseconds: 220), executeSearch);
+      _referSpecialistSearchDebounce =
+          Timer(const Duration(milliseconds: 220), executeSearch);
     }
   }
 
@@ -6528,7 +7400,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             border: Border.all(color: const Color(0xFFE2E8F0)),
                           ),
                           child: const Center(
-                            child: Icon(Icons.chevron_left_rounded, color: Color(0xFF0F172A), size: 28),
+                            child: Icon(Icons.chevron_left_rounded,
+                                color: Color(0xFF0F172A), size: 28),
                           ),
                         ),
                       ),
@@ -6573,7 +7446,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     offstage: true,
                     child: Column(
                       children: [
-                        Text('Share details & files with a specialist or clinic'),
+                        Text(
+                            'Share details & files with a specialist or clinic'),
                         Text('Refer a patient'),
                       ],
                     ),
@@ -6588,12 +7462,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         onTap: () => setState(() => _referToClinic = false),
                         borderRadius: BorderRadius.circular(24),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 20, vertical: 10),
                           decoration: BoxDecoration(
-                            color: !_referToClinic ? const Color(0xFF012A58) : Colors.white,
+                            color: !_referToClinic
+                                ? const Color(0xFF012A58)
+                                : Colors.white,
                             borderRadius: BorderRadius.circular(24),
                             border: Border.all(
-                              color: !_referToClinic ? const Color(0xFF012A58) : const Color(0xFFCBD5E1),
+                              color: !_referToClinic
+                                  ? const Color(0xFF012A58)
+                                  : const Color(0xFFCBD5E1),
                             ),
                           ),
                           child: Text(
@@ -6601,7 +7480,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
-                              color: !_referToClinic ? Colors.white : const Color(0xFF0F172A),
+                              color: !_referToClinic
+                                  ? Colors.white
+                                  : const Color(0xFF0F172A),
                             ),
                           ),
                         ),
@@ -6611,12 +7492,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         onTap: () => setState(() => _referToClinic = true),
                         borderRadius: BorderRadius.circular(24),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 22, vertical: 10),
                           decoration: BoxDecoration(
-                            color: _referToClinic ? const Color(0xFF012A58) : Colors.white,
+                            color: _referToClinic
+                                ? const Color(0xFF012A58)
+                                : Colors.white,
                             borderRadius: BorderRadius.circular(24),
                             border: Border.all(
-                              color: _referToClinic ? const Color(0xFF012A58) : const Color(0xFFCBD5E1),
+                              color: _referToClinic
+                                  ? const Color(0xFF012A58)
+                                  : const Color(0xFFCBD5E1),
                             ),
                           ),
                           child: Text(
@@ -6624,7 +7510,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
-                              color: _referToClinic ? Colors.white : const Color(0xFF0F172A),
+                              color: _referToClinic
+                                  ? Colors.white
+                                  : const Color(0xFF0F172A),
                             ),
                           ),
                         ),
@@ -6661,7 +7549,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         onTap: _startNewPatientReferralEntry,
                         borderRadius: BorderRadius.circular(20),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 7),
                           decoration: BoxDecoration(
                             color: _isNewReferPatientMode
                                 ? const Color(0xFF012A58)
@@ -6678,7 +7567,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               Icon(
                                 Icons.person_add_alt_1_rounded,
                                 size: 15,
-                                color: _isNewReferPatientMode ? Colors.white : const Color(0xFF012A58),
+                                color: _isNewReferPatientMode
+                                    ? Colors.white
+                                    : const Color(0xFF012A58),
                               ),
                               const SizedBox(width: 5),
                               Text(
@@ -6686,7 +7577,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,
-                                  color: _isNewReferPatientMode ? Colors.white : const Color(0xFF012A58),
+                                  color: _isNewReferPatientMode
+                                      ? Colors.white
+                                      : const Color(0xFF012A58),
                                 ),
                               ),
                             ],
@@ -6716,12 +7609,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         fontWeight: FontWeight.w500,
                         color: Color(0xFF0F172A),
                       ),
-                      decoration: _buildGsReferInputDecoration('Search your patients by name or mobile...').copyWith(
-                        prefixIcon: const Icon(Icons.search_rounded, size: 19, color: Color(0xFF64748B)),
+                      decoration: _buildGsReferInputDecoration(
+                              'Search your patients by name or mobile...')
+                          .copyWith(
+                        prefixIcon: const Icon(Icons.search_rounded,
+                            size: 19, color: Color(0xFF64748B)),
                         suffixIcon: _referPatientSearchCtrl.text.isNotEmpty
                             ? IconButton(
-                                icon: const Icon(Icons.clear_rounded, size: 18, color: Color(0xFF64748B)),
-                                onPressed: () => setState(() => _referPatientSearchCtrl.clear()),
+                                icon: const Icon(Icons.clear_rounded,
+                                    size: 18, color: Color(0xFF64748B)),
+                                onPressed: () => setState(
+                                    () => _referPatientSearchCtrl.clear()),
                               )
                             : null,
                       ),
@@ -6733,7 +7631,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         final filteredOwnPatients = pq.isEmpty
                             ? quickPatients
                             : quickPatients
-                                .where((p) => DoctorSearchHelper.matchesPatientFields(
+                                .where((p) =>
+                                    DoctorSearchHelper.matchesPatientFields(
                                       rawQuery: pq,
                                       id: p.id,
                                       name: p.name,
@@ -6748,24 +7647,31 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 .toList();
                         if (filteredOwnPatients.isEmpty) {
                           return Container(
-                            key: const Key('dentist_refer_no_matching_patients'),
+                            key:
+                                const Key('dentist_refer_no_matching_patients'),
                             width: double.infinity,
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 12),
                             decoration: BoxDecoration(
                               color: const Color(0xFFF8FAFC),
                               borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                              border:
+                                  Border.all(color: const Color(0xFFE2E8F0)),
                             ),
                             child: const Text(
                               'No matching patients in your list — you can still enter their details below as a new patient.',
-                              style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  color: Color(0xFF64748B),
+                                  fontWeight: FontWeight.w500),
                             ),
                           );
                         }
                         final nameCounts = <String, int>{};
                         for (final patient in filteredOwnPatients) {
                           final normName = patient.name.trim().toLowerCase();
-                          nameCounts[normName] = (nameCounts[normName] ?? 0) + 1;
+                          nameCounts[normName] =
+                              (nameCounts[normName] ?? 0) + 1;
                         }
                         final seenNameCounts = <String, int>{};
                         return Wrap(
@@ -6777,13 +7683,19 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             seenNameCounts[normName] = occurrence + 1;
                             final chipKey = occurrence == 0
                                 ? Key('refer_patient_chip_${p.name}')
-                                : Key('refer_patient_chip_${p.name}_$occurrence');
-                            final isSelected = !_isNewReferPatientMode && (_selectedReferPatient != null
-                                ? _isSameReferPatient(_selectedReferPatient!, p)
-                                : _selectedReferPatientChipName == p.name);
-                            final digits = p.phone.replaceAll(RegExp(r'\D'), '');
-                            final hasDuplicateName = (nameCounts[normName] ?? 0) > 1;
-                            final chipLabel = hasDuplicateName && digits.length >= 4
+                                : Key(
+                                    'refer_patient_chip_${p.name}_$occurrence');
+                            final isSelected = !_isNewReferPatientMode &&
+                                (_selectedReferPatient != null
+                                    ? _isSameReferPatient(
+                                        _selectedReferPatient!, p)
+                                    : _selectedReferPatientChipName == p.name);
+                            final digits =
+                                p.phone.replaceAll(RegExp(r'\D'), '');
+                            final hasDuplicateName =
+                                (nameCounts[normName] ?? 0) > 1;
+                            final chipLabel = hasDuplicateName &&
+                                    digits.length >= 4
                                 ? '${p.name} (••${digits.substring(digits.length - 4)})'
                                 : p.name;
                             return InkWell(
@@ -6791,14 +7703,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               onTap: () => _selectPatientForReferral(p),
                               borderRadius: BorderRadius.circular(22),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 16, vertical: 8),
                                 decoration: BoxDecoration(
                                   color: isSelected
                                       ? const Color(0xFF012A58)
                                       : Colors.white,
                                   borderRadius: BorderRadius.circular(22),
                                   border: Border.all(
-                                    color: isSelected ? const Color(0xFF012A58) : const Color(0xFFE2E8F0),
+                                    color: isSelected
+                                        ? const Color(0xFF012A58)
+                                        : const Color(0xFFE2E8F0),
                                     width: isSelected ? 1.5 : 1.0,
                                   ),
                                 ),
@@ -6807,7 +7722,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                   style: TextStyle(
                                     fontSize: 13.5,
                                     fontWeight: FontWeight.w700,
-                                    color: isSelected ? Colors.white : const Color(0xFF0F172A),
+                                    color: isSelected
+                                        ? Colors.white
+                                        : const Color(0xFF0F172A),
                                   ),
                                 ),
                               ),
@@ -6829,7 +7746,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       ),
                       child: const Text(
                         'No previous patients in your list yet. Enter the new patient\'s details below to refer directly.',
-                        style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                        style: TextStyle(
+                            fontSize: 13,
+                            color: Color(0xFF64748B),
+                            fontWeight: FontWeight.w500),
                       ),
                     ),
                   ],
@@ -6855,8 +7775,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       color: Color(0xFF0F172A),
                     ),
                     decoration: _buildGsReferInputDecoration('e.g. Amit Verma'),
-                    validator: (v) =>
-                        (v == null || v.trim().isEmpty) ? 'Please enter patient name' : null,
+                    validator: (v) => (v == null || v.trim().isEmpty)
+                        ? 'Please enter patient name'
+                        : null,
                   ),
                   const SizedBox(height: 16),
 
@@ -6926,15 +7847,19 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             final isSelected = _referPatientGender == gender;
                             return Expanded(
                               child: Padding(
-                                padding: EdgeInsets.only(right: gender == 'Other' ? 0 : 8),
+                                padding: EdgeInsets.only(
+                                    right: gender == 'Other' ? 0 : 8),
                                 child: InkWell(
                                   key: Key('dentist_refer_gender_$gender'),
-                                  onTap: () => setState(() => _referPatientGender = gender),
+                                  onTap: () => setState(
+                                      () => _referPatientGender = gender),
                                   borderRadius: BorderRadius.circular(14),
                                   child: Container(
                                     height: 48,
                                     decoration: BoxDecoration(
-                                      color: isSelected ? const Color(0xFF012A58) : Colors.white,
+                                      color: isSelected
+                                          ? const Color(0xFF012A58)
+                                          : Colors.white,
                                       borderRadius: BorderRadius.circular(14),
                                       border: Border.all(
                                         color: isSelected
@@ -6996,22 +7921,30 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               if (!_referToClinic) {
                                 if (spec == 'All') {
                                   if (_referSearchCtrl.text.trim().isNotEmpty) {
-                                    _onReferSpecialistSearchChanged(_referSearchCtrl.text.trim(), immediate: true);
+                                    _onReferSpecialistSearchChanged(
+                                        _referSearchCtrl.text.trim(),
+                                        immediate: true);
                                   }
                                 } else {
                                   _referSearchCtrl.text = spec;
-                                  _onReferSpecialistSearchChanged(spec, immediate: true);
+                                  _onReferSpecialistSearchChanged(spec,
+                                      immediate: true);
                                 }
                               }
                             },
                             borderRadius: BorderRadius.circular(20),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 8),
                               decoration: BoxDecoration(
-                                color: isSelected ? const Color(0xFF012A58) : Colors.white,
+                                color: isSelected
+                                    ? const Color(0xFF012A58)
+                                    : Colors.white,
                                 borderRadius: BorderRadius.circular(20),
                                 border: Border.all(
-                                  color: isSelected ? const Color(0xFF012A58) : const Color(0xFFE2E8F0),
+                                  color: isSelected
+                                      ? const Color(0xFF012A58)
+                                      : const Color(0xFFE2E8F0),
                                   width: isSelected ? 1.4 : 1.0,
                                 ),
                               ),
@@ -7020,7 +7953,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
-                                  color: isSelected ? Colors.white : const Color(0xFF0F172A),
+                                  color: isSelected
+                                      ? Colors.white
+                                      : const Color(0xFF0F172A),
                                 ),
                               ),
                             ),
@@ -7056,11 +7991,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           ? 'Search clinic by name, location...'
                           : 'Search specialist by doctor name, speciality, or clinic',
                     ).copyWith(
-                      prefixIcon: const Icon(Icons.search_rounded, size: 19, color: Color(0xFF64748B)),
+                      prefixIcon: const Icon(Icons.search_rounded,
+                          size: 19, color: Color(0xFF64748B)),
                       suffixIcon: searchQuery.isNotEmpty
                           ? IconButton(
                               key: const Key('dentist_refer_search_clear'),
-                              icon: const Icon(Icons.clear_rounded, size: 18, color: Color(0xFF64748B)),
+                              icon: const Icon(Icons.clear_rounded,
+                                  size: 18, color: Color(0xFF64748B)),
                               onPressed: () {
                                 _referSearchCtrl.clear();
                                 _onReferSpecialistSearchChanged('');
@@ -7077,7 +8014,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       Container(
                         key: const Key('dentist_refer_specialist_empty_search'),
                         width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 14),
                         decoration: BoxDecoration(
                           color: const Color(0xFFF8FAFC),
                           borderRadius: BorderRadius.circular(16),
@@ -7085,12 +8023,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         ),
                         child: const Row(
                           children: [
-                            Icon(Icons.person_search_rounded, size: 20, color: Color(0xFF64748B)),
+                            Icon(Icons.person_search_rounded,
+                                size: 20, color: Color(0xFF64748B)),
                             SizedBox(width: 10),
                             Expanded(
                               child: Text(
                                 'Enter a doctor name, speciality, clinic name, or location above to find specialists.',
-                                style: TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                                style: TextStyle(
+                                    fontSize: 13,
+                                    color: Color(0xFF64748B),
+                                    fontWeight: FontWeight.w500),
                               ),
                             ),
                           ],
@@ -7100,7 +8042,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       Container(
                         key: const Key('dentist_refer_specialist_loading'),
                         width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 18),
                         decoration: BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.circular(16),
@@ -7112,13 +8055,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             SizedBox(
                               width: 18,
                               height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2.2, color: Color(0xFF012A58)),
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2.2, color: Color(0xFF012A58)),
                             ),
                             SizedBox(width: 10),
                             Flexible(
                               child: Text(
                                 'Searching specialist doctors...',
-                                style: TextStyle(fontSize: 13.5, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                                style: TextStyle(
+                                    fontSize: 13.5,
+                                    color: Color(0xFF475569),
+                                    fontWeight: FontWeight.w600),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -7137,16 +8084,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.error_outline_rounded, size: 20, color: AppTheme.gsRed),
+                            const Icon(Icons.error_outline_rounded,
+                                size: 20, color: AppTheme.gsRed),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
                                 _specialistSearchError!,
-                                style: const TextStyle(fontSize: 13, color: Color(0xFF991B1B), fontWeight: FontWeight.w600),
+                                style: const TextStyle(
+                                    fontSize: 13,
+                                    color: Color(0xFF991B1B),
+                                    fontWeight: FontWeight.w600),
                               ),
                             ),
                             TextButton(
-                              onPressed: () => _onReferSpecialistSearchChanged(searchQuery, immediate: true),
+                              onPressed: () => _onReferSpecialistSearchChanged(
+                                  searchQuery,
+                                  immediate: true),
                               child: const Text('Retry'),
                             ),
                           ],
@@ -7164,12 +8117,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         ),
                         child: Text(
                           'No matching specialist doctors found for "$searchQuery".',
-                          style: const TextStyle(fontSize: 13, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+                          style: const TextStyle(
+                              fontSize: 13,
+                              color: Color(0xFF64748B),
+                              fontWeight: FontWeight.w500),
                           textAlign: TextAlign.center,
                         ),
                       )
                     else
-                      ..._searchedSpecialists.take(8).map((doc) => _buildReferDoctorCard(doc)),
+                      ..._searchedSpecialists
+                          .take(8)
+                          .map((doc) => _buildReferDoctorCard(doc)),
 
                     // Separate FAVOURITE DOCTORS section directly below the search bar
                     const SizedBox(height: 18),
@@ -7187,7 +8145,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         children: [
                           Row(
                             children: [
-                              const Icon(Icons.favorite_rounded, size: 17, color: AppTheme.gsRed),
+                              const Icon(Icons.favorite_rounded,
+                                  size: 17, color: AppTheme.gsRed),
                               const SizedBox(width: 8),
                               const Expanded(
                                 child: Text(
@@ -7204,9 +8163,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               ),
                               if (favouriteSpecialists.isNotEmpty)
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFF012A58).withValues(alpha: 0.1),
+                                    color: const Color(0xFF012A58)
+                                        .withValues(alpha: 0.1),
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                   child: Text(
@@ -7223,17 +8184,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           const SizedBox(height: 4),
                           const Text(
                             'Quick-select your saved specialists without searching',
-                            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                            style: TextStyle(
+                                fontSize: 12, color: Color(0xFF64748B)),
                           ),
                           const SizedBox(height: 10),
-                          if (_patientService.isLoadingDoctorFavourites && favouriteSpecialists.isEmpty)
+                          if (_patientService.isLoadingDoctorFavourites &&
+                              favouriteSpecialists.isEmpty)
                             const Padding(
                               padding: EdgeInsets.symmetric(vertical: 10),
                               child: Center(
                                 child: SizedBox(
                                   width: 20,
                                   height: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF012A58)),
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2, color: Color(0xFF012A58)),
                                 ),
                               ),
                             )
@@ -7241,7 +8205,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             const Text(
                               'No favourite doctors saved yet. Search for a specialist above and tap the heart icon to add them.',
                               key: Key('dentist_refer_favourites_empty'),
-                              style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+                              style: TextStyle(
+                                  fontSize: 12.5, color: Color(0xFF64748B)),
                             )
                           else
                             ...favouriteSpecialists.map(
@@ -7265,17 +8230,22 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                         ),
                         child: const Text(
                           'No matching clinics found.',
-                          style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+                          style:
+                              TextStyle(fontSize: 13, color: Color(0xFF64748B)),
                           textAlign: TextAlign.center,
                         ),
                       )
                     else
                       ...(() {
                         final ordered = <ClinicModel>[
-                          if (_selectedReferClinic != null) _selectedReferClinic!,
-                          ...clinics.where((c) => c.id != _selectedReferClinic?.id),
+                          if (_selectedReferClinic != null)
+                            _selectedReferClinic!,
+                          ...clinics
+                              .where((c) => c.id != _selectedReferClinic?.id),
                         ];
-                        return ordered.take(6).map((clinic) => _buildReferClinicCard(clinic));
+                        return ordered
+                            .take(6)
+                            .map((clinic) => _buildReferClinicCard(clinic));
                       })(),
                   ],
 
@@ -7352,12 +8322,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     Wrap(
                       spacing: 10,
                       runSpacing: 10,
-                      children: _referPickedAttachments.asMap().entries.map((entry) {
+                      children:
+                          _referPickedAttachments.asMap().entries.map((entry) {
                         final idx = entry.key;
                         final att = entry.value;
                         return Container(
                           key: Key('refer_attachment_chip_${att.name}'),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
                           decoration: BoxDecoration(
                             color: Colors.white,
                             borderRadius: BorderRadius.circular(14),
@@ -7375,18 +8347,24 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                           width: 36,
                                           height: 36,
                                           fit: BoxFit.cover,
-                                          errorBuilder: (_, __, ___) => Container(
+                                          errorBuilder: (_, __, ___) =>
+                                              Container(
                                             width: 36,
                                             height: 36,
                                             color: const Color(0xFFE2E8F0),
-                                            child: const Icon(Icons.image_rounded, size: 20, color: Color(0xFF012A58)),
+                                            child: const Icon(
+                                                Icons.image_rounded,
+                                                size: 20,
+                                                color: Color(0xFF012A58)),
                                           ),
                                         )
                                       : Container(
                                           width: 36,
                                           height: 36,
                                           color: const Color(0xFFE2E8F0),
-                                          child: const Icon(Icons.image_rounded, size: 20, color: Color(0xFF012A58)),
+                                          child: const Icon(Icons.image_rounded,
+                                              size: 20,
+                                              color: Color(0xFF012A58)),
                                         ),
                                 )
                               else
@@ -7394,19 +8372,23 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                   width: 36,
                                   height: 36,
                                   decoration: BoxDecoration(
-                                    color: AppTheme.gsRed.withValues(alpha: 0.1),
+                                    color:
+                                        AppTheme.gsRed.withValues(alpha: 0.1),
                                     borderRadius: BorderRadius.circular(8),
                                   ),
                                   child: const Center(
-                                    child: Icon(Icons.picture_as_pdf_rounded, color: AppTheme.gsRed, size: 20),
+                                    child: Icon(Icons.picture_as_pdf_rounded,
+                                        color: AppTheme.gsRed, size: 20),
                                   ),
                                 ),
                               const SizedBox(width: 8),
                               Flexible(
                                 child: ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 140),
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 140),
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Text(
@@ -7439,7 +8421,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 borderRadius: BorderRadius.circular(12),
                                 child: const Padding(
                                   padding: EdgeInsets.all(4),
-                                  child: Icon(Icons.close_rounded, size: 16, color: Color(0xFF64748B)),
+                                  child: Icon(Icons.close_rounded,
+                                      size: 16, color: Color(0xFF64748B)),
                                 ),
                               ),
                             ],
@@ -7477,11 +8460,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             ),
                           ),
                           const SizedBox(height: 8),
-                          if (_selectedReferPatient != null || _referPatientNameCtrl.text.trim().isNotEmpty)
+                          if (_selectedReferPatient != null ||
+                              _referPatientNameCtrl.text.trim().isNotEmpty)
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(Icons.person_outline_rounded, size: 17, color: Color(0xFF012A58)),
+                                const Icon(Icons.person_outline_rounded,
+                                    size: 17, color: Color(0xFF012A58)),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
@@ -7499,12 +8484,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 ),
                               ],
                             ),
-                          if (!_referToClinic && _selectedReferDoctor != null) ...[
-                            if (_selectedReferPatient != null) const SizedBox(height: 6),
+                          if (!_referToClinic &&
+                              _selectedReferDoctor != null) ...[
+                            if (_selectedReferPatient != null)
+                              const SizedBox(height: 6),
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(Icons.medical_services_outlined, size: 17, color: AppTheme.gsRed),
+                                const Icon(Icons.medical_services_outlined,
+                                    size: 17, color: AppTheme.gsRed),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
@@ -7523,12 +8511,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                                 ),
                               ],
                             ),
-                          ] else if (_referToClinic && _selectedReferClinic != null) ...[
-                            if (_selectedReferPatient != null) const SizedBox(height: 6),
+                          ] else if (_referToClinic &&
+                              _selectedReferClinic != null) ...[
+                            if (_selectedReferPatient != null)
+                              const SizedBox(height: 6),
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(Icons.local_hospital_outlined, size: 17, color: AppTheme.gsRed),
+                                const Icon(Icons.local_hospital_outlined,
+                                    size: 17, color: AppTheme.gsRed),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
@@ -7558,7 +8549,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     height: 52,
                     child: ElevatedButton.icon(
                       key: const Key('dentist_send_referral_button'),
-                      onPressed: _isSubmittingReferral ? null : _submitInlinePatientReferral,
+                      onPressed: _isSubmittingReferral
+                          ? null
+                          : _submitInlinePatientReferral,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF012A58),
                         foregroundColor: Colors.white,
@@ -7571,11 +8564,14 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           ? const SizedBox(
                               width: 18,
                               height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white),
                             )
                           : const Icon(Icons.send_rounded, size: 18),
                       label: Text(
-                        _isSubmittingReferral ? 'Sending referral...' : 'Send referral',
+                        _isSubmittingReferral
+                            ? 'Sending referral...'
+                            : 'Send referral',
                         style: const TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w800,
@@ -7618,8 +8614,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     );
   }
 
-  Widget _buildReferDoctorCard(DoctorModel doc, {String cardKeyPrefix = 'dentist_refer_doctor_'}) {
-    final isSelected = _selectedReferDoctor?.id == doc.id && _selectedReferDoctor?.name == doc.name;
+  Widget _buildReferDoctorCard(DoctorModel doc,
+      {String cardKeyPrefix = 'dentist_refer_doctor_'}) {
+    final isSelected = _selectedReferDoctor?.id == doc.id &&
+        _selectedReferDoctor?.name == doc.name;
     final isFavourite = _patientService.isDoctorFavouriteSpecialist(doc);
     final locationParts = <String>[
       if (doc.clinicName.trim().isNotEmpty) doc.clinicName.trim(),
@@ -7628,7 +8626,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
       else if (doc.city.trim().isNotEmpty)
         doc.city.trim(),
     ];
-    final locationLine = locationParts.isNotEmpty ? locationParts.join(' · ') : '';
+    final locationLine =
+        locationParts.isNotEmpty ? locationParts.join(' · ') : '';
     final specialtyLine = doc.qualification.trim().isNotEmpty
         ? '${doc.specialty} · ${doc.qualification.trim()}'
         : doc.specialty;
@@ -7645,7 +8644,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             color: Colors.white,
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: isSelected ? const Color(0xFF012A58) : const Color(0xFFE2E8F0),
+              color: isSelected
+                  ? const Color(0xFF012A58)
+                  : const Color(0xFFE2E8F0),
               width: isSelected ? 1.6 : 1.0,
             ),
           ),
@@ -7661,7 +8662,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 clipBehavior: Clip.antiAlias,
                 child: doc.photoBytes != null && doc.photoBytes!.isNotEmpty
                     ? Image.memory(doc.photoBytes!, fit: BoxFit.cover)
-                    : (doc.profileImageUrl != null && doc.profileImageUrl!.trim().isNotEmpty)
+                    : (doc.profileImageUrl != null &&
+                            doc.profileImageUrl!.trim().isNotEmpty)
                         ? GsCachedNetworkImage(
                             imageUrl: doc.profileImageUrl!.trim(),
                             fit: BoxFit.cover,
@@ -7669,8 +8671,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                             cacheHeight: 160,
                             errorWidget: Center(
                               child: Text(
-                                doc.name.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().isNotEmpty
-                                    ? doc.name.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim()[0].toUpperCase()
+                                doc.name
+                                        .replaceAll('Dr.', '')
+                                        .replaceAll('Dr. ', '')
+                                        .trim()
+                                        .isNotEmpty
+                                    ? doc.name
+                                        .replaceAll('Dr.', '')
+                                        .replaceAll('Dr. ', '')
+                                        .trim()[0]
+                                        .toUpperCase()
                                     : 'D',
                                 style: const TextStyle(
                                   fontSize: 18,
@@ -7682,8 +8692,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                           )
                         : Center(
                             child: Text(
-                              doc.name.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim().isNotEmpty
-                                  ? doc.name.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim()[0].toUpperCase()
+                              doc.name
+                                      .replaceAll('Dr.', '')
+                                      .replaceAll('Dr. ', '')
+                                      .trim()
+                                      .isNotEmpty
+                                  ? doc.name
+                                      .replaceAll('Dr.', '')
+                                      .replaceAll('Dr. ', '')
+                                      .trim()[0]
+                                      .toUpperCase()
                                   : 'D',
                               style: const TextStyle(
                                 fontSize: 18,
@@ -7736,11 +8754,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               ),
               const SizedBox(width: 6),
               IconButton(
-                key: Key('dentist_refer_fav_toggle_${doc.id.isNotEmpty ? doc.id : doc.name}'),
-                tooltip: isFavourite ? 'Remove from Favourite Doctors' : 'Add to Favourite Doctors',
+                key: Key(
+                    'dentist_refer_fav_toggle_${doc.id.isNotEmpty ? doc.id : doc.name}'),
+                tooltip: isFavourite
+                    ? 'Remove from Favourite Doctors'
+                    : 'Add to Favourite Doctors',
                 onPressed: () => _handleToggleReferFavouriteSpecialist(doc),
                 icon: Icon(
-                  isFavourite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                  isFavourite
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
                   size: 20,
                   color: isFavourite ? AppTheme.gsRed : const Color(0xFF94A3B8),
                 ),
@@ -7754,7 +8777,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: isSelected ? const Color(0xFF012A58) : const Color(0xFFCBD5E1),
+                    color: isSelected
+                        ? const Color(0xFF012A58)
+                        : const Color(0xFFCBD5E1),
                     width: isSelected ? 6 : 1.5,
                   ),
                 ),
@@ -7777,7 +8802,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: InkWell(
-        key: Key('dentist_refer_clinic_${clinic.id.isNotEmpty ? clinic.id : clinic.clinicName}'),
+        key: Key(
+            'dentist_refer_clinic_${clinic.id.isNotEmpty ? clinic.id : clinic.clinicName}'),
         onTap: () => setState(() => _selectedReferClinic = clinic),
         borderRadius: BorderRadius.circular(18),
         child: Container(
@@ -7786,7 +8812,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             color: Colors.white,
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: isSelected ? const Color(0xFF012A58) : const Color(0xFFE2E8F0),
+              color: isSelected
+                  ? const Color(0xFF012A58)
+                  : const Color(0xFFE2E8F0),
               width: isSelected ? 1.6 : 1.0,
             ),
           ),
@@ -7842,7 +8870,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: isSelected ? const Color(0xFF012A58) : const Color(0xFFCBD5E1),
+                    color: isSelected
+                        ? const Color(0xFF012A58)
+                        : const Color(0xFFCBD5E1),
                     width: isSelected ? 6 : 1.5,
                   ),
                 ),
@@ -7892,6 +8922,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     try {
       if (RecordFileHelper.testFilePickerOverride != null) {
         final testFile = await RecordFileHelper.testFilePickerOverride!();
+        if (!mounted) return;
         if (testFile != null) {
           setState(() {
             _referPickedAttachments.add(testFile);
@@ -7909,6 +8940,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             imageQuality: 85,
             maxWidth: 1600,
           );
+          if (!mounted) return;
           if (images.isNotEmpty) {
             for (final img in images.take(remaining)) {
               await _processAndAddAttachmentXFile(img);
@@ -7922,6 +8954,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         imageQuality: 85,
         maxWidth: 1600,
       );
+      if (!mounted) return;
       if (img != null) {
         await _processAndAddAttachmentXFile(img);
       }
@@ -7938,6 +8971,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     try {
       if (RecordFileHelper.testFilePickerOverride != null) {
         final testFile = await RecordFileHelper.testFilePickerOverride!();
+        if (!mounted) return;
         if (testFile != null) {
           setState(() {
             _referPickedAttachments.add(testFile);
@@ -7953,6 +8987,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         imageQuality: 85,
         maxWidth: 1600,
       );
+      if (!mounted) return;
       if (photo != null) {
         await _processAndAddAttachmentXFile(photo);
       }
@@ -7968,6 +9003,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
     try {
       final file = await RecordFileHelper.pickRecordFile();
+      if (!mounted) return;
       if (file != null) {
         final validationError = RecordFileHelper.validatePickedFile(file);
         if (validationError != null) {
@@ -7988,7 +9024,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final bytes = await file.readAsBytes();
     final name = file.name;
     final size = bytes.length;
-    final ext = RecordFileHelper.extractExtension(name, mimeType: file.mimeType);
+    final ext =
+        RecordFileHelper.extractExtension(name, mimeType: file.mimeType);
 
     final validationError = RecordFileHelper.validateFile(
       fileName: name,
@@ -8024,7 +9061,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   @visibleForTesting
-  void addTestReferAttachment(String fileName) => _addMockOrPickedReferAttachment(fileName);
+  void addTestReferAttachment(String fileName) =>
+      _addMockOrPickedReferAttachment(fileName);
 
   void _addMockOrPickedReferAttachment(String fileName) {
     if (_referPickedAttachments.length >= 5) {
@@ -8096,7 +9134,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
 
     final ownPatients = _getDentistQuickSelectPatients();
-    final enteredPhoneDigits = _referPatientMobileCtrl.text.replaceAll(RegExp(r'\D'), '');
+    final enteredPhoneDigits =
+        _referPatientMobileCtrl.text.replaceAll(RegExp(r'\D'), '');
     final enteredPhone10 = enteredPhoneDigits.length >= 10
         ? enteredPhoneDigits.substring(enteredPhoneDigits.length - 10)
         : enteredPhoneDigits;
@@ -8104,7 +9143,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     if (!_isNewReferPatientMode) {
       for (final p in ownPatients) {
         final pDigits = p.phone.replaceAll(RegExp(r'\D'), '');
-        final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
+        final p10 = pDigits.length >= 10
+            ? pDigits.substring(pDigits.length - 10)
+            : pDigits;
         if (_selectedReferPatient != null &&
             p.id.isNotEmpty &&
             p.id == _selectedReferPatient!.id &&
@@ -8122,13 +9163,15 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     setState(() => _isSubmittingReferral = true);
     try {
       final currentDoc = _resolveCurrentDoctor();
-      final referrerUserId = (currentDoc != null && currentDoc.userId.isNotEmpty)
-          ? currentDoc.userId
-          : (SessionService().currentSession?.userId.isNotEmpty == true
-              ? SessionService().currentSession!.userId
-              : null);
+      final referrerUserId =
+          (currentDoc != null && currentDoc.userId.isNotEmpty)
+              ? currentDoc.userId
+              : (SessionService().currentSession?.userId.isNotEmpty == true
+                  ? SessionService().currentSession!.userId
+                  : null);
       final pName = _referPatientNameCtrl.text.trim();
-      final pPhone = enteredPhone10.isNotEmpty ? enteredPhone10 : enteredPhoneDigits;
+      final pPhone =
+          enteredPhone10.isNotEmpty ? enteredPhone10 : enteredPhoneDigits;
       final pAge = _referPatientAgeCtrl.text.trim();
       final notes = _referNotesCtrl.text.trim();
       final gender = _referPatientGender.isNotEmpty ? _referPatientGender : '';
@@ -8141,9 +9184,12 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   : 'Specialist Evaluation'));
 
       final rawSelectedPatientId = matchedOwnPatient?.id.trim() ?? '';
-      final isSyntheticSelectedPatient = PatientProblemService.isSyntheticPatientId(rawSelectedPatientId);
+      final isSyntheticSelectedPatient =
+          PatientProblemService.isSyntheticPatientId(rawSelectedPatientId);
       final effectiveReferredPatientId =
-          (rawSelectedPatientId.isEmpty || isSyntheticSelectedPatient) ? null : rawSelectedPatientId;
+          (rawSelectedPatientId.isEmpty || isSyntheticSelectedPatient)
+              ? null
+              : rawSelectedPatientId;
 
       final res = await _patientService.submitPatientReferral(
         referrerPatientId: referrerUserId,
@@ -8165,13 +9211,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
             : 'Specialist referral consultation requested',
         doctorId: targetDoc?.id ?? '',
         clinicId: targetClinic?.id ?? (targetDoc?.clinicId ?? ''),
-        doctorName: targetDoc?.name ?? (targetClinic?.clinicName ?? 'Specialist Doctor'),
-        doctorClinicName: targetClinic?.clinicName ?? (targetDoc?.clinicName ?? ''),
-        doctorLocation: targetClinic?.location ?? (targetDoc?.clinicAddress ?? ''),
+        doctorName: targetDoc?.name ??
+            (targetClinic?.clinicName ?? 'Specialist Doctor'),
+        doctorClinicName:
+            targetClinic?.clinicName ?? (targetDoc?.clinicName ?? ''),
+        doctorLocation:
+            targetClinic?.location ?? (targetDoc?.clinicAddress ?? ''),
         doctorCity: targetDoc?.city ?? '',
         doctorPincode: targetDoc?.pincode ?? '',
         doctorPhone: targetDoc?.phone ?? '',
-        autoCreateReferredPatient: !_isNewReferPatientMode && !isSyntheticSelectedPatient,
+        autoCreateReferredPatient:
+            !_isNewReferPatientMode && !isSyntheticSelectedPatient,
       );
 
       if (!mounted) return;
@@ -8190,7 +9240,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 patientName: pName,
                 title: 'Referral Document: ${att.name}',
                 category: att.isPdf ? 'Dental Report' : 'Dental X-ray',
-                description: 'Attachment for referral to ${targetDoc?.name ?? targetClinic?.clinicName}. Note: $notes',
+                description:
+                    'Attachment for referral to ${targetDoc?.name ?? targetClinic?.clinicName}. Note: $notes',
                 fileName: att.name,
                 fileType: att.extension,
                 fileSize: att.sizeBytes,
@@ -8206,6 +9257,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         await _patientService.syncDoctorReferralsFromApi();
         await _patientService.syncReferralsFromApi();
         await _patientService.syncProblemRequestsFromApi();
+        if (!mounted) return;
 
         setState(() {
           _referPatientNameCtrl.clear();
@@ -8234,7 +9286,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text((res['message'] ?? 'Could not submit referral.').toString()),
+            content: Text(
+                (res['message'] ?? 'Could not submit referral.').toString()),
             backgroundColor: AppTheme.gsRed,
           ),
         );
@@ -8280,11 +9333,16 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               .replaceAll('Dr. ', '')
               .trim()
               .toLowerCase();
-          final dId = (map['doctorId'] ?? map['doctor_id'] ?? '').toString().trim();
+          final dId =
+              (map['doctorId'] ?? map['doctor_id'] ?? '').toString().trim();
 
           bool matchesDoctor = false;
-          if (currentDocId.isNotEmpty && dId == currentDocId) matchesDoctor = true;
-          if (currentDocUserId.isNotEmpty && dId == currentDocUserId) matchesDoctor = true;
+          if (currentDocId.isNotEmpty && dId == currentDocId) {
+            matchesDoctor = true;
+          }
+          if (currentDocUserId.isNotEmpty && dId == currentDocUserId) {
+            matchesDoctor = true;
+          }
           if (currentDocName.isNotEmpty &&
               currentDocName != 'dentist' &&
               dName.isNotEmpty &&
@@ -8350,7 +9408,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     InkWell(
                       key: const Key('dentist_new_rx_button'),
                       onTap: () {
-                        final defaultPatient = _getDentistQuickSelectPatients().firstOrNull?.name ??
+                        final defaultPatient = _getDentistQuickSelectPatients()
+                                .firstOrNull
+                                ?.name ??
                             (_patientService.currentPatient.name.isNotEmpty
                                 ? _patientService.currentPatient.name
                                 : 'Patient');
@@ -8391,7 +9451,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                     ? Container(
                         key: const Key('dentist_rx_empty_state'),
                         width: double.infinity,
-                        padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 20),
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 40, horizontal: 20),
                         decoration: BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.circular(22),
@@ -8454,7 +9515,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     final isExpanded = _expandedRxCardIds.contains(recId) ||
         (_expandedRxCardIds.isEmpty && index == 0);
 
-    final rawDiagnosis = (rec['diagnosis'] ?? rec['title'] ?? '').toString().trim();
+    final rawDiagnosis =
+        (rec['diagnosis'] ?? rec['title'] ?? '').toString().trim();
     final diagnosisHeadline = rawDiagnosis
         .replaceFirst(RegExp(r'^E-Prescription:\s*', caseSensitive: false), '')
         .trim();
@@ -8462,29 +9524,40 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         ? diagnosisHeadline
         : 'Medical E-Prescription';
 
-    final rawPatientName = (rec['patientName'] ?? rec['patient_name'] ?? '').toString().trim();
-    final recPid = (rec['patientId'] ?? rec['patient_id'] ?? '').toString().trim();
+    final rawPatientName =
+        (rec['patientName'] ?? rec['patient_name'] ?? '').toString().trim();
+    final recPid =
+        (rec['patientId'] ?? rec['patient_id'] ?? '').toString().trim();
     String resolvedRxPatient = (rawPatientName.isNotEmpty &&
             rawPatientName.toLowerCase() != 'patient' &&
-            !RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}$').hasMatch(rawPatientName))
+            !RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}$')
+                .hasMatch(rawPatientName))
         ? rawPatientName
         : '';
     if (resolvedRxPatient.isEmpty && recPid.isNotEmpty) {
       final matchP = _patientService.doctorOwnedPatients
-              .where((p) => p.id.trim() == recPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+              .where((p) =>
+                  p.id.trim() == recPid &&
+                  p.name.trim().isNotEmpty &&
+                  p.name.trim().toLowerCase() != 'patient')
               .firstOrNull ??
           _patientService.allPatients
-              .where((p) => p.id.trim() == recPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+              .where((p) =>
+                  p.id.trim() == recPid &&
+                  p.name.trim().isNotEmpty &&
+                  p.name.trim().toLowerCase() != 'patient')
               .firstOrNull;
       resolvedRxPatient = matchP?.name.trim() ?? '';
     }
-    final displayPatient = resolvedRxPatient.isNotEmpty ? resolvedRxPatient : 'Patient';
+    final displayPatient =
+        resolvedRxPatient.isNotEmpty ? resolvedRxPatient : 'Patient';
 
     final rawDate = (rec['date'] ?? '').toString().trim();
     final displayDate = _formatRxDateLabel(rawDate);
 
     final rawItems = rec['items'] is List ? (rec['items'] as List) : const [];
-    final instructions = (rec['instructions'] ?? rec['notes'] ?? '').toString().trim();
+    final instructions =
+        (rec['instructions'] ?? rec['notes'] ?? '').toString().trim();
 
     return Container(
       key: Key('dentist_rx_card_$recId'),
@@ -8600,7 +9673,8 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 ),
                 if ((rec['specialty'] ?? '').toString().trim().isNotEmpty)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 2.5),
                     decoration: BoxDecoration(
                       color: AppTheme.gsNavy.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
@@ -8627,7 +9701,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                 final map = item is Map ? item : <String, dynamic>{};
                 final mName = (map['name'] ?? 'Medicine').toString().trim();
                 final mDosage = (map['dosage'] ?? '').toString().trim();
-                final mFreq = (map['frequency'] ?? map['instructions'] ?? '').toString().trim();
+                final mFreq = (map['frequency'] ?? map['instructions'] ?? '')
+                    .toString()
+                    .trim();
                 final mDur = (map['duration'] ?? '').toString().trim();
                 final titleLine = mDosage.isNotEmpty && !mName.contains(mDosage)
                     ? '$mName $mDosage'
@@ -8641,23 +9717,32 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                   padding: const EdgeInsets.only(bottom: 8),
                   child: _buildRxMedicineBox(
                     medNameAndDose: titleLine,
-                    freqAndDuration: subLine.isNotEmpty ? subLine : 'As directed',
+                    freqAndDuration:
+                        subLine.isNotEmpty ? subLine : 'As directed',
                   ),
                 );
               }),
-            if (rec['clinicalSections'] is Map && (rec['clinicalSections'] as Map).isNotEmpty) ...[
+            if (rec['clinicalSections'] is Map &&
+                (rec['clinicalSections'] as Map).isNotEmpty) ...[
               const SizedBox(height: 4),
-              ...SpecialtyClinicalConfig.forSpecialty((rec['specialty'] ?? '').toString())
+              ...SpecialtyClinicalConfig.forSpecialty(
+                      (rec['specialty'] ?? '').toString())
                   .prescriptionSchema
                   .sections
-                  .where((sec) => ((rec['clinicalSections'] as Map)[sec.key] ?? '').toString().trim().isNotEmpty)
+                  .where((sec) =>
+                      ((rec['clinicalSections'] as Map)[sec.key] ?? '')
+                          .toString()
+                          .trim()
+                          .isNotEmpty)
                   .map((sec) {
-                final val = (rec['clinicalSections'] as Map)[sec.key].toString().trim();
+                final val =
+                    (rec['clinicalSections'] as Map)[sec.key].toString().trim();
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Text(
                     '${sec.label}: $val',
-                    style: const TextStyle(fontSize: 12.5, color: Color(0xFF334155), height: 1.35),
+                    style: const TextStyle(
+                        fontSize: 12.5, color: Color(0xFF334155), height: 1.35),
                   ),
                 );
               }),
@@ -8666,7 +9751,10 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               const SizedBox(height: 4),
               Text(
                 'Follow-up Date: ${rec['followUpDate']}',
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.gsRed),
+                style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.gsRed),
               ),
             ],
             if (instructions.isNotEmpty) ...[
@@ -8698,14 +9786,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(
                 key: Key('doctor_rx_pdf_btn_$recId'),
-                onPressed: () => PrescriptionPdfGenerator.showPreviewDialog(context, record: rec),
+                onPressed: () => PrescriptionPdfGenerator.showPreviewDialog(
+                    context,
+                    record: rec),
                 icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                label: const Text('View / Download PDF', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                label: const Text('View / Download PDF',
+                    style:
+                        TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.gsNavy,
                   side: const BorderSide(color: AppTheme.gsNavy),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 ),
               ),
             ),
@@ -8762,5 +9856,4 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     }
     return rawDate;
   }
-
 }

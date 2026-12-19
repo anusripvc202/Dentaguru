@@ -3137,10 +3137,28 @@ class ApiService {
     }
   }
 
+  @visibleForTesting
+  static Future<List<dynamic>> Function(String clinicId, {bool includeUnavailable})?
+      debugFetchClinicDentistsOverride;
+
+  bool _lastFetchClinicDentistsSucceeded = false;
+  bool get lastFetchClinicDentistsSucceeded => _lastFetchClinicDentistsSucceeded;
+
   /// Fetch doctors registered under a specific clinic (Admin / Clinic directory inspection)
   Future<List<dynamic>> fetchClinicDentists(String clinicId, {bool includeUnavailable = true}) async {
+    _lastFetchClinicDentistsSucceeded = false;
     final cleanClinicId = clinicId.trim();
     if (cleanClinicId.isEmpty) return [];
+
+    final override = debugFetchClinicDentistsOverride;
+    if (override != null) {
+      final result = await override(
+        cleanClinicId,
+        includeUnavailable: includeUnavailable,
+      );
+      _lastFetchClinicDentistsSucceeded = true;
+      return result;
+    }
 
     // 1. Authoritative Express API (/clinics/:clinicId/doctors)
     try {
@@ -3153,6 +3171,7 @@ class ApiService {
         final data = jsonDecode(response.body);
         final list = data['dentists'] ?? data['doctors'] ?? [];
         if (list is List) {
+          _lastFetchClinicDentistsSucceeded = true;
           return list;
         }
       }
@@ -3167,6 +3186,7 @@ class ApiService {
           .select('*, users!user_id($_safeUsersJoinColumns), clinics!clinic_id(*)')
           .eq('clinic_id', cleanClinicId)
           .order('created_at', ascending: false);
+      _lastFetchClinicDentistsSucceeded = true;
       return List<dynamic>.from(res);
     } catch (e) {
       debugPrint('Supabase direct fetch clinic dentists notice: $e');
@@ -4766,7 +4786,7 @@ class ApiService {
     if (fileSize <= 0 || fileBytes.isEmpty) {
       return {'success': false, 'message': 'Selected file cannot be empty.'};
     }
-    if (fileSize > _maxRecordFileSizeBytes) {
+    if (fileBytes.length > _maxRecordFileSizeBytes || fileSize > _maxRecordFileSizeBytes) {
       return {'success': false, 'message': 'File size exceeds the 20 MB maximum limit.'};
     }
 
@@ -4821,11 +4841,19 @@ class ApiService {
             if (uploadData['key'] != null && uploadData['key'].toString().isNotEmpty) {
               storageKey = uploadData['key'].toString();
             }
+            uploadedToBucket = true;
           }
         }
       } catch (e) {
         debugPrint('Cloud storage upload notice: $e');
       }
+    }
+
+    if (!uploadedToBucket) {
+      return {
+        'success': false,
+        'message': 'Unable to upload file to secure storage. Please check your connection and try again.',
+      };
     }
 
     onProgress?.call(0.65);
@@ -6290,6 +6318,12 @@ class ApiService {
   bool _lastFetchDentistAssignedRequestsSucceeded = false;
   bool get lastFetchDentistAssignedRequestsSucceeded => _lastFetchDentistAssignedRequestsSucceeded;
 
+  int? _lastFetchDentistAssignedRequestsStatusCode;
+  int? get lastFetchDentistAssignedRequestsStatusCode => _lastFetchDentistAssignedRequestsStatusCode;
+
+  String? _lastFetchDentistAssignedRequestsError;
+  String? get lastFetchDentistAssignedRequestsError => _lastFetchDentistAssignedRequestsError;
+
   @visibleForTesting
   static Future<Map<String, dynamic>> Function({String? dentistId, String? dentistName})?
       debugFetchDentistAssignedRequestsOverride;
@@ -6302,31 +6336,64 @@ class ApiService {
     int? limit,
   }) async {
     _lastFetchDentistAssignedRequestsSucceeded = false;
+    _lastFetchDentistAssignedRequestsStatusCode = null;
+    _lastFetchDentistAssignedRequestsError = null;
     if (debugFetchDentistAssignedRequestsOverride != null) {
       final res = await debugFetchDentistAssignedRequestsOverride!(
         dentistId: dentistId,
         dentistName: dentistName,
       );
       _lastFetchDentistAssignedRequestsSucceeded = res['success'] == true;
+      if (res['statusCode'] is int) {
+        _lastFetchDentistAssignedRequestsStatusCode = res['statusCode'] as int;
+      }
+      if (res['success'] != true && res['message'] != null) {
+        _lastFetchDentistAssignedRequestsError = res['message'].toString();
+      }
       return List<dynamic>.from(res['requests'] ?? const []);
     }
     final uuidRegex = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
     bool isUuid(String? s) => s != null && uuidRegex.hasMatch(s.trim());
 
-    // 1. Primary: Authoritative Express Backend API (enforces active suggested_dentist_id & excludes REASSIGNED/DECLINED)
+    // 1. Primary: Authoritative Edge Function API (enforces active suggested_dentist_id & excludes REASSIGNED/DECLINED)
     try {
-      Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode})> loadDocReqPage(int targetPage) async {
+      Future<({List<dynamic> items, ApiPaginationMeta? meta, int statusCode, String rawBody})> loadDocReqPage(int targetPage) async {
         final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/dentist/assigned-requests')).replace(queryParameters: {
           if (dentistId != null && dentistId.trim().isNotEmpty) 'dentistId': dentistId.trim(),
           if (targetPage > 1 || page != null) 'page': '$targetPage',
           if (limit != null && limit > 0) 'limit': '$limit',
         });
-        final response = await _httpGet(
-          uri,
-          headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
-        ).timeout(const Duration(seconds: 35));
+        Future<http.Response> sendGet() => _httpGet(
+              uri,
+              headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+            ).timeout(const Duration(seconds: 35));
+
+        final sentToken = (currentToken ?? '').trim();
+        var response = await sendGet();
+
+        // Retry once after refreshing an expired access token (handles HTTP 401 and auth.js HTTP 403)
+        if (_isRetryableTokenAuthFailure(response.statusCode, response.body)) {
+          final bodyLower = response.body.toLowerCase();
+          final isRevoked = bodyLower.contains('session_revoked') || bodyLower.contains('revoked');
+          if (!isRevoked && SessionService().currentSession != null) {
+            final latestToken = (SessionService().currentSession?.token ?? currentToken ?? '').trim();
+            if (latestToken.isNotEmpty && sentToken.isNotEmpty && latestToken != sentToken) {
+              setAuthToken(latestToken);
+              response = await sendGet();
+            } else {
+              final refreshed = await SessionService().refreshAccessTokenIfNeeded(force: true);
+              if (refreshed != null &&
+                  refreshed.token.trim().isNotEmpty &&
+                  SessionService().lastRefreshOutcome == AuthRefreshOutcome.succeeded) {
+                setAuthToken(refreshed.token);
+                response = await sendGet();
+              }
+            }
+          }
+        }
+
         if (response.statusCode != 200) {
-          return (items: <dynamic>[], meta: null, statusCode: response.statusCode);
+          return (items: <dynamic>[], meta: null, statusCode: response.statusCode, rawBody: response.body);
         }
         final data = jsonDecode(response.body);
         ApiPaginationMeta? meta;
@@ -6335,12 +6402,14 @@ class ApiService {
           _recordPagination('dentist_assigned_requests', data['pagination']);
         }
         final list = data is Map ? (data['requests'] ?? const []) : const [];
-        return (items: list is List ? List<dynamic>.from(list) : <dynamic>[], meta: meta, statusCode: 200);
+        return (items: list is List ? List<dynamic>.from(list) : <dynamic>[], meta: meta, statusCode: 200, rawBody: '');
       }
 
       final first = await loadDocReqPage(page ?? 1);
+      _lastFetchDentistAssignedRequestsStatusCode = first.statusCode;
       if (first.statusCode == 200) {
         _lastFetchDentistAssignedRequestsSucceeded = true;
+        _lastFetchDentistAssignedRequestsError = null;
         if (page != null && page > 0) return first.items;
         return await fetchRemainingPaginatedPages<dynamic>(
           firstPageItems: first.items,
@@ -6351,10 +6420,19 @@ class ApiService {
             return (items: r.items, meta: r.meta);
           },
         );
-      } else if (first.statusCode == 401 || first.statusCode == 403) {
-        return [];
+      } else {
+        try {
+          final errJson = jsonDecode(first.rawBody);
+          if (errJson is Map && errJson['message'] != null) {
+            _lastFetchDentistAssignedRequestsError = errJson['message'].toString();
+          }
+        } catch (_) {}
+        if (first.statusCode == 401 || first.statusCode == 403) {
+          return [];
+        }
       }
     } catch (e) {
+      _lastFetchDentistAssignedRequestsError = e.toString();
       debugPrint('Fetch dentist assigned requests Express notice: $e');
     }
 
@@ -11936,6 +12014,12 @@ class ApiService {
         'message': 'Clinic profile ID is missing. Please refresh and try again.',
       };
     }
+    if (bytes.isEmpty) {
+      return {'success': false, 'message': 'Selected cover photo is empty.'};
+    }
+    if (bytes.length > 5 * 1024 * 1024) {
+      return {'success': false, 'message': 'Cover photo exceeds the 5 MB maximum limit.'};
+    }
 
     final b64 = base64Encode(bytes);
     final dataUri = 'data:$mimeType;base64,$b64';
@@ -14123,6 +14207,30 @@ class ApiService {
     }
   }
 
+  @visibleForTesting
+  static Future<http.Response> Function(Uri uri, Map<String, String> headers, String body)?
+      debugUploadCertificateHttpPostOverride;
+
+  /// Returns true ONLY when an HTTP 401/403 response specifically indicates an
+  /// expired/invalid/bad-signature JWT (never account deactivation/deletion/revocation).
+  bool _isRetryableTokenAuthFailure(int statusCode, String responseBody) {
+    if (statusCode != 401 && statusCode != 403) return false;
+    final lower = responseBody.toLowerCase();
+    if (lower.contains('session_revoked') ||
+        lower.contains('account_deactivated') ||
+        lower.contains('account_deleted') ||
+        lower.contains('access denied')) {
+      return false;
+    }
+    if (statusCode == 401) {
+      return true;
+    }
+    return lower.contains('invalid or expired token') ||
+        lower.contains('token expired') ||
+        lower.contains('jwt expired') ||
+        lower.contains('invalid signature');
+  }
+
   Future<Map<String, dynamic>> uploadVerificationCertificate({
     required String entityType, // 'doctor' | 'clinic'
     required String entityId,
@@ -14131,6 +14239,12 @@ class ApiService {
     required String mimeType,
     String? certificateType,
   }) async {
+    if (bytes.isEmpty) {
+      return {'success': false, 'message': 'Selected certificate file is empty.'};
+    }
+    if (bytes.length > 10 * 1024 * 1024) {
+      return {'success': false, 'message': 'Certificate file exceeds the 10 MB maximum limit.'};
+    }
     final encoded = base64Encode(bytes);
     if (debugUploadCertificateOverride != null) {
       return debugUploadCertificateOverride!(
@@ -14142,8 +14256,21 @@ class ApiService {
         certificateType: certificateType,
       );
     }
+
+    // 1. Pre-flight check: hydrate/refresh expiring access tokens before sending the file payload.
+    final activeSession = SessionService().currentSession;
+    if (activeSession != null &&
+        (activeSession.isAccessTokenExpiringSoon(minRemaining: const Duration(seconds: 60)) ||
+            (currentToken ?? '').trim().isEmpty)) {
+      await SessionService().ensureAuthenticatedSession();
+    } else if ((currentToken ?? '').trim().isEmpty) {
+      await SessionService().ensureAuthenticatedSession();
+    }
+
     final pathSeg = entityType == 'clinic' ? 'clinics' : 'doctors';
-    final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/verification/$pathSeg/$entityId/certificate'));
+    final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(
+      Uri.parse('${ApiConstants.baseUrl}/verification/$pathSeg/$entityId/certificate'),
+    );
     final payloadJson = jsonEncode({
       'certificateFileBase64': encoded,
       'certificateFileName': fileName,
@@ -14151,29 +14278,91 @@ class ApiService {
       if (certificateType != null && certificateType.isNotEmpty) 'certificateType': certificateType,
     });
 
-    Object? lastErr;
-    for (int attempt = 0; attempt < 2; attempt++) {
-      try {
-        final response = await http
-            .post(
-              uri,
-              headers: _headersWithUser(),
-              body: payloadJson,
-            )
-            .timeout(const Duration(seconds: 60));
-        if (response.body.isNotEmpty) {
-          final decoded = jsonDecode(response.body);
-          if (decoded is Map<String, dynamic>) return decoded;
+    Future<http.Response> sendPost() {
+      final latestToken = (SessionService().currentSession?.token ?? currentToken ?? '').trim();
+      if (latestToken.isNotEmpty) {
+        setAuthToken(latestToken);
+      }
+      final headers = _headersWithUser();
+      final httpOverride = debugUploadCertificateHttpPostOverride;
+      if (httpOverride != null) {
+        return httpOverride(uri, headers, payloadJson);
+      }
+      return http
+          .post(uri, headers: headers, body: payloadJson)
+          .timeout(const Duration(seconds: 60));
+    }
+
+    try {
+      final sentToken = (SessionService().currentSession?.token ?? currentToken ?? '').trim();
+      var response = await sendPost();
+
+      // 2. Backend authenticateJWT middleware runs BEFORE storage upload, so a 401/403
+      //    "Invalid or expired token." response guarantees NO file bytes were uploaded.
+      //    Safe to refresh once using single-flight lock and retry exactly once.
+      if (_isRetryableTokenAuthFailure(response.statusCode, response.body)) {
+        final session = SessionService().currentSession;
+        String? freshToken;
+
+        if (session != null) {
+          final currentMemToken = session.token.trim();
+          if (currentMemToken.isNotEmpty && sentToken.isNotEmpty && currentMemToken != sentToken) {
+            freshToken = currentMemToken;
+          } else {
+            final refreshed = await SessionService().refreshAccessTokenIfNeeded(force: true);
+            if (refreshed != null &&
+                refreshed.token.trim().isNotEmpty &&
+                SessionService().lastRefreshOutcome == AuthRefreshOutcome.succeeded) {
+              freshToken = refreshed.token.trim();
+            }
+          }
         }
-        return {'success': false, 'message': 'Failed to upload certificate (HTTP ${response.statusCode}).'};
-      } catch (e) {
-        lastErr = e;
-        if (attempt == 0) {
-          await Future.delayed(const Duration(milliseconds: 600));
+
+        if (freshToken != null && freshToken.isNotEmpty) {
+          setAuthToken(freshToken);
+          response = await sendPost();
+        } else {
+          final outcome = SessionService().lastRefreshOutcome;
+          if (outcome == AuthRefreshOutcome.transientFailure) {
+            return {
+              'success': false,
+              'code': 'NETWORK_ERROR',
+              'message': 'Unable to verify your session due to a network issue. Your file is still selected — please try again.',
+            };
+          }
+          return {
+            'success': false,
+            'code': 'SESSION_EXPIRED',
+            'message': 'Your session has expired. Please log in again to upload your certificate.',
+          };
         }
       }
+
+      if (response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          if (decoded['success'] != true &&
+              _isRetryableTokenAuthFailure(response.statusCode, response.body)) {
+            return {
+              'success': false,
+              'code': 'SESSION_EXPIRED',
+              'message': 'Your session has expired. Please log in again to upload your certificate.',
+            };
+          }
+          return decoded;
+        }
+      }
+      return {'success': false, 'message': 'Failed to upload certificate (HTTP ${response.statusCode}).'};
+    } on TimeoutException {
+      // Do NOT blindly retry on timeout because the server may have already received the file.
+      return {
+        'success': false,
+        'code': 'UPLOAD_TIMEOUT',
+        'message': 'Upload timed out. Please check your connection and try again — your file is still selected.',
+      };
+    } catch (e) {
+      return {'success': false, 'message': 'Failed to upload certificate: $e'};
     }
-    return {'success': false, 'message': 'Failed to upload certificate: $lastErr'};
   }
 
   Future<Map<String, dynamic>> fetchAdminDoctorsForVerification({String? status}) async {

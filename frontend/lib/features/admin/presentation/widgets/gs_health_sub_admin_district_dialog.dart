@@ -286,6 +286,7 @@ class _GsHealthSubAdminDistrictDialogState extends State<GsHealthSubAdminDistric
                     saId,
                     _selectedDistrictIds.toList(),
                   );
+                  if (!mounted) return;
                   setState(() => _isSaving = false);
                   if (context.mounted) {
                     Navigator.of(context).pop(ok);

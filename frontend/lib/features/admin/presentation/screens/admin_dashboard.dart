@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/app_back_navigation_handler.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/referral_details_sheet.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -52,6 +53,7 @@ class AdminDashboardScreen extends StatefulWidget {
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _adminScaffoldKey = GlobalKey<ScaffoldState>();
   late int _selectedNavIndex = widget.initialTab; // 0: Overview, 1: Clinics, 2: Dentists, 3: Patients, 4: Appointments, 5: Revenue, 6: Reports, 7: Reviews, 8: Settings, 9: Sub-Admins, 13: Requests
   final PatientProblemService _problemService = PatientProblemService();
   final AdminWebMetricsService _adminWebMetrics = AdminWebMetricsService();
@@ -1714,6 +1716,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   @override
   Widget build(BuildContext context) {
+    return RootBackNavigationScope(
+      scaffoldKey: _adminScaffoldKey,
+      onBackPressed: () {
+        if (_selectedNavIndex != 0) {
+          setState(() => _selectedNavIndex = 0);
+          return true;
+        }
+        return false;
+      },
+      child: _buildAdminDashboardContent(context),
+    );
+  }
+
+  Widget _buildAdminDashboardContent(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         // Use container width constraints to strictly determine Desktop side-by-side mode (requires >= 950px width!)
@@ -1722,6 +1738,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         final showEnterpriseHeader = isDesktop || isAdminWebPortal;
 
         return Scaffold(
+          key: _adminScaffoldKey,
           backgroundColor: isAdminWebPortal ? const Color(0xFFF4F7FB) : const Color(0xFFF8FAFC),
           appBar: null,
           drawer: isDesktop ? null : Drawer(width: isAdminWebPortal ? 278 : null, child: _buildSidebarContent()),

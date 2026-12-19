@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/services/supabase_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/app_back_navigation_handler.dart';
 import '../../../../core/l10n/patient_l10n_keys.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
@@ -242,6 +243,16 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         column: 'patient_id',
         value: uid,
       );
+      final referralReferrerFilter = PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'referrer_patient_id',
+        value: uid,
+      );
+      final referralReferredFilter = PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'referred_patient_id',
+        value: uid,
+      );
       final notifFilter = PostgresChangeFilter(
         type: PostgresChangeFilterType.eq,
         column: 'recipient_id',
@@ -267,7 +278,14 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'referrals',
-            filter: patientFilter,
+            filter: referralReferrerFilter,
+            callback: (_) => _scheduleRealtimeRefresh('referrals'),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'referrals',
+            filter: referralReferredFilter,
             callback: (_) => _scheduleRealtimeRefresh('referrals'),
           )
           .onPostgresChanges(
@@ -1103,6 +1121,19 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
 
   @override
   Widget build(BuildContext context) {
+    return RootBackNavigationScope(
+      onBackPressed: () {
+        if (_currentIndex != 0) {
+          setState(() => _currentIndex = 0);
+          return true;
+        }
+        return false;
+      },
+      child: _buildPatientDashboardContent(context),
+    );
+  }
+
+  Widget _buildPatientDashboardContent(BuildContext context) {
     final patient = _patientService.currentPatient;
     final formattedName = _resolveProfileDisplayName(patient);
 

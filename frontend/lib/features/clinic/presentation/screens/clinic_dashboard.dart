@@ -14,6 +14,7 @@ import '../../../../core/services/firebase_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/app_back_navigation_handler.dart';
 import '../../../../core/utils/clinic_directions_helper.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/utils/realtime_filter_helper.dart';
@@ -455,7 +456,16 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
 
   @override
   Widget build(BuildContext context) {
-    return _buildGsHealthClinicScaffold(context);
+    return RootBackNavigationScope(
+      onBackPressed: () {
+        if (_currentIndex != 0) {
+          setState(() => _currentIndex = 0);
+          return true;
+        }
+        return false;
+      },
+      child: _buildGsHealthClinicScaffold(context),
+    );
   }
 
   Widget _buildGsHealthClinicScaffold(BuildContext context) {
@@ -2351,20 +2361,19 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                         doctorId: doc.id,
                         status: newStatus,
                       );
+                      if (!mounted) return;
                       setState(() {});
-                      if (mounted) {
-                        final ok = res['success'] == true;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              ok
-                                  ? '${doc.displayFullName} status updated to $newStatus'
-                                  : (res['message'] ?? 'Failed to update doctor status.').toString(),
-                            ),
-                            backgroundColor: ok ? AppTheme.gsNavy : const Color(0xFFFE3434),
+                      final ok = res['success'] == true;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? '${doc.displayFullName} status updated to $newStatus'
+                                : (res['message'] ?? 'Failed to update doctor status.').toString(),
                           ),
-                        );
-                      }
+                          backgroundColor: ok ? AppTheme.gsNavy : const Color(0xFFFE3434),
+                        ),
+                      );
                     },
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),

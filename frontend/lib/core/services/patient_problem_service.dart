@@ -7588,13 +7588,26 @@ class PatientProblemService extends ChangeNotifier {
       }
 
       if (!authoritativeFetchSucceeded) {
-        // Network failure / unreachable backend: NEVER clear existing cached assigned requests!
-        _doctorActivitySyncError =
-            'Unable to reach server. Showing cached activity.';
+        // Network/auth failure: NEVER clear existing cached assigned requests!
+        final statusCode = api.lastFetchDentistAssignedRequestsStatusCode;
+        _isSyncingDoctorActivity = false;
+        if (statusCode == 401) {
+          _doctorActivitySyncError =
+              'Session expired. Please sign in again to refresh activity.';
+        } else if (statusCode == 403) {
+          _doctorActivitySyncError =
+              'Unable to load assigned activity. Please retry.';
+        } else if (statusCode != null && statusCode >= 500) {
+          _doctorActivitySyncError =
+              'Server error while loading activity. Showing cached activity.';
+        } else {
+          _doctorActivitySyncError =
+              'Unable to reach server. Showing cached activity.';
+        }
         notifyListeners();
         return;
       } else {
-        // Authoritative backend queue fetched: update synced problem request IDs and prune only reassigned problem requests (preserving all appointments)
+        // Authoritative backend queue fetched: clear any previous error banner and reconcile reassigned problem requests
         final freshIds = freshAssigned
             .map((r) => r.id.trim())
             .where((id) => id.isNotEmpty)
@@ -7603,6 +7616,8 @@ class PatientProblemService extends ChangeNotifier {
           ..clear()
           ..addAll(freshIds);
         _reconcileDoctorRequestsAfterFetch(freshIds, saveAndNotify: false);
+        _isSyncingDoctorActivity = false;
+        _doctorActivitySyncError = null;
         _hasSyncedDoctorActivity = true;
       }
 
