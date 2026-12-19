@@ -1286,6 +1286,54 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                                                 '${doc.experienceYears}+ Yrs exp',
                                                 style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
                                               ),
+                                            if (formattedFee.isNotEmpty)
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFF1F5F9),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  formattedFee,
+                                                  style: const TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: AppTheme.textDark,
+                                                  ),
+                                                ),
+                                              ),
+                                            if (doc.onlineConsultationEnabled)
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFEFF6FF),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: const Text(
+                                                  'Online',
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: Color(0xFF1D4ED8),
+                                                  ),
+                                                ),
+                                              ),
+                                            if (doc.inPersonConsultationEnabled)
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFECFDF5),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: const Text(
+                                                  'In-Person',
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: Color(0xFF047857),
+                                                  ),
+                                                ),
+                                              ),
                                           ],
                                         ),
                                         if (clinicLine.isNotEmpty) ...[
@@ -1301,66 +1349,6 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                                                   overflow: TextOverflow.ellipsis,
                                                 ),
                                               ),
-                                            ],
-                                          ),
-                                        ],
-                                        if (formattedFee.isNotEmpty ||
-                                            doc.onlineConsultationEnabled ||
-                                            doc.inPersonConsultationEnabled) ...[
-                                          const SizedBox(height: 6),
-                                          Wrap(
-                                            spacing: 6,
-                                            runSpacing: 4,
-                                            crossAxisAlignment: WrapCrossAlignment.center,
-                                            children: [
-                                              if (formattedFee.isNotEmpty)
-                                                Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                                  decoration: BoxDecoration(
-                                                    color: const Color(0xFFF1F5F9),
-                                                    borderRadius: BorderRadius.circular(6),
-                                                  ),
-                                                  child: Text(
-                                                    formattedFee,
-                                                    style: const TextStyle(
-                                                      fontSize: 10.5,
-                                                      fontWeight: FontWeight.w700,
-                                                      color: AppTheme.textDark,
-                                                    ),
-                                                  ),
-                                                ),
-                                              if (doc.onlineConsultationEnabled)
-                                                Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                                  decoration: BoxDecoration(
-                                                    color: const Color(0xFFEFF6FF),
-                                                    borderRadius: BorderRadius.circular(6),
-                                                  ),
-                                                  child: const Text(
-                                                    'Online',
-                                                    style: TextStyle(
-                                                      fontSize: 10,
-                                                      fontWeight: FontWeight.w600,
-                                                      color: Color(0xFF1D4ED8),
-                                                    ),
-                                                  ),
-                                                ),
-                                              if (doc.inPersonConsultationEnabled)
-                                                Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                                  decoration: BoxDecoration(
-                                                    color: const Color(0xFFECFDF5),
-                                                    borderRadius: BorderRadius.circular(6),
-                                                  ),
-                                                  child: const Text(
-                                                    'In-Person',
-                                                    style: TextStyle(
-                                                      fontSize: 10,
-                                                      fontWeight: FontWeight.w600,
-                                                      color: Color(0xFF047857),
-                                                    ),
-                                                  ),
-                                                ),
                                             ],
                                           ),
                                         ],

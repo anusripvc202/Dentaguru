@@ -1289,7 +1289,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             _guardServiceAccess(
               context,
               serviceTitle: serviceName,
-              allowWithExistingHistory: index == 2 || index == 3,
+              allowWithExistingHistory: index == 1 || index == 2 || index == 3,
               onAllowed: () {
                 setState(() => _currentIndex = index);
                 if (index == 1) {
@@ -2220,6 +2220,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         _guardServiceAccess(
           context,
           serviceTitle: ad.title,
+          allowWithExistingHistory:
+              ad.destination != GsSponsoredDestination.aiTriage,
           onAllowed: () {
             if (ad.destination == GsSponsoredDestination.aiTriage) {
               Navigator.of(context).push(

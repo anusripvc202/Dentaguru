@@ -819,6 +819,7 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         d,
         _searchQuery,
         includePersonalPhone: widget.isAdminView || d.canViewPersonalPhone,
+        knownClinics: _patientService.allClinics,
       );
       final cityQ = _cityFilter.trim().toLowerCase();
       final matchesCity = cityQ.isEmpty ||
@@ -829,7 +830,12 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
       final pinQ = _pincodeFilter.trim().toLowerCase();
       final matchesPincode = pinQ.isEmpty ||
           d.pincode.toLowerCase().contains(pinQ) ||
-          d.clinicAddress.toLowerCase().contains(pinQ);
+          d.clinicAddress.toLowerCase().contains(pinQ) ||
+          d.associatedClinics.any(
+            (a) =>
+                (a['pincode'] ?? '').toLowerCase().contains(pinQ) ||
+                (a['clinicAddress'] ?? '').toLowerCase().contains(pinQ),
+          );
       return matchesSearch && matchesCity && matchesPincode;
     }).toList();
 

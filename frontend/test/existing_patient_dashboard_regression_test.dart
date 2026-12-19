@@ -5,11 +5,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:dentaguru/core/models/user_session.dart';
 import 'package:dentaguru/core/routes/app_router.dart';
 import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/core/services/session_service.dart';
 import 'package:dentaguru/core/theme/app_theme.dart';
+import 'package:dentaguru/features/patient/presentation/screens/find_doctors_screen.dart';
 import 'package:dentaguru/features/patient/presentation/screens/patient_dashboard.dart';
 import 'package:dentaguru/features/patient/presentation/screens/patient_profile_completion_screen.dart';
 import 'package:dentaguru/features/patient/presentation/widgets/book_visit_flow_dialog.dart';
@@ -206,6 +208,24 @@ void main() {
     );
     await pumpFrames(tester);
 
+    // Tapping Find tab opens FindDoctorsScreen directly instead of forcing PatientProfileCompletionScreen
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomNavigationBar),
+        matching: find.text('Find'),
+      ),
+    );
+    await pumpFrames(tester);
+    expect(find.byType(FindDoctorsScreen), findsOneWidget);
+    expect(find.byType(PatientProfileCompletionScreen), findsNothing);
+
+    // Returning from Find returns cleanly to Dashboard
+    final backFromFind = find.byKey(const Key('back_to_patient_dashboard_button'));
+    if (backFromFind.evaluate().isNotEmpty) {
+      await tester.tap(backFromFind);
+      await pumpFrames(tester);
+    }
+
     // Tapping Visits tab opens Visits directly instead of forcing PatientProfileCompletionScreen
     await tester.tap(find.text('Visits').first);
     await pumpFrames(tester);
@@ -230,7 +250,7 @@ void main() {
     expect(find.byType(PatientProfileCompletionScreen), findsNothing);
   });
 
-  test('Unauthenticated access to /patient redirects to /login', () {
+  test('Unauthenticated access to /patient redirects to /login; /patient/find-doctors respects history vs new incomplete patient', () {
     expect(
       evaluateRouteRedirect(
         path: '/patient',
@@ -244,6 +264,37 @@ void main() {
         session: null,
       ),
       equals('/login'),
+    );
+
+    final now = DateTime.now();
+    final patientSession = UserSession(
+      token: 'jwt-patient-test',
+      role: 'Patient',
+      userId: 'pat-123',
+      createdAt: now,
+      expiresAt: now.add(const Duration(hours: 1)),
+    );
+
+    // Existing registered patient with history & incomplete profile -> allowed directly
+    expect(
+      evaluateRouteRedirect(
+        path: '/patient/find-doctors',
+        session: patientSession,
+        isPatientProfileComplete: false,
+        hasExistingPatientHistory: true,
+      ),
+      isNull,
+    );
+
+    // Brand-new incomplete patient with no history -> redirected to profile completion
+    expect(
+      evaluateRouteRedirect(
+        path: '/patient/find-doctors',
+        session: patientSession,
+        isPatientProfileComplete: false,
+        hasExistingPatientHistory: false,
+      ),
+      startsWith('/patient/complete-profile'),
     );
   });
 }

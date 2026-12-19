@@ -61,6 +61,7 @@ String? evaluateRouteRedirect({
   required UserSession? session,
   String? fullUriString,
   bool isPatientProfileComplete = true,
+  bool hasExistingPatientHistory = false,
 }) {
   if (!kProtectedAppRoutes.contains(path)) {
     return null;
@@ -120,7 +121,11 @@ String? evaluateRouteRedirect({
   if (path == '/patient' || kPatientServiceRoutes.contains(path) || path == '/patient/complete-profile') {
     if (isMainAdmin || isSubAdmin) return null;
     if (isPatient) {
-      if (kPatientServiceRoutes.contains(path) && !isPatientProfileComplete) {
+      final allowLegacyFindDoctors =
+          path == '/patient/find-doctors' && hasExistingPatientHistory;
+      if (kPatientServiceRoutes.contains(path) &&
+          !isPatientProfileComplete &&
+          !allowLegacyFindDoctors) {
         final nextUri = Uri.encodeComponent(fullUriString ?? path);
         final title = path == '/patient/find-doctors'
             ? 'Find Doctors'
@@ -150,11 +155,24 @@ final GoRouter appRouter = GoRouter(
     var session = SessionService().currentSession;
     session ??= await SessionService().restoreAppSession();
 
+    final patientService = PatientProblemService();
+    final activePatientId = (session?.userId ?? patientService.currentPatient.id).trim();
+    final hasOwnRequestHistory = activePatientId.isNotEmpty
+        ? patientService.requests.any((r) => (r.patientId ?? '').trim() == activePatientId)
+        : patientService.requests.isNotEmpty;
+    final hasExistingHistory = hasOwnRequestHistory ||
+        patientService.medicalRecords.isNotEmpty ||
+        patientService.myCreatedPatientReferrals.isNotEmpty ||
+        patientService.receivedForMePatientReferrals.isNotEmpty ||
+        patientService.myDoctors.isNotEmpty ||
+        patientService.myFavouriteClinics.isNotEmpty;
+
     return evaluateRouteRedirect(
       path: path,
       session: session,
       fullUriString: state.uri.toString(),
-      isPatientProfileComplete: PatientProblemService().currentPatient.isProfileComplete,
+      isPatientProfileComplete: patientService.currentPatient.isProfileComplete,
+      hasExistingPatientHistory: hasExistingHistory,
     );
   },
   routes: [
