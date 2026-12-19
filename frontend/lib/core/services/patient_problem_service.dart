@@ -154,13 +154,16 @@ class DoctorModel {
     if (val is num) return val != 0;
     if (val is String) {
       final s = val.trim().toLowerCase();
-      if (s == 'true' || s == '1' || s == 'yes' || s == 'on' || s == 'enabled')
+      if (s == 'true' || s == '1' || s == 'yes' || s == 'on' || s == 'enabled') {
         return true;
+      }
       if (s == 'false' ||
           s == '0' ||
           s == 'no' ||
           s == 'off' ||
-          s == 'disabled') return false;
+          s == 'disabled') {
+        return false;
+      }
     }
     return null;
   }
@@ -1354,8 +1357,9 @@ class PatientProfile {
         }
       } else {
         final s = input.toString().trim();
-        if (s.isEmpty || _placeholderLanguages.contains(s.toLowerCase()))
+        if (s.isEmpty || _placeholderLanguages.contains(s.toLowerCase())) {
           return;
+        }
         for (final part in s.split(RegExp(r'[,;/|]+'))) {
           final clean = part.replaceAll(RegExp(r'\s+'), ' ').trim();
           if (clean.isEmpty) continue;
@@ -3038,8 +3042,9 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   List<DoctorModel> get myDoctors {
-    if (!_isMyDoctorsCacheValidForActivePatient() || _myDoctorIds.isEmpty)
+    if (!_isMyDoctorsCacheValidForActivePatient() || _myDoctorIds.isEmpty) {
       return [];
+    }
     bool matchesId(DoctorModel d) =>
         (d.id.isNotEmpty && _myDoctorIds.contains(d.id)) ||
         (d.userId.isNotEmpty && _myDoctorIds.contains(d.userId)) ||
@@ -3087,8 +3092,9 @@ class PatientProblemService extends ChangeNotifier {
 
     if (doc.id.isNotEmpty && _myDoctorIds.contains(doc.id)) return true;
     if (doc.userId.isNotEmpty && _myDoctorIds.contains(doc.userId)) return true;
-    if (doc.email.isNotEmpty && _myDoctorIds.contains(doc.email.toLowerCase()))
+    if (doc.email.isNotEmpty && _myDoctorIds.contains(doc.email.toLowerCase())) {
       return true;
+    }
     return false;
   }
 
@@ -3136,10 +3142,12 @@ class PatientProblemService extends ChangeNotifier {
     _myDoctorsMutationEpoch++;
     _myDoctorIds.remove(targetDocId);
     if (doctor.id.trim().isNotEmpty) _myDoctorIds.remove(doctor.id.trim());
-    if (doctor.userId.trim().isNotEmpty)
+    if (doctor.userId.trim().isNotEmpty) {
       _myDoctorIds.remove(doctor.userId.trim());
-    if (doctor.email.trim().isNotEmpty)
+    }
+    if (doctor.email.trim().isNotEmpty) {
       _myDoctorIds.remove(doctor.email.trim().toLowerCase());
+    }
 
     await _saveToStorage();
     notifyListeners();
@@ -3249,8 +3257,9 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   List<ClinicModel> get myFavouriteClinics {
-    if (!_isMyClinicsCacheValidForActivePatient() || _myClinicIds.isEmpty)
+    if (!_isMyClinicsCacheValidForActivePatient() || _myClinicIds.isEmpty) {
       return [];
+    }
     return _allClinics.where((c) {
       return (c.id.isNotEmpty && _myClinicIds.contains(c.id)) ||
           (c.userId.isNotEmpty && _myClinicIds.contains(c.userId));
@@ -3282,10 +3291,13 @@ class PatientProblemService extends ChangeNotifier {
 
     for (final c in _allClinics) {
       if (c.id.trim() == cleanId || c.userId.trim() == cleanId) {
-        if (c.id.trim().isNotEmpty && _myClinicIds.contains(c.id.trim()))
+        if (c.id.trim().isNotEmpty && _myClinicIds.contains(c.id.trim())) {
           return true;
+        }
         if (c.userId.trim().isNotEmpty &&
-            _myClinicIds.contains(c.userId.trim())) return true;
+            _myClinicIds.contains(c.userId.trim())) {
+          return true;
+        }
       }
     }
     return false;
@@ -3342,8 +3354,9 @@ class PatientProblemService extends ChangeNotifier {
     _myClinicsMutationEpoch++;
     _myClinicIds.remove(targetClinicId);
     if (clinic.id.trim().isNotEmpty) _myClinicIds.remove(clinic.id.trim());
-    if (clinic.userId.trim().isNotEmpty)
+    if (clinic.userId.trim().isNotEmpty) {
       _myClinicIds.remove(clinic.userId.trim());
+    }
 
     notifyListeners();
 
@@ -4417,8 +4430,9 @@ class PatientProblemService extends ChangeNotifier {
 
   bool hasPermission(String permission) {
     if (!_isSubAdminMode) return true; // Primary admin has full access
-    if (_subAdminStatus == 'INACTIVE' || _subAdminStatus == 'DEACTIVATED')
+    if (_subAdminStatus == 'INACTIVE' || _subAdminStatus == 'DEACTIVATED') {
       return false;
+    }
     final pUpper = permission.trim().toUpperCase();
     if (_subAdminPermissions.contains('*') ||
         _subAdminPermissions.contains('ALL') ||
@@ -4610,8 +4624,9 @@ class PatientProblemService extends ChangeNotifier {
           return buildResult(d);
         }
       }
-      if (cLower.contains('hyderabad'))
+      if (cLower.contains('hyderabad')) {
         return buildResult(findByName('Hyderabad'));
+      }
       if (cLower.contains('secunderabad') ||
           cLower.contains('medchal') ||
           cLower.contains('malkajgiri')) {
@@ -4628,17 +4643,21 @@ class PatientProblemService extends ChangeNotifier {
           cLower.contains('kazipet')) {
         return buildResult(findByName('Warangal'));
       }
-      if (cLower.contains('karimnagar'))
+      if (cLower.contains('karimnagar')) {
         return buildResult(findByName('Karimnagar'));
-      if (cLower.contains('nizamabad'))
+      }
+      if (cLower.contains('nizamabad')) {
         return buildResult(findByName('Nizamabad'));
-      if (cLower.contains('adilabad'))
+      }
+      if (cLower.contains('adilabad')) {
         return buildResult(findByName('Adilabad'));
+      }
       if (cLower.contains('visakhapatnam') || cLower.contains('vizag')) {
         return buildResult(findByName('Visakhapatnam'));
       }
-      if (cLower.contains('vijayawada'))
+      if (cLower.contains('vijayawada')) {
         return buildResult(findByName('Vijayawada'));
+      }
       if (cLower.contains('guntur')) return buildResult(findByName('Guntur'));
       if (cLower.contains('mumbai') ||
           cLower.contains('bandra') ||
@@ -5146,12 +5165,15 @@ class PatientProblemService extends ChangeNotifier {
     if (cleanName.isNotEmpty && !_isPlaceholderClinicName(cleanName)) {
       _authenticatedClinicName = cleanName;
     }
-    if (location.trim().isNotEmpty)
+    if (location.trim().isNotEmpty) {
       _authenticatedClinicLocation = location.trim();
-    if (phone != null && phone.trim().isNotEmpty)
+    }
+    if (phone != null && phone.trim().isNotEmpty) {
       _authenticatedClinicPhone = phone.trim();
-    if (email != null && email.trim().isNotEmpty)
+    }
+    if (email != null && email.trim().isNotEmpty) {
       _authenticatedClinicEmail = email.trim();
+    }
     if (isFeatured != null) _authenticatedClinicIsFeatured = isFeatured;
     if (featuredPlan != null && featuredPlan.trim().isNotEmpty) {
       _authenticatedClinicFeaturedPlan = featuredPlan.trim();
@@ -5165,8 +5187,9 @@ class PatientProblemService extends ChangeNotifier {
 
     final cacheKey = (cleanId.isNotEmpty ? cleanId : cleanName).toLowerCase();
     if (cacheKey.isNotEmpty) {
-      if (coverImageBytes != null)
+      if (coverImageBytes != null) {
         _clinicCoverBytesByKey[cacheKey] = coverImageBytes;
+      }
       if (coverImageUrl != null && coverImageUrl.trim().isNotEmpty) {
         _clinicCoverUrlByKey[cacheKey] = coverImageUrl.trim();
       }
@@ -6197,17 +6220,20 @@ class PatientProblemService extends ChangeNotifier {
               currentPatient.bloodGroup = bloodGroup;
             }
             if (gender.isNotEmpty) currentPatient.gender = gender;
-            if (emergencyContact.isNotEmpty)
+            if (emergencyContact.isNotEmpty) {
               currentPatient.emergencyContact = emergencyContact;
+            }
             if (city.isNotEmpty) currentPatient.city = city;
             if (pincode.isNotEmpty) currentPatient.pincode = pincode;
             if (state.isNotEmpty) currentPatient.state = state;
             if (address.isNotEmpty) currentPatient.address = address;
             if (userLangs.isNotEmpty) currentPatient.languages = userLangs;
-            if (parsedPhoto.bytes != null)
+            if (parsedPhoto.bytes != null) {
               currentPatient.photoBytes = parsedPhoto.bytes;
-            if (parsedPhoto.url != null)
+            }
+            if (parsedPhoto.url != null) {
               currentPatient.profileImageUrl = parsedPhoto.url;
+            }
           }
         }
         _allPatients
@@ -6715,8 +6741,9 @@ class PatientProblemService extends ChangeNotifier {
           bool isForMe = false;
           if (myId.isNotEmpty && assignedDocId == myId) isForMe = true;
           if (myUserId.isNotEmpty && assignedDocId == myUserId) isForMe = true;
-          if (myEmail.isNotEmpty && assignedDocId?.toLowerCase() == myEmail)
+          if (myEmail.isNotEmpty && assignedDocId?.toLowerCase() == myEmail) {
             isForMe = true;
+          }
           if (myName.isNotEmpty &&
               myName != 'dentist' &&
               assignedDocName != null &&
@@ -6725,7 +6752,9 @@ class PatientProblemService extends ChangeNotifier {
                       .replaceAll('Dr. ', '')
                       .trim()
                       .toLowerCase() ==
-                  myName) isForMe = true;
+                  myName) {
+            isForMe = true;
+          }
 
           if (!isForMe) {
             continue; // Skip records not assigned to this specific doctor!
@@ -6748,17 +6777,21 @@ class PatientProblemService extends ChangeNotifier {
           bool isMine = false;
           if (pId != null &&
               pId.isNotEmpty &&
-              (reqPatientId == pId || reqPatientId.contains(pId)))
+              (reqPatientId == pId || reqPatientId.contains(pId))) {
             isMine = true;
+          }
           if (pEmail != null &&
               pEmail.isNotEmpty &&
               (reqPatientEmail.toLowerCase() == pEmail.toLowerCase() ||
-                  reqPatientId.toLowerCase() == pEmail.toLowerCase()))
+                  reqPatientId.toLowerCase() == pEmail.toLowerCase())) {
             isMine = true;
+          }
           if (currentPName.isNotEmpty &&
               currentPName != 'Patient' &&
               reqPatientName.trim().toLowerCase() ==
-                  currentPName.trim().toLowerCase()) isMine = true;
+                  currentPName.trim().toLowerCase()) {
+            isMine = true;
+          }
 
           // Reject records belonging to another patient
           if (!isMine &&
@@ -7602,8 +7635,9 @@ class PatientProblemService extends ChangeNotifier {
         final nameLocKey =
             '${model.clinicName.trim().toLowerCase()}|${model.location.trim().toLowerCase()}';
         if (idKey.isNotEmpty && !seenIds.add(idKey)) continue;
-        if (model.clinicName.trim().isNotEmpty && !seenNames.add(nameLocKey))
+        if (model.clinicName.trim().isNotEmpty && !seenNames.add(nameLocKey)) {
           continue;
+        }
         freshClinics.add(model);
       }
       _allClinics
@@ -8093,8 +8127,9 @@ class PatientProblemService extends ChangeNotifier {
               ? phoneDigits.substring(phoneDigits.length - 10)
               : phoneDigits;
           if (id.isNotEmpty && !seenIds.add(id)) continue;
-          if (doctorUserId.isNotEmpty && !seenUserIds.add(doctorUserId))
+          if (doctorUserId.isNotEmpty && !seenUserIds.add(doctorUserId)) {
             continue;
+          }
           if (emailLower.isNotEmpty && !seenEmails.add(emailLower)) continue;
           if (phone10.length >= 10 && !seenPhones.add(phone10)) continue;
 
@@ -8590,8 +8625,9 @@ class PatientProblemService extends ChangeNotifier {
       final myDoctorIds = <String>{};
       if (currentDoctor != null) {
         if (currentDoctor!.id.isNotEmpty) myDoctorIds.add(currentDoctor!.id);
-        if (currentDoctor!.userId.isNotEmpty)
+        if (currentDoctor!.userId.isNotEmpty) {
           myDoctorIds.add(currentDoctor!.userId);
+        }
       }
       if ((_isDentistMode ||
               sessRoleLower == 'dentist' ||
@@ -8934,12 +8970,14 @@ class PatientProblemService extends ChangeNotifier {
             if (pPhone.isNotEmpty && ep.phone.isEmpty) ep.phone = pPhone;
             if (pEmail.isNotEmpty && ep.email.isEmpty) ep.email = pEmail;
             if (pCity.isNotEmpty && ep.city.isEmpty) ep.city = pCity;
-            if (pPincode.isNotEmpty && ep.pincode.isEmpty)
+            if (pPincode.isNotEmpty && ep.pincode.isEmpty) {
               ep.pincode = pPincode;
+            }
             if (pAge.isNotEmpty && ep.age.isEmpty) ep.age = pAge;
             if (pGender.isNotEmpty && ep.gender.isEmpty) ep.gender = pGender;
-            if (pBloodGroup.isNotEmpty && ep.bloodGroup.isEmpty)
+            if (pBloodGroup.isNotEmpty && ep.bloodGroup.isEmpty) {
               ep.bloodGroup = pBloodGroup;
+            }
             if (pLanguages.isNotEmpty ||
                 patientObj.containsKey('languages') ||
                 item.containsKey('patient_languages')) {
@@ -9161,20 +9199,27 @@ class PatientProblemService extends ChangeNotifier {
               parsedClinicPhone.toLowerCase() != 'null') {
             _requests[existingIndex].clinicPhone = parsedClinicPhone;
           }
-          if (parsedMode != null && parsedMode.isNotEmpty)
+          if (parsedMode != null && parsedMode.isNotEmpty) {
             _requests[existingIndex].consultationMode = parsedMode;
-          if (parsedEndTime != null && parsedEndTime.isNotEmpty)
+          }
+          if (parsedEndTime != null && parsedEndTime.isNotEmpty) {
             _requests[existingIndex].scheduledEndTime = parsedEndTime;
-          if (parsedBufEnd != null && parsedBufEnd.isNotEmpty)
+          }
+          if (parsedBufEnd != null && parsedBufEnd.isNotEmpty) {
             _requests[existingIndex].bufferEndTime = parsedBufEnd;
-          if (parsedDurMins != null)
+          }
+          if (parsedDurMins != null) {
             _requests[existingIndex].durationMinutes = parsedDurMins;
-          if (parsedBufMins != null)
+          }
+          if (parsedBufMins != null) {
             _requests[existingIndex].bufferMinutes = parsedBufMins;
-          if (parsedActStart != null)
+          }
+          if (parsedActStart != null) {
             _requests[existingIndex].actualStartAt = parsedActStart;
-          if (parsedActEnd != null)
+          }
+          if (parsedActEnd != null) {
             _requests[existingIndex].actualEndAt = parsedActEnd;
+          }
           _requests[existingIndex].delayMinutes = parsedDelayMins;
           _requests[existingIndex].estimatedStartTime = parsedEstStart;
           _requests[existingIndex].rescheduleRequestStatus =
@@ -9484,7 +9529,9 @@ class PatientProblemService extends ChangeNotifier {
       if (s == 'CANCELLED' ||
           s == 'REJECTED' ||
           s == 'NO_SHOW' ||
-          s == 'COMPLETED') return false;
+          s == 'COMPLETED') {
+        return false;
+      }
       final rDate = req.confirmedDate?.split('T').first ??
           req.submittedAt.toIso8601String().split('T').first;
       if (rDate != cleanDate) return false;
@@ -9804,7 +9851,9 @@ class PatientProblemService extends ChangeNotifier {
           if (st == 'CANCELLED' ||
               st == 'REJECTED' ||
               st == 'COMPLETED' ||
-              st == 'NO_SHOW') return false;
+              st == 'NO_SHOW') {
+            return false;
+          }
           final rDate = (r.confirmedDate ?? '').split('T').first;
           final rStart = BookingRulesConfig.parseClockSlotMinutes(
               r.confirmedTimeSlot ?? '');
@@ -11244,18 +11293,25 @@ class PatientProblemService extends ChangeNotifier {
     final matchingRequests = _requests.where((r) {
       if (patient.id.isNotEmpty &&
           r.patientId != null &&
-          r.patientId == patient.id) return true;
+          r.patientId == patient.id) {
+        return true;
+      }
       if (patient.phone.isNotEmpty &&
           r.patientPhone.isNotEmpty &&
-          r.patientPhone.trim() == patient.phone.trim()) return true;
+          r.patientPhone.trim() == patient.phone.trim()) {
+        return true;
+      }
       if (patient.name.isNotEmpty &&
           r.patientName.isNotEmpty &&
           r.patientName.trim().toLowerCase() ==
-              patient.name.trim().toLowerCase()) return true;
+              patient.name.trim().toLowerCase()) {
+        return true;
+      }
       if (patient.email.isNotEmpty &&
           r.patientPhone.isNotEmpty &&
-          r.patientPhone.toLowerCase() == patient.email.toLowerCase())
+          r.patientPhone.toLowerCase() == patient.email.toLowerCase()) {
         return true;
+      }
       return false;
     }).toList();
 
@@ -11284,8 +11340,9 @@ class PatientProblemService extends ChangeNotifier {
         if (doc.id == docId || doc.userId == docId) return doc;
       }
       if (docName != null && docName.isNotEmpty) {
-        if (doc.name.trim().toLowerCase() == docName.trim().toLowerCase())
+        if (doc.name.trim().toLowerCase() == docName.trim().toLowerCase()) {
           return doc;
+        }
       }
     }
 
@@ -11371,15 +11428,17 @@ class PatientProblemService extends ChangeNotifier {
       final req = _requests[index];
       req.status = 'Confirmed';
       req.confirmedTimeSlot = slotText;
-      if (date != null && date.trim().isNotEmpty)
+      if (date != null && date.trim().isNotEmpty) {
         req.confirmedDate = date.trim();
+      }
     }
     if (assignedIndex != -1) {
       final req = _dentistAssignedRequests[assignedIndex];
       req.status = 'Confirmed';
       req.confirmedTimeSlot = slotText;
-      if (date != null && date.trim().isNotEmpty)
+      if (date != null && date.trim().isNotEmpty) {
         req.confirmedDate = date.trim();
+      }
     }
     if (index == -1 && assignedIndex != -1) {
       _requests.add(_dentistAssignedRequests[assignedIndex]);
@@ -11798,12 +11857,17 @@ class PatientProblemService extends ChangeNotifier {
     final existingDoc = _allDoctors.firstWhere(
       (d) {
         if (id.trim().isNotEmpty &&
-            (d.id == id.trim() || d.userId == id.trim())) return true;
-        if (userId.trim().isNotEmpty &&
-            (d.userId == userId.trim() || d.id == userId.trim())) return true;
-        if (cleanEmail.isNotEmpty &&
-            d.email.trim().toLowerCase() == cleanEmail.toLowerCase())
+            (d.id == id.trim() || d.userId == id.trim())) {
           return true;
+        }
+        if (userId.trim().isNotEmpty &&
+            (d.userId == userId.trim() || d.id == userId.trim())) {
+          return true;
+        }
+        if (cleanEmail.isNotEmpty &&
+            d.email.trim().toLowerCase() == cleanEmail.toLowerCase()) {
+          return true;
+        }
         if (phoneLast10.length >= 10) {
           final dDigits = d.phone.replaceAll(RegExp(r'\D'), '');
           final dLast10 = dDigits.length >= 10
@@ -12553,10 +12617,12 @@ class PatientProblemService extends ChangeNotifier {
         }
       }
     } else {
-      if (doc?.id != null && doc!.id.trim().isNotEmpty)
+      if (doc?.id != null && doc!.id.trim().isNotEmpty) {
         doctorIds.add(doc.id.trim());
-      if (doc?.userId != null && doc!.userId.trim().isNotEmpty)
+      }
+      if (doc?.userId != null && doc!.userId.trim().isNotEmpty) {
         doctorIds.add(doc.userId.trim());
+      }
       if (sess?.metadata['dentistId'] != null &&
           sess!.metadata['dentistId'].toString().trim().isNotEmpty) {
         doctorIds.add(sess.metadata['dentistId'].toString().trim());
@@ -12565,8 +12631,9 @@ class PatientProblemService extends ChangeNotifier {
           sess!.metadata['userId'].toString().trim().isNotEmpty) {
         doctorIds.add(sess.metadata['userId'].toString().trim());
       }
-      if (sess?.userId != null && sess!.userId.trim().isNotEmpty)
+      if (sess?.userId != null && sess!.userId.trim().isNotEmpty) {
         doctorIds.add(sess.userId.trim());
+      }
       if (doctorIds.isEmpty &&
           authUser?.id != null &&
           authUser!.id.trim().isNotEmpty) {
@@ -13192,10 +13259,13 @@ class PatientProblemService extends ChangeNotifier {
         .where((c) => c.id == cleanId || c.userId == cleanId)
         .firstOrNull;
     if (match != null) {
-      if (match.id.trim().isNotEmpty && favIds.contains(match.id.trim()))
+      if (match.id.trim().isNotEmpty && favIds.contains(match.id.trim())) {
         return true;
+      }
       if (match.userId.trim().isNotEmpty &&
-          favIds.contains(match.userId.trim())) return true;
+          favIds.contains(match.userId.trim())) {
+        return true;
+      }
     }
     return false;
   }
@@ -13651,10 +13721,13 @@ class PatientProblemService extends ChangeNotifier {
         .where((c) => c.id == cleanId || c.userId == cleanId)
         .firstOrNull;
     if (match != null) {
-      if (match.id.trim().isNotEmpty && favIds.contains(match.id.trim()))
+      if (match.id.trim().isNotEmpty && favIds.contains(match.id.trim())) {
         return true;
+      }
       if (match.userId.trim().isNotEmpty &&
-          favIds.contains(match.userId.trim())) return true;
+          favIds.contains(match.userId.trim())) {
+        return true;
+      }
     }
     return false;
   }
@@ -14231,7 +14304,9 @@ class PatientProblemService extends ChangeNotifier {
           [..._doctorOwnedPatients, ..._allPatients].any((p) {
         if (!p.isAccountDeleted) return false;
         if (cleanTargetPatientId.isNotEmpty &&
-            p.id.trim() == cleanTargetPatientId) return true;
+            p.id.trim() == cleanTargetPatientId) {
+          return true;
+        }
         final pDigits = p.phone.replaceAll(RegExp(r'[^0-9]'), '');
         final p10 = pDigits.length >= 10
             ? pDigits.substring(pDigits.length - 10)
@@ -14690,10 +14765,12 @@ class PatientProblemService extends ChangeNotifier {
     if (isDoctorRole) {
       if (currentDoctor != null) {
         if (currentDoctor!.id.isNotEmpty) candidateIds.add(currentDoctor!.id);
-        if (currentDoctor!.userId.isNotEmpty)
+        if (currentDoctor!.userId.isNotEmpty) {
           candidateIds.add(currentDoctor!.userId);
-        if (currentDoctor!.name.isNotEmpty)
+        }
+        if (currentDoctor!.name.isNotEmpty) {
           candidateIds.add(currentDoctor!.name);
+        }
       }
       for (final d in _allDoctors) {
         if (candidateIds.contains(d.id) ||
@@ -14704,23 +14781,29 @@ class PatientProblemService extends ChangeNotifier {
       }
     } else if (isClinicRole) {
       final resolved = resolveClinic(explicitClinicName: clinicName);
-      if (clinicId != null && clinicId.trim().isNotEmpty)
+      if (clinicId != null && clinicId.trim().isNotEmpty) {
         candidateIds.add(clinicId.trim());
-      if (_authenticatedClinicId.isNotEmpty)
+      }
+      if (_authenticatedClinicId.isNotEmpty) {
         candidateIds.add(_authenticatedClinicId);
+      }
       if (resolved != null) {
         if (resolved.id.isNotEmpty) candidateIds.add(resolved.id);
         if (resolved.userId.isNotEmpty) candidateIds.add(resolved.userId);
-        if (resolved.clinicName.isNotEmpty)
+        if (resolved.clinicName.isNotEmpty) {
           candidateIds.add(resolved.clinicName);
+        }
       }
-      if (clinicName != null && clinicName.trim().isNotEmpty)
+      if (clinicName != null && clinicName.trim().isNotEmpty) {
         candidateIds.add(clinicName.trim());
-      if (_authenticatedClinicName.isNotEmpty)
+      }
+      if (_authenticatedClinicName.isNotEmpty) {
         candidateIds.add(_authenticatedClinicName);
+      }
     } else if (isPatientRole) {
-      if (currentPatient.id.trim().isNotEmpty)
+      if (currentPatient.id.trim().isNotEmpty) {
         candidateIds.add(currentPatient.id.trim());
+      }
     } else if (isAdminRole) {
       if (_subAdminId.isNotEmpty) candidateIds.add(_subAdminId);
       candidateIds.add('ALL_ADMINS');
@@ -14830,8 +14913,9 @@ class PatientProblemService extends ChangeNotifier {
     final norm = effectiveRole.trim().toLowerCase();
     if (norm == 'dentist' || norm == 'doctor') {
       if (currentDoctor?.id.isNotEmpty == true) return currentDoctor!.id;
-      if (currentDoctor?.userId.isNotEmpty == true)
+      if (currentDoctor?.userId.isNotEmpty == true) {
         return currentDoctor!.userId;
+      }
       return (sess?.userId ?? authUserId ?? '').trim();
     }
     if (norm == 'clinic' || norm == 'clinic_admin') {
@@ -14989,13 +15073,18 @@ class PatientProblemService extends ChangeNotifier {
         if (n.id.isEmpty) continue;
         final nRoleLower = n.recipientRole.trim().toLowerCase();
         if (isPatientSync && nRoleLower == 'patient') continue;
-        if (isDoctorSync && (nRoleLower == 'dentist' || nRoleLower == 'doctor'))
+        if (isDoctorSync && (nRoleLower == 'dentist' || nRoleLower == 'doctor')) {
           continue;
+        }
         if (isClinicSync &&
-            (nRoleLower == 'clinic' || nRoleLower == 'clinic_admin')) continue;
+            (nRoleLower == 'clinic' || nRoleLower == 'clinic_admin')) {
+          continue;
+        }
         if (isAdminSync &&
             (nRoleLower.contains('admin') ||
-                nRoleLower.contains('coordinator'))) continue;
+                nRoleLower.contains('coordinator'))) {
+          continue;
+        }
         notifMap[n.id] = n;
       }
 
@@ -16672,10 +16761,13 @@ class PatientProblemService extends ChangeNotifier {
                 specialties: _specialties)) {
           return true;
         }
-        if (r.assignedDoctorId != null && docIds.contains(r.assignedDoctorId))
+        if (r.assignedDoctorId != null && docIds.contains(r.assignedDoctorId)) {
           return true;
+        }
         if (r.assignedDoctorName != null &&
-            docNames.contains(r.assignedDoctorName!.toLowerCase())) return true;
+            docNames.contains(r.assignedDoctorName!.toLowerCase())) {
+          return true;
+        }
         return MedicalSpecialtyModel.matchesSpecialtyFilter(
             r.problemCategory, spec.name,
             specialties: _specialties);
@@ -17022,14 +17114,18 @@ class PatientProblemService extends ChangeNotifier {
 
   static String _canonicalPhone10Local(String raw) {
     final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digits.length == 14 && digits.startsWith('0091'))
+    if (digits.length == 14 && digits.startsWith('0091')) {
       return digits.substring(4);
-    if (digits.length == 13 && digits.startsWith('910'))
+    }
+    if (digits.length == 13 && digits.startsWith('910')) {
       return digits.substring(3);
-    if (digits.length == 12 && digits.startsWith('91'))
+    }
+    if (digits.length == 12 && digits.startsWith('91')) {
       return digits.substring(2);
-    if (digits.length == 11 && digits.startsWith('0'))
+    }
+    if (digits.length == 11 && digits.startsWith('0')) {
       return digits.substring(1);
+    }
     if (digits.length > 10) return digits.substring(digits.length - 10);
     return digits;
   }
@@ -17245,10 +17341,12 @@ class PatientProblemService extends ChangeNotifier {
     };
     final resolvedClinic = resolveClinic(explicitClinicName: clinicName);
     if (resolvedClinic != null) {
-      if (resolvedClinic.id.trim().isNotEmpty)
+      if (resolvedClinic.id.trim().isNotEmpty) {
         ownClinicIds.add(resolvedClinic.id.trim());
-      if (resolvedClinic.userId.trim().isNotEmpty)
+      }
+      if (resolvedClinic.userId.trim().isNotEmpty) {
         ownClinicIds.add(resolvedClinic.userId.trim());
+      }
     }
 
     final attachedDocs = clinicDoctorsFor(clinicName);
@@ -17415,8 +17513,9 @@ class PatientProblemService extends ChangeNotifier {
         _clinicCoverUrlByKey.remove(key);
         _clinicCoverBytesByKey.remove(key);
       } else {
-        if (coverImageBytes != null)
+        if (coverImageBytes != null) {
           _clinicCoverBytesByKey[key] = coverImageBytes;
+        }
         if (coverImageUrl != null && coverImageUrl.trim().isNotEmpty) {
           _clinicCoverUrlByKey[key] = coverImageUrl.trim();
         }
