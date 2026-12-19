@@ -552,6 +552,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     _guardServiceAccess(
       context,
       serviceTitle: 'Refer a Friend',
+      allowWithExistingHistory: true,
       onAllowed: () {
         FavouriteDoctorReferDialog.show(
           context,
@@ -2598,6 +2599,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       _guardServiceAccess(
         context,
         serviceTitle: 'My Visits',
+        allowWithExistingHistory: true,
         onAllowed: () {
           _patientService.syncAppointmentsFromApi();
           setState(() {
@@ -2664,6 +2666,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       _guardServiceAccess(
         context,
         serviceTitle: l10n.t('my_visits'),
+        allowWithExistingHistory: true,
         onAllowed: () {
           _patientService.syncAppointmentsFromApi();
           setState(() {
@@ -9274,6 +9277,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           _guardServiceAccess(
                             context,
                             serviceTitle: 'My Referrals',
+                            allowWithExistingHistory: true,
                             onAllowed: () => ReferredPatientsSheet.show(context),
                           );
                         },
