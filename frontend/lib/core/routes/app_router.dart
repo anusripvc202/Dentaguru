@@ -121,11 +121,9 @@ String? evaluateRouteRedirect({
   if (path == '/patient' || kPatientServiceRoutes.contains(path) || path == '/patient/complete-profile') {
     if (isMainAdmin || isSubAdmin) return null;
     if (isPatient) {
-      final allowLegacyFindDoctors =
-          path == '/patient/find-doctors' && hasExistingPatientHistory;
       if (kPatientServiceRoutes.contains(path) &&
           !isPatientProfileComplete &&
-          !allowLegacyFindDoctors) {
+          !hasExistingPatientHistory) {
         final nextUri = Uri.encodeComponent(fullUriString ?? path);
         final title = path == '/patient/find-doctors'
             ? 'Find Doctors'

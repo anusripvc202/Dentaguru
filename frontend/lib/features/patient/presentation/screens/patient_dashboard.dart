@@ -960,19 +960,20 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         Expanded(
                           child: Row(
                             children: [
-                              const Icon(Icons.notifications_active_rounded, color: AppTheme.primaryBlue, size: 22),
-                              const SizedBox(width: 8),
-                              Expanded(
+                              const Icon(Icons.notifications_active_rounded, color: AppTheme.primaryBlue, size: 20),
+                              const SizedBox(width: 6),
+                              Flexible(
                                 child: Text(
                                   l10n.t('notifications'),
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5),
+                                  maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                               if (unreadCount > 0)
                                 Container(
                                   margin: const EdgeInsets.only(left: 6),
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                                   decoration: BoxDecoration(
                                     color: AppTheme.gsRed.withValues(alpha: 0.12),
                                     borderRadius: BorderRadius.circular(10),
@@ -988,17 +989,25 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         if (unreadCount > 0)
                           TextButton(
                             key: const Key('patient_mark_all_notifications_read'),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              visualDensity: VisualDensity.compact,
+                            ),
                             onPressed: () async {
                               await _patientService.markAllNotificationsRead(role);
                               if (dialogCtx.mounted) setModalState(() {});
                             },
                             child: Text(
                               l10n.t('mark_all_read'),
-                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue),
                             ),
                           ),
                         IconButton(
-                          icon: const Icon(Icons.close),
+                          padding: const EdgeInsets.all(4),
+                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                          icon: const Icon(Icons.close, size: 20),
                           onPressed: () => Navigator.of(dialogCtx).pop(),
                         ),
                       ],
@@ -2027,6 +2036,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         _guardServiceAccess(
           context,
           serviceTitle: 'AI Health Triage',
+          allowWithExistingHistory: true,
           onAllowed: () {
             Navigator.of(context).push(
               MaterialPageRoute(
@@ -2117,6 +2127,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         _guardServiceAccess(
           context,
           serviceTitle: 'Talk to a Doctor',
+          allowWithExistingHistory: true,
           onAllowed: () {
             Navigator.of(context).push(
               MaterialPageRoute(
@@ -2225,8 +2236,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         _guardServiceAccess(
           context,
           serviceTitle: ad.title,
-          allowWithExistingHistory:
-              ad.destination != GsSponsoredDestination.aiTriage,
+          allowWithExistingHistory: true,
           onAllowed: () {
             if (ad.destination == GsSponsoredDestination.aiTriage) {
               Navigator.of(context).push(
@@ -8413,6 +8423,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 Row(
                   children: [
                     Expanded(
+                      flex: 2,
                       child: OutlinedButton.icon(
                         onPressed: () {
                           Navigator.of(dialogCtx).pop();
@@ -8423,10 +8434,17 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           );
                         },
                         icon: const Icon(Icons.share_rounded, size: 16),
-                        label: Text(PatientLocaleService().t('share'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                        label: Text(
+                          PatientLocaleService().t('share'),
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                        ),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: const Color(0xFF012A58),
                           side: const BorderSide(color: Color(0xFF012A58)),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
                           minimumSize: const Size.fromHeight(44),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
@@ -8434,20 +8452,24 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      flex: 2,
+                      flex: 3,
                       child: ElevatedButton.icon(
                         onPressed: () {
                           Navigator.of(dialogCtx).pop();
                           _handleDownloadRecord(context, record);
                         },
                         icon: const Icon(Icons.download_rounded, size: 16),
-                        label: Text(PatientLocaleService().t('download_document'),
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                        label: Text(
+                          PatientLocaleService().t('download_document'),
+                          maxLines: 1,
+                          softWrap: false,
                           overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                         ),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppTheme.primaryBlue,
                           foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
                           minimumSize: const Size.fromHeight(44),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
