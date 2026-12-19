@@ -1085,7 +1085,14 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         // Authoritative role directly from database
         final String registeredRole = (userData['role'] ?? 'patient').toString().toLowerCase();
 
-        final String? returnedPhoto = userData['profilePhoto']?.toString();
+        final String? returnedPhoto = (userData['profilePhoto'] ??
+                userData['profileImageUrl'] ??
+                userData['profile_image_url'] ??
+                userData['photoUrl'] ??
+                userData['avatar_url'] ??
+                userData['photoBase64'] ??
+                userData['biometric_token'])
+            ?.toString();
         final parsedPhoto = PatientProfile.parseProfilePhoto(returnedPhoto);
         final Uint8List? photoBytes = parsedPhoto.bytes;
         final String? profileImageUrl = parsedPhoto.url;
@@ -1421,14 +1428,54 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           })();
           final String loginPrefLang = loginLanguages.join(', ');
 
-          final Uint8List? effectivePhotoBytes = photoBytes ?? PatientProfile.parseProfilePhoto(cachedMap['photoBase64']).bytes;
-          final String? effectiveImageUrl = profileImageUrl ?? (cleanVal(cachedMap['profileImageUrl']).isNotEmpty ? cleanVal(cachedMap['profileImageUrl']) : null);
+          final metaPhotoParsed = PatientProfile.parseProfilePhoto(
+            dbProfileMeta['profilePhoto'] ??
+                dbProfileMeta['profileImageUrl'] ??
+                dbProfileMeta['profile_image_url'] ??
+                dbProfileMeta['avatar_url'],
+          );
+          final cachedPhotoParsed = PatientProfile.parseProfilePhoto(
+            cachedMap['photoBase64'] ?? cachedMap['profileImageUrl'],
+          );
+          final Uint8List? effectivePhotoBytes =
+              photoBytes ?? metaPhotoParsed.bytes ?? cachedPhotoParsed.bytes;
+          final String? effectiveImageUrl = profileImageUrl ??
+              metaPhotoParsed.url ??
+              cachedPhotoParsed.url ??
+              (cleanVal(cachedMap['profileImageUrl']).isNotEmpty
+                  ? cleanVal(cachedMap['profileImageUrl'])
+                  : null);
+
+          String resolvedPatientLoginName = '';
+          for (final cand in [
+            userData['name'],
+            userData['fullName'],
+            userData['full_name'],
+            dbProfileMeta['name'],
+            dbProfileMeta['fullName'],
+            dbProfileMeta['full_name'],
+            cachedMap['name'],
+            authMeta['name'],
+            authMeta['full_name'],
+          ]) {
+            final s = cleanVal(cand);
+            if (s.isNotEmpty &&
+                s.toLowerCase() != 'patient' &&
+                !s.toLowerCase().startsWith('user_')) {
+              resolvedPatientLoginName = s;
+              break;
+            }
+          }
+          if (resolvedPatientLoginName.isEmpty) {
+            final rawUserName = cleanVal(userData['name']);
+            resolvedPatientLoginName = rawUserName.isNotEmpty
+                ? rawUserName
+                : (identifier.contains('@') ? identifier.split('@').first : 'Patient');
+          }
 
           PatientProblemService().updatePatientProfile(
             id: effectiveUserId,
-            name: (userData['name'] != null && cleanVal(userData['name']).isNotEmpty)
-                ? cleanVal(userData['name'])
-                : (identifier.contains('@') ? identifier.split('@').first : 'Patient'),
+            name: resolvedPatientLoginName,
             email: cleanVal(userData['email']).isNotEmpty
                 ? cleanVal(userData['email'])
                 : (identifier.contains('@') ? identifier : ''),
@@ -1446,7 +1493,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             languages: loginLanguages,
             photoBytes: effectivePhotoBytes,
             profileImageUrl: effectiveImageUrl,
-            preserveExistingPhoto: false,
+            preserveExistingPhoto: existingCurId == effectiveUserId,
             syncRemote: false,
           );
           if (loginLanguages.isNotEmpty) {
@@ -1463,7 +1510,10 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             userId: effectiveUserId,
             email: effectiveEmail,
             phone: userPhone,
-            name: effectiveName,
+            name: resolvedPatientLoginName.isNotEmpty &&
+                    resolvedPatientLoginName.toLowerCase() != 'patient'
+                ? resolvedPatientLoginName
+                : effectiveName,
             realtimeToken: effectiveRealtimeToken,
             realtimeTokenExpiresAt: effectiveRealtimeExpiresAt,
             metadata: {
@@ -1481,7 +1531,12 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               'emergencyContact': loginEmergency.isNotEmpty ? loginEmergency : userPhone,
               'languages': loginLanguages,
               'preferredLanguage': loginPrefLang,
-              if (returnedPhoto != null && cleanVal(returnedPhoto).isNotEmpty) 'profilePhoto': returnedPhoto,
+              if (returnedPhoto != null && cleanVal(returnedPhoto).isNotEmpty)
+                'profilePhoto': returnedPhoto
+              else if (effectiveImageUrl != null && effectiveImageUrl.isNotEmpty)
+                'profilePhoto': effectiveImageUrl,
+              if (effectiveImageUrl != null && effectiveImageUrl.isNotEmpty)
+                'profileImageUrl': effectiveImageUrl,
             },
           );
           PatientProblemService().syncCurrentPatientProfileFromApi();

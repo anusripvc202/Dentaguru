@@ -5,10 +5,13 @@ import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/models/doctor_availability.dart';
 import '../../../../core/models/specialty_clinical_config.dart';
+import '../../../../core/utils/doctor_search_helper.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 
 class BookVisitFlowDialog extends StatefulWidget {
   final DoctorModel? preselectedDoctor;
@@ -73,10 +76,19 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
   // Step state: 1: Select Doctor, 2: Date & Slot, 3: Reason, 4: Review, 5: Success
   int _currentStep = 1;
 
-  // Step 1: Doctor Selection
+  // Step 1: Doctor Selection & 6-Field Search (Name, Specialty, Clinic, Clinic Mobile, Doctor Mobile, Pincode)
   DoctorModel? _selectedDoctor;
+  String? _selectedClinicId;
+  String? _selectedClinicName;
+  final TextEditingController _doctorSearchController = TextEditingController();
   String _doctorSearchQuery = '';
   String _selectedSpecialtyFilter = 'All';
+  List<DoctorModel>? _backendFilteredDoctors;
+  List<ClinicModel>? _backendFilteredClinics;
+  Timer? _doctorSearchDebounce;
+  int _doctorSearchSeq = 0;
+  bool _isSearchingDoctors = false;
+  bool _strictConsultationModeFilter = false;
 
   // Step 2: Mode, Date & Slot
   late String _selectedConsultationMode; // 'In-Person' or 'Online'
@@ -135,9 +147,15 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
   @override
   void initState() {
     super.initState();
-    _selectedConsultationMode = widget.initialConsultationMode.toLowerCase().contains('online')
+    final rawInitMode = widget.initialConsultationMode.trim().toLowerCase();
+    _strictConsultationModeFilter = rawInitMode.contains('online');
+    _selectedConsultationMode = rawInitMode.contains('online')
         ? 'Online'
         : 'In-Person';
+    if (widget.preselectedClinic != null) {
+      _selectedClinicId = widget.preselectedClinic!.id.trim();
+      _selectedClinicName = widget.preselectedClinic!.clinicName.trim();
+    }
     if (widget.initialDate != null) {
       _selectedDate = DateTime(widget.initialDate!.year, widget.initialDate!.month, widget.initialDate!.day);
     }
@@ -146,6 +164,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
     }
     if (widget.preselectedDoctor != null && widget.preselectedDoctor!.isAvailable) {
       _selectedDoctor = widget.preselectedDoctor;
+      _syncSelectedClinicForDoctor(widget.preselectedDoctor!);
       _syncConsultationModeForDoctor(widget.preselectedDoctor!);
       _selectedCategory = _categories.first;
       _currentStep = 2; // Jump directly to Date & Slot if doctor preselected
@@ -154,10 +173,218 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
       _errorMessage = 'Doctor is currently unavailable and not accepting new bookings.';
       _currentStep = 1;
     }
+    _patientService.addListener(_onPatientServiceUpdated);
     // Subscribe to Supabase Realtime updates with safe periodic refresh fallback
     _setupLiveAvailabilitySync();
-    // Refresh live doctors in background
+    // Refresh live doctors and clinics in background so clinic phones & pincodes resolve accurately
     _patientService.syncDoctorsFromApi();
+    _patientService.syncClinicsFromApi();
+  }
+
+  void _onPatientServiceUpdated() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  List<Map<String, String>> _resolveDoctorClinics(DoctorModel doc) {
+    final contacts = doc.resolveAssociatedClinicContacts(_patientService.allClinics);
+    if (contacts.isNotEmpty) return contacts;
+    if (doc.clinicName.trim().isNotEmpty) {
+      return [
+        {
+          'clinicId': doc.clinicId.trim(),
+          'clinicName': doc.clinicName.trim(),
+          'phone': doc.phone.trim(),
+          'city': doc.city.trim(),
+          'clinicAddress': doc.clinicAddress.trim(),
+        },
+      ];
+    }
+    return const [];
+  }
+
+  void _syncSelectedClinicForDoctor(DoctorModel doc) {
+    if (widget.preselectedClinic != null) {
+      _selectedClinicId = widget.preselectedClinic!.id.trim();
+      _selectedClinicName = widget.preselectedClinic!.clinicName.trim();
+      return;
+    }
+    final clinics = _resolveDoctorClinics(doc);
+    if (clinics.isNotEmpty) {
+      final existingMatch = (_selectedClinicId != null && _selectedClinicId!.isNotEmpty)
+          ? clinics.where((c) => (c['clinicId'] ?? '').trim() == _selectedClinicId).firstOrNull
+          : null;
+      final chosen = existingMatch ?? clinics.first;
+      _selectedClinicId = (chosen['clinicId'] ?? doc.clinicId).trim();
+      _selectedClinicName = (chosen['clinicName'] ?? doc.clinicName).trim();
+    } else {
+      _selectedClinicId = doc.clinicId.trim();
+      _selectedClinicName = doc.clinicName.trim();
+    }
+  }
+
+  String get _effectiveSelectedClinicId {
+    if (widget.preselectedClinic != null && widget.preselectedClinic!.id.trim().isNotEmpty) {
+      return widget.preselectedClinic!.id.trim();
+    }
+    if (_selectedClinicId != null && _selectedClinicId!.trim().isNotEmpty) {
+      return _selectedClinicId!.trim();
+    }
+    return _selectedDoctor?.clinicId.trim() ?? '';
+  }
+
+  String get _effectiveSelectedClinicName {
+    if (widget.preselectedClinic != null && widget.preselectedClinic!.clinicName.trim().isNotEmpty) {
+      return widget.preselectedClinic!.clinicName.trim();
+    }
+    if (_selectedClinicName != null && _selectedClinicName!.trim().isNotEmpty) {
+      return _selectedClinicName!.trim();
+    }
+    final doc = _selectedDoctor;
+    if (doc == null) return '';
+    final clinics = _resolveDoctorClinics(doc);
+    if (clinics.isNotEmpty && (clinics.first['clinicName'] ?? '').trim().isNotEmpty) {
+      return clinics.first['clinicName']!.trim();
+    }
+    return doc.clinicName.trim();
+  }
+
+  void _onDoctorSearchChanged(String raw) {
+    final trimmed = raw.trim();
+    _doctorSearchDebounce?.cancel();
+    final int seq = ++_doctorSearchSeq;
+    if (trimmed.isEmpty) {
+      setState(() {
+        _doctorSearchQuery = '';
+        _backendFilteredDoctors = null;
+        _backendFilteredClinics = null;
+        _isSearchingDoctors = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _doctorSearchQuery = trimmed;
+      _isSearchingDoctors = true;
+    });
+
+    _doctorSearchDebounce = Timer(const Duration(milliseconds: 220), () {
+      if (mounted && seq == _doctorSearchSeq) {
+        _runBackendBookingDoctorSearch(trimmed, seq);
+      }
+    });
+  }
+
+  void _clearDoctorSearch() {
+    _doctorSearchDebounce?.cancel();
+    _doctorSearchSeq++;
+    _doctorSearchController.clear();
+    setState(() {
+      _doctorSearchQuery = '';
+      _backendFilteredDoctors = null;
+      _backendFilteredClinics = null;
+      _isSearchingDoctors = false;
+    });
+  }
+
+  Future<void> _runBackendBookingDoctorSearch(String query, int expectedSeq) async {
+    final cleanQuery = query.trim();
+    if (cleanQuery.isEmpty) return;
+    final bool isPincodeQuery = RegExp(r'^\d{3,6}$').hasMatch(cleanQuery);
+    try {
+      final results = await Future.wait<Map<String, dynamic>>([
+        _patientService.fetchDoctorsFilteredWithResult(
+          search: cleanQuery,
+          includeUnavailable: false,
+        ),
+        ApiService().fetchClinicsFilteredWithResult(
+          search: cleanQuery,
+          pincode: isPincodeQuery ? cleanQuery : null,
+        ),
+      ]);
+      if (!mounted || expectedSeq != _doctorSearchSeq) return;
+      final docRes = results[0];
+      final clinicRes = results[1];
+      final remoteDocs = docRes['success'] == true
+          ? List<DoctorModel>.from((docRes['doctors'] as List?) ?? const <DoctorModel>[])
+          : null;
+      final rawClinics = (clinicRes['clinics'] as List?) ?? const <dynamic>[];
+      final remoteClinics = clinicRes['success'] == true
+          ? rawClinics
+              .whereType<Map>()
+              .map((m) => ClinicModel.fromJson(Map<String, dynamic>.from(m)))
+              .toList()
+          : null;
+      setState(() {
+        _backendFilteredDoctors = remoteDocs;
+        _backendFilteredClinics = remoteClinics;
+        _isSearchingDoctors = false;
+      });
+    } catch (_) {
+      if (!mounted || expectedSeq != _doctorSearchSeq) return;
+      setState(() {
+        _isSearchingDoctors = false;
+      });
+    }
+  }
+
+  static String _doctorAvatarInitial(String rawName) {
+    final stripped = rawName
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim()
+        .replaceFirst(RegExp(r'^(?:dr\.\s*|dr\s+)+', caseSensitive: false), '')
+        .trim();
+    if (stripped.isNotEmpty) {
+      return stripped[0].toUpperCase();
+    }
+    final fallback = rawName.trim();
+    return fallback.isNotEmpty ? fallback[0].toUpperCase() : 'D';
+  }
+
+  Widget _buildDoctorAvatar(DoctorModel doc, {double radius = 22, double fontSize = 16}) {
+    final size = radius * 2;
+    final initialWidget = Center(
+      child: Text(
+        _doctorAvatarInitial(doc.displayFullName),
+        style: TextStyle(
+          fontWeight: FontWeight.bold,
+          color: AppTheme.primaryBlue,
+          fontSize: fontSize,
+        ),
+      ),
+    );
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: AppTheme.primaryBlue.withValues(alpha: 0.12),
+      ),
+      child: doc.photoBytes != null && doc.photoBytes!.isNotEmpty
+          ? ClipOval(
+              child: Image.memory(
+                doc.photoBytes!,
+                width: size,
+                height: size,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                errorBuilder: (_, __, ___) => initialWidget,
+              ),
+            )
+          : (doc.profileImageUrl != null && doc.profileImageUrl!.trim().isNotEmpty)
+              ? ClipOval(
+                  child: GsCachedNetworkImage(
+                    imageUrl: doc.profileImageUrl!.trim(),
+                    width: size,
+                    height: size,
+                    fit: BoxFit.cover,
+                    placeholder: initialWidget,
+                    errorWidget: initialWidget,
+                  ),
+                )
+              : initialWidget,
+    );
   }
 
   void _syncConsultationModeForDoctor(DoctorModel doc) {
@@ -523,6 +750,9 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
 
   @override
   void dispose() {
+    _doctorSearchDebounce?.cancel();
+    _doctorSearchController.dispose();
+    _patientService.removeListener(_onPatientServiceUpdated);
     _lockCountdownTimer?.cancel();
     if (_activeSlotLock != null && _currentStep < 5) {
       unawaited(_patientService.releaseSlotLock(_activeSlotLock!.lockId));
@@ -620,20 +850,21 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
           appBar: AppBar(
             backgroundColor: Colors.white,
             elevation: 0,
-            leading: _currentStep > 1 && _currentStep < 5
+            leading: _currentStep < 5
                 ? IconButton(
                     icon: const Icon(Icons.arrow_back_rounded, color: AppTheme.textDark),
                     onPressed: () {
+                      if (_currentStep == 1 ||
+                          (_currentStep == 2 && widget.preselectedDoctor != null)) {
+                        Navigator.of(context).pop();
+                        return;
+                      }
                       if (_currentStep == 3) {
                         unawaited(_releaseActiveLock());
                       }
                       setState(() {
-                        if (_currentStep == 2 && widget.preselectedDoctor != null) {
-                          Navigator.of(context).pop();
-                        } else {
-                          _currentStep--;
-                          _errorMessage = null;
-                        }
+                        _currentStep--;
+                        _errorMessage = null;
                       });
                     },
                   )
@@ -658,7 +889,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
             bottom: PreferredSize(
               preferredSize: const Size.fromHeight(4),
               child: LinearProgressIndicator(
-                value: _currentStep / 5.0,
+                value: _currentStep == 5 ? 1.0 : (_currentStep / 4.0),
                 backgroundColor: const Color(0xFFF1F5F9),
                 valueColor: const AlwaysStoppedAnimation<Color>(AppTheme.primaryBlue),
                 minHeight: 3,
@@ -702,30 +933,87 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
   // ==========================================
   Widget _buildStep1SelectDoctor() {
     final preselectedClinic = widget.preselectedClinic;
-    final allDoctors = preselectedClinic != null
+    final knownClinics = _patientService.allClinics;
+    final localAvailableDoctors = preselectedClinic != null
         ? _patientService
             .getDoctorsForClinic(preselectedClinic)
-            .where((d) => d.isAvailable)
+            .where((d) => d.isAvailable && d.isPubliclyEligible)
             .toList()
-        : _patientService.availableDoctors;
-    final strictOnlineFilter = widget.initialConsultationMode.trim().toLowerCase().contains('online');
-    final filteredDoctors = allDoctors.where((doc) {
-      if (strictOnlineFilter && !doc.onlineConsultationEnabled) {
+        : _patientService.availableDoctors
+            .where((d) => d.isPubliclyEligible)
+            .toList();
+
+    final query = _doctorSearchQuery.trim();
+    final candidateMap = <String, DoctorModel>{};
+    void addDoctorUnique(DoctorModel doc) {
+      if (!doc.isAvailable || !doc.isPubliclyEligible) return;
+      if (preselectedClinic != null) {
+        final clinicDocs = _patientService.getDoctorsForClinic(preselectedClinic);
+        final belongsToPreselected = clinicDocs.any(
+          (cd) =>
+              (doc.id.isNotEmpty && cd.id == doc.id) ||
+              (doc.userId.isNotEmpty && cd.userId == doc.userId),
+        );
+        if (!belongsToPreselected) return;
+      }
+      final key = doc.id.trim().isNotEmpty
+          ? 'id:${doc.id.trim()}'
+          : (doc.userId.trim().isNotEmpty
+              ? 'uid:${doc.userId.trim()}'
+              : 'name:${doc.displayFullName.toLowerCase()}|${doc.specialty.toLowerCase()}');
+      candidateMap.putIfAbsent(key, () => doc);
+    }
+
+    if (query.isEmpty) {
+      for (final d in localAvailableDoctors) {
+        addDoctorUnique(d);
+      }
+    } else {
+      // 1. Local multi-field match (Doctor name, Specialty, Clinic name, Clinic mobile, Pincode)
+      for (final d in localAvailableDoctors) {
+        if (DoctorSearchHelper.matchesDoctorModel(
+          d,
+          query,
+          knownClinics: knownClinics,
+        )) {
+          addDoctorUnique(d);
+        }
+      }
+      // 2. Local Clinic match -> associated doctors (handles clinic mobile number & clinic pincode)
+      for (final clinic in knownClinics) {
+        if (DoctorSearchHelper.matchesClinicModel(clinic, query)) {
+          for (final d in _patientService.getDoctorsForClinic(clinic)) {
+            addDoctorUnique(d);
+          }
+        }
+      }
+      // 3. Authoritative Backend Search match (handles privacy-protected Doctor mobile number + remote clinics/pincodes)
+      if (_backendFilteredDoctors != null) {
+        for (final d in _backendFilteredDoctors!) {
+          addDoctorUnique(d);
+        }
+      }
+      if (_backendFilteredClinics != null) {
+        for (final clinic in _backendFilteredClinics!) {
+          for (final d in _patientService.getDoctorsForClinic(clinic)) {
+            addDoctorUnique(d);
+          }
+        }
+      }
+    }
+
+    final filteredDoctors = candidateMap.values.where((doc) {
+      if (_strictConsultationModeFilter && !doc.onlineConsultationEnabled) {
         return false;
       }
-      if (!strictOnlineFilter && _selectedConsultationMode == 'In-Person' && !doc.inPersonConsultationEnabled) {
+      if (!doc.onlineConsultationEnabled && !doc.inPersonConsultationEnabled) {
         return false;
       }
-      final matchesQuery = _doctorSearchQuery.isEmpty ||
-          doc.name.toLowerCase().contains(_doctorSearchQuery.toLowerCase()) ||
-          doc.specialty.toLowerCase().contains(_doctorSearchQuery.toLowerCase()) ||
-          doc.clinicName.toLowerCase().contains(_doctorSearchQuery.toLowerCase());
-      final matchesSpecialty = MedicalSpecialtyModel.matchesSpecialtyFilter(
+      return MedicalSpecialtyModel.matchesSpecialtyFilter(
         doc.specialty,
         _selectedSpecialtyFilter,
         specialties: _patientService.specialties,
       );
-      return matchesQuery && matchesSpecialty;
     }).toList();
 
     return Column(
@@ -785,9 +1073,33 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               TextField(
+                key: const Key('book_consultation_doctor_search_field'),
+                controller: _doctorSearchController,
                 decoration: InputDecoration(
                   hintText: PatientLocaleService().t('search_doctor_hint'),
                   prefixIcon: const Icon(Icons.search_rounded, size: 20, color: AppTheme.textMuted),
+                  suffixIcon: _doctorSearchQuery.isNotEmpty
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_isSearchingDoctors)
+                              const Padding(
+                                padding: EdgeInsets.only(right: 4),
+                                child: SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 1.8),
+                                ),
+                              ),
+                            IconButton(
+                              key: const Key('book_consultation_clear_search_btn'),
+                              tooltip: 'Clear search',
+                              icon: const Icon(Icons.close_rounded, size: 18, color: AppTheme.textMuted),
+                              onPressed: _clearDoctorSearch,
+                            ),
+                          ],
+                        )
+                      : null,
                   filled: true,
                   fillColor: const Color(0xFFF8FAFC),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -800,7 +1112,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                     borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
                   ),
                 ),
-                onChanged: (val) => setState(() => _doctorSearchQuery = val.trim()),
+                onChanged: _onDoctorSearchChanged,
               ),
               const SizedBox(height: 8),
               SizedBox(
@@ -815,6 +1127,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                     return ChoiceChip(
                       label: Text(spec),
                       selected: isSelected,
+                      checkmarkColor: Colors.white,
                       labelStyle: TextStyle(
                         fontSize: 11,
                         fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
@@ -887,6 +1200,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                         onTap: () {
                           setState(() {
                             _selectedDoctor = doc;
+                            _syncSelectedClinicForDoctor(doc);
                             _syncConsultationModeForDoctor(doc);
                             _selectedCategory = _categories.first;
                             _selectedTimeSlot = null; // reset slot on doctor change
@@ -895,85 +1209,99 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                         },
                         child: Padding(
                           padding: const EdgeInsets.all(14),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              CircleAvatar(
-                                radius: 22,
-                                backgroundColor: AppTheme.primaryBlue.withValues(alpha: 0.12),
-                                child: Text(
-                                  doc.name.isNotEmpty
-                                      ? doc.name.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim()[0].toUpperCase()
-                                      : 'D',
-                                  style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.primaryBlue, fontSize: 16),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
+                          child: Builder(
+                            builder: (context) {
+                              final docClinics = _resolveDoctorClinics(doc);
+                              final primaryClinicName = docClinics.isNotEmpty
+                                  ? (docClinics.first['clinicName'] ?? '').trim()
+                                  : doc.clinicName.trim();
+                              final extraClinicCount = docClinics.length > 1 ? docClinics.length - 1 : 0;
+                              final clinicLine = primaryClinicName.isEmpty
+                                  ? ''
+                                  : (extraClinicCount > 0
+                                      ? '$primaryClinicName (+$extraClinicCount more)'
+                                      : primaryClinicName);
+                              final distinctDept = (doc.department.trim().isNotEmpty &&
+                                      doc.department.trim().toLowerCase() != doc.specialty.trim().toLowerCase())
+                                  ? doc.department.trim()
+                                  : '';
+                              return Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _buildDoctorAvatar(doc, radius: 22, fontSize: 16),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Expanded(
-                                          child: Text(
-                                            doc.name,
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 14,
-                                              color: AppTheme.textDark,
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                doc.displayFullName,
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 14,
+                                                  color: AppTheme.textDark,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
                                             ),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
+                                            if (isSelected)
+                                              const Icon(Icons.check_circle_rounded, color: AppTheme.primaryBlue, size: 20),
+                                          ],
                                         ),
-                                        if (isSelected)
-                                          const Icon(Icons.check_circle_rounded, color: AppTheme.primaryBlue, size: 20),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Wrap(
-                                      spacing: 6,
-                                      runSpacing: 4,
-                                      crossAxisAlignment: WrapCrossAlignment.center,
-                                      children: [
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0x14012A58),
-                                            borderRadius: BorderRadius.circular(6),
-                                          ),
-                                          child: Text(
-                                            doc.specialty,
-                                            style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFF012A58)),
-                                          ),
-                                        ),
-                                        if (doc.experienceYears > 0)
-                                          Text(
-                                            '${doc.experienceYears}+ Yrs exp',
-                                            style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
-                                          ),
-                                      ],
-                                    ),
-                                    if (doc.clinicName.isNotEmpty) ...[
-                                      const SizedBox(height: 4),
-                                      Row(
-                                        children: [
-                                          const Icon(Icons.local_hospital_outlined, size: 13, color: AppTheme.textMuted),
-                                          const SizedBox(width: 4),
-                                          Expanded(
-                                            child: Text(
-                                              doc.clinicName,
-                                              style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
-                                              overflow: TextOverflow.ellipsis,
+                                        const SizedBox(height: 2),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 4,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          children: [
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0x14012A58),
+                                                borderRadius: BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                doc.specialty,
+                                                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFF012A58)),
+                                              ),
                                             ),
+                                            if (distinctDept.isNotEmpty)
+                                              Text(
+                                                distinctDept,
+                                                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                                              ),
+                                            if (doc.experienceYears > 0)
+                                              Text(
+                                                '${doc.experienceYears}+ Yrs exp',
+                                                style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                              ),
+                                          ],
+                                        ),
+                                        if (clinicLine.isNotEmpty) ...[
+                                          const SizedBox(height: 4),
+                                          Row(
+                                            children: [
+                                              const Icon(Icons.local_hospital_outlined, size: 13, color: AppTheme.textMuted),
+                                              const SizedBox(width: 4),
+                                              Expanded(
+                                                child: Text(
+                                                  clinicLine,
+                                                  style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ],
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ],
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                         ),
                       ),
@@ -1033,28 +1361,21 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
               ),
               child: Row(
                 children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: AppTheme.primaryBlue.withValues(alpha: 0.15),
-                    child: Text(
-                      _selectedDoctor!.name.isNotEmpty
-                          ? _selectedDoctor!.name.replaceAll('Dr.', '').replaceAll('Dr. ', '').trim()[0].toUpperCase()
-                          : 'D',
-                      style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.primaryBlue, fontSize: 13),
-                    ),
-                  ),
+                  _buildDoctorAvatar(_selectedDoctor!, radius: 18, fontSize: 13),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _selectedDoctor!.name,
+                          _selectedDoctor!.displayFullName,
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: Color(0xFF012A58)),
                         ),
                         Text(
-                          '${_selectedDoctor!.specialty} • ${_selectedDoctor!.clinicName.isNotEmpty ? _selectedDoctor!.clinicName : "GS HEALTH Clinic"}',
+                          '${_selectedDoctor!.specialty} • ${_effectiveSelectedClinicName.isNotEmpty ? _effectiveSelectedClinicName : "GS HEALTH Clinic"}',
                           style: const TextStyle(fontSize: 11, color: Color(0xFF012A58)),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ),
@@ -1067,6 +1388,92 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
               ),
             ),
             const SizedBox(height: 16),
+            Builder(
+              builder: (context) {
+                if (widget.preselectedClinic != null || _selectedConsultationMode == 'Online') {
+                  return const SizedBox.shrink();
+                }
+                final docClinics = _resolveDoctorClinics(_selectedDoctor!);
+                if (docClinics.length <= 1) return const SizedBox.shrink();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Select Clinic',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.textDark),
+                    ),
+                    const SizedBox(height: 8),
+                    ...docClinics.map((c) {
+                      final cid = (c['clinicId'] ?? '').trim();
+                      final cname = (c['clinicName'] ?? '').trim();
+                      final caddr = (c['clinicAddress'] ?? c['city'] ?? '').trim();
+                      final isChosen = (cid.isNotEmpty && cid == _effectiveSelectedClinicId) ||
+                          (cid.isEmpty && cname.toLowerCase() == _effectiveSelectedClinicName.toLowerCase());
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: InkWell(
+                          key: Key('booking_select_clinic_${cid.isNotEmpty ? cid : cname}'),
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () {
+                            setState(() {
+                              _selectedClinicId = cid;
+                              _selectedClinicName = cname;
+                            });
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: isChosen ? const Color(0x14012A58) : const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: isChosen ? AppTheme.primaryBlue : const Color(0xFFCBD5E1),
+                                width: isChosen ? 1.5 : 1,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.local_hospital_outlined,
+                                  size: 16,
+                                  color: isChosen ? AppTheme.primaryBlue : AppTheme.textMuted,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        cname,
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: AppTheme.textDark,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      if (caddr.isNotEmpty)
+                                        Text(
+                                          caddr,
+                                          style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                if (isChosen)
+                                  const Icon(Icons.check_circle_rounded, size: 18, color: AppTheme.primaryBlue),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                    const SizedBox(height: 8),
+                  ],
+                );
+              },
+            ),
           ],
 
           // Consultation Mode Selector (In-Person vs Online) — respects doctor's supported modes
@@ -1835,7 +2242,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                 _buildSummaryRow(
                   icon: Icons.person_rounded,
                   label: 'Doctor',
-                  value: _selectedDoctor?.name ?? 'Attending Specialist',
+                  value: _selectedDoctor?.displayFullName ?? 'Attending Specialist',
                   subValue: _selectedDoctor?.specialty,
                 ),
                 const Divider(height: 18, color: Color(0xFFF1F5F9)),
@@ -1847,8 +2254,8 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                   value: _selectedConsultationMode == 'Online'
                       ? PatientLocaleService().t('online_consultation')
                       : PatientLocaleService().t('in_person_consultation'),
-                  subValue: _selectedDoctor?.clinicName.isNotEmpty == true
-                      ? _selectedDoctor!.clinicName
+                  subValue: _effectiveSelectedClinicName.isNotEmpty
+                      ? _effectiveSelectedClinicName
                       : null,
                 ),
                 const Divider(height: 18, color: Color(0xFFF1F5F9)),
@@ -1871,8 +2278,19 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                 _buildSummaryRow(
                   icon: Icons.account_circle_rounded,
                   label: PatientLocaleService().t('patient_default_name'),
-                  value: patient.name.isNotEmpty ? patient.name : PatientLocaleService().t('patient_default_name'),
-                  subValue: patient.phone.isNotEmpty ? patient.phone : null,
+                  value: () {
+                    final sessName = SessionService().currentSession?.name?.trim() ?? '';
+                    if (patient.hasValidFullName) return patient.name.trim();
+                    if (sessName.isNotEmpty && sessName.toLowerCase() != 'patient') return sessName;
+                    return patient.name.trim().isNotEmpty
+                        ? patient.name.trim()
+                        : PatientLocaleService().t('patient_default_name');
+                  }(),
+                  subValue: patient.phone.isNotEmpty
+                      ? patient.phone
+                      : (SessionService().currentSession?.phone?.isNotEmpty == true
+                          ? SessionService().currentSession!.phone
+                          : null),
                 ),
               ],
             ),
@@ -1970,7 +2388,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
             ),
             const SizedBox(height: 8),
             Text(
-              '${_selectedDoctor?.name ?? ""} • ${_formatDate(_selectedDate)} • ${PatientLocaleService().formatTimeSlot(_selectedTimeSlot ?? "")}',
+              '${_selectedDoctor?.displayFullName ?? ""} • ${_formatDate(_selectedDate)} • ${PatientLocaleService().formatTimeSlot(_selectedTimeSlot ?? "")}',
               style: const TextStyle(fontSize: 13, color: AppTheme.textMuted, height: 1.4),
               textAlign: TextAlign.center,
             ),
@@ -2093,7 +2511,7 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
     try {
       final res = await _patientService.bookAppointment(
         dentistId: docId,
-        clinicId: _selectedDoctor!.clinicId,
+        clinicId: _effectiveSelectedClinicId,
         date: dateStr,
         timeSlot: _selectedTimeSlot!,
         treatment: _selectedCategory,

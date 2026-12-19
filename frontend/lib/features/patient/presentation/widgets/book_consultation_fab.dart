@@ -17,7 +17,7 @@ class BookConsultationFab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = PatientLocaleScope.maybeOf(context);
-    final baseLabel = l10n != null ? l10n.t('book_consultation') : 'Book a Consultation';
+    final baseLabel = l10n != null ? l10n.t('book_consultation') : 'Book Consultation';
     final spec = (selectedSpecialty ?? '').trim();
     final tooltipText = (spec.isNotEmpty && spec.toLowerCase() != 'all')
         ? '$baseLabel ($spec)'

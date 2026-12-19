@@ -557,16 +557,15 @@ class PatientReferral {
     if (docName.trim().isEmpty || (rawDoctorId.isEmpty && (docName == 'Doctor' || docName == 'Specialist'))) {
       docName = doctorDeletedFlag ? 'Account Deleted' : 'Any available specialist';
     } else if (docName.trim().toLowerCase() != 'account deleted') {
-      while (docName.toLowerCase().startsWith('dr. dr.') ||
-          docName.toLowerCase().startsWith('dr. dr ') ||
-          docName.toLowerCase().startsWith('dr dr ')) {
-        docName = docName.substring(3).trim();
-        if (docName.startsWith('.')) docName = docName.substring(1).trim();
-      }
-      if (!docName.toLowerCase().startsWith('any ') &&
-          !docName.startsWith('Dr.') &&
-          !docName.startsWith('Dr ')) {
-        docName = 'Dr. $docName';
+      if (!docName.trim().toLowerCase().startsWith('any ')) {
+        final stripped = docName
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim()
+            .replaceFirst(RegExp(r'^(?:dr\.\s*|dr\s+)+', caseSensitive: false), '')
+            .trim();
+        if (stripped.isNotEmpty) {
+          docName = 'Dr. $stripped';
+        }
       }
     }
 
@@ -617,10 +616,15 @@ class PatientReferral {
     String referrerName = rawReferrerName;
     if (referrerName.isEmpty || referrerName.toLowerCase() == 'patient referrer') {
       referrerName = 'Not Available';
-    } else if (resolvedReferrerType == 'Doctor' &&
-        !referrerName.toLowerCase().startsWith('dr.') &&
-        !referrerName.toLowerCase().startsWith('dr ')) {
-      referrerName = 'Dr. $referrerName';
+    } else if (resolvedReferrerType == 'Doctor') {
+      final strippedRef = referrerName
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim()
+          .replaceFirst(RegExp(r'^(?:dr\.\s*|dr\s+)+', caseSensitive: false), '')
+          .trim();
+      if (strippedRef.isNotEmpty) {
+        referrerName = 'Dr. $strippedRef';
+      }
     }
 
     final clinic = json['doctorClinicName']?.toString() ??

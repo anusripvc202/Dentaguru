@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -940,27 +941,98 @@ class SessionService {
       PatientProblemService().clearClinicSessionCache();
 
       final meta = session.metadata;
-      final parsedPhoto = PatientProfile.parseProfilePhoto(meta['profilePhoto']);
+      Map<String, dynamic> deviceMeta = const {};
+      final rawDeviceToken = meta['device_token']?.toString().trim() ?? '';
+      if (rawDeviceToken.startsWith('{') && rawDeviceToken.endsWith('}')) {
+        try {
+          final decoded = jsonDecode(rawDeviceToken);
+          if (decoded is Map) {
+            deviceMeta = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+      }
+
+      Map<String, dynamic> diskProfile = const {};
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final scopedStr = prefs.getString('dentaguru_patient_profile_${session.userId.trim()}');
+        if (scopedStr != null && scopedStr.isNotEmpty) {
+          final decoded = jsonDecode(scopedStr);
+          if (decoded is Map && decoded['id']?.toString().trim() == session.userId.trim()) {
+            diskProfile = Map<String, dynamic>.from(decoded);
+          }
+        }
+      } catch (_) {}
+
+      final rawPhotoCandidate = meta['profilePhoto'] ??
+          meta['profileImageUrl'] ??
+          meta['profile_image_url'] ??
+          meta['photoUrl'] ??
+          meta['avatar_url'] ??
+          meta['photoBase64'] ??
+          meta['biometric_token'] ??
+          deviceMeta['profilePhoto'] ??
+          deviceMeta['profileImageUrl'] ??
+          diskProfile['photoBase64'] ??
+          diskProfile['profileImageUrl'];
+      final parsedPhoto = PatientProfile.parseProfilePhoto(rawPhotoCandidate);
+      final diskUrl = PatientProfile.cleanString(diskProfile['profileImageUrl']);
+      final effectivePhotoUrl = parsedPhoto.url ??
+          (diskUrl.isNotEmpty ? PatientProfile.parseProfilePhoto(diskUrl).url ?? diskUrl : null);
+
+      final existingCur = PatientProblemService().currentPatient;
+      final bool isSamePatient = existingCur.id.trim().isNotEmpty &&
+          existingCur.id.trim() == session.userId.trim();
+
+      final activeSession = session;
+      String pickRealName() {
+        for (final cand in [
+          activeSession.name,
+          meta['name'],
+          meta['fullName'],
+          meta['full_name'],
+          deviceMeta['name'],
+          deviceMeta['fullName'],
+          if (isSamePatient) existingCur.name,
+          diskProfile['name'],
+        ]) {
+          final s = PatientProfile.cleanString(cand);
+          if (s.isNotEmpty &&
+              s.toLowerCase() != 'patient' &&
+              !s.toLowerCase().startsWith('user_')) {
+            return s;
+          }
+        }
+        return activeSession.name ??
+            (activeSession.email?.split('@').first ?? 'Patient');
+      }
+
       final metaLangs = PatientProfile.parseLanguages(
-        meta['languages'],
-        preferredFallback: meta['preferredLanguage'] ?? meta['preferred_language'],
+        meta['languages'] ?? deviceMeta['languages'] ?? diskProfile['languages'],
+        preferredFallback: meta['preferredLanguage'] ??
+            meta['preferred_language'] ??
+            deviceMeta['preferredLanguage'] ??
+            diskProfile['preferredLanguage'],
       );
       PatientProblemService().updatePatientProfile(
         id: session.userId,
-        name: session.name ?? (session.email?.split('@').first ?? 'Patient'),
-        email: session.email ?? '',
-        phone: session.phone ?? '',
-        age: (meta['age']?.toString() ?? ''),
-        gender: (meta['gender']?.toString() ?? ''),
-        bloodGroup: meta['bloodGroup']?.toString() ?? '',
-        emergencyContact: meta['emergencyContact']?.toString() ?? session.phone ?? '',
-        address: meta['address']?.toString() ?? '',
-        city: meta['city']?.toString() ?? '',
-        pincode: meta['pincode']?.toString() ?? '',
+        name: pickRealName(),
+        email: session.email ?? PatientProfile.cleanString(diskProfile['email']),
+        phone: session.phone ?? PatientProfile.cleanString(diskProfile['phone']),
+        age: PatientProfile.cleanString(meta['age'] ?? deviceMeta['age'] ?? diskProfile['age']),
+        gender: PatientProfile.cleanString(meta['gender'] ?? deviceMeta['gender'] ?? diskProfile['gender']),
+        bloodGroup: PatientProfile.cleanString(meta['bloodGroup'] ?? deviceMeta['bloodGroup'] ?? diskProfile['bloodGroup']),
+        emergencyContact: PatientProfile.cleanString(meta['emergencyContact'] ?? deviceMeta['emergencyContact'] ?? diskProfile['emergencyContact'] ?? session.phone),
+        address: PatientProfile.cleanString(meta['address'] ?? deviceMeta['address'] ?? diskProfile['address']),
+        city: PatientProfile.cleanString(meta['city'] ?? deviceMeta['city'] ?? diskProfile['city']),
+        pincode: PatientProfile.cleanString(meta['pincode'] ?? deviceMeta['pincode'] ?? diskProfile['pincode']),
+        state: PatientProfile.cleanString(meta['state'] ?? deviceMeta['state'] ?? diskProfile['state']),
+        district: PatientProfile.cleanString(meta['district'] ?? deviceMeta['district'] ?? diskProfile['district']),
+        districtId: PatientProfile.cleanString(meta['districtId'] ?? meta['district_id'] ?? deviceMeta['districtId'] ?? diskProfile['districtId']),
         languages: metaLangs,
         photoBytes: parsedPhoto.bytes,
-        profileImageUrl: parsedPhoto.url,
-        preserveExistingPhoto: false,
+        profileImageUrl: effectivePhotoUrl,
+        preserveExistingPhoto: isSamePatient,
         syncRemote: false,
       );
       if (metaLangs.isNotEmpty) {

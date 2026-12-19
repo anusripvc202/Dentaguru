@@ -84,10 +84,20 @@ class DoctorSearchHelper {
   static Set<String> extractPhoneCandidatesFromDoctor(
     DoctorModel d, {
     required bool includePersonalPhone,
+    List<ClinicModel> knownClinics = const [],
   }) {
     final candidates = <String>{};
     _addPhoneVariants(candidates, d.clinicPhone, countryCode: d.clinicPhoneCountryCode);
     _addPhoneVariants(candidates, d.phone, countryCode: d.clinicPhoneCountryCode);
+
+    for (final assoc in d.associatedClinics) {
+      _addPhoneVariants(candidates, assoc['phone'] ?? '', countryCode: d.clinicPhoneCountryCode);
+    }
+    if (knownClinics.isNotEmpty) {
+      for (final resolved in d.resolveAssociatedClinicContacts(knownClinics)) {
+        _addPhoneVariants(candidates, resolved['phone'] ?? '', countryCode: d.clinicPhoneCountryCode);
+      }
+    }
 
     if (includePersonalPhone && d.personalPhone.trim().isNotEmpty) {
       _addPhoneVariants(
@@ -131,9 +141,15 @@ class DoctorSearchHelper {
     return false;
   }
 
-  static bool _matchesDoctorModelText(DoctorModel d, String q) {
-    return d.name.toLowerCase().contains(q) ||
+  static bool _matchesDoctorModelText(
+    DoctorModel d,
+    String q, {
+    List<ClinicModel> knownClinics = const [],
+  }) {
+    if (d.name.toLowerCase().contains(q) ||
+        d.displayFullName.toLowerCase().contains(q) ||
         d.specialty.toLowerCase().contains(q) ||
+        d.department.toLowerCase().contains(q) ||
         d.clinicName.toLowerCase().contains(q) ||
         d.clinicAddress.toLowerCase().contains(q) ||
         d.city.toLowerCase().contains(q) ||
@@ -141,7 +157,54 @@ class DoctorSearchHelper {
         d.state.toLowerCase().contains(q) ||
         d.pincode.toLowerCase().contains(q) ||
         d.qualification.toLowerCase().contains(q) ||
-        d.languages.any((l) => l.toLowerCase().contains(q));
+        d.languages.any((l) => l.toLowerCase().contains(q))) {
+      return true;
+    }
+
+    for (final assoc in d.associatedClinics) {
+      if ((assoc['clinicName'] ?? '').toLowerCase().contains(q) ||
+          (assoc['clinicAddress'] ?? '').toLowerCase().contains(q) ||
+          (assoc['city'] ?? '').toLowerCase().contains(q) ||
+          (assoc['district'] ?? '').toLowerCase().contains(q) ||
+          (assoc['pincode'] ?? '').toLowerCase().contains(q)) {
+        return true;
+      }
+    }
+
+    if (knownClinics.isNotEmpty) {
+      final cleanDocCid = d.clinicId.trim();
+      final cleanDocCname = d.clinicName.trim().toLowerCase();
+      final assocIds = d.associatedClinics
+          .map((a) => (a['clinicId'] ?? '').trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      final assocNames = d.associatedClinics
+          .map((a) => (a['clinicName'] ?? '').trim().toLowerCase())
+          .where((n) => n.isNotEmpty)
+          .toSet();
+      for (final c in knownClinics) {
+        final cid = c.id.trim();
+        final cuid = c.userId.trim();
+        final cname = c.clinicName.trim().toLowerCase();
+        final isLinked = (cleanDocCid.isNotEmpty && (cid == cleanDocCid || cuid == cleanDocCid)) ||
+            (cid.isNotEmpty && assocIds.contains(cid)) ||
+            (cuid.isNotEmpty && assocIds.contains(cuid)) ||
+            (cleanDocCid.isEmpty && cleanDocCname.isNotEmpty && cname == cleanDocCname) ||
+            (cname.isNotEmpty && assocNames.contains(cname));
+        if (!isLinked) continue;
+        if (c.clinicName.toLowerCase().contains(q) ||
+            c.clinicAddress.toLowerCase().contains(q) ||
+            c.location.toLowerCase().contains(q) ||
+            c.city.toLowerCase().contains(q) ||
+            c.district.toLowerCase().contains(q) ||
+            c.state.toLowerCase().contains(q) ||
+            c.pincode.toLowerCase().contains(q)) {
+          return true;
+        }
+      }
+    }
+
+    return false;
   }
 
   static bool matchesDoctorModel(
@@ -149,16 +212,18 @@ class DoctorSearchHelper {
     String rawQuery, {
     bool includePersonalPhone = false,
     int minPhoneDigits = 3,
+    List<ClinicModel> knownClinics = const [],
   }) {
     final trimmed = rawQuery.trim();
     if (trimmed.isEmpty) return true;
 
     final lower = trimmed.toLowerCase();
-    if (_matchesDoctorModelText(d, lower)) return true;
+    if (_matchesDoctorModelText(d, lower, knownClinics: knownClinics)) return true;
 
     final phoneCandidates = extractPhoneCandidatesFromDoctor(
       d,
       includePersonalPhone: includePersonalPhone,
+      knownClinics: knownClinics,
     );
     final isPurePhoneLike = !_hasLetters.hasMatch(trimmed) && _hasDigits.hasMatch(trimmed);
     if (isPurePhoneLike) {
@@ -169,7 +234,7 @@ class DoctorSearchHelper {
     if (tokens.length <= 1) return false;
 
     return tokens.every((tok) {
-      if (_matchesDoctorModelText(d, tok.toLowerCase())) return true;
+      if (_matchesDoctorModelText(d, tok.toLowerCase(), knownClinics: knownClinics)) return true;
       if (!_hasLetters.hasMatch(tok) && _hasDigits.hasMatch(tok)) {
         return _matchesPhoneCandidates(phoneCandidates, tok, minPhoneDigits: minPhoneDigits);
       }

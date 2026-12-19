@@ -9,6 +9,7 @@ import 'firebase_service.dart';
 import 'session_service.dart';
 import 'supabase_service.dart';
 import '../l10n/patient_locale_service.dart';
+import '../constants/api_constants.dart';
 import '../constants/booking_rules_config.dart';
 import '../constants/patient_profile_requirements.dart';
 import '../models/referral_model.dart';
@@ -526,6 +527,10 @@ class DoctorModel {
         'pincode': pincode,
         'city': city,
         'state': state,
+        'district': district,
+        'districtId': districtId,
+        'accountStatus': accountStatus,
+        'associatedClinics': associatedClinics,
         'bio': bio,
         'languages': languages,
         'latitude': latitude,
@@ -539,17 +544,58 @@ class DoctorModel {
         'profileImageUrl': profileImageUrl,
       };
 
+  static String? normalizeStoragePhotoUrl(String raw) {
+    final value = raw.trim();
+    if (value.isEmpty || value.toLowerCase() == 'null') return null;
+    final activeBase = ApiConstants.supabaseUrl.replaceAll(RegExp(r'/+$'), '');
+    if (value.startsWith('http://') || value.startsWith('https://')) {
+      return value.replaceFirst(
+        RegExp(
+          r'^https?://ojinzcdldwugpnxrnjcq\.supabase\.co(?=/storage/)',
+          caseSensitive: false,
+        ),
+        activeBase,
+      );
+    }
+    if (value.startsWith('/storage/v1/')) {
+      return '$activeBase$value';
+    }
+    if (value.startsWith('storage/v1/')) {
+      return '$activeBase/$value';
+    }
+    final hasNoWhitespace = !RegExp(r'\s').hasMatch(value);
+    final lower = value.toLowerCase();
+    final hasImageExt = lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.gif');
+    if (hasNoWhitespace &&
+        !value.startsWith('data:') &&
+        (lower.startsWith('dentaguru-storage/') ||
+            (value.contains('/') && hasImageExt))) {
+      final cleanObjectPath = lower.startsWith('dentaguru-storage/')
+          ? value.substring('dentaguru-storage/'.length)
+          : value.replaceFirst(RegExp(r'^/+'), '');
+      if (cleanObjectPath.isNotEmpty) {
+        return '$activeBase/storage/v1/object/public/dentaguru-storage/$cleanObjectPath';
+      }
+    }
+    return null;
+  }
+
   static ({Uint8List? bytes, String? url}) parseProfilePhoto(dynamic raw) {
     final value = (raw ?? '').toString().trim();
     if (value.isEmpty || value.toLowerCase() == 'null') {
       return (bytes: null, url: null);
     }
-    if (value.startsWith('http://') || value.startsWith('https://')) {
-      return (bytes: null, url: value);
+    final normalizedUrl = normalizeStoragePhotoUrl(value);
+    if (normalizedUrl != null) {
+      return (bytes: null, url: normalizedUrl);
     }
     if (value.length > 20) {
       try {
-        final clean = value.contains(',') ? value.split(',').last : value;
+        final clean = value.contains(',') ? value.split(',').last.trim() : value;
         final decoded = base64Decode(clean);
         if (decoded.isNotEmpty) {
           return (bytes: decoded, url: null);
@@ -583,10 +629,11 @@ class DoctorModel {
     final collapsed = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (collapsed.isEmpty) return 'Doctor';
     final withoutPrefix = collapsed
-        .replaceFirst(RegExp(r'^(dr\.?\s+)+', caseSensitive: false), '')
+        .replaceFirst(RegExp(r'^(?:dr\.\s*|dr\s+)+', caseSensitive: false), '')
         .trim();
-    if (withoutPrefix.isEmpty || withoutPrefix.toLowerCase() == 'doctor')
+    if (withoutPrefix.isEmpty || withoutPrefix.toLowerCase() == 'doctor') {
       return 'Doctor';
+    }
     return 'Dr. $withoutPrefix';
   }
 
@@ -645,12 +692,14 @@ class DoctorModel {
         best = clean;
       } else {
         final cleanWords = clean
-            .replaceFirst(RegExp(r'^dr\.?\s+', caseSensitive: false), '')
+            .replaceFirst(
+                RegExp(r'^(?:dr\.\s*|dr\s+)+', caseSensitive: false), '')
             .split(' ')
             .where((w) => w.isNotEmpty)
             .length;
         final bestWords = best
-            .replaceFirst(RegExp(r'^dr\.?\s+', caseSensitive: false), '')
+            .replaceFirst(
+                RegExp(r'^(?:dr\.\s*|dr\s+)+', caseSensitive: false), '')
             .split(' ')
             .where((w) => w.isNotEmpty)
             .length;
@@ -685,20 +734,44 @@ class DoctorModel {
             ? rawClinics.first as Map
             : const {});
 
+    String firstNonEmpty(List<dynamic> candidates) {
+      for (final item in candidates) {
+        final s = (item ?? '').toString().trim();
+        if (s.isNotEmpty && s.toLowerCase() != 'null') return s;
+      }
+      return '';
+    }
+
+    final parsedAssociatedClinics =
+        parseAssociatedClinics(json['associatedClinics']);
+    final Map<String, String> firstAssoc = parsedAssociatedClinics.isNotEmpty
+        ? parsedAssociatedClinics.first
+        : const <String, String>{};
+
     final parsedPhoto = parseProfilePhoto(
-      json['photoBase64'] ??
-          json['profileImageUrl'] ??
-          json['profilePhoto'] ??
-          json['profile_photo'] ??
-          uMap['biometric_token'] ??
-          '',
+      firstNonEmpty([
+        json['photoBase64'],
+        json['profileImageUrl'],
+        json['profile_image_url'],
+        json['profilePhoto'],
+        json['profile_photo'],
+        json['photoUrl'],
+        json['avatar_url'],
+        uMap['profile_image_url'],
+        uMap['avatar_url'],
+        uMap['biometric_token'],
+      ]),
     );
     final Uint8List? bytes = parsedPhoto.bytes;
     final String? photoUrl = parsedPhoto.url ??
-        ((json['profileImageUrl']?.toString().trim().startsWith('http') ??
-                false)
-            ? json['profileImageUrl'].toString().trim()
-            : null);
+        normalizeStoragePhotoUrl(
+          firstNonEmpty([
+            json['profileImageUrl'],
+            json['profile_image_url'],
+            json['photoUrl'],
+            json['avatar_url'],
+          ]),
+        );
     Map<String, String> pFees = {};
     if (json['procedureFees'] != null && json['procedureFees'] is Map) {
       (json['procedureFees'] as Map)
@@ -763,8 +836,12 @@ class DoctorModel {
       id: (json['id'] ?? json['_id'] ?? '').toString(),
       userId:
           (json['userId'] ?? json['user_id'] ?? uMap['id'] ?? '').toString(),
-      clinicId: (json['clinicId'] ?? json['clinic_id'] ?? cMap['id'] ?? '')
-          .toString(),
+      clinicId: firstNonEmpty([
+        json['clinicId'],
+        json['clinic_id'],
+        cMap['id'],
+        firstAssoc['clinicId'],
+      ]),
       name: DoctorModel.resolveFullName(json),
       specialty: parsedSpecialty,
       department: (json['department'] ?? '').toString().trim(),
@@ -785,11 +862,12 @@ class DoctorModel {
               (json['reviewCount'] ?? json['reviews_count'] ?? '0')
                   .toString()) ??
           0,
-      clinicName: (json['clinicName'] ??
-              json['clinic_name'] ??
-              cMap['clinic_name'] ??
-              '')
-          .toString(),
+      clinicName: firstNonEmpty([
+        json['clinicName'],
+        json['clinic_name'],
+        cMap['clinic_name'],
+        firstAssoc['clinicName'],
+      ]),
       phone: parsedClinicFormatted,
       personalPhone: parsedPersonalPhone,
       personalPhoneCountryCode:
@@ -817,26 +895,44 @@ class DoctorModel {
           (json['licenseNumber'] ?? json['license_number'] ?? '').toString(),
       photoBytes: bytes,
       profileImageUrl: photoUrl,
-      clinicAddress: (json['clinicAddress'] ??
-              json['clinic_address'] ??
-              json['location'] ??
-              cMap['location'] ??
-              '')
-          .toString(),
-      pincode: (json['pincode'] ?? json['postal_code'] ?? uMap['pincode'] ?? '')
-          .toString(),
-      city: (json['city'] ?? uMap['city'] ?? '').toString(),
-      state: (json['state'] ?? uMap['state'] ?? '').toString(),
-      district:
-          (json['district'] ?? json['district_name'] ?? uMap['district'] ?? '')
-              .toString()
-              .trim(),
-      districtId: (json['districtId'] ??
-              json['district_id'] ??
-              uMap['district_id'] ??
-              '')
-          .toString()
-          .trim(),
+      clinicAddress: firstNonEmpty([
+        json['clinicAddress'],
+        json['clinic_address'],
+        json['location'],
+        cMap['location'],
+        firstAssoc['clinicAddress'],
+      ]),
+      pincode: firstNonEmpty([
+        json['pincode'],
+        json['postal_code'],
+        cMap['pincode'],
+        uMap['pincode'],
+        firstAssoc['pincode'],
+      ]),
+      city: firstNonEmpty([
+        json['city'],
+        cMap['city'],
+        uMap['city'],
+        firstAssoc['city'],
+      ]),
+      state: firstNonEmpty([
+        json['state'],
+        cMap['state'],
+        uMap['state'],
+      ]),
+      district: firstNonEmpty([
+        json['district'],
+        json['district_name'],
+        cMap['district'],
+        uMap['district'],
+        firstAssoc['district'],
+      ]),
+      districtId: firstNonEmpty([
+        json['districtId'],
+        json['district_id'],
+        cMap['district_id'],
+        uMap['district_id'],
+      ]),
       bio: (json['bio'] ??
               json['about'] ??
               json['description'] ??
@@ -872,14 +968,13 @@ class DoctorModel {
           json['isDeleted'] == true ||
           uMap['is_deleted'] == true ||
           uMap['isDeleted'] == true,
-      accountStatus: (json['accountStatus'] ??
-              json['account_status'] ??
-              uMap['status'] ??
-              'ACTIVE')
-          .toString()
-          .trim()
-          .toUpperCase(),
-      associatedClinics: parseAssociatedClinics(json['associatedClinics']),
+      accountStatus: firstNonEmpty([
+        json['accountStatus'],
+        json['account_status'],
+        uMap['status'],
+        'ACTIVE',
+      ]).toUpperCase(),
+      associatedClinics: parsedAssociatedClinics,
       procedureFees: pFees.isNotEmpty ? pFees : null,
     );
   }
@@ -900,6 +995,10 @@ class DoctorModel {
               .toString()
               .trim();
       final ccity = (item['city'] ?? '').toString().trim();
+      final cpin =
+          (item['pincode'] ?? item['postal_code'] ?? '').toString().trim();
+      final cdist =
+          (item['district'] ?? item['district_name'] ?? '').toString().trim();
       final caddr = (item['clinicAddress'] ??
               item['clinic_address'] ??
               item['location'] ??
@@ -914,6 +1013,8 @@ class DoctorModel {
         'clinicName': cname,
         'phone': cphone,
         'city': ccity,
+        'pincode': cpin,
+        'district': cdist,
         'clinicAddress': caddr,
       });
     }
@@ -921,8 +1022,8 @@ class DoctorModel {
   }
 
   /// Resolves all associated clinics (single or multiple) with their registered clinic contact numbers,
-  /// enriching any missing phone from [knownClinics] strictly by matching clinic ID (or exact clinic name
-  /// when clinic ID is absent). Never uses the doctor's personal phone.
+  /// enriching any missing phone/pincode/city/address from [knownClinics] strictly by matching clinic ID
+  /// (or exact clinic name when clinic ID is absent). Never uses the doctor's personal phone.
   List<Map<String, String>> resolveAssociatedClinicContacts(
       List<ClinicModel> knownClinics) {
     String formatPhone(String raw) {
@@ -931,58 +1032,97 @@ class DoctorModel {
       if (clean.startsWith('+')) return clean;
       final digits = clean.replaceAll(RegExp(r'[^0-9]'), '');
       if (digits.length == 10) return '+91 $digits';
-      if (digits.length == 12 && digits.startsWith('91'))
+      if (digits.length == 12 && digits.startsWith('91')) {
         return '+91 ${digits.substring(2)}';
+      }
       return clean;
     }
 
-    String lookupPhone(String cid, String cname) {
+    ClinicModel? findMatchingClinic(String cid, String cname) {
       final cleanCid = cid.trim();
       final cleanName = cname.trim().toLowerCase();
-      for (final c in knownClinics) {
-        if (cleanCid.isNotEmpty &&
-            (c.id.trim() == cleanCid || c.userId.trim() == cleanCid)) {
-          if (c.phone.trim().isNotEmpty) return formatPhone(c.phone);
+      if (cleanCid.isNotEmpty) {
+        for (final c in knownClinics) {
+          if (c.id.trim() == cleanCid || c.userId.trim() == cleanCid) {
+            return c;
+          }
         }
       }
       if (cleanCid.isEmpty && cleanName.isNotEmpty) {
         for (final c in knownClinics) {
-          if (c.clinicName.trim().toLowerCase() == cleanName &&
-              c.phone.trim().isNotEmpty) {
-            return formatPhone(c.phone);
+          if (c.clinicName.trim().toLowerCase() == cleanName) {
+            return c;
           }
         }
       }
-      return '';
+      return null;
     }
 
     if (associatedClinics.isNotEmpty) {
       return associatedClinics.map((entry) {
         final cid = entry['clinicId'] ?? '';
         final cname = entry['clinicName'] ?? '';
+        final matched = findMatchingClinic(cid, cname);
         final rawPhone = (entry['phone'] ?? '').trim();
         final resolvedPhone = rawPhone.isNotEmpty
             ? formatPhone(rawPhone)
-            : lookupPhone(cid, cname);
+            : (matched != null && matched.phone.trim().isNotEmpty
+                ? formatPhone(matched.phone)
+                : '');
+        final resolvedCity = (entry['city'] ?? '').trim().isNotEmpty
+            ? (entry['city'] ?? '').trim()
+            : (matched?.city.trim() ?? '');
+        final resolvedPin = (entry['pincode'] ?? '').trim().isNotEmpty
+            ? (entry['pincode'] ?? '').trim()
+            : (matched?.pincode.trim() ?? '');
+        final resolvedDist = (entry['district'] ?? '').trim().isNotEmpty
+            ? (entry['district'] ?? '').trim()
+            : (matched?.district.trim() ?? '');
+        final resolvedAddr = (entry['clinicAddress'] ?? '').trim().isNotEmpty
+            ? (entry['clinicAddress'] ?? '').trim()
+            : (matched?.displayAddress.trim() ?? '');
         return {
           ...entry,
+          if (cid.isEmpty && matched != null && matched.id.trim().isNotEmpty)
+            'clinicId': matched.id.trim(),
           'phone': resolvedPhone,
+          'city': resolvedCity,
+          'pincode': resolvedPin,
+          'district': resolvedDist,
+          'clinicAddress': resolvedAddr,
         };
       }).toList();
     }
 
     final primaryName = clinicName.trim();
     if (primaryName.isEmpty) return const [];
-    final fromClinic = lookupPhone(clinicId, primaryName);
-    final effectivePhone =
-        fromClinic.isNotEmpty ? fromClinic : formattedClinicContact.trim();
+    final matched = findMatchingClinic(clinicId, primaryName);
+    final fromClinicPhone =
+        (matched != null && matched.phone.trim().isNotEmpty)
+            ? formatPhone(matched.phone)
+            : '';
+    final effectivePhone = fromClinicPhone.isNotEmpty
+        ? fromClinicPhone
+        : formattedClinicContact.trim();
     return [
       {
-        'clinicId': clinicId.trim(),
+        'clinicId': clinicId.trim().isNotEmpty
+            ? clinicId.trim()
+            : (matched?.id.trim() ?? ''),
         'clinicName': primaryName,
         'phone': effectivePhone,
-        'city': city.trim(),
-        'clinicAddress': clinicAddress.trim(),
+        'city': city.trim().isNotEmpty
+            ? city.trim()
+            : (matched?.city.trim() ?? ''),
+        'pincode': pincode.trim().isNotEmpty
+            ? pincode.trim()
+            : (matched?.pincode.trim() ?? ''),
+        'district': district.trim().isNotEmpty
+            ? district.trim()
+            : (matched?.district.trim() ?? ''),
+        'clinicAddress': clinicAddress.trim().isNotEmpty
+            ? clinicAddress.trim()
+            : (matched?.displayAddress.trim() ?? ''),
       },
     ];
   }
@@ -1136,16 +1276,20 @@ class PatientProfile {
   static ({Uint8List? bytes, String? url}) parseProfilePhoto(dynamic raw) {
     final str = _cleanString(raw);
     if (str.isEmpty) return (bytes: null, url: null);
-    if (str.startsWith('http://') || str.startsWith('https://')) {
-      return (bytes: null, url: str);
+    final normalizedUrl = DoctorModel.normalizeStoragePhotoUrl(str);
+    if (normalizedUrl != null) {
+      return (bytes: null, url: normalizedUrl);
     }
-    try {
-      final cleanBase64 = str.contains(',') ? str.split(',').last.trim() : str;
-      final decoded = base64Decode(cleanBase64);
-      if (decoded.isNotEmpty) {
-        return (bytes: decoded, url: null);
-      }
-    } catch (_) {}
+    if (str.length > 20) {
+      try {
+        final cleanBase64 =
+            str.contains(',') ? str.split(',').last.trim() : str;
+        final decoded = base64Decode(cleanBase64);
+        if (decoded.isNotEmpty) {
+          return (bytes: decoded, url: null);
+        }
+      } catch (_) {}
+    }
     return (bytes: null, url: null);
   }
 
@@ -1331,10 +1475,21 @@ class PatientProfile {
     final parsedPhoto = parseProfilePhoto(
       json['photoBase64'] ??
           json['profilePhoto'] ??
-          json['biometric_token'] ??
-          json['profileImageUrl'],
+          json['profileImageUrl'] ??
+          json['profile_image_url'] ??
+          json['photoUrl'] ??
+          json['avatar_url'] ??
+          json['biometric_token'],
     );
-    final explicitUrl = _cleanString(json['profileImageUrl']);
+    final explicitUrl = DoctorModel.normalizeStoragePhotoUrl(
+          _cleanString(
+            json['profileImageUrl'] ??
+                json['profile_image_url'] ??
+                json['photoUrl'] ??
+                json['avatar_url'],
+          ),
+        ) ??
+        '';
 
     final parsedLangs = parseLanguages(
       json['languages'],
@@ -3746,20 +3901,34 @@ class PatientProblemService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
 
-      // 1. Load Patient Profile — do not clobber an already-hydrated session/active patient profile
-      // during cold-start when SessionService.restoreAppSession() finishes before disk load completes.
-      final pStr = prefs.getString('dentaguru_patient_profile');
+      // 1. Load Patient Profile — prioritize per-user profile key so logout/re-login or cold-start
+      // session restore immediately recovers the authenticated patient's saved name & profile image
+      // without ever leaking across different patient IDs.
+      final activeId = currentPatient.id.trim();
+      final sessionId =
+          (SessionService().currentSession?.canonicalUserId ?? '').trim();
+      final expectedId = sessionId.isNotEmpty ? sessionId : activeId;
+      String? pStr = expectedId.isNotEmpty
+          ? prefs.getString('dentaguru_patient_profile_$expectedId')
+          : null;
+      pStr ??= prefs.getString('dentaguru_patient_profile');
       if (pStr != null && pStr.isNotEmpty) {
         final parsed = PatientProfile.fromJson(jsonDecode(pStr));
-        final activeId = currentPatient.id.trim();
-        final sessionId =
-            (SessionService().currentSession?.canonicalUserId ?? '').trim();
-        final expectedId = sessionId.isNotEmpty ? sessionId : activeId;
         final parsedId = parsed.id.trim();
         final matchesActiveSession = expectedId.isEmpty ||
             (parsedId.isNotEmpty && parsedId == expectedId);
-        if (activeId.isEmpty && matchesActiveSession) {
-          currentPatient = parsed;
+        if (matchesActiveSession) {
+          if (activeId.isEmpty) {
+            currentPatient = parsed;
+          } else if (parsedId == activeId) {
+            if (!currentPatient.hasValidFullName && parsed.hasValidFullName) {
+              currentPatient.name = parsed.name;
+            }
+            if (!currentPatient.hasProfileImage && parsed.hasProfileImage) {
+              currentPatient.photoBytes = parsed.photoBytes;
+              currentPatient.profileImageUrl = parsed.profileImageUrl;
+            }
+          }
         }
       }
 
@@ -6061,28 +6230,91 @@ class PatientProblemService extends ChangeNotifier {
           await ApiService().fetchCurrentPatientProfile(patientId: sess.userId);
       if (remoteUser == null) return;
 
-      final parsedPhoto =
-          PatientProfile.parseProfilePhoto(remoteUser['profilePhoto']);
-      final rAge = PatientProfile._cleanString(remoteUser['age']);
-      final rGender = PatientProfile._cleanString(remoteUser['gender']);
-      final rPincode = PatientProfile._cleanString(remoteUser['pincode']);
-      final rCity = PatientProfile._cleanString(remoteUser['city']);
-      final rState = PatientProfile._cleanString(remoteUser['state']);
-      final rAddress = PatientProfile._cleanString(remoteUser['address']);
-      final rDistrict = PatientProfile._cleanString(remoteUser['district']);
+      final expectedSessionUid = sess.canonicalUserId.trim().isNotEmpty
+          ? sess.canonicalUserId.trim()
+          : sess.userId.trim();
+      final remoteUid = PatientProfile._cleanString(remoteUser['id']);
+      if (remoteUid.isNotEmpty &&
+          expectedSessionUid.isNotEmpty &&
+          remoteUid != expectedSessionUid) {
+        return;
+      }
+
+      Map<String, dynamic> remoteMeta = const {};
+      final rawDeviceToken = remoteUser['device_token'];
+      if (rawDeviceToken is Map) {
+        remoteMeta = Map<String, dynamic>.from(rawDeviceToken);
+      } else if (rawDeviceToken is String &&
+          rawDeviceToken.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(rawDeviceToken.trim());
+          if (decoded is Map) {
+            remoteMeta = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+      }
+
+      final rawPhotoCandidate = remoteUser['profilePhoto'] ??
+          remoteUser['profileImageUrl'] ??
+          remoteUser['profile_image_url'] ??
+          remoteUser['photoUrl'] ??
+          remoteUser['avatar_url'] ??
+          remoteUser['photoBase64'] ??
+          remoteUser['biometric_token'] ??
+          remoteMeta['profilePhoto'] ??
+          remoteMeta['profileImageUrl'] ??
+          remoteMeta['profile_image_url'] ??
+          remoteMeta['avatar_url'] ??
+          remoteMeta['photoBase64'];
+      final parsedPhoto = PatientProfile.parseProfilePhoto(rawPhotoCandidate);
+      final rAge = PatientProfile._cleanString(
+          remoteUser['age'] ?? remoteMeta['age']);
+      final rGender = PatientProfile._cleanString(
+          remoteUser['gender'] ?? remoteMeta['gender']);
+      final rPincode = PatientProfile._cleanString(
+          remoteUser['pincode'] ?? remoteMeta['pincode']);
+      final rCity = PatientProfile._cleanString(
+          remoteUser['city'] ?? remoteMeta['city']);
+      final rState = PatientProfile._cleanString(
+          remoteUser['state'] ?? remoteMeta['state']);
+      final rAddress = PatientProfile._cleanString(
+          remoteUser['address'] ?? remoteMeta['address']);
+      final rDistrict = PatientProfile._cleanString(
+          remoteUser['district'] ?? remoteMeta['district']);
       final rDistrictId = PatientProfile._cleanString(
-          remoteUser['districtId'] ?? remoteUser['district_id']);
+          remoteUser['districtId'] ??
+              remoteUser['district_id'] ??
+              remoteMeta['districtId']);
       final rBloodGroup = PatientProfile._cleanString(
-          remoteUser['bloodGroup'] ?? remoteUser['blood_group']);
+          remoteUser['bloodGroup'] ??
+              remoteUser['blood_group'] ??
+              remoteMeta['bloodGroup']);
       final rEmergency = PatientProfile._cleanString(
-          remoteUser['emergencyContact'] ?? remoteUser['emergency_contact']);
-      final rName = PatientProfile._cleanString(remoteUser['name']);
+          remoteUser['emergencyContact'] ??
+              remoteUser['emergency_contact'] ??
+              remoteMeta['emergencyContact']);
+      String rName = PatientProfile._cleanString(remoteUser['name']);
+      if (rName.isEmpty || rName.toLowerCase() == 'patient') {
+        final metaName = PatientProfile._cleanString(
+          remoteMeta['fullName'] ?? remoteMeta['full_name'] ?? remoteMeta['name'],
+        );
+        if (metaName.isNotEmpty && metaName.toLowerCase() != 'patient') {
+          rName = metaName;
+        }
+      }
+      final bool isRealRemoteName = rName.isNotEmpty &&
+          rName.toLowerCase() != 'patient' &&
+          !rName.toLowerCase().startsWith('user_');
       final rPhone = PatientProfile._cleanString(remoteUser['phone']);
       final rEmail = PatientProfile._cleanString(remoteUser['email']);
 
-      if (remoteUser['id'] != null)
-        currentPatient.id = remoteUser['id'].toString();
-      if (rName.isNotEmpty) currentPatient.name = rName;
+      if (remoteUid.isNotEmpty) {
+        currentPatient.id = remoteUid;
+      }
+      if (isRealRemoteName ||
+          (rName.isNotEmpty && !currentPatient.hasValidFullName)) {
+        currentPatient.name = rName;
+      }
       if (rPhone.isNotEmpty) currentPatient.phone = rPhone;
       if (rEmail.isNotEmpty) currentPatient.email = rEmail;
       if (rAge.isNotEmpty) currentPatient.age = rAge;
@@ -6095,14 +6327,30 @@ class PatientProblemService extends ChangeNotifier {
       if (rDistrictId.isNotEmpty) currentPatient.districtId = rDistrictId;
       if (rBloodGroup.isNotEmpty) currentPatient.bloodGroup = rBloodGroup;
       if (rEmergency.isNotEmpty) currentPatient.emergencyContact = rEmergency;
-      if (parsedPhoto.bytes != null)
+      if (parsedPhoto.bytes != null) {
         currentPatient.photoBytes = parsedPhoto.bytes;
-      if (parsedPhoto.url != null)
+      }
+      if (parsedPhoto.url != null) {
         currentPatient.profileImageUrl = parsedPhoto.url;
+      }
+
+      final persistedPhotoValue = parsedPhoto.url ??
+          (rawPhotoCandidate != null &&
+                  PatientProfile._cleanString(rawPhotoCandidate).isNotEmpty
+              ? rawPhotoCandidate
+              : null);
+      final existingSessName = (sess.name ?? '').trim();
+      final hasRealSessName = existingSessName.isNotEmpty &&
+          existingSessName.toLowerCase() != 'patient' &&
+          !existingSessName.toLowerCase().startsWith('user_');
 
       try {
         await SessionService().updateSessionUser(
-          name: rName.isNotEmpty ? rName : null,
+          name: isRealRemoteName
+              ? rName
+              : (!hasRealSessName && currentPatient.hasValidFullName
+                  ? currentPatient.name
+                  : null),
           phone: rPhone.isNotEmpty ? rPhone : null,
           email: rEmail.isNotEmpty ? rEmail : null,
           additionalMetadata: {
@@ -6116,8 +6364,9 @@ class PatientProblemService extends ChangeNotifier {
             if (rDistrictId.isNotEmpty) 'districtId': rDistrictId,
             if (rBloodGroup.isNotEmpty) 'bloodGroup': rBloodGroup,
             if (rEmergency.isNotEmpty) 'emergencyContact': rEmergency,
-            if (remoteUser['profilePhoto'] != null)
-              'profilePhoto': remoteUser['profilePhoto'],
+            if (persistedPhotoValue != null)
+              'profilePhoto': persistedPhotoValue,
+            if (parsedPhoto.url != null) 'profileImageUrl': parsedPhoto.url,
           },
         );
       } catch (_) {}
@@ -9921,28 +10170,37 @@ class PatientProblemService extends ChangeNotifier {
     bool preserveExistingPhoto = true,
     bool syncRemote = true,
   }) {
+    final previousPatientId = currentPatient.id.trim();
+    final effectiveId = id.trim().isNotEmpty ? id.trim() : previousPatientId;
+    final bool patientSwitched =
+        effectiveId.isNotEmpty && effectiveId != previousPatientId;
+    final bool canPreserveCurrent = preserveExistingPhoto && !patientSwitched;
+
     final cleanEmailKey = email.trim().toLowerCase();
     if (photoBytes != null && cleanEmailKey.isNotEmpty) {
       _userPhotoCache[cleanEmailKey] = photoBytes;
     }
-    final cachedPhoto = photoBytes ??
-        (preserveExistingPhoto
+    final normalizedIncomingPhoto =
+        PatientProfile.parseProfilePhoto(profileImageUrl);
+    final resolvedPhotoBytes = photoBytes ?? normalizedIncomingPhoto.bytes;
+    final resolvedIncomingUrl = normalizedIncomingPhoto.url ??
+        ((profileImageUrl != null &&
+                profileImageUrl.trim().isNotEmpty &&
+                profileImageUrl.trim().toLowerCase() != 'null' &&
+                resolvedPhotoBytes == null)
+            ? profileImageUrl.trim()
+            : null);
+    final cachedPhoto = resolvedPhotoBytes ??
+        (canPreserveCurrent
             ? ((cleanEmailKey.isNotEmpty
                     ? _userPhotoCache[cleanEmailKey]
                     : null) ??
                 currentPatient.photoBytes)
             : null);
-    final effectiveImageUrl =
-        (profileImageUrl != null && profileImageUrl.trim().isNotEmpty)
-            ? profileImageUrl.trim()
-            : (preserveExistingPhoto && photoBytes == null
-                ? currentPatient.profileImageUrl
-                : null);
-
-    final previousPatientId = currentPatient.id.trim();
-    final effectiveId = id.trim().isNotEmpty ? id.trim() : previousPatientId;
-    final bool patientSwitched =
-        effectiveId.isNotEmpty && effectiveId != previousPatientId;
+    final effectiveImageUrl = resolvedIncomingUrl ??
+        (canPreserveCurrent && resolvedPhotoBytes == null
+            ? currentPatient.profileImageUrl
+            : null);
     final effectiveLanguages = languages != null
         ? PatientProfile.parseLanguages(languages)
         : (patientSwitched
@@ -9976,9 +10234,18 @@ class PatientProblemService extends ChangeNotifier {
           (n) => n.recipientRole.trim().toLowerCase() == 'patient');
     }
 
+    final incomingName = name.trim();
+    final effectiveName = (incomingName.isEmpty ||
+            incomingName.toLowerCase() == 'patient' ||
+            incomingName.toLowerCase().startsWith('user_'))
+        ? (!patientSwitched && currentPatient.hasValidFullName
+            ? currentPatient.name.trim()
+            : 'Patient')
+        : incomingName;
+
     currentPatient = PatientProfile(
       id: effectiveId,
-      name: name.trim().isEmpty ? 'Patient' : name.trim(),
+      name: effectiveName,
       email: email.trim().isEmpty ? 'patient@dentaguru.com' : email.trim(),
       phone: phone.trim(),
       age: cleanAge,

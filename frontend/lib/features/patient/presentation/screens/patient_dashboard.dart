@@ -1219,35 +1219,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           color: Colors.white,
                         ),
                         child: Center(
-                          child: patient.photoBytes != null
-                              ? ClipOval(
-                                  child: Image.memory(
-                                    patient.photoBytes!,
-                                    width: 40,
-                                    height: 40,
-                                    fit: BoxFit.cover,
-                                  ),
-                                )
-                              : (patient.profileImageUrl != null &&
-                                      patient.profileImageUrl!.trim().isNotEmpty)
-                                  ? ClipOval(
-                                      child: GsCachedNetworkImage(
-                                        imageUrl: patient.profileImageUrl!,
-                                        width: 40,
-                                        height: 40,
-                                        fit: BoxFit.cover,
-                                        errorWidget: const Icon(
-                                          Icons.person_outline_rounded,
-                                          color: AppTheme.gsNavy,
-                                          size: 24,
-                                        ),
-                                      ),
-                                    )
-                                  : const Icon(
-                                      Icons.person_outline_rounded,
-                                      color: AppTheme.gsNavy,
-                                      size: 24,
-                                    ),
+                          child: _buildHeaderPatientAvatarContent(
+                            patient,
+                            formattedName,
+                          ),
                         ),
                       ),
                     ),
@@ -1486,10 +1461,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         lower == 'doctor') {
       return '';
     }
-    if (lower.startsWith('dr.') || lower.startsWith('dr ')) {
-      return raw;
-    }
-    return 'Dr. $raw';
+    return DoctorModel.formatDoctorDisplayName(raw);
   }
 
   String _formatHeroAppointmentStatusLine(PatientConsultationRequest visit) {
@@ -2575,6 +2547,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 _guardServiceAccess(
                   context,
                   serviceTitle: PatientLocaleService().t('my_referrals'),
+                  allowWithExistingHistory: true,
                   onAllowed: () => ReferredPatientsSheet.show(context),
                 );
               },
@@ -2710,9 +2683,11 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         final idx = entry.key;
         final req = entry.value;
         final docName = req.displayDoctorName.trim().isNotEmpty
-            ? req.displayDoctorName.trim()
+            ? DoctorModel.formatDoctorDisplayName(req.displayDoctorName.trim())
             : (req.assignedDoctorName?.trim().isNotEmpty == true
-                ? req.assignedDoctorName!.trim()
+                ? DoctorModel.formatDoctorDisplayName(
+                    req.assignedDoctorName!.trim(),
+                  )
                 : l10n.t('my_visits'));
         final dtLabel = (req.confirmedDate != null && req.confirmedDate!.trim().isNotEmpty)
             ? l10n.formatDateString(req.confirmedDate!.split('T').first)
@@ -8494,31 +8469,202 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     'Odia',
   ];
 
+  bool _isRealPatientDisplayName(String? value) {
+    final clean = (value ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isEmpty) return false;
+    final lower = clean.toLowerCase();
+    if (lower == 'patient' ||
+        lower == 'null' ||
+        lower == 'undefined' ||
+        lower == 'patient consultation' ||
+        lower == 'referred patient' ||
+        lower == 'patient referrer' ||
+        lower == 'not available' ||
+        lower == 'unknown' ||
+        lower == 'anonymous' ||
+        lower.startsWith('user_')) {
+      return false;
+    }
+    if (RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-', caseSensitive: false)
+        .hasMatch(clean)) {
+      return false;
+    }
+    if (RegExp(r'^[+\d\s()-]+$').hasMatch(clean)) {
+      return false;
+    }
+    return true;
+  }
+
+  String _resolveAuthenticatedPatientUid(PatientProfile patient) {
+    final sess = SessionService().currentSession;
+    final sessUid = (sess?.canonicalUserId ?? sess?.userId ?? '').trim();
+    if (sessUid.isNotEmpty) return sessUid;
+    return patient.id.trim();
+  }
+
   String _resolveProfileDisplayName(PatientProfile patient) {
+    final sess = SessionService().currentSession;
+    final activeUid = _resolveAuthenticatedPatientUid(patient);
+    final patientId = patient.id.trim();
+    final samePatientScope =
+        activeUid.isEmpty || patientId.isEmpty || patientId == activeUid;
+
     final raw = patient.name.trim();
-    if (raw.isNotEmpty &&
-        raw.toLowerCase() != 'patient' &&
-        !raw.toLowerCase().startsWith('user_')) {
+    if (samePatientScope && _isRealPatientDisplayName(raw)) {
       return _formatPatientName(raw);
     }
-    final sessName = SessionService().currentSession?.name?.trim();
-    if (sessName != null &&
-        sessName.isNotEmpty &&
-        sessName.toLowerCase() != 'patient' &&
-        !sessName.toLowerCase().startsWith('user_')) {
-      return _formatPatientName(sessName);
+
+    final sessName = sess?.name?.trim();
+    if (_isRealPatientDisplayName(sessName)) {
+      return _formatPatientName(sessName!);
     }
-    final authMetaName = _safeAuthUser?.userMetadata?['name']?.toString().trim() ??
-        _safeAuthUser?.userMetadata?['full_name']?.toString().trim();
-    if (authMetaName != null &&
-        authMetaName.isNotEmpty &&
-        authMetaName.toLowerCase() != 'patient' &&
-        !authMetaName.toLowerCase().startsWith('user_')) {
-      return _formatPatientName(authMetaName);
+
+    final sessMeta = sess?.metadata ?? const <String, dynamic>{};
+    final sessMetaName = (sessMeta['fullName'] ??
+            sessMeta['full_name'] ??
+            sessMeta['name'] ??
+            '')
+        .toString()
+        .trim();
+    if (_isRealPatientDisplayName(sessMetaName)) {
+      return _formatPatientName(sessMetaName);
     }
-    return (raw.isNotEmpty && !raw.toLowerCase().startsWith('user_'))
+
+    final authMetaName =
+        _safeAuthUser?.userMetadata?['name']?.toString().trim() ??
+            _safeAuthUser?.userMetadata?['full_name']?.toString().trim();
+    if (_isRealPatientDisplayName(authMetaName)) {
+      return _formatPatientName(authMetaName!);
+    }
+
+    // Strictly UUID-scoped historical fallback for migrated patient accounts
+    // whose target users.name stub remained 'Patient' while own appointments/referrals carry their real name.
+    if (activeUid.isNotEmpty) {
+      for (final req in _patientService.requests) {
+        if ((req.patientId ?? '').trim() == activeUid &&
+            _isRealPatientDisplayName(req.patientName)) {
+          return _formatPatientName(req.patientName.trim());
+        }
+      }
+      for (final ref in _patientService.myCreatedPatientReferrals) {
+        if (ref.referrerPatientId.trim() == activeUid &&
+            _isRealPatientDisplayName(ref.referrerPatientName)) {
+          return _formatPatientName(ref.referrerPatientName.trim());
+        }
+      }
+      for (final ref in _patientService.receivedForMePatientReferrals) {
+        if ((ref.referredPatientId ?? '').trim() == activeUid &&
+            _isRealPatientDisplayName(ref.referredPatientName)) {
+          return _formatPatientName(ref.referredPatientName.trim());
+        }
+      }
+    }
+
+    return (samePatientScope &&
+            raw.isNotEmpty &&
+            !raw.toLowerCase().startsWith('user_'))
         ? _formatPatientName(raw)
         : 'Patient';
+  }
+
+  ({Uint8List? bytes, String? url}) _resolveEffectivePatientPhoto(
+    PatientProfile patient,
+  ) {
+    final activeUid = _resolveAuthenticatedPatientUid(patient);
+    final patientId = patient.id.trim();
+    final samePatientScope =
+        activeUid.isEmpty || patientId.isEmpty || patientId == activeUid;
+
+    if (samePatientScope) {
+      if (patient.photoBytes != null && patient.photoBytes!.isNotEmpty) {
+        return (bytes: patient.photoBytes, url: null);
+      }
+      if (patient.profileImageUrl != null &&
+          patient.profileImageUrl!.trim().isNotEmpty) {
+        final parsed =
+            PatientProfile.parseProfilePhoto(patient.profileImageUrl);
+        if (parsed.bytes != null || parsed.url != null) {
+          return parsed;
+        }
+      }
+    }
+
+    final sess = SessionService().currentSession;
+    final sessMeta = sess?.metadata ?? const <String, dynamic>{};
+    final metaPhoto = sessMeta['profilePhoto'] ??
+        sessMeta['profileImageUrl'] ??
+        sessMeta['profile_image_url'] ??
+        sessMeta['photoUrl'] ??
+        sessMeta['avatar_url'] ??
+        sessMeta['photoBase64'] ??
+        sessMeta['biometric_token'];
+    if (metaPhoto != null) {
+      final parsed = PatientProfile.parseProfilePhoto(metaPhoto);
+      if (parsed.bytes != null || parsed.url != null) {
+        return parsed;
+      }
+    }
+    return (bytes: null, url: null);
+  }
+
+  Widget _buildHeaderPatientAvatarFallback(String formattedName) {
+    if (_isRealPatientDisplayName(formattedName)) {
+      return Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: AppTheme.gsNavy.withValues(alpha: 0.1),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          _getPatientInitials(formattedName),
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w800,
+            color: AppTheme.gsNavy,
+          ),
+        ),
+      );
+    }
+    return const Icon(
+      Icons.person_outline_rounded,
+      color: AppTheme.gsNavy,
+      size: 24,
+    );
+  }
+
+  Widget _buildHeaderPatientAvatarContent(
+    PatientProfile patient,
+    String formattedName,
+  ) {
+    final photo = _resolveEffectivePatientPhoto(patient);
+    final fallback = _buildHeaderPatientAvatarFallback(formattedName);
+    if (photo.bytes != null && photo.bytes!.isNotEmpty) {
+      return ClipOval(
+        child: Image.memory(
+          photo.bytes!,
+          width: 40,
+          height: 40,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => fallback,
+        ),
+      );
+    }
+    if (photo.url != null && photo.url!.trim().isNotEmpty) {
+      return ClipOval(
+        child: GsCachedNetworkImage(
+          imageUrl: photo.url!,
+          width: 40,
+          height: 40,
+          fit: BoxFit.cover,
+          placeholder: fallback,
+          errorWidget: fallback,
+        ),
+      );
+    }
+    return fallback;
   }
 
   String _resolveProfilePhone(PatientProfile patient) {
@@ -8728,49 +8874,50 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             ),
                           ],
                         ),
-                        child: patient.photoBytes != null
-                            ? ClipRRect(
+                        child: Builder(
+                          builder: (context) {
+                            final photo = _resolveEffectivePatientPhoto(patient);
+                            final initialsFallback = Center(
+                              child: Text(
+                                _getPatientInitials(displayName),
+                                style: const TextStyle(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            );
+                            if (photo.bytes != null && photo.bytes!.isNotEmpty) {
+                              return ClipRRect(
                                 borderRadius: BorderRadius.circular(28),
                                 child: Image.memory(
-                                  patient.photoBytes!,
+                                  photo.bytes!,
                                   width: 84,
                                   height: 84,
                                   fit: BoxFit.cover,
+                                  gaplessPlayback: true,
+                                  errorBuilder: (_, __, ___) => initialsFallback,
                                 ),
-                              )
-                            : (patient.profileImageUrl != null &&
-                                    patient.profileImageUrl!.trim().isNotEmpty)
-                                ? ClipRRect(
-                                    borderRadius: BorderRadius.circular(28),
-                                    child: GsCachedNetworkImage(
-                                      imageUrl: patient.profileImageUrl!,
-                                      width: 84,
-                                      height: 84,
-                                      fit: BoxFit.cover,
-                                      errorWidget: Center(
-                                        child: Text(
-                                          _getPatientInitials(displayName),
-                                          style: const TextStyle(
-                                            fontSize: 28,
-                                            fontWeight: FontWeight.w800,
-                                            color: Colors.white,
-                                            letterSpacing: 0.5,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  )
-                                : Center(
-                                    child: Text(
-                                      _getPatientInitials(displayName),
-                                      style: const TextStyle(
-                                        fontSize: 28,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
-                                        letterSpacing: 0.5,
-                                      ),
-                                    ),
-                                  ),
+                              );
+                            }
+                            if (photo.url != null &&
+                                photo.url!.trim().isNotEmpty) {
+                              return ClipRRect(
+                                borderRadius: BorderRadius.circular(28),
+                                child: GsCachedNetworkImage(
+                                  imageUrl: photo.url!,
+                                  width: 84,
+                                  height: 84,
+                                  fit: BoxFit.cover,
+                                  placeholder: initialsFallback,
+                                  errorWidget: initialsFallback,
+                                ),
+                              );
+                            }
+                            return initialsFallback;
+                          },
+                        ),
                       ),
                       const SizedBox(height: 16),
 
