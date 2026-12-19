@@ -7,6 +7,7 @@ import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
+import '../../../../core/services/session_service.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/utils/record_file_helper.dart';
@@ -61,8 +62,10 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
 
   // Step 3: Doctor Availability & Smart Time Slot Selection State
   final GlobalKey<ReferralSlotSelectorPanelState> _slotPanelKey = GlobalKey<ReferralSlotSelectorPanelState>();
+  final GlobalKey _patientSectionKey = GlobalKey();
   final GlobalKey _doctorSectionKey = GlobalKey();
   final GlobalKey _slotSectionKey = GlobalKey();
+  final GlobalKey _reviewSectionKey = GlobalKey();
   DateTime _selectedSlotDate = DateTime.now();
   String? _selectedTimeSlot;
   String _selectedConsultationMode = 'In-Person';
@@ -1297,7 +1300,10 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       const SizedBox(height: 22),
 
                       // 1. Friend's Name
-                      _buildSectionLabel(l10n.t('friend_name')),
+                      KeyedSubtree(
+                        key: _patientSectionKey,
+                        child: _buildSectionLabel(l10n.t('friend_name')),
+                      ),
                       const SizedBox(height: 8),
                       TextFormField(
                         key: const ValueKey('referral_friend_name_input'),
@@ -1799,6 +1805,13 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                         const SizedBox(height: 14),
                       ],
 
+                      // Inline Review Summary Card (single-page consolidated Review section)
+                      KeyedSubtree(
+                        key: _reviewSectionKey,
+                        child: _buildInlineReviewSection(),
+                      ),
+                      const SizedBox(height: 14),
+
                       // Error Banner if present
                       if (_errorMessage != null) ...[
                         Container(
@@ -1918,13 +1931,107 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       ),
       child: Row(
         children: [
-          pill(1, 'Patient', step1Done, activeStep == 1, null),
+          pill(1, 'Patient', step1Done, activeStep == 1, () => _scrollToSection(_patientSectionKey)),
           const SizedBox(width: 5),
           pill(2, 'Clinic/Dr', step2Done, activeStep == 2, () => _scrollToSection(_doctorSectionKey)),
           const SizedBox(width: 5),
           pill(3, 'Date/Time', step3Done, activeStep == 3, _selectedDoctor != null ? () => _scrollToSection(_slotSectionKey) : null),
           const SizedBox(width: 5),
-          pill(4, 'Review', false, activeStep == 4, null),
+          pill(4, 'Review', false, activeStep == 4, () => _scrollToSection(_reviewSectionKey)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInlineReviewSection() {
+    final referrerName = _patientService.currentPatient.name.trim().isNotEmpty
+        ? _patientService.currentPatient.name.trim()
+        : (SessionService().currentSession?.name?.trim().isNotEmpty == true
+            ? SessionService().currentSession!.name!.trim()
+            : 'Patient');
+    final friendName = _nameController.text.trim();
+    final friendMobile = _mobileController.text.replaceAll(RegExp(r'\D'), '');
+    final specialty = _selectedSpecialty == 'All'
+        ? 'All Specialties'
+        : _selectedSpecialty;
+    final targetLabel = _selectedDoctor != null
+        ? _selectedDoctor!.displayFullName
+        : (_selectedClinic != null
+            ? _selectedClinic!.clinicName
+            : 'Match by specialty');
+    final dateLabel = (_selectedDoctor != null && _selectedTimeSlot != null && _selectedTimeSlot!.trim().isNotEmpty)
+        ? '${_selectedSlotDate.day}/${_selectedSlotDate.month}/${_selectedSlotDate.year} • ${_selectedTimeSlot!.trim()}'
+        : '';
+    final note = _noteController.text.trim();
+
+    return Container(
+      key: const Key('referral_inline_review_card'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.fact_check_outlined, size: 17, color: AppTheme.gsNavy),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'REVIEW REFERRAL SUMMARY',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.4,
+                    color: AppTheme.gsNavy,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              TextButton(
+                key: const Key('referral_review_edit_button'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => _scrollToSection(_patientSectionKey),
+                child: const Text(
+                  'Edit',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.gsNavy,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 16, color: Color(0xFFE2E8F0)),
+          _buildReviewSummaryRow('Referring Patient', referrerName),
+          _buildReviewSummaryRow(
+            'Friend / Patient',
+            friendName.isNotEmpty ? friendName : 'Not entered yet',
+          ),
+          _buildReviewSummaryRow(
+            'Mobile Number',
+            friendMobile.isNotEmpty ? '+91 $friendMobile' : 'Not entered yet',
+          ),
+          _buildReviewSummaryRow('Specialty', specialty),
+          _buildReviewSummaryRow('Refer To', targetLabel),
+          if (dateLabel.isNotEmpty)
+            _buildReviewSummaryRow('Date & Time', dateLabel),
+          if (note.isNotEmpty)
+            _buildReviewSummaryRow('Note', note),
+          if (_attachments.isNotEmpty)
+            _buildReviewSummaryRow(
+              'Attachments',
+              '${_attachments.length} file${_attachments.length == 1 ? '' : 's'} (${_attachments.map((f) => f.name).join(', ')})',
+            ),
         ],
       ),
     );

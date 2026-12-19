@@ -2477,6 +2477,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         _guardServiceAccess(
           context,
           serviceTitle: 'Refer a Friend',
+          allowWithExistingHistory: true,
           onAllowed: () {
             Navigator.of(context).push(
               MaterialPageRoute(
@@ -9325,6 +9326,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                           _guardServiceAccess(
                             context,
                             serviceTitle: l10n.t('refer_a_friend'),
+                            allowWithExistingHistory: true,
                             onAllowed: () {
                               Navigator.of(context).push(
                                 MaterialPageRoute(
