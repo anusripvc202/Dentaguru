@@ -20,7 +20,6 @@ import '../../../../core/widgets/single_line_phone_text.dart';
 import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
 import 'dentist_timeline.dart';
-import '../widgets/doctor_active_devices_section.dart';
 
 typedef DentistProfileScreen = DoctorProfileScreen;
 
@@ -2055,10 +2054,6 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                 ),
               ),
               const SizedBox(height: 14),
-
-              // 5b. Active Devices & Multi-Device Session Management
-              const DoctorActiveDevicesSection(),
-              const SizedBox(height: 16),
 
               // 6. Account Actions Stack
               Column(

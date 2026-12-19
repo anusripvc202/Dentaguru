@@ -31,6 +31,7 @@ class AdminStatCardData {
 
   /// True when the signed-in role is not allowed to see this figure.
   final bool restricted;
+  final String? subtitle;
   final VoidCallback? onTap;
 
   const AdminStatCardData({
@@ -40,6 +41,7 @@ class AdminStatCardData {
     required this.icon,
     this.accentRed = false,
     this.restricted = false,
+    this.subtitle,
     this.onTap,
   });
 }
@@ -1505,6 +1507,20 @@ class _StatCard extends StatelessWidget {
                     color: data.restricted ? AppTheme.textMuted : AppTheme.textMedium,
                   ),
                 ),
+                if (data.subtitle != null && data.subtitle!.trim().isNotEmpty && !data.restricted) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    data.subtitle!.trim(),
+                    key: Key('admin_stat_subtitle_${data.id}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.textMuted,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

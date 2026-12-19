@@ -79,7 +79,10 @@ function normalizeCandidatePaths(rawPathname, functionName) {
     // Strip legacy /api/v1 prefix if present
     p = p.replace(/^\/api\/v1(?=\/|$)/i, '') || '/';
 
-    const candidates = [p];
+    // Prefer function-prefix-stripped path FIRST so routes like
+    // `/functions/v1/clinics/admin/dentists` resolve to `/admin/dentists`
+    // instead of matching `/clinics/:clinicId/dentists` with clinicId="admin".
+    const candidates = [];
     if (functionName) {
         const prefix = `/${functionName}`;
         if (p === prefix || p === `${prefix}/`) {
@@ -88,6 +91,7 @@ function normalizeCandidatePaths(rawPathname, functionName) {
             candidates.push(p.slice(prefix.length) || '/');
         }
     }
+    candidates.push(p);
     return [...new Set(candidates)];
 }
 

@@ -385,6 +385,9 @@ class AdminWebOverviewPanel extends StatelessWidget {
         final double rawCardWidth = (w - spacing * (cols - 1)) / cols;
         final double cardWidth = rawCardWidth.clamp(160.0, 320.0);
 
+        final bool anySubtitle = items.any(
+          (i) => i.subtitle != null && i.subtitle!.trim().isNotEmpty && !i.restricted,
+        );
         return Wrap(
           key: gridKey,
           spacing: spacing,
@@ -393,7 +396,7 @@ class AdminWebOverviewPanel extends StatelessWidget {
               .map(
                 (item) => SizedBox(
                   width: cardWidth,
-                  height: 98,
+                  height: anySubtitle ? 114 : 98,
                   child: _EnterpriseKpiCard(data: item, isLoading: isLoading),
                 ),
               )
@@ -907,6 +910,20 @@ class _EnterpriseKpiCard extends StatelessWidget {
                     const Icon(Icons.arrow_forward_rounded, size: 15, color: Color(0xFF94A3B8)),
                 ],
               ),
+              if (data.subtitle != null && data.subtitle!.trim().isNotEmpty && !data.restricted) ...[
+                const SizedBox(height: 2),
+                Text(
+                  data.subtitle!.trim(),
+                  key: Key('admin_web_stat_subtitle_${data.id}'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textMuted,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

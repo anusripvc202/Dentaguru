@@ -78,6 +78,37 @@ function isPendingVerificationStatus(rawStatus) {
     );
 }
 
+function isApprovedVerificationStatus(rawStatus) {
+    const upper = normalizeText(rawStatus).toUpperCase();
+    return upper === 'APPROVED' || upper === 'VERIFIED';
+}
+
+function isClinicOnlyRole(rawRole) {
+    const lower = normalizeText(rawRole).toLowerCase();
+    return lower === 'clinic' || lower === 'clinic_admin' || lower === 'clinic_manager';
+}
+
+function isInactiveAccountStatus(rawStatus) {
+    const upper = normalizeText(rawStatus).toUpperCase();
+    return (
+        upper === 'INACTIVE' ||
+        upper === 'SUSPENDED' ||
+        upper === 'DISABLED' ||
+        upper === 'BLOCKED'
+    );
+}
+
+function isUnavailableAvailabilityStatus(rawAvail) {
+    const lower = normalizeText(rawAvail).toLowerCase();
+    return (
+        lower === 'unavailable' ||
+        lower === 'off' ||
+        lower === 'offline' ||
+        lower === 'on leave' ||
+        lower === 'leave'
+    );
+}
+
 function isRequestAwaitingDoctor(reqRow) {
     if (!reqRow || isRecordDeleted(reqRow)) return false;
     const hasAssignedDoctor = Boolean(
@@ -213,13 +244,23 @@ function computeAdminDashboardMetrics({
         : allPatients;
     const visiblePatientIds = new Set(visiblePatients.map((p) => String(p.id).trim()));
 
-    // 2. Doctors & Doctors Pending Verification (dentists table + unlinked doctor users)
-    const activeDentists = (dentists || []).filter((d) => {
-        if (!d || isRecordDeleted(d)) return false;
+    // 2. Doctors & Status Breakdown (canonical unique dentists table + unlinked doctor users; excludes clinic-only accounts & soft-deleted records)
+    const seenDentistIds = new Set();
+    const seenDentistUserIds = new Set();
+    const activeDentists = [];
+    for (const d of (dentists || [])) {
+        if (!d || isRecordDeleted(d)) continue;
+        const dId = normalizeText(d.id);
         const uid = normalizeText(d.user_id);
-        if (uid && deletedUserIds.has(uid)) return false;
-        return true;
-    });
+        if (uid && deletedUserIds.has(uid)) continue;
+        const linkedUser = uid ? userById.get(uid) : null;
+        if (linkedUser && isClinicOnlyRole(linkedUser.role)) continue;
+        if (dId && seenDentistIds.has(dId)) continue;
+        if (uid && seenDentistUserIds.has(uid)) continue;
+        if (dId) seenDentistIds.add(dId);
+        if (uid) seenDentistUserIds.add(uid);
+        activeDentists.push(d);
+    }
     const linkedDoctorUserIds = new Set(
         activeDentists.map((d) => normalizeText(d.user_id)).filter(Boolean)
     );
@@ -230,19 +271,55 @@ function computeAdminDashboardMetrics({
     });
 
     const totalDoctors = activeDentists.length + unlinkedDoctorUsers.length;
+    let approvedDoctors = 0;
     let doctorsPendingVerification = 0;
+    let activeDoctors = 0;
+    let inactiveDoctors = 0;
+    let availableDoctors = 0;
+    let busyDoctors = 0;
+    let unavailableDoctors = 0;
+
     for (const d of activeDentists) {
-        const status = d.verification_status ?? d.verificationStatus ?? '';
-        if (isPendingVerificationStatus(status)) {
+        const uid = normalizeText(d.user_id);
+        const linkedUser = uid ? userById.get(uid) : null;
+        const verifStatus = d.verification_status ?? d.verificationStatus ?? '';
+        if (isApprovedVerificationStatus(verifStatus)) {
+            approvedDoctors++;
+        } else if (isPendingVerificationStatus(verifStatus)) {
             doctorsPendingVerification++;
+        }
+
+        const acctStatus = normalizeText(d.status ?? linkedUser?.status ?? 'ACTIVE').toUpperCase();
+        if (isInactiveAccountStatus(acctStatus) || isInactiveAccountStatus(linkedUser?.status)) {
+            inactiveDoctors++;
+        } else {
+            activeDoctors++;
+        }
+
+        const avail = normalizeText(d.availability_status ?? d.availabilityStatus ?? '');
+        const availLower = avail.toLowerCase();
+        if (isUnavailableAvailabilityStatus(avail)) {
+            unavailableDoctors++;
+        } else if (availLower === 'busy') {
+            busyDoctors++;
+        } else {
+            availableDoctors++;
         }
     }
     for (const u of unlinkedDoctorUsers) {
         const meta = parseJsonMeta(u.device_token);
         const status = u.verification_status ?? meta.verificationStatus ?? 'PENDING_VERIFICATION';
-        if (isPendingVerificationStatus(status)) {
+        if (isApprovedVerificationStatus(status)) {
+            approvedDoctors++;
+        } else if (isPendingVerificationStatus(status)) {
             doctorsPendingVerification++;
         }
+        if (isInactiveAccountStatus(u.status ?? meta.status)) {
+            inactiveDoctors++;
+        } else {
+            activeDoctors++;
+        }
+        availableDoctors++;
     }
 
     // 3. Clinics (all non-deleted clinics for Admin/Sub-Admin, including pending verification)
@@ -329,6 +406,13 @@ function computeAdminDashboardMetrics({
     return {
         patients: visiblePatients.length,
         doctors: totalDoctors,
+        approvedDoctors,
+        doctorsPendingVerification,
+        activeDoctors,
+        inactiveDoctors,
+        availableDoctors,
+        busyDoctors,
+        unavailableDoctors,
         clinics: totalClinics,
         totalReferrals,
         pendingReferrals,
@@ -337,7 +421,6 @@ function computeAdminDashboardMetrics({
         completedAppointments,
         cancelledAppointments,
         activeCoordinators,
-        doctorsPendingVerification,
         requestsAwaitingDoctor,
         districts: isSubAdmin ? assignedDistricts.length : activeDistricts.length,
         assignments: activeAssignments.length,

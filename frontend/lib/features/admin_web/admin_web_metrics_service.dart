@@ -13,6 +13,12 @@ import 'admin_web_session_guard.dart';
 class AdminWebMetricsSnapshot {
   final int patients;
   final int doctors;
+  final int? approvedDoctors;
+  final int? activeDoctors;
+  final int? inactiveDoctors;
+  final int? availableDoctors;
+  final int? busyDoctors;
+  final int? unavailableDoctors;
   final int clinics;
   final int totalReferrals;
   final int pendingReferrals;
@@ -31,6 +37,12 @@ class AdminWebMetricsSnapshot {
   const AdminWebMetricsSnapshot({
     required this.patients,
     required this.doctors,
+    this.approvedDoctors,
+    this.activeDoctors,
+    this.inactiveDoctors,
+    this.availableDoctors,
+    this.busyDoctors,
+    this.unavailableDoctors,
     required this.clinics,
     required this.totalReferrals,
     required this.pendingReferrals,
@@ -78,6 +90,12 @@ class AdminWebMetricsSnapshot {
     return AdminWebMetricsSnapshot(
       patients: _parseRequiredInt(m, 'patients'),
       doctors: _parseRequiredInt(m, 'doctors'),
+      approvedDoctors: _parseOptionalInt(m, 'approvedDoctors'),
+      activeDoctors: _parseOptionalInt(m, 'activeDoctors'),
+      inactiveDoctors: _parseOptionalInt(m, 'inactiveDoctors'),
+      availableDoctors: _parseOptionalInt(m, 'availableDoctors'),
+      busyDoctors: _parseOptionalInt(m, 'busyDoctors'),
+      unavailableDoctors: _parseOptionalInt(m, 'unavailableDoctors'),
       clinics: _parseRequiredInt(m, 'clinics'),
       totalReferrals: _parseRequiredInt(m, 'totalReferrals'),
       pendingReferrals: _parseOptionalInt(m, 'pendingReferrals') ?? 0,

@@ -8006,7 +8006,6 @@ class PatientProblemService extends ChangeNotifier {
         final seenIds = <String>{};
         final seenUserIds = <String>{};
         final seenEmails = <String>{};
-        final seenPhones = <String>{};
         final freshDoctors = <DoctorModel>[];
         for (final dMap in apiDentists) {
           if (dMap is! Map) continue;
@@ -8122,16 +8121,11 @@ class PatientProblemService extends ChangeNotifier {
               (dMap['user_id'] ?? userObj['id'] ?? '').toString().trim();
 
           final emailLower = email.toLowerCase();
-          final phoneDigits = phone.replaceAll(RegExp(r'\D'), '');
-          final phone10 = phoneDigits.length >= 10
-              ? phoneDigits.substring(phoneDigits.length - 10)
-              : phoneDigits;
           if (id.isNotEmpty && !seenIds.add(id)) continue;
           if (doctorUserId.isNotEmpty && !seenUserIds.add(doctorUserId)) {
             continue;
           }
           if (emailLower.isNotEmpty && !seenEmails.add(emailLower)) continue;
-          if (phone10.length >= 10 && !seenPhones.add(phone10)) continue;
 
           final parsedPhoto = DoctorModel.parseProfilePhoto(
             userObj['biometric_token'] ??

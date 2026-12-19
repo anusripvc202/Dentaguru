@@ -70,7 +70,13 @@ async function run() {
 
         assert.strictEqual(metrics.patients, 2);
         assert.strictEqual(metrics.doctors, 3);
+        assert.strictEqual(metrics.approvedDoctors, 1);
         assert.strictEqual(metrics.doctorsPendingVerification, 2);
+        assert.strictEqual(metrics.activeDoctors, 3);
+        assert.strictEqual(metrics.inactiveDoctors, 0);
+        assert.strictEqual(metrics.availableDoctors, 3);
+        assert.strictEqual(metrics.busyDoctors, 0);
+        assert.strictEqual(metrics.unavailableDoctors, 0);
         assert.strictEqual(metrics.clinics, 2);
         assert.strictEqual(metrics.totalAppointments, 245);
         assert.strictEqual(metrics.pendingAppointments, 100);
@@ -82,6 +88,42 @@ async function run() {
         assert.strictEqual(metrics.requestsAwaitingDoctor, 2);
         assert.strictEqual(metrics.districts, 2);
         assert.strictEqual(metrics.assignments, 1);
+    });
+
+    await test('1b. Canonical doctor count excludes duplicates, soft-deleted, and clinic-role accounts while counting doctor-owned clinics', () => {
+        const metrics = computeAdminDashboardMetrics({
+            users: [
+                { id: 'u-doc-1', role: 'DOCTOR', status: 'ACTIVE' },
+                { id: 'u-doc-2', role: 'Dentist', status: 'ACTIVE' },
+                { id: 'u-doc-3', role: 'DOCTOR', status: 'INACTIVE' },
+                { id: 'u-clinic-only', role: 'Clinic', status: 'ACTIVE' },
+                { id: 'u-doc-del', role: 'DOCTOR', status: 'DELETED' },
+            ],
+            dentists: [
+                { id: 'd1', user_id: 'u-doc-1', verification_status: 'APPROVED', availability_status: 'Available', status: 'ACTIVE' },
+                { id: 'd1', user_id: 'u-doc-1', verification_status: 'APPROVED', availability_status: 'Available', status: 'ACTIVE' }, // duplicate id
+                { id: 'd1-dup-uid', user_id: 'u-doc-1', verification_status: 'APPROVED', availability_status: 'Available', status: 'ACTIVE' }, // duplicate user_id
+                { id: 'd2', user_id: 'u-doc-2', clinic_id: 'c1', verification_status: 'APPROVED', availability_status: 'Unavailable', status: 'ACTIVE' },
+                { id: 'd3', user_id: 'u-doc-3', verification_status: 'PENDING_VERIFICATION', availability_status: 'Busy', status: 'INACTIVE' },
+                { id: 'd-clinic-stray', user_id: 'u-clinic-only', verification_status: 'APPROVED', availability_status: 'Available', status: 'ACTIVE' },
+                { id: 'd-del', user_id: 'u-doc-del', verification_status: 'APPROVED', availability_status: 'Available', status: 'ACTIVE' },
+            ],
+            clinics: [
+                { id: 'c1', user_id: 'u-doc-2', clinic_name: 'Doctor Owned Clinic', verification_status: 'APPROVED' },
+                { id: 'c2', user_id: 'u-clinic-only', clinic_name: 'Clinic Only Account', verification_status: 'APPROVED' },
+            ],
+            isSubAdmin: false,
+        });
+
+        assert.strictEqual(metrics.doctors, 3);
+        assert.strictEqual(metrics.approvedDoctors, 2);
+        assert.strictEqual(metrics.doctorsPendingVerification, 1);
+        assert.strictEqual(metrics.activeDoctors, 2);
+        assert.strictEqual(metrics.inactiveDoctors, 1);
+        assert.strictEqual(metrics.availableDoctors, 1);
+        assert.strictEqual(metrics.busyDoctors, 1);
+        assert.strictEqual(metrics.unavailableDoctors, 1);
+        assert.strictEqual(metrics.clinics, 2);
     });
 
     await test('2. Sub-Admin scope restricts activeCoordinators to null', () => {

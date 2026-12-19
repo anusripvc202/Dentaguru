@@ -1980,7 +1980,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       );
     }
     if (index == 2) {
-      _problemService.syncDoctorsFromApi(includeUnavailable: true);
+      _problemService.syncDoctorsFromApi(adminView: true, includeUnavailable: true);
     }
   }
 
@@ -2033,21 +2033,55 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   List<DoctorModel> get _uniqueDoctors {
+    // Deduplicate strictly by canonical doctor identity (dentists.id / users.id).
+    // NEVER deduplicate by d.phone because public d.phone is the shared clinic contact number.
     final seenIds = <String>{};
     final seenUserIds = <String>{};
-    final seenPhones = <String>{};
     final result = <DoctorModel>[];
     for (final d in _problemService.allDoctors) {
+      if (d.isDeleted) continue;
       final id = d.id.trim();
       final uid = d.userId.trim();
-      final digits = d.phone.replaceAll(RegExp(r'\D'), '');
-      final p10 = digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
       if (id.isNotEmpty && !seenIds.add(id)) continue;
       if (uid.isNotEmpty && !seenUserIds.add(uid)) continue;
-      if (p10.length >= 10 && !seenPhones.add(p10)) continue;
       result.add(d);
     }
     return result;
+  }
+
+  ({int approved, int pending, int active, int inactive, int unavailable}) _computeDoctorBreakdown(
+    List<DoctorModel> doctors,
+  ) {
+    int approved = 0;
+    int pending = 0;
+    int active = 0;
+    int inactive = 0;
+    int unavailable = 0;
+    for (final d in doctors) {
+      final v = d.verificationStatus.trim().toUpperCase();
+      if (v == 'APPROVED' || v == 'VERIFIED') {
+        approved++;
+      } else if (isPendingVerificationDoctor(d)) {
+        pending++;
+      }
+      final acct = d.accountStatus.trim().toUpperCase();
+      if (acct == 'INACTIVE' || acct == 'SUSPENDED' || acct == 'DISABLED' || acct == 'BLOCKED') {
+        inactive++;
+      } else {
+        active++;
+      }
+      final avail = d.status.trim().toLowerCase();
+      if (avail == 'unavailable' || avail == 'off' || avail == 'offline' || avail == 'on leave' || avail == 'leave') {
+        unavailable++;
+      }
+    }
+    return (
+      approved: approved,
+      pending: pending,
+      active: active,
+      inactive: inactive,
+      unavailable: unavailable,
+    );
   }
 
   List<PatientProfile> get _uniquePatients {
@@ -4030,6 +4064,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     final districts = _uniqueDistricts;
     final assignments = _uniqueAssignmentHistory;
     final pendingDocs = doctors.where(isPendingVerificationDoctor).toList();
+    final doctorBreakdown = _computeDoctorBreakdown(doctors);
+    final doctorSubtitle = doctors.isEmpty
+        ? null
+        : '${doctorBreakdown.approved} Approved • ${doctorBreakdown.pending} Pending'
+            '${doctorBreakdown.inactive > 0 ? ' • ${doctorBreakdown.inactive} Inactive' : ''}'
+            '${doctorBreakdown.unavailable > 0 ? ' • ${doctorBreakdown.unavailable} Off' : ''}';
     final ads = sponsoredAdsForOverview();
     final appointments = deduplicateAdminAppointments(_overviewAppointments);
     final appointmentCount = appointments.length;
@@ -4075,6 +4115,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           id: 'dentists',
           label: 'Doctors',
           value: doctors.length,
+          subtitle: doctorSubtitle,
           icon: Icons.medical_services_outlined,
           onTap: () => _selectAdminNavSection(2),
         ),
@@ -4238,6 +4279,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           id: 'dentists',
           label: 'Doctors',
           value: webMetrics?.doctors,
+          subtitle: webMetrics != null && webMetrics.approvedDoctors != null
+              ? '${webMetrics.approvedDoctors} Approved • ${webMetrics.doctorsPendingVerification} Pending'
+                  '${(webMetrics.inactiveDoctors ?? 0) > 0 ? ' • ${webMetrics.inactiveDoctors} Inactive' : ''}'
+                  '${(webMetrics.unavailableDoctors ?? 0) > 0 ? ' • ${webMetrics.unavailableDoctors} Off' : ''}'
+              : null,
           icon: Icons.medical_services_outlined,
           onTap: () => _selectAdminNavSection(2),
         ),
@@ -9375,6 +9421,25 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     );
   }
 
+  Widget _buildStatusCountChip(String label, int count, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
+      ),
+      child: Text(
+        '$label: $count',
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+      ),
+    );
+  }
+
   Widget _buildDentistsPanel() {
     final allDoctors = _uniqueDoctors;
     final doctors = allDoctors.where((doc) {
@@ -9453,6 +9518,24 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               const SizedBox(width: 12),
               _buildMiniStatCard('Specialties', '${activeSpecs.length}', Icons.category_rounded, const Color(0xFFFE3434)),
             ],
+          ),
+          const SizedBox(height: 10),
+          Builder(
+            builder: (context) {
+              final b = _computeDoctorBreakdown(allDoctors);
+              return Wrap(
+                key: const Key('admin_doctors_status_breakdown'),
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _buildStatusCountChip('Approved', b.approved, const Color(0xFF15803D)),
+                  _buildStatusCountChip('Pending Verification', b.pending, const Color(0xFFB45309)),
+                  _buildStatusCountChip('Active', b.active, AppTheme.gsNavy),
+                  _buildStatusCountChip('Inactive', b.inactive, const Color(0xFF64748B)),
+                  _buildStatusCountChip('Unavailable', b.unavailable, AppTheme.gsRed),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 16),
 
