@@ -1,0 +1,172 @@
+name: Deploy GS HEALTH Admin Web (GitHub Pages)
+
+# Prepared locally — DO NOT push or run until approved and configured:
+#   1. GitHub Repo Settings -> Pages -> Source: "GitHub Actions"
+#   2. GitHub Repo Settings -> Secrets and variables -> Actions -> New repository secret:
+#        Name: SUPABASE_ANON_KEY  (public anon key for wskeaqayzyyuvuupeiis ONLY — NEVER service_role)
+#   3. Supabase Edge Functions (wskeaqayzyyuvuupeiis) secret CORS_ORIGIN must include:
+#        https://anusripvc202.github.io  (origin only, NO /Dentaguru path, NO trailing slash)
+#
+# Expected live URL:
+#   https://anusripvc202.github.io/Dentaguru/
+#   https://anusripvc202.github.io/Dentaguru/#/login
+#   https://anusripvc202.github.io/Dentaguru/#/admin
+#   https://anusripvc202.github.io/Dentaguru/#/admin/profile
+#   https://anusripvc202.github.io/Dentaguru/#/sub-admin
+
+on:
+  workflow_dispatch:
+  # Optional auto-deploy (uncomment ONLY after approval & branch cutover):
+  # push:
+  #   branches:
+  #     - main
+  #   paths:
+  #     - 'frontend/lib/main_admin_web.dart'
+  #     - 'frontend/lib/features/admin_web/**'
+  #     - 'frontend/lib/features/admin/**'
+  #     - 'frontend/lib/core/**'
+  #     - 'frontend/pubspec.*'
+  #     - 'frontend/web/**'
+  #     - '.github/workflows/deploy_admin_web_pages.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Production Admin Web
+    runs-on: ubuntu-latest
+    env:
+      EXPECTED_PROJECT_REF: wskeaqayzyyuvuupeiis
+      EDGE_SUPABASE_URL: https://wskeaqayzyyuvuupeiis.supabase.co
+      EDGE_FUNCTIONS_URL: https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1
+      PAGES_BASE_HREF: /Dentaguru/
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify required public Supabase anon key secret
+        env:
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "${SUPABASE_ANON_KEY}" ]; then
+            echo "::error::Missing GitHub repository secret SUPABASE_ANON_KEY (wskeaqayzyyuvuupeiis anon key only; NEVER service_role)."
+            exit 1
+          fi
+          node -e "
+            const tok = (process.env.SUPABASE_ANON_KEY || '').trim();
+            const parts = tok.split('.');
+            if (parts.length !== 3) { console.error('Invalid JWT format'); process.exit(1); }
+            const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+            const claims = JSON.parse(Buffer.from(b64 + '='.repeat((4 - b64.length % 4) % 4), 'base64').toString('utf8'));
+            if (claims.role !== 'anon') { console.error('REJECTED: secret role must be anon, got:', claims.role); process.exit(1); }
+            if (claims.ref !== process.env.EXPECTED_PROJECT_REF) { console.error('REJECTED: secret ref mismatch:', claims.ref); process.exit(1); }
+            console.log('Validated SUPABASE_ANON_KEY claims: role=anon, ref=' + claims.ref);
+          "
+
+      - name: Set up Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.8'
+          cache: true
+
+      - name: Install Flutter dependencies
+        working-directory: frontend
+        run: flutter pub get
+
+      - name: Build original Admin Web (production, GitHub Pages base-href)
+        working-directory: frontend
+        env:
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          flutter build web --release \
+            -t lib/main_admin_web.dart \
+            -o build/admin_web \
+            --base-href "${PAGES_BASE_HREF}" \
+            --dart-define=APP_ENV=production \
+            --dart-define=OTP_TEST_DISPLAY=false \
+            --dart-define=EDGE_FUNCTIONS_URL="${EDGE_FUNCTIONS_URL}" \
+            --dart-define=TEST_API_URL="${EDGE_FUNCTIONS_URL}" \
+            --dart-define=TEST_SUPABASE_URL="${EDGE_SUPABASE_URL}" \
+            --dart-define=SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY}" \
+            --dart-define=TEST_SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY}"
+
+      - name: Add GitHub Pages SPA & Jekyll files
+        working-directory: frontend/build/admin_web
+        run: |
+          touch .nojekyll
+          cp index.html 404.html
+
+      - name: Verify production bundle security & base-href
+        run: |
+          node -e "
+            const fs = require('fs');
+            const html = fs.readFileSync('frontend/build/admin_web/index.html', 'utf8');
+            const js = fs.readFileSync('frontend/build/admin_web/main.dart.js', 'utf8');
+            const expectedRef = process.env.EXPECTED_PROJECT_REF;
+
+            const checks = {
+              hasBaseHref: html.includes('<base href=\"/Dentaguru/\">'),
+              hasNojekyll: fs.existsSync('frontend/build/admin_web/.nojekyll'),
+              hasActiveEdgeUrl: js.includes(expectedRef + '.supabase.co/functions/v1'),
+              hasDashboardMetrics: js.includes('dashboard-metrics'),
+              hasExecRenderUrl: /https?:\/\/[a-z0-9-]*dentaguru-backend[a-z0-9-]*\.onrender\.com/.test(js),
+              hasExecOldSupaUrl: /https?:\/\/(ojinzcdldwugpnxrnjcq|fommrwxpqzkcktweosgp)\.supabase\.co/.test(js),
+              hasExecLocalhost5000: /https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2):5000/.test(js),
+              hasPrivateKeyMaterial: /-----BEGIN (RSA |EC |)PRIVATE KEY-----|SUPABASE_SERVICE_ROLE_KEY\s*=|JWT_SECRET\s*=|REFRESH_SECRET\s*=/.test(js),
+            };
+
+            const jwts = [...new Set(js.match(/eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g) || [])];
+            let hasBadJwt = false;
+            for (const tok of jwts) {
+              try {
+                const p = tok.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+                const c = JSON.parse(Buffer.from(p + '='.repeat((4 - p.length % 4) % 4), 'base64').toString('utf8'));
+                if (c.role && c.role !== 'anon') hasBadJwt = true;
+                if (c.ref && c.ref !== expectedRef) hasBadJwt = true;
+              } catch {}
+            }
+            checks.jwtCount = jwts.length;
+            checks.hasBadJwt = hasBadJwt;
+
+            console.log(JSON.stringify(checks, null, 2));
+            if (
+              !checks.hasBaseHref ||
+              !checks.hasNojekyll ||
+              !checks.hasActiveEdgeUrl ||
+              !checks.hasDashboardMetrics ||
+              checks.hasExecRenderUrl ||
+              checks.hasExecOldSupaUrl ||
+              checks.hasExecLocalhost5000 ||
+              checks.hasPrivateKeyMaterial ||
+              checks.hasBadJwt
+            ) {
+              console.error('SECURITY OR BASE-HREF VERIFICATION FAILED');
+              process.exit(1);
+            }
+          "
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/build/admin_web
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy artifact to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
