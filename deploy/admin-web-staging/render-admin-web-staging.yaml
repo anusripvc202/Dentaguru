@@ -1,11 +1,16 @@
-# GS Health — Separate Admin Web Dashboard (Staging Static Site Blueprint)
+# GS Health — Separate Admin Web Dashboard (Static Site Blueprint)
 #
-# STRICTLY STAGING ONLY — Do NOT point to Production (fommrwxpqzkcktweosgp).
+# Targets the SAME active Supabase project & Edge Functions as the Mobile App:
+#   https://wskeaqayzyyuvuupeiis.supabase.co
+#   https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1
+#
+# NEVER point to legacy projects (fommrwxpqzkcktweosgp, ojinzcdldwugpnxrnjcq)
+# or legacy Render Express backends (dentaguru-backend*.onrender.com).
 # Do NOT auto-deploy without explicit owner approval.
 #
-# Post-deploy backend prerequisite (Staging Render Web Service ONLY):
-#   Add this Static Site's URL (e.g., https://gs-health-admin-staging.onrender.com)
-#   to the Staging backend's CORS_ORIGIN environment variable (comma-separated).
+# Post-deploy Supabase Edge Functions prerequisite (wskeaqayzyyuvuupeiis):
+#   Add this Static Site's URL (e.g., https://gshealth-admin-staging.onrender.com)
+#   to the Supabase Edge Functions CORS_ORIGIN secret (comma-separated).
 
 services:
   - type: web
@@ -19,10 +24,13 @@ services:
       -t lib/main_admin_web.dart
       --release
       --output=build/admin_web
-      --dart-define=APP_ENV=staging
-      --dart-define=TEST_API_URL=https://dentaguru-backend-test.onrender.com/api/v1
-      --dart-define=TEST_SUPABASE_URL=https://ojinzcdldwugpnxrnjcq.supabase.co
+      --dart-define=APP_ENV=production
+      --dart-define=EDGE_FUNCTIONS_URL=https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1
+      --dart-define=TEST_API_URL=https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1
+      --dart-define=TEST_SUPABASE_URL=https://wskeaqayzyyuvuupeiis.supabase.co
       --dart-define=TEST_SUPABASE_ANON_KEY=$TEST_SUPABASE_ANON_KEY
+      --dart-define=SUPABASE_ANON_KEY=$TEST_SUPABASE_ANON_KEY
+      --dart-define=OTP_TEST_DISPLAY=false
     staticPublishPath: build/admin_web
     pullRequestPreviewsEnabled: false
     headers:
@@ -44,4 +52,4 @@ services:
         destination: /index.html
     envVars:
       - key: TEST_SUPABASE_ANON_KEY
-        sync: false # Set in Render Dashboard (Staging anon key ONLY — NEVER service_role)
+        sync: false # Set in Render Dashboard (wskeaqayzyyuvuupeiis anon key ONLY — NEVER service_role)
