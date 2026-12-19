@@ -4,6 +4,15 @@ node_modules/
 .DS_Store
 Thumbs.db
 .env
+.env.local
+.env.*
+!.env.example
+supabase/.env.local
+frontend/.dart_defines*.json
+.env.*
+!.env.example
+supabase/.env.local
+frontend/.dart_defines*.json
 .idea/
 
 # Large binary files
