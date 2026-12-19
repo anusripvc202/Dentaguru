@@ -1,6 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -44,6 +45,9 @@ class PatientDashboardScreen extends StatefulWidget {
   final String? initialBookingDate;
   final String? initialBookingSlot;
   final String? initialBookingMode;
+
+  @visibleForTesting
+  static Future<Uint8List?> Function()? debugPickProfileImageOverride;
 
   const PatientDashboardScreen({
     super.key,
@@ -8863,65 +8867,104 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   ),
                   child: Column(
                     children: [
-                      // Centered Avatar
-                      Container(
-                        width: 84,
-                        height: 84,
-                        decoration: BoxDecoration(
-                          color: AppTheme.gsNavy,
-                          borderRadius: BorderRadius.circular(28),
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppTheme.gsNavy.withValues(alpha: 0.18),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4),
+                      // Centered Editable Avatar (tap avatar or badge to Upload / Modify / Delete)
+                      Builder(
+                        builder: (context) {
+                          final photo = _resolveEffectivePatientPhoto(patient);
+                          final hasPhoto = (photo.bytes != null && photo.bytes!.isNotEmpty) ||
+                              (photo.url != null && photo.url!.trim().isNotEmpty);
+                          final initialsFallback = Center(
+                            child: Text(
+                              _getPatientInitials(displayName),
+                              style: const TextStyle(
+                                fontSize: 28,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                                letterSpacing: 0.5,
+                              ),
                             ),
-                          ],
-                        ),
-                        child: Builder(
-                          builder: (context) {
-                            final photo = _resolveEffectivePatientPhoto(patient);
-                            final initialsFallback = Center(
-                              child: Text(
-                                _getPatientInitials(displayName),
-                                style: const TextStyle(
-                                  fontSize: 28,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
-                                  letterSpacing: 0.5,
+                          );
+                          return Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              InkWell(
+                                key: const Key('profile_avatar_edit_button'),
+                                borderRadius: BorderRadius.circular(28),
+                                onTap: () => _showProfilePhotoOptionsSheet(context),
+                                child: Container(
+                                  width: 84,
+                                  height: 84,
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.gsNavy,
+                                    borderRadius: BorderRadius.circular(28),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: AppTheme.gsNavy.withValues(alpha: 0.18),
+                                        blurRadius: 12,
+                                        offset: const Offset(0, 4),
+                                      ),
+                                    ],
+                                  ),
+                                  child: (photo.bytes != null && photo.bytes!.isNotEmpty)
+                                      ? ClipRRect(
+                                          borderRadius: BorderRadius.circular(28),
+                                          child: Image.memory(
+                                            photo.bytes!,
+                                            width: 84,
+                                            height: 84,
+                                            fit: BoxFit.cover,
+                                            gaplessPlayback: true,
+                                            errorBuilder: (_, __, ___) => initialsFallback,
+                                          ),
+                                        )
+                                      : (photo.url != null && photo.url!.trim().isNotEmpty)
+                                          ? ClipRRect(
+                                              borderRadius: BorderRadius.circular(28),
+                                              child: GsCachedNetworkImage(
+                                                imageUrl: photo.url!,
+                                                width: 84,
+                                                height: 84,
+                                                fit: BoxFit.cover,
+                                                placeholder: initialsFallback,
+                                                errorWidget: initialsFallback,
+                                              ),
+                                            )
+                                          : initialsFallback,
                                 ),
                               ),
-                            );
-                            if (photo.bytes != null && photo.bytes!.isNotEmpty) {
-                              return ClipRRect(
-                                borderRadius: BorderRadius.circular(28),
-                                child: Image.memory(
-                                  photo.bytes!,
-                                  width: 84,
-                                  height: 84,
-                                  fit: BoxFit.cover,
-                                  gaplessPlayback: true,
-                                  errorBuilder: (_, __, ___) => initialsFallback,
+                              Positioned(
+                                right: -4,
+                                bottom: -4,
+                                child: InkWell(
+                                  key: const Key('profile_avatar_camera_badge'),
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: () => _showProfilePhotoOptionsSheet(context),
+                                  child: Container(
+                                    width: 30,
+                                    height: 30,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.12),
+                                          blurRadius: 6,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                    child: Icon(
+                                      hasPhoto ? Icons.edit_rounded : Icons.camera_alt_rounded,
+                                      size: 15,
+                                      color: AppTheme.gsNavy,
+                                    ),
+                                  ),
                                 ),
-                              );
-                            }
-                            if (photo.url != null &&
-                                photo.url!.trim().isNotEmpty) {
-                              return ClipRRect(
-                                borderRadius: BorderRadius.circular(28),
-                                child: GsCachedNetworkImage(
-                                  imageUrl: photo.url!,
-                                  width: 84,
-                                  height: 84,
-                                  fit: BoxFit.cover,
-                                  placeholder: initialsFallback,
-                                  errorWidget: initialsFallback,
-                                ),
-                              );
-                            }
-                            return initialsFallback;
-                          },
-                        ),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                       const SizedBox(height: 16),
 
@@ -9508,8 +9551,246 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     );
   }
 
+  Future<Uint8List?> _pickPatientProfileImage(ImageSource source) async {
+    if (PatientDashboardScreen.debugPickProfileImageOverride != null) {
+      return PatientDashboardScreen.debugPickProfileImageOverride!();
+    }
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(
+      source: source,
+      maxWidth: 512,
+      imageQuality: 80,
+    );
+    if (picked == null) return null;
+    final bytes = await picked.readAsBytes();
+    return bytes.isNotEmpty ? bytes : null;
+  }
+
+  Future<bool> _savePatientProfilePhotoChange(
+    BuildContext context, {
+    Uint8List? newPhotoBytes,
+    bool removePhoto = false,
+  }) async {
+    final patient = _patientService.currentPatient;
+    final messenger = ScaffoldMessenger.of(context);
+    final res = await _patientService.persistPatientProfile(
+      id: patient.id,
+      name: patient.name.trim().isNotEmpty ? patient.name.trim() : 'Patient',
+      email: patient.email,
+      phone: patient.phone,
+      age: _resolvePatientAge(patient),
+      gender: patient.hasValidGender ? patient.gender.trim() : '',
+      bloodGroup: _resolvePatientBloodGroup(patient),
+      emergencyContact: patient.emergencyContact,
+      address: patient.address,
+      city: patient.city,
+      pincode: patient.pincode,
+      state: patient.state,
+      languages: List<String>.from(patient.cleanLanguages),
+      photoBytes: removePhoto ? null : newPhotoBytes,
+      preserveExistingPhoto: !removePhoto && newPhotoBytes == null,
+      removePhoto: removePhoto,
+    );
+    if (!mounted) return res['success'] == true;
+    if (res['success'] == true) {
+      setState(() {});
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            removePhoto ? 'Profile photo removed.' : 'Profile photo updated.',
+          ),
+          backgroundColor: AppTheme.gsNavy,
+        ),
+      );
+      return true;
+    }
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          (res['message'] ?? 'Could not update profile photo. Please try again.').toString(),
+        ),
+        backgroundColor: AppTheme.gsRed,
+      ),
+    );
+    return false;
+  }
+
+  void _showProfilePhotoOptionsSheet(BuildContext context) {
+    final patient = _patientService.currentPatient;
+    final currentPhoto = _resolveEffectivePatientPhoto(patient);
+    final hasPhoto = (currentPhoto.bytes != null && currentPhoto.bytes!.isNotEmpty) ||
+        (currentPhoto.url != null && currentPhoto.url!.trim().isNotEmpty);
+    bool isUpdating = false;
+
+    showModalBottomSheet(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final messenger = ScaffoldMessenger.of(context);
+            Future<void> handlePick(ImageSource source) async {
+              try {
+                final bytes = await _pickPatientProfileImage(source);
+                if (bytes == null || bytes.isEmpty) return;
+                if (bytes.length > 5 * 1024 * 1024) {
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text('Profile photo exceeds the 5 MB limit.'),
+                      backgroundColor: AppTheme.gsRed,
+                    ),
+                  );
+                  return;
+                }
+                if (!ctx.mounted) return;
+                setSheetState(() => isUpdating = true);
+                if (!context.mounted) return;
+                final ok = await _savePatientProfilePhotoChange(
+                  context,
+                  newPhotoBytes: bytes,
+                );
+                if (sheetCtx.mounted && ok) {
+                  Navigator.of(sheetCtx).pop();
+                } else if (ctx.mounted) {
+                  setSheetState(() => isUpdating = false);
+                }
+              } catch (e) {
+                if (ctx.mounted) {
+                  setSheetState(() => isUpdating = false);
+                }
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text('Unable to select photo: $e'),
+                    backgroundColor: AppTheme.gsRed,
+                  ),
+                );
+              }
+            }
+
+            Future<void> handleDelete() async {
+              final confirmed = await showDialog<bool>(
+                context: ctx,
+                builder: (dlgCtx) => AlertDialog(
+                  title: const Text('Remove Profile Photo?'),
+                  content: const Text(
+                    'Your profile picture will be removed and replaced with your initials.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(dlgCtx).pop(false),
+                      child: const Text('Cancel'),
+                    ),
+                    ElevatedButton(
+                      key: const Key('confirm_remove_profile_photo_btn'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.gsRed,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () => Navigator.of(dlgCtx).pop(true),
+                      child: const Text('Remove'),
+                    ),
+                  ],
+                ),
+              );
+              if (confirmed != true || !ctx.mounted) return;
+              setSheetState(() => isUpdating = true);
+              if (!context.mounted) return;
+              final ok = await _savePatientProfilePhotoChange(
+                context,
+                removePhoto: true,
+              );
+              if (sheetCtx.mounted && ok) {
+                Navigator.of(sheetCtx).pop();
+              } else if (ctx.mounted) {
+                setSheetState(() => isUpdating = false);
+              }
+            }
+
+            return Container(
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                16,
+                20,
+                responsiveSheetBottomPadding(ctx, extra: 20),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Profile Photo',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.textDark,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: isUpdating ? null : () => Navigator.of(sheetCtx).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (isUpdating)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: CircularProgressIndicator(color: AppTheme.gsNavy),
+                      ),
+                    )
+                  else ...[
+                    ListTile(
+                      key: const Key('profile_photo_option_gallery'),
+                      leading: const Icon(Icons.photo_library_outlined, color: AppTheme.gsNavy),
+                      title: Text(hasPhoto ? 'Change Photo from Gallery' : 'Upload Photo from Gallery'),
+                      onTap: () => handlePick(ImageSource.gallery),
+                    ),
+                    if (!kIsWeb)
+                      ListTile(
+                        key: const Key('profile_photo_option_camera'),
+                        leading: const Icon(Icons.camera_alt_outlined, color: AppTheme.gsNavy),
+                        title: const Text('Take a Photo'),
+                        onTap: () => handlePick(ImageSource.camera),
+                      ),
+                    if (hasPhoto)
+                      ListTile(
+                        key: const Key('profile_photo_option_remove'),
+                        leading: const Icon(Icons.delete_outline_rounded, color: AppTheme.gsRed),
+                        title: const Text(
+                          'Remove Photo',
+                          style: TextStyle(
+                            color: AppTheme.gsRed,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onTap: handleDelete,
+                      ),
+                  ],
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   void _showEditPatientProfileSheet(BuildContext context) {
     final patient = _patientService.currentPatient;
+    final initialPhoto = _resolveEffectivePatientPhoto(patient);
+    Uint8List? pendingPhotoBytes;
+    bool pendingRemovePhoto = false;
     final nameCtrl = TextEditingController(
       text: patient.name.trim() == 'Patient' ? '' : patient.name.trim(),
     );
@@ -9590,6 +9871,155 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         ],
                       ),
                       const Divider(height: 24, color: Color(0xFFE2E8F0)),
+                      // Profile Photo Preview + Upload / Modify / Remove
+                      Builder(
+                        builder: (ctx) {
+                          final previewBytes = pendingRemovePhoto
+                              ? null
+                              : (pendingPhotoBytes ?? initialPhoto.bytes);
+                          final previewUrl = (pendingRemovePhoto || pendingPhotoBytes != null)
+                              ? null
+                              : initialPhoto.url;
+                          final hasPreviewPhoto =
+                              (previewBytes != null && previewBytes.isNotEmpty) ||
+                                  (previewUrl != null && previewUrl.trim().isNotEmpty);
+                          final previewInitials = Center(
+                            child: Text(
+                              _getPatientInitials(
+                                nameCtrl.text.trim().isNotEmpty ? nameCtrl.text.trim() : patient.name,
+                              ),
+                              style: const TextStyle(
+                                fontSize: 24,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
+                          );
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 64,
+                                  height: 64,
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.gsNavy,
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: (previewBytes != null && previewBytes.isNotEmpty)
+                                      ? ClipRRect(
+                                          borderRadius: BorderRadius.circular(20),
+                                          child: Image.memory(
+                                            previewBytes,
+                                            width: 64,
+                                            height: 64,
+                                            fit: BoxFit.cover,
+                                            gaplessPlayback: true,
+                                            errorBuilder: (_, __, ___) => previewInitials,
+                                          ),
+                                        )
+                                      : (previewUrl != null && previewUrl.trim().isNotEmpty)
+                                          ? ClipRRect(
+                                              borderRadius: BorderRadius.circular(20),
+                                              child: GsCachedNetworkImage(
+                                                imageUrl: previewUrl,
+                                                width: 64,
+                                                height: 64,
+                                                fit: BoxFit.cover,
+                                                placeholder: previewInitials,
+                                                errorWidget: previewInitials,
+                                              ),
+                                            )
+                                          : previewInitials,
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Profile Photo',
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppTheme.textDark,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 6,
+                                        children: [
+                                          OutlinedButton.icon(
+                                            key: const Key('edit_profile_change_photo_button'),
+                                            onPressed: isSavingProfile
+                                                ? null
+                                                : () async {
+                                                    try {
+                                                      final bytes = await _pickPatientProfileImage(ImageSource.gallery);
+                                                      if (bytes == null || bytes.isEmpty) return;
+                                                      if (bytes.length > 5 * 1024 * 1024) {
+                                                        setModalState(() {
+                                                          errorMsg = 'Profile photo exceeds the 5 MB limit.';
+                                                        });
+                                                        return;
+                                                      }
+                                                      setModalState(() {
+                                                        pendingPhotoBytes = bytes;
+                                                        pendingRemovePhoto = false;
+                                                        errorMsg = null;
+                                                      });
+                                                    } catch (e) {
+                                                      setModalState(() {
+                                                        errorMsg = 'Unable to select photo: $e';
+                                                      });
+                                                    }
+                                                  },
+                                            icon: Icon(
+                                              hasPreviewPhoto ? Icons.edit_outlined : Icons.add_a_photo_outlined,
+                                              size: 15,
+                                            ),
+                                            label: Text(hasPreviewPhoto ? 'Change' : 'Upload'),
+                                            style: OutlinedButton.styleFrom(
+                                              foregroundColor: AppTheme.gsNavy,
+                                              side: const BorderSide(color: AppTheme.gsNavy),
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                              minimumSize: const Size(0, 32),
+                                              textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                            ),
+                                          ),
+                                          if (hasPreviewPhoto)
+                                            OutlinedButton.icon(
+                                              key: const Key('edit_profile_remove_photo_button'),
+                                              onPressed: isSavingProfile
+                                                  ? null
+                                                  : () {
+                                                      setModalState(() {
+                                                        pendingPhotoBytes = null;
+                                                        pendingRemovePhoto = true;
+                                                        errorMsg = null;
+                                                      });
+                                                    },
+                                              icon: const Icon(Icons.delete_outline_rounded, size: 15),
+                                              label: const Text('Remove'),
+                                              style: OutlinedButton.styleFrom(
+                                                foregroundColor: AppTheme.gsRed,
+                                                side: const BorderSide(color: AppTheme.gsRed),
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                minimumSize: const Size(0, 32),
+                                                textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                       if (errorMsg != null) ...[
                         Container(
                           padding: const EdgeInsets.all(10),
@@ -9798,7 +10228,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                   pincode: pincodeCtrl.text.trim(),
                                   state: patient.state,
                                   languages: List<String>.from(selectedEditLanguages),
-                                  photoBytes: patient.photoBytes,
+                                  photoBytes: pendingRemovePhoto ? null : pendingPhotoBytes,
+                                  preserveExistingPhoto: !pendingRemovePhoto && pendingPhotoBytes == null,
+                                  removePhoto: pendingRemovePhoto,
                                 );
                                 if (res['success'] != true) {
                                   if (ctx.mounted) {
