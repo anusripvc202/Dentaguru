@@ -6081,11 +6081,13 @@ class ApiService {
     }
   }
 
-  /// Clinic Manager: Update own editable profile fields (name, phone, location) via authenticated Express API
+  /// Clinic Manager: Update own editable profile fields (name, phone, location, profilePhoto) via authenticated Express API
   Future<Map<String, dynamic>> updateClinicManagerProfile({
     required String name,
     required String phone,
     required String location,
+    String? profilePhoto,
+    bool removeProfilePhoto = false,
   }) async {
     try {
       final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/auth/clinic/profile'));
@@ -6096,6 +6098,10 @@ class ApiService {
           'name': name.trim(),
           'phone': phone.trim(),
           'location': location.trim(),
+          if (removeProfilePhoto) 'removeProfilePhoto': true,
+          if (removeProfilePhoto) 'profilePhoto': '',
+          if (!removeProfilePhoto && profilePhoto != null && profilePhoto.trim().isNotEmpty)
+            'profilePhoto': profilePhoto.trim(),
         }),
       ).timeout(const Duration(seconds: 35));
       final decoded = jsonDecode(response.body);

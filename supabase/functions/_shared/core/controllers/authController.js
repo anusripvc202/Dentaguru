@@ -5325,6 +5325,30 @@ async function updateRestrictedSelfProfile(req, res, { allowedRoles, roleLabel, 
         const nextLocation = rawLocation !== undefined
             ? String(rawLocation || '').trim()
             : String(existingUser.city || existingMeta.location || existingMeta.city || '').trim();
+        const shouldRemovePhoto = body.removeProfilePhoto === true ||
+            String(body.removeProfilePhoto || '').trim().toLowerCase() === 'true';
+        const existingPhotoUrl = String(existingUser.biometric_token || existingMeta.profilePhoto || '').trim();
+        const incomingPhoto = body.profilePhoto !== undefined && body.profilePhoto !== null
+            ? String(body.profilePhoto).trim()
+            : '';
+        let resolvedIncomingPhoto = '';
+        if (!shouldRemovePhoto && incomingPhoto.length > 0 && incomingPhoto.toLowerCase() !== 'null') {
+            const photoResolution = await resolveAndUploadProfilePhoto(incomingPhoto, {
+                roleFolder: 'avatars',
+                storageService: supabaseStorageService
+            });
+            if (!photoResolution.ok) {
+                return res.status(photoResolution.status || 400).json({
+                    success: false,
+                    code: photoResolution.code || 'PROFILE_IMAGE_ERROR',
+                    message: photoResolution.message || 'Failed to process profile image.'
+                });
+            }
+            resolvedIncomingPhoto = String(photoResolution.photoUrl || incomingPhoto).trim();
+        }
+        const nextPhoto = shouldRemovePhoto
+            ? ''
+            : (resolvedIncomingPhoto.length > 0 ? resolvedIncomingPhoto : existingPhotoUrl);
 
         if (!nextName || nextName.length < 2 || nextName.length > 120) {
             return res.status(400).json({
@@ -5354,8 +5378,12 @@ async function updateRestrictedSelfProfile(req, res, { allowedRoles, roleLabel, 
             phone: nextPhone,
             location: nextLocation,
             city: nextLocation,
-            ...(includeManagerMeta ? { managerName: nextName } : {})
+            ...(includeManagerMeta ? { managerName: nextName } : {}),
+            ...(nextPhoto ? { profilePhoto: nextPhoto } : {})
         };
+        if (shouldRemovePhoto) {
+            delete nextMeta.profilePhoto;
+        }
 
         // Strictly allowlisted database columns only — NEVER writes role, permissions, or status
         const updatePayload = {
@@ -5364,6 +5392,11 @@ async function updateRestrictedSelfProfile(req, res, { allowedRoles, roleLabel, 
             city: nextLocation,
             device_token: JSON.stringify(nextMeta)
         };
+        if (shouldRemovePhoto) {
+            updatePayload.biometric_token = null;
+        } else if (nextPhoto.length > 0) {
+            updatePayload.biometric_token = nextPhoto;
+        }
 
         const updatedUser = await User.findByIdAndUpdate(existingUser.id, updatePayload);
         if (!updatedUser) {
@@ -5371,6 +5404,22 @@ async function updateRestrictedSelfProfile(req, res, { allowedRoles, roleLabel, 
                 success: false,
                 message: `Failed to persist ${roleLabel.toLowerCase()} profile changes.`
             });
+        }
+
+        // Best-effort cleanup of replaced/deleted avatar stored in dentaguru-storage for this user
+        const storageRemovedUrl = (shouldRemovePhoto || (resolvedIncomingPhoto && resolvedIncomingPhoto !== existingPhotoUrl))
+            ? existingPhotoUrl
+            : '';
+        if (storageRemovedUrl && storageRemovedUrl.includes('/dentaguru-storage/')) {
+            try {
+                const marker = '/dentaguru-storage/';
+                const rawPath = storageRemovedUrl.split(marker)[1]?.split('?')[0] || '';
+                const decodedPath = decodeURIComponent(rawPath).replace(/^\/+/, '');
+                const safeUserId = String(existingUser.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+                if (decodedPath && safeUserId && (decodedPath.startsWith(`avatars/${safeUserId}/`) || decodedPath.startsWith(`patients/${safeUserId}/`))) {
+                    await supabaseStorageService.deleteFile(decodedPath, 'dentaguru-storage').catch(() => { });
+                }
+            } catch (_) { }
         }
 
         // Best-effort sync of safe display metadata to Supabase Auth
@@ -5398,7 +5447,7 @@ async function updateRestrictedSelfProfile(req, res, { allowedRoles, roleLabel, 
                 status: updatedUser.status || existingUser.status || 'ACTIVE',
                 city: updatedUser.city || nextLocation,
                 location: nextLocation,
-                profilePhoto: updatedUser.biometric_token || existingUser.biometric_token || nextMeta.profilePhoto || null,
+                profilePhoto: shouldRemovePhoto ? null : (updatedUser.biometric_token || nextPhoto || null),
                 ...(includeManagerMeta ? { managerName: updatedUser.name || nextName } : {})
             }
         });
