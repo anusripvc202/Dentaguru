@@ -5,12 +5,14 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:dentaguru/core/routes/app_router.dart';
 import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/core/services/session_service.dart';
 import 'package:dentaguru/core/theme/app_theme.dart';
 import 'package:dentaguru/features/patient/presentation/screens/patient_dashboard.dart';
 import 'package:dentaguru/features/patient/presentation/screens/patient_profile_completion_screen.dart';
+import 'package:dentaguru/features/patient/presentation/widgets/book_visit_flow_dialog.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -209,9 +211,39 @@ void main() {
     await pumpFrames(tester);
     expect(find.byType(PatientProfileCompletionScreen), findsNothing);
 
+    // Tapping Book Consultation FAB on Visits tab opens BookVisitFlowDialog directly (not registration/profile completion)
+    await tester.tap(find.text('Book Consultation'));
+    await pumpFrames(tester);
+    expect(find.byType(BookVisitFlowDialog), findsOneWidget);
+    expect(find.byType(PatientProfileCompletionScreen), findsNothing);
+
+    // Close booking dialog, then verify Locker tab opens directly
+    final closeBtn = find.byIcon(Icons.close_rounded);
+    if (closeBtn.evaluate().isNotEmpty) {
+      await tester.tap(closeBtn.first);
+      await pumpFrames(tester);
+    }
+
     // Tapping Locker tab opens Health Locker directly instead of forcing PatientProfileCompletionScreen
     await tester.tap(find.text('Locker').first);
     await pumpFrames(tester);
     expect(find.byType(PatientProfileCompletionScreen), findsNothing);
+  });
+
+  test('Unauthenticated access to /patient redirects to /login', () {
+    expect(
+      evaluateRouteRedirect(
+        path: '/patient',
+        session: null,
+      ),
+      equals('/login'),
+    );
+    expect(
+      evaluateRouteRedirect(
+        path: '/patient/find-doctors',
+        session: null,
+      ),
+      equals('/login'),
+    );
   });
 }

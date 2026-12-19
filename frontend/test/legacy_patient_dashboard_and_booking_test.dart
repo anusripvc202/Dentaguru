@@ -777,6 +777,10 @@ void main() {
         expect(find.text('Dr. Anuja'), findsOneWidget);
         expect(find.text('Dr. Arun'), findsOneWidget);
         expect(find.text('Dr. Emmanuel'), findsOneWidget);
+        // Consultation fee and available consultation mode badges render on doctor cards
+        expect(find.text('₹600'), findsWidgets);
+        expect(find.text('Online'), findsWidgets);
+        expect(find.text('In-Person'), findsWidgets);
 
         final searchField =
             find.byKey(const Key('book_consultation_doctor_search_field'));

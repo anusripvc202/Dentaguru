@@ -487,8 +487,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
 
   /// Ensures Patients complete required profile fields (image, pincode, age, gender)
   /// before opening any service or service-related action, then continues to the selected service.
-  /// Existing patients who already have historical records can open read-only history tabs
-  /// (My Visits, Health Locker, Referrals) immediately while still completing profile on new bookings.
+  /// Existing patients who already have historical records can open history tabs
+  /// (My Visits, Health Locker, Referrals) and Book Consultation immediately without
+  /// being redirected to the profile completion form.
   Future<void> _guardServiceAccess(
     BuildContext context, {
     required String serviceTitle,
@@ -518,6 +519,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     _guardServiceAccess(
       context,
       serviceTitle: 'Book a Visit',
+      allowWithExistingHistory: true,
       onAllowed: () {
         final String preferredMode = (preselectedDoctor != null &&
                 !preselectedDoctor.inPersonConsultationEnabled &&
