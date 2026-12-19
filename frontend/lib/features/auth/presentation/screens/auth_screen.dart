@@ -99,6 +99,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   Timer? _resendTimer;
   int _resendCountdown = 30;
   bool _canResendOtp = false;
+  String? _loginOtpCooldownPhone;
   final _registerFormKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _emailController = TextEditingController();
@@ -224,6 +225,9 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   String? _currentRegistrationOtp;
   String? _verifiedPhone;
   String? _verifiedEmail;
+  Timer? _regResendTimer;
+  int _regResendCountdown = 0;
+  String? _regOtpCooldownPhone;
 
   String _normalizePhone(String raw) {
     final digits = raw.trim().replaceAll(RegExp(r'[^0-9]'), '');
@@ -327,6 +331,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   @override
   void dispose() {
     _resendTimer?.cancel();
+    _regResendTimer?.cancel();
     _phoneController.removeListener(_onContactDetailsChanged);
     _personalPhoneController.removeListener(_onDoctorPersonalPhoneChanged);
     _emailController.removeListener(_onContactDetailsChanged);
@@ -449,6 +454,63 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       return '${d.substring(0, 5)} *****';
     }
     return d;
+  }
+
+  int _extractOtpCooldownSeconds(Map<String, dynamic> res, String message) {
+    final raw = res['remainingSeconds'] ??
+        res['retryAfterSeconds'] ??
+        res['cooldownSeconds'] ??
+        res['waitSeconds'];
+    if (raw is num && raw > 0) return raw.ceil();
+    if (raw is String) {
+      final parsed = num.tryParse(raw.trim());
+      if (parsed != null && parsed > 0) return parsed.ceil();
+    }
+    final secMatch = RegExp(r'wait\s+(\d+)\s+second', caseSensitive: false).firstMatch(message);
+    if (secMatch != null) {
+      final s = int.tryParse(secMatch.group(1) ?? '');
+      if (s != null && s > 0) return s;
+    }
+    final minMatch = RegExp(r'wait\s+(\d+)\s+minute', caseSensitive: false).firstMatch(message);
+    if (minMatch != null) {
+      final m = int.tryParse(minMatch.group(1) ?? '');
+      if (m != null && m > 0) return m * 60;
+    }
+    return 0;
+  }
+
+  String _formatOtpCooldown(int seconds) {
+    if (seconds <= 0) return '0s';
+    if (seconds < 60) return '${seconds}s';
+    final mins = seconds ~/ 60;
+    final remSecs = seconds % 60;
+    return '$mins:${remSecs.toString().padLeft(2, '0')}';
+  }
+
+  void _startRegResendTimer(int seconds, {String? phone}) {
+    if (seconds <= 0) return;
+    _regResendTimer?.cancel();
+    setState(() {
+      _regResendCountdown = seconds;
+      if (phone != null && phone.isNotEmpty) {
+        _regOtpCooldownPhone = phone;
+      }
+    });
+    _regResendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_regResendCountdown > 1) {
+        setState(() => _regResendCountdown--);
+      } else {
+        timer.cancel();
+        setState(() {
+          _regResendCountdown = 0;
+          _regOtpCooldownPhone = null;
+        });
+      }
+    });
   }
 
   void _startResendTimer({int? durationSeconds}) {
@@ -667,6 +729,23 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       return;
     }
 
+    if (_resendCountdown > 0 &&
+        !_canResendOtp &&
+        _loginOtpCooldownPhone == normalized) {
+      setState(() {
+        _loginOtpErrorMessage =
+            'Please wait ${_formatOtpCooldown(_resendCountdown)} before requesting another OTP.';
+      });
+      return;
+    }
+
+    if (_loginOtpCooldownPhone != null && _loginOtpCooldownPhone != normalized) {
+      _resendTimer?.cancel();
+      _resendCountdown = 0;
+      _canResendOtp = true;
+      _loginOtpCooldownPhone = null;
+    }
+
     setState(() {
       _isSendingLoginCode = true;
       _loginOtpErrorMessage = null;
@@ -721,8 +800,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
 
         final bool isAuthorizedAdminMatch = res['isAdmin'] == true;
         final bool isAuthorizedSubAdminMatch = res['isSubAdmin'] == true;
-        final bool canShowOnScreenOtp = ApiConstants.allowOnScreenOtpDisplay &&
-            res['deliveryMode'] == 'on_screen';
+        final bool canShowOnScreenOtp = ApiConstants.shouldDisplayOnScreenOtp(res);
         final String? returnedOtp = canShowOnScreenOtp ? res['otp']?.toString().trim() : null;
         setState(() {
           _isSendingLoginCode = false;
@@ -732,6 +810,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           _resendDurationSeconds = isMsg91WidgetMode ? resolvedResendSeconds : 30;
           _isLoginOtpExpired = false;
           _isLoginOtpSent = true;
+          _loginOtpCooldownPhone = normalized;
           _currentLoginOtp = (returnedOtp != null && RegExp(r'^\d{6}$').hasMatch(returnedOtp))
               ? returnedOtp
               : null;
@@ -772,13 +851,29 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           ),
         );
       } else {
-        setState(() => _isSendingLoginCode = false);
+        final String errMsg =
+            (res['message'] ?? 'Failed to send OTP SMS. Please check your mobile number.')
+                .toString();
+        final int waitSec = _extractOtpCooldownSeconds(res, errMsg);
+        final bool isRateLimited =
+            res['status'] == 429 ||
+            res['reason'] == 'RATE_LIMIT' ||
+            res['reason'] == 'COOLDOWN' ||
+            waitSec > 0;
+        setState(() {
+          _isSendingLoginCode = false;
+          _loginOtpErrorMessage = errMsg;
+        });
+        if (isRateLimited && waitSec > 0) {
+          _loginOtpCooldownPhone = normalized;
+          _startResendTimer(durationSeconds: waitSec);
+        }
         final bool isRetryable = res['retryable'] == true;
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              content: Text(res['message'] ?? 'Failed to send OTP SMS. Please check your mobile number.'),
+              content: Text(errMsg),
               backgroundColor: const Color(0xFFFE3434),
               duration: Duration(seconds: isRetryable ? 8 : 5),
               action: isRetryable
@@ -1299,6 +1394,10 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           final String loginGender = cleanVal(userData['gender'] ?? dbProfileMeta['gender'] ?? cachedMap['gender'] ?? authMeta['gender']);
           final String loginPincode = cleanVal(userData['pincode'] ?? dbProfileMeta['pincode'] ?? cachedMap['pincode'] ?? authMeta['pincode']);
           final String loginCity = cleanVal(userData['city'] ?? dbProfileMeta['city'] ?? cachedMap['city'] ?? authMeta['city']);
+          final String loginState = cleanVal(userData['state'] ?? dbProfileMeta['state'] ?? cachedMap['state'] ?? authMeta['state']);
+          final String loginAddress = cleanVal(userData['address'] ?? dbProfileMeta['address'] ?? cachedMap['address'] ?? authMeta['address']);
+          final String loginDistrict = cleanVal(userData['district'] ?? dbProfileMeta['district'] ?? cachedMap['district'] ?? authMeta['district']);
+          final String loginDistrictId = cleanVal(userData['districtId'] ?? userData['district_id'] ?? dbProfileMeta['districtId'] ?? cachedMap['districtId'] ?? authMeta['districtId']);
           final String loginBloodGroup = cleanVal(userData['bloodGroup'] ?? userData['blood_group'] ?? dbProfileMeta['bloodGroup'] ?? cachedMap['bloodGroup'] ?? authMeta['bloodGroup']);
           final String loginEmergency = cleanVal(userData['emergencyContact'] ?? userData['emergency_contact'] ?? dbProfileMeta['emergencyContact'] ?? cachedMap['emergencyContact'] ?? authMeta['emergencyContact'] ?? userPhone);
           final List<String> loginLanguages = (() {
@@ -1336,10 +1435,14 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             phone: userPhone,
             age: loginAge,
             gender: loginGender,
-            bloodGroup: loginBloodGroup.isNotEmpty ? loginBloodGroup : 'O Positive (O+)',
+            bloodGroup: loginBloodGroup,
             emergencyContact: loginEmergency.isNotEmpty ? loginEmergency : userPhone,
+            address: loginAddress,
             city: loginCity,
             pincode: loginPincode,
+            state: loginState,
+            district: loginDistrict,
+            districtId: loginDistrictId,
             languages: loginLanguages,
             photoBytes: effectivePhotoBytes,
             profileImageUrl: effectiveImageUrl,
@@ -1370,7 +1473,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               'gender': loginGender,
               'pincode': loginPincode,
               'city': loginCity,
-              'bloodGroup': loginBloodGroup.isNotEmpty ? loginBloodGroup : 'O Positive (O+)',
+              if (loginState.isNotEmpty) 'state': loginState,
+              if (loginAddress.isNotEmpty) 'address': loginAddress,
+              if (loginDistrict.isNotEmpty) 'district': loginDistrict,
+              if (loginDistrictId.isNotEmpty) 'districtId': loginDistrictId,
+              if (loginBloodGroup.isNotEmpty) 'bloodGroup': loginBloodGroup,
               'emergencyContact': loginEmergency.isNotEmpty ? loginEmergency : userPhone,
               'languages': loginLanguages,
               'preferredLanguage': loginPrefLang,
@@ -1381,9 +1488,14 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           PatientProblemService().syncAllDataFromApi();
           if (!mounted) return;
           setState(() => _isLoggingIn = false);
+          final bool isFreshNewPatient = res['data']?['isNewPatient'] == true || res['isNewUser'] == true;
+          final String cleanDisplayName = cleanVal(userData['name']);
+          final String welcomeText = cleanDisplayName.isNotEmpty && cleanDisplayName.toLowerCase() != 'patient'
+              ? '🎉 Welcome back, $cleanDisplayName!'
+              : (isFreshNewPatient ? '🎉 Welcome to GS HEALTH!' : '🎉 Welcome back!');
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('🎉 Welcome${cleanVal(userData['name']).isNotEmpty && cleanVal(userData['name']).toLowerCase() != 'patient' ? ' back, ${userData['name']}' : ' to GS HEALTH'}!'),
+              content: Text(welcomeText),
               backgroundColor: AppTheme.gsNavy,
             ),
           );
@@ -2138,6 +2250,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   }
 
   Future<void> _handleSendOtp() async {
+    if (_isSendingOtp) return;
     final rawPhone = _phoneController.text.trim();
     final phone = _normalizePhone(rawPhone);
     final email = _emailController.text.trim();
@@ -2155,6 +2268,20 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
       return;
     }
 
+    if (_regResendCountdown > 0 && _regOtpCooldownPhone == phone) {
+      setState(() {
+        _otpErrorMessage =
+            'Please wait ${_formatOtpCooldown(_regResendCountdown)} before requesting another OTP.';
+      });
+      return;
+    }
+
+    if (_regOtpCooldownPhone != null && _regOtpCooldownPhone != phone) {
+      _regResendTimer?.cancel();
+      _regResendCountdown = 0;
+      _regOtpCooldownPhone = null;
+    }
+
     setState(() {
       _isSendingOtp = true;
       _isOtpVerified = false;
@@ -2166,14 +2293,17 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     bool sendSuccess = false;
     String successMsg = '';
     String? receivedOtp;
+    int cooldownSeconds = 0;
 
     // 1. Mobile Phone SMS OTP via Backend SMS Gateway & Supabase (or MSG91 widget / testing-only on-screen mode)
+    bool isBackendOnScreenMode = false;
+    bool isMsg91Mode = false;
     if (phone.isNotEmpty) {
       final backendRes = await ApiService().requestOtp(phone: phone, email: email);
       sendSuccess = backendRes['success'] == true;
 
       if (sendSuccess) {
-        final bool isMsg91Mode = backendRes['deliveryMode'] == 'msg91_widget';
+        isMsg91Mode = backendRes['deliveryMode'] == 'msg91_widget';
         if (isMsg91Mode) {
           final widgetSvc = Msg91OtpWidgetService();
           final wRes = await widgetSvc.sendOtp(phone);
@@ -2193,8 +2323,8 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           _usingMsg91RegWidget = false;
           _msg91RegReqId = null;
           _regOtpLength = 6;
-          final bool canShowOnScreenOtp = ApiConstants.allowOnScreenOtpDisplay &&
-              backendRes['deliveryMode'] == 'on_screen';
+          isBackendOnScreenMode = backendRes['deliveryMode'] == 'on_screen';
+          final bool canShowOnScreenOtp = ApiConstants.shouldDisplayOnScreenOtp(backendRes);
           final rawCode = canShowOnScreenOtp ? backendRes['otp']?.toString().trim() : null;
           if (rawCode != null && RegExp(r'^\d{6}$').hasMatch(rawCode)) {
             receivedOtp = rawCode;
@@ -2205,20 +2335,44 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         }
       } else {
         _otpErrorMessage = backendRes['message']?.toString() ?? 'Failed to send OTP SMS. Please check your mobile number.';
+        cooldownSeconds = _extractOtpCooldownSeconds(backendRes, _otpErrorMessage!);
+        if (cooldownSeconds == 0 && backendRes['status'] == 429) {
+          cooldownSeconds = 60;
+        }
       }
     }
 
-    // 2. Email OTP via Supabase Auth & Supabase Email Service
-    if (email.isNotEmpty) {
-      if (sendSuccess) {
-        SupabaseService().sendEmailOtp(email);
-      } else {
-        final supabaseRes = await SupabaseService().sendEmailOtp(email);
-        final emailSent = supabaseRes['success'] == true;
-        sendSuccess = sendSuccess || emailSent;
-        if (emailSent && successMsg.isEmpty) {
-          successMsg = 'OTP sent to your email address.';
+    // 2. Email OTP via Supabase Auth & Resend (ONLY when NOT in on_screen testing mode and when phone OTP wasn't explicitly rejected)
+    if (email.isNotEmpty && !isBackendOnScreenMode && (phone.isEmpty || sendSuccess)) {
+      if (phone.isEmpty) {
+        final backendEmailRes = await ApiService().requestOtp(phone: '', email: email);
+        if (backendEmailRes['success'] == true &&
+            backendEmailRes['deliveryMode'] == 'on_screen') {
+          isBackendOnScreenMode = true;
+          sendSuccess = true;
+          if (ApiConstants.shouldDisplayOnScreenOtp(backendEmailRes)) {
+            final rawCode = backendEmailRes['otp']?.toString().trim();
+            if (rawCode != null && RegExp(r'^\d{6}$').hasMatch(rawCode)) {
+              receivedOtp = rawCode;
+            }
+          }
+          successMsg = receivedOtp != null
+              ? 'Test verification code: $receivedOtp'
+              : (backendEmailRes['message']?.toString() ?? 'Verification code ready.');
+        } else if (backendEmailRes['success'] != true &&
+            backendEmailRes['status'] == 403) {
+          _otpErrorMessage = backendEmailRes['message']?.toString() ??
+              'On-screen testing OTP is restricted to authorized test accounts.';
+        } else {
+          final supabaseRes = await SupabaseService().sendEmailOtp(email, isOnScreenTesting: false);
+          final emailSent = supabaseRes['success'] == true;
+          sendSuccess = sendSuccess || emailSent;
+          if (emailSent && successMsg.isEmpty) {
+            successMsg = 'OTP sent to your email address.';
+          }
         }
+      } else if (!ApiConstants.allowOnScreenOtpDisplay || !SupabaseService.activeOnScreenTestingMode) {
+        SupabaseService().sendEmailOtp(email, isOnScreenTesting: false);
       }
     }
 
@@ -2231,6 +2385,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         _otpController.clear();
       }
     });
+    if (sendSuccess) {
+      _startRegResendTimer(30, phone: phone);
+    } else if (cooldownSeconds > 0 && phone.isNotEmpty) {
+      _startRegResendTimer(cooldownSeconds, phone: phone);
+    }
 
     if (sendSuccess) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2467,7 +2626,12 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                       )
                     : const Icon(Icons.send_to_mobile_rounded, size: 16),
                 label: Text(
-                  _isSendingOtp ? 'Sending OTP...' : 'Send verification code',
+                  _isSendingOtp
+                      ? 'Sending OTP...'
+                      : (_regResendCountdown > 0 &&
+                              _regOtpCooldownPhone == _normalizePhone(_phoneController.text.trim())
+                          ? 'Wait ${_formatOtpCooldown(_regResendCountdown)}'
+                          : 'Send verification code'),
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                 ),
                 style: ElevatedButton.styleFrom(
@@ -2476,7 +2640,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                   elevation: 0,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-                onPressed: _isSendingOtp ? null : _handleSendOtp,
+                onPressed: (_isSendingOtp ||
+                        (_regResendCountdown > 0 &&
+                            _regOtpCooldownPhone == _normalizePhone(_phoneController.text.trim())))
+                    ? null
+                    : _handleSendOtp,
               ),
             ),
             if (_otpErrorMessage != null) ...[
@@ -2612,18 +2780,27 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               ),
             ],
             const SizedBox(height: 6),
-            InkWell(
-              onTap: _handleSendOtp,
-              child: const Text(
-                'Resend verification code',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: AppTheme.gsNavy,
-                  fontWeight: FontWeight.w700,
-                  decoration: TextDecoration.underline,
-                ),
-              ),
-            ),
+            (_regResendCountdown > 0)
+                ? Text(
+                    'Resend code in ${_formatOtpCooldown(_regResendCountdown)}',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: Color(0xFF64748B),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  )
+                : InkWell(
+                    onTap: _isSendingOtp ? null : _handleSendOtp,
+                    child: Text(
+                      _isSendingOtp ? 'Sending...' : 'Resend verification code',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppTheme.gsNavy,
+                        fontWeight: FontWeight.w700,
+                        decoration: TextDecoration.underline,
+                      ),
+                    ),
+                  ),
           ] else ...[
             const Text(
               'Mobile verified. Tap Continue below to finish creating your account.',
@@ -2986,12 +3163,52 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             ),
             const SizedBox(height: 16),
 
+            if (_loginOtpErrorMessage != null) ...[
+              Container(
+                key: const Key('login_stage1_otp_error_banner'),
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0x14FE3434),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0x40FE3434)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline_rounded, color: Color(0xFFFE3434), size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        (_resendCountdown > 0 &&
+                                !_canResendOtp &&
+                                _loginOtpCooldownPhone == _normalizePhone(_loginEmailController.text.trim()))
+                            ? '${_loginOtpErrorMessage!} (Retry in ${_formatOtpCooldown(_resendCountdown)})'
+                            : _loginOtpErrorMessage!,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Color(0xFFFE3434),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
             // Primary "Send code" Button
             SizedBox(
               height: 52,
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: (_isLoggingIn || _isSendingLoginCode) ? null : _handleSendLoginCode,
+                key: const Key('login_send_code_button'),
+                onPressed: (_isLoggingIn ||
+                        _isSendingLoginCode ||
+                        (_resendCountdown > 0 &&
+                            !_canResendOtp &&
+                            _loginOtpCooldownPhone == _normalizePhone(_loginEmailController.text.trim())))
+                    ? null
+                    : _handleSendLoginCode,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.gsNavy,
                   foregroundColor: Colors.white,
@@ -3006,17 +3223,24 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                         width: 20,
                         child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.2),
                       )
-                    : const Row(
+                    : Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 18),
-                          SizedBox(width: 8),
-                          Text(
-                            'Send code',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                          const Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 18),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              (_resendCountdown > 0 &&
+                                      !_canResendOtp &&
+                                      _loginOtpCooldownPhone == _normalizePhone(_loginEmailController.text.trim()))
+                                  ? 'Wait ${_formatOtpCooldown(_resendCountdown)}'
+                                  : 'Send code',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ],
@@ -3135,7 +3359,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                 if (!_canResendOtp && !_isLoginOtpExpired)
                   Flexible(
                     child: Text(
-                      'Resend code in ${_resendCountdown}s',
+                      'Resend code in ${_formatOtpCooldown(_resendCountdown)}',
                       style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
                       overflow: TextOverflow.ellipsis,
                     ),

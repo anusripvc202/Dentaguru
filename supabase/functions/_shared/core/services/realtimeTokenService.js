@@ -30,10 +30,10 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  */
 function normalizeRealtimeAppRole(rawRole) {
     const r = String(rawRole || 'Patient').trim().toLowerCase();
-    if (r === 'sub-admin' || r === 'subadmin' || r === 'sub_admin') {
+    if (r === 'sub-admin' || r === 'subadmin' || r === 'sub_admin' || r === 'coordinator' || r === 'district_coordinator') {
         return 'SUB_ADMIN';
     }
-    if (r === 'admin' || r === 'primaryadmin' || r === 'primary_admin' || r === 'superadmin' || r === 'super_admin') {
+    if (r === 'admin' || r === 'primaryadmin' || r === 'primary_admin' || r === 'superadmin' || r === 'super_admin' || r === 'main_admin' || r === 'mainadmin') {
         return 'ADMIN';
     }
     if (r.includes('dentist') || r.includes('doctor')) {

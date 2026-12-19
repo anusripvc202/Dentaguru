@@ -19,8 +19,8 @@ import 'features/admin_web/admin_web_session_guard.dart';
 /// Key differences from mobile `lib/main.dart`:
 /// - Full-viewport responsive desktop & tablet canvas (NO 420px phone bezel).
 /// - Strict Admin / Sub-Admin-only routing via `adminWebRouter`.
-/// - Reuses existing Express APIs, JWT sessions, and Supabase Staging configuration
-///   without touching mobile workflows or exposing any `service_role` key.
+/// - Reuses Supabase Edge Functions, JWT sessions, and Supabase PostgreSQL/Realtime
+///   exclusively without any separate Express backend or `service_role` key.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 

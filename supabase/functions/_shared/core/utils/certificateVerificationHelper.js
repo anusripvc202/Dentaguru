@@ -50,7 +50,10 @@ function isAdminVerifier(req) {
         role === 'primaryadmin' ||
         role === 'primary_admin' ||
         role === 'sub-admin' ||
-        role === 'subadmin'
+        role === 'subadmin' ||
+        role === 'sub_admin' ||
+        role === 'coordinator' ||
+        role === 'district_coordinator'
     );
 }
 

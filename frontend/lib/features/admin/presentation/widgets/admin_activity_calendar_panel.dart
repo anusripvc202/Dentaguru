@@ -1259,7 +1259,14 @@ class _AdminActivityCalendarPanelState extends State<AdminActivityCalendarPanel>
             return _activityRowCard(
               key: Key('cal_other_${e['id']}'),
               onTap: entityType == 'patient' && entityId.isNotEmpty
-                  ? () => _openPatientDetails(patientId: entityId, patientName: (e['title'] ?? 'Patient').toString())
+                  ? () => _openPatientDetails(
+                        patientId: entityId,
+                        patientName: (e['patientName'] ??
+                                e['patient_name'] ??
+                                e['title'] ??
+                                'Patient')
+                            .toString(),
+                      )
                   : null,
               title: (e['title'] ?? 'Activity').toString(),
               subtitleLines: [

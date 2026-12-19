@@ -698,7 +698,7 @@ exports.getMyVerificationStatus = async (req, res) => {
         const callerId = String(req.user.id || '').trim();
         const roleLower = String(req.user.role || '').trim().toLowerCase();
 
-        if (roleLower === 'clinic' || roleLower === 'clinic_admin') {
+        if (roleLower === 'clinic' || roleLower === 'clinic_admin' || roleLower === 'clinic_manager') {
             const clinic = await Clinic.findOne({ user_id: callerId }).catch(() => null)
                 || await Clinic.findById(callerId).catch(() => null);
             if (!clinic) {

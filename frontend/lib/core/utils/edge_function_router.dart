@@ -1,6 +1,5 @@
 /// Routes GS Health API paths cleanly to their dedicated modular Supabase Edge Function
-/// (`/functions/v1/<module>/...`) when targeting Supabase Edge Functions, while leaving
-/// legacy Express `/api/v1` or unified `/functions/v1/api` URLs completely untouched.
+/// (`/functions/v1/<module>/...`), while keeping unified `/functions/v1/api` gateway URIs intact.
 class EdgeFunctionRouter {
   EdgeFunctionRouter._();
 
@@ -167,8 +166,6 @@ class EdgeFunctionRouter {
   ///   (`clinics` function strips `/clinics` and matches `/dentists`).
   /// - `https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1/api/dentists`
   ///   -> unchanged (unified `api` gateway).
-  /// - `https://dentaguru-backend-test.onrender.com/api/v1/dentists`
-  ///   -> unchanged (Express backend).
   static Uri rewriteUriForEdgeFunctions(Uri uri) {
     const marker = '/functions/v1';
     final path = uri.path;

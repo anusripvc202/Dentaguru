@@ -232,11 +232,11 @@ async function getAssociatedPatientDescriptorsForClinic(clinicOrUserId) {
             if (belongs) {
                 recordLink({
                     patientId: a.patient_id,
-                    phone: a.patient_phone || a.users?.phone,
+                    phone: a.patient_phone || a.patient?.phone || a.users?.phone,
                     source: 'clinic_appointment',
                     fallbackInfo: {
-                        name: a.patient_name || a.users?.name || '',
-                        city: a.users?.city || ''
+                        name: a.patient?.name || a.users?.name || a.patient_name || '',
+                        city: a.patient?.city || a.users?.city || ''
                     }
                 });
             }

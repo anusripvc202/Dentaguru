@@ -573,7 +573,11 @@ function buildDayDetail(datasets, selectedDate, { search = '', statusFilter = ''
     const allDayReferrals = datasets.referrals
         .filter((r) => toYmd(r.created_at || r.createdAt) === selectedDate)
         .map((r) => {
-            const pat = resolvePatient(r.patient_id, r.patient_name || r.friend_name, r.patient_phone || r.friend_phone);
+            const pat = resolvePatient(
+                r.referred_patient_id || r.referred_user_id || r.patient_id,
+                r.referred_patient_name || r.patient_name || r.friend_name,
+                r.referred_patient_mobile || r.patient_phone || r.friend_phone
+            );
             const doc = resolveDoctor(r.doctor_id || r.dentist_id || r.assigned_doctor_id, r.doctor_name || r.dentist_name);
             const referrerUser = userById.get(normalizeText(r.referred_by_id || r.referrer_id || r.created_by));
             const referredByName = normalizeText(r.referred_by_name || r.referrer_name || referrerUser?.name || 'System / User');

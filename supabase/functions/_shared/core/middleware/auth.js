@@ -31,7 +31,7 @@ const deviceSessionService = require('../services/deviceSessionService');
 const enforceActiveSubAdminStatus = (dbUser, tokenIssuedAtSec = null) => {
     if (!dbUser) return null;
     const roleLower = (dbUser.role || '').toString().trim().toLowerCase();
-    const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator';
+    const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator' || roleLower === 'district_coordinator';
     const effectiveStatus = (dbUser.status || 'ACTIVE').toString().trim().toUpperCase();
     if (isSubAdmin && (effectiveStatus === 'INACTIVE' || effectiveStatus === 'DEACTIVATED')) {
         return 'Access Denied: Your Coordinator account has been deactivated by the Main Admin. Please contact the administrator.';
@@ -683,8 +683,8 @@ const resolveCallerAccessContext = async (req) => {
     }
 
     const roleLower = String(user?.role || '').trim().toLowerCase();
-    const isMainAdmin = roleLower === 'admin' || roleLower === 'primaryadmin' || roleLower === 'primary_admin' || roleLower === 'superadmin' || roleLower === 'super_admin';
-    const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator';
+    const isMainAdmin = roleLower === 'admin' || roleLower === 'main_admin' || roleLower === 'mainadmin' || roleLower === 'primaryadmin' || roleLower === 'primary_admin' || roleLower === 'superadmin' || roleLower === 'super_admin';
+    const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator' || roleLower === 'district_coordinator';
 
     let assignedDistricts = [];
     const assignedDistrictIds = new Set();
@@ -725,7 +725,7 @@ const enforceDistrictAccess = async (req, res, next) => {
     }
 
     const roleLower = (req.user.role || '').toLowerCase();
-    const isMainAdmin = roleLower === 'admin' || roleLower === 'primaryadmin' || roleLower === 'primary_admin' || roleLower === 'superadmin' || roleLower === 'super_admin';
+    const isMainAdmin = roleLower === 'admin' || roleLower === 'main_admin' || roleLower === 'mainadmin' || roleLower === 'primaryadmin' || roleLower === 'primary_admin' || roleLower === 'superadmin' || roleLower === 'super_admin';
 
     if (isMainAdmin) {
         req.assignedDistricts = [];
@@ -734,7 +734,7 @@ const enforceDistrictAccess = async (req, res, next) => {
         return next();
     }
 
-    const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator';
+    const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator' || roleLower === 'district_coordinator';
     if (!isSubAdmin) {
         return res.status(403).json({ success: false, message: 'Unauthorized role.' });
     }

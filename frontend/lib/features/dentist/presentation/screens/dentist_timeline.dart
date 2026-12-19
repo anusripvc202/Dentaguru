@@ -3182,11 +3182,26 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     required String time,
     PatientConsultationRequest? nextAppointment,
   }) {
-    final patientName = (req.patientName.contains('-') && req.patientName.length > 20)
-        ? (_patientService.currentPatient.name.isNotEmpty ? _patientService.currentPatient.name : 'Patient')
-        : req.patientName;
-
     final reqPid = (req.patientId ?? '').trim();
+    final rawReqName = req.patientName.trim();
+    final isUuidLike = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}$').hasMatch(rawReqName) ||
+        (rawReqName.contains('-') && rawReqName.length > 20);
+    String resolvedReqName = (!isUuidLike &&
+            rawReqName.isNotEmpty &&
+            rawReqName.toLowerCase() != 'patient')
+        ? rawReqName
+        : '';
+    if (resolvedReqName.isEmpty && reqPid.isNotEmpty) {
+      final matchDocPat = _patientService.doctorOwnedPatients
+          .where((p) => p.id.trim() == reqPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+          .firstOrNull;
+      final matchAllPat = _patientService.allPatients
+          .where((p) => p.id.trim() == reqPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+          .firstOrNull;
+      resolvedReqName = (matchDocPat ?? matchAllPat)?.name.trim() ?? '';
+    }
+    final patientName = resolvedReqName.isNotEmpty ? resolvedReqName : 'Patient';
+
     final reqDigits = req.patientPhone.replaceAll(RegExp(r'\D'), '');
     final reqPhone10 = reqDigits.length >= 10 ? reqDigits.substring(reqDigits.length - 10) : reqDigits;
     PatientProfile? matchPatientIn(List<PatientProfile> pool) {
@@ -4121,8 +4136,13 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
           final recCopy = Map<String, dynamic>.from(rec);
           final recPid = (recCopy['patientId'] ?? recCopy['patient_id'] ?? '').toString();
           final curPName = (recCopy['patientName'] ?? '').toString();
-          if ((curPName.isEmpty || curPName == 'Patient') && recPid.isNotEmpty) {
-            final matchP = _patientService.allPatients.where((p) => p.id == recPid).firstOrNull;
+          if ((curPName.isEmpty || curPName.toLowerCase() == 'patient') && recPid.isNotEmpty) {
+            final matchP = _patientService.doctorOwnedPatients
+                    .where((p) => p.id == recPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+                    .firstOrNull ??
+                _patientService.allPatients
+                    .where((p) => p.id == recPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+                    .firstOrNull;
             if (matchP != null && matchP.name.isNotEmpty) {
               recCopy['patientName'] = matchP.name;
             }
@@ -8442,12 +8462,23 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
         ? diagnosisHeadline
         : 'Medical E-Prescription';
 
-    final patientName = (rec['patientName'] ?? rec['patient_name'] ?? '').toString().trim();
-    final displayPatient = patientName.isNotEmpty
-        ? patientName
-        : (_patientService.currentPatient.name.isNotEmpty
-            ? _patientService.currentPatient.name
-            : 'Patient');
+    final rawPatientName = (rec['patientName'] ?? rec['patient_name'] ?? '').toString().trim();
+    final recPid = (rec['patientId'] ?? rec['patient_id'] ?? '').toString().trim();
+    String resolvedRxPatient = (rawPatientName.isNotEmpty &&
+            rawPatientName.toLowerCase() != 'patient' &&
+            !RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}$').hasMatch(rawPatientName))
+        ? rawPatientName
+        : '';
+    if (resolvedRxPatient.isEmpty && recPid.isNotEmpty) {
+      final matchP = _patientService.doctorOwnedPatients
+              .where((p) => p.id.trim() == recPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+              .firstOrNull ??
+          _patientService.allPatients
+              .where((p) => p.id.trim() == recPid && p.name.trim().isNotEmpty && p.name.trim().toLowerCase() != 'patient')
+              .firstOrNull;
+      resolvedRxPatient = matchP?.name.trim() ?? '';
+    }
+    final displayPatient = resolvedRxPatient.isNotEmpty ? resolvedRxPatient : 'Patient';
 
     final rawDate = (rec['date'] ?? '').toString().trim();
     final displayDate = _formatRxDateLabel(rawDate);

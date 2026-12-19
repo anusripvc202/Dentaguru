@@ -1885,8 +1885,11 @@ class _AdminWebActivityCalendarPanelState
                           ? TextButton(
                               onPressed: () => _openPatientDetails(
                                 patientId: entityId,
-                                patientName:
-                                    (e['title'] ?? 'Patient').toString(),
+                                patientName: (e['patientName'] ??
+                                        e['patient_name'] ??
+                                        e['title'] ??
+                                        'Patient')
+                                    .toString(),
                               ),
                               child: const Text('Open',
                                   style: TextStyle(

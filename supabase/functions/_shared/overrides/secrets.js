@@ -5,7 +5,17 @@
 // =============================================================================
 import crypto from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { process } from '../env.js';
+import { process, getEnv } from '../env.js';
+
+function readEnvValue(env, key) {
+    if (env && env[key] !== undefined && env[key] !== null && String(env[key]).trim() !== '') {
+        return String(env[key]).trim();
+    }
+    if (env === process || env === process.env) {
+        return String(getEnv(key, '') || '').trim();
+    }
+    return '';
+}
 
 export const WEAK_DEFAULT_SECRETS = new Set([
     'supersecretjwtkey123',
@@ -21,14 +31,14 @@ export const WEAK_DEFAULT_SECRETS = new Set([
 const ephemeralDevSecrets = new Map();
 
 export function getNodeEnv(env = process.env) {
-    return (env.NODE_ENV || env.APP_ENV || 'development').trim().toLowerCase();
+    return (readEnvValue(env, 'NODE_ENV') || readEnvValue(env, 'APP_ENV') || 'development').toLowerCase();
 }
 
 export function isCloudEnv(env = process.env) {
     const nodeEnv = getNodeEnv(env);
     if (nodeEnv === 'test') return false;
     if (nodeEnv === 'production' || nodeEnv === 'staging') return true;
-    const supabaseUrl = String(env.SUPABASE_URL || '').trim().toLowerCase();
+    const supabaseUrl = readEnvValue(env, 'SUPABASE_URL').toLowerCase();
     return typeof Deno !== 'undefined' || (supabaseUrl.startsWith('https://') && supabaseUrl.includes('.supabase.co'));
 }
 
@@ -38,7 +48,7 @@ export function isStrictProductionEnv(env = process.env) {
 
 export function isStagingOnScreenOtpEnv(env = process.env) {
     if (getNodeEnv(env) !== 'staging') return false;
-    return (env.OTP_DELIVERY_MODE || '').trim().toLowerCase() === 'on_screen';
+    return readEnvValue(env, 'OTP_DELIVERY_MODE').toLowerCase() === 'on_screen';
 }
 
 function isPlaceholderOrWeakSecret(raw) {
@@ -53,7 +63,7 @@ function isPlaceholderOrWeakSecret(raw) {
 }
 
 function resolveSecret(envKey, env = process.env) {
-    const raw = (env[envKey] || '').toString().trim();
+    const raw = readEnvValue(env, envKey);
     const isWeak = isPlaceholderOrWeakSecret(raw);
 
     if (isCloudEnv(env)) {
@@ -85,9 +95,9 @@ export function getOtpSalt(env = process.env) {
 }
 
 function resolveRawSupabaseJwtSecret(env = process.env) {
-    const custom = (env.GS_REALTIME_JWT_SECRET || '').toString().trim();
+    const custom = readEnvValue(env, 'GS_REALTIME_JWT_SECRET');
     if (custom) return custom;
-    return (env.SUPABASE_JWT_SECRET || '').toString().trim();
+    return readEnvValue(env, 'SUPABASE_JWT_SECRET');
 }
 
 export function hasSupabaseJwtSecret(env = process.env) {
@@ -106,7 +116,7 @@ export function getSupabaseJwtSecret(env = process.env) {
 }
 
 export function getStagingOtpAccessKey(env = process.env) {
-    const raw = (env.STAGING_OTP_ACCESS_KEY || '').toString().trim();
+    const raw = readEnvValue(env, 'STAGING_OTP_ACCESS_KEY');
     if (isStagingOnScreenOtpEnv(env)) {
         if (!raw || raw.length < 16 || isPlaceholderOrWeakSecret(raw)) {
             throw new Error(
@@ -146,7 +156,7 @@ function extractHeaderCaseInsensitive(req, headerName) {
 
 export function isAuthorizedStagingAdminWebOrigin(req, env = process.env) {
     if (isStrictProductionEnv(env)) return false;
-    const deliveryMode = (env.OTP_DELIVERY_MODE || '').trim().toLowerCase();
+    const deliveryMode = readEnvValue(env, 'OTP_DELIVERY_MODE').toLowerCase();
     if (deliveryMode !== 'on_screen') return false;
 
     if (isStagingOnScreenOtpEnv(env)) {
@@ -161,7 +171,7 @@ export function isAuthorizedStagingAdminWebOrigin(req, env = process.env) {
     if (!rawOrigin) return false;
     if (STAGING_LOOPBACK_ORIGIN_REGEX.test(rawOrigin)) return true;
 
-    const allowedOrigins = String(env.CORS_ORIGIN || env.WEB_APP_ORIGIN || '')
+    const allowedOrigins = String(readEnvValue(env, 'CORS_ORIGIN') || readEnvValue(env, 'WEB_APP_ORIGIN') || '')
         .split(',')
         .map((o) => o.trim().replace(/\/+$/, '').toLowerCase())
         .filter((o) => o.length > 0 && o !== '*');
@@ -198,14 +208,8 @@ export function isAuthorizedStagingOtpRequest(req, env = process.env) {
         return { authorized: false, required: true };
     }
 
-    if (configuredKey) {
-        const providedKey = extractHeaderCaseInsensitive(req, 'x-staging-otp-key');
-        if (providedKey && timingSafeStringEqual(providedKey, configuredKey)) {
-            return { authorized: true, required: true };
-        }
-        return { authorized: false, required: true };
-    }
-
+    // Only require STAGING_OTP_ACCESS_KEY when OTP_DELIVERY_MODE is explicitly set to on_screen.
+    // Once real paid OTP delivery (e.g., msg91_widget, sms) is enabled, requests proceed without the staging header.
     return { authorized: true, required: false };
 }
 

@@ -1,5 +1,14 @@
 {
   "dart.flutterRunAdditionalArgs": [
     "--dart-define-from-file=.dart_defines.local.json"
+  ],
+  "dart.analysisExcludedFolders": [
+    "backend",
+    "supabase",
+    "deploy",
+    "docs",
+    "scripts",
+    "frontend/build",
+    "frontend/.dart_tool"
   ]
 }

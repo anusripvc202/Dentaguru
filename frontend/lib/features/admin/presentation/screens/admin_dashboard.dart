@@ -5854,9 +5854,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                             separatorBuilder: (_, __) => const Divider(height: 1),
                             itemBuilder: (ctx, idx) {
                               final item = snapshot.data![idx];
-                              final pName = (item['patient_name'] ?? (item['patient'] is Map ? item['patient']['name'] : '') ?? 'Patient').toString();
-                              final dName = (item['dentist_name'] ?? (item['dentist'] is Map ? item['dentist']['name'] : '') ?? 'Doctor').toString();
-                              final dClinic = (item['clinic_name'] ?? (item['clinic'] is Map ? item['clinic']['clinic_name'] : '') ?? '').toString();
+                              final rawPName = (item['patient_name'] ?? item['patientName'] ?? (item['patient'] is Map ? item['patient']['name'] : '') ?? '').toString().trim();
+                              final rawPid = (item['patient_id'] ?? item['patientId'] ?? '').toString().trim();
+                              final pMatch = rawPid.isNotEmpty ? _problemService.allPatients.where((pt) => pt.id == rawPid && pt.name.trim().isNotEmpty && pt.name.trim().toLowerCase() != 'patient').firstOrNull : null;
+                              final pName = (rawPName.isNotEmpty && rawPName.toLowerCase() != 'patient' && !RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}$').hasMatch(rawPName)) ? rawPName : (pMatch?.name.trim() ?? 'Patient');
+                              final rawDName = (item['dentist_name'] ?? item['doctor_name'] ?? item['doctorName'] ?? (item['dentist'] is Map ? item['dentist']['name'] : '') ?? '').toString().trim();
+                              final rawDid = (item['doctor_id'] ?? item['dentist_id'] ?? item['dentistId'] ?? '').toString().trim();
+                              final dMatch = rawDid.isNotEmpty ? _problemService.allDoctors.where((doc) => doc.id == rawDid || doc.userId == rawDid).firstOrNull : null;
+                              final dName = (rawDName.isNotEmpty && !RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}$').hasMatch(rawDName)) ? rawDName : (dMatch?.name.trim().isNotEmpty == true ? dMatch!.name.trim() : 'Doctor');
+                              final dClinic = (item['clinic_name'] ?? item['clinicName'] ?? (item['clinic'] is Map ? item['clinic']['clinic_name'] : '') ?? '').toString();
                               final date = (item['created_at'] ?? '').toString();
                               return ListTile(
                                 leading: CircleAvatar(
@@ -8276,6 +8282,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   void _showRegisterClinicModal(BuildContext context) {
     final nameCtrl = TextEditingController();
     final locationCtrl = TextEditingController();
+    final pincodeCtrl = TextEditingController();
     final servicesCtrl = TextEditingController(text: 'General Medicine, Specialized Consultations, Diagnostics, Preventative Care');
     bool isSaving = false;
 
@@ -8346,6 +8353,23 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                       ),
                       const SizedBox(height: 14),
                       TextField(
+                        key: const Key('admin_register_clinic_pincode_field'),
+                        controller: pincodeCtrl,
+                        keyboardType: TextInputType.number,
+                        maxLength: 6,
+                        style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w500),
+                        cursorColor: AppTheme.primaryBlue,
+                        decoration: InputDecoration(
+                          labelText: 'Pincode *',
+                          hintText: 'e.g. 506001 (6-digit PIN)',
+                          counterText: '',
+                          filled: true,
+                          fillColor: const Color(0xFFF8FAFC),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      TextField(
                         controller: servicesCtrl,
                         style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w500),
                         cursorColor: AppTheme.primaryBlue,
@@ -8380,9 +8404,19 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 : () async {
                                     final name = nameCtrl.text.trim();
                                     final loc = locationCtrl.text.trim();
+                                    final pin = pincodeCtrl.text.trim();
                                     if (name.isEmpty || loc.isEmpty) {
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         const SnackBar(content: Text('⚠️ Please fill in Clinic Name and Address.')),
+                                      );
+                                      return;
+                                    }
+                                    if (!RegExp(r'^\d{6}$').hasMatch(pin)) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content: Text('⚠️ Pincode is mandatory. Please enter a valid 6-digit Pincode.'),
+                                          backgroundColor: Color(0xFFFE3434),
+                                        ),
                                       );
                                       return;
                                     }
@@ -8392,6 +8426,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                     final success = await _problemService.registerClinic(
                                       clinicName: name,
                                       location: loc,
+                                      pincode: pin,
                                       services: servList,
                                     );
 

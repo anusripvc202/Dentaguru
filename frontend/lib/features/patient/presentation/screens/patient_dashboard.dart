@@ -476,14 +476,27 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     return '';
   }
 
+  bool get _hasExistingPatientHistory {
+    return _getPatientRequests().isNotEmpty ||
+        _patientService.medicalRecords.isNotEmpty ||
+        _patientService.myCreatedPatientReferrals.isNotEmpty ||
+        _patientService.receivedForMePatientReferrals.isNotEmpty ||
+        _patientService.myDoctors.isNotEmpty ||
+        _patientService.myFavouriteClinics.isNotEmpty;
+  }
+
   /// Ensures Patients complete required profile fields (image, pincode, age, gender)
   /// before opening any service or service-related action, then continues to the selected service.
+  /// Existing patients who already have historical records can open read-only history tabs
+  /// (My Visits, Health Locker, Referrals) immediately while still completing profile on new bookings.
   Future<void> _guardServiceAccess(
     BuildContext context, {
     required String serviceTitle,
     required VoidCallback onAllowed,
+    bool allowWithExistingHistory = false,
   }) async {
-    if (_patientService.currentPatient.isProfileComplete) {
+    if (_patientService.currentPatient.isProfileComplete ||
+        (allowWithExistingHistory && _hasExistingPatientHistory)) {
       onAllowed();
       return;
     }
@@ -847,7 +860,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     );
   }
 
-  void _showChatModal(BuildContext context, {PatientConsultationRequest? request, DoctorModel? doctor}) {
+  Future<void> _showChatModal(BuildContext context, {PatientConsultationRequest? request, DoctorModel? doctor}) async {
     final patient = _patientService.currentPatient;
     final requests = _patientService.requests;
     
@@ -860,14 +873,16 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
 
     final docName = doctor?.name ?? (assignedReq.displayDoctorName.isNotEmpty ? assignedReq.displayDoctorName : (assignedReq.assignedDoctorName?.isNotEmpty == true ? assignedReq.assignedDoctorName! : 'Doctor'));
     String? docId = doctor?.id ?? assignedReq.assignedDoctorId ?? assignedReq.preferredDoctorId;
-    if ((docId == null || docId.trim().isEmpty) && docName.trim().isNotEmpty) {
+    String? docUserId = doctor?.userId;
+    if ((docId == null || docId.trim().isEmpty || docUserId == null || docUserId.trim().isEmpty) && docName.trim().isNotEmpty) {
       final cleanTarget = docName.replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
       final matchedDoc = _patientService.allDoctors.where((d) {
         final cleanD = d.name.replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '').trim().toLowerCase();
         return cleanD.isNotEmpty && (cleanD == cleanTarget || cleanD.contains(cleanTarget) || cleanTarget.contains(cleanD));
       }).firstOrNull;
       if (matchedDoc != null) {
-        docId = matchedDoc.userId.trim().isNotEmpty ? matchedDoc.userId.trim() : matchedDoc.id.trim();
+        docId ??= matchedDoc.userId.trim().isNotEmpty ? matchedDoc.userId.trim() : matchedDoc.id.trim();
+        docUserId ??= matchedDoc.userId.trim().isNotEmpty ? matchedDoc.userId.trim() : matchedDoc.id.trim();
       }
     }
     final pName = (patient.name.trim().isNotEmpty && patient.name.trim().toLowerCase() != 'patient')
@@ -881,6 +896,18 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             ? assignedReq.patientId!.trim()
             : SessionService().currentSession?.canonicalUserId);
 
+    String? existingRoomId;
+    try {
+      final convs = await ApiService().fetchConversations(currentUserId: resolvedPatientId);
+      existingRoomId = ApiService.resolveExistingChatRoomId(
+        convs,
+        doctorId: docId,
+        doctorUserId: docUserId,
+        doctorName: docName,
+      );
+    } catch (_) {}
+    if (!context.mounted) return;
+
     WhatsAppChatModal.show(
       context,
       patientName: pName,
@@ -888,6 +915,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       currentUserRole: 'Patient',
       patientId: (resolvedPatientId != null && resolvedPatientId.isNotEmpty) ? resolvedPatientId : null,
       doctorId: docId,
+      roomIdOverride: existingRoomId,
     );
   }
 
@@ -1284,6 +1312,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             _guardServiceAccess(
               context,
               serviceTitle: serviceName,
+              allowWithExistingHistory: index == 2 || index == 3,
               onAllowed: () {
                 setState(() => _currentIndex = index);
                 if (index == 1) {
@@ -1802,6 +1831,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
           _guardServiceAccess(
             context,
             serviceTitle: 'My Visits',
+            allowWithExistingHistory: true,
             onAllowed: () {
               _patientService.syncAppointmentsFromApi();
               setState(() {
@@ -1950,6 +1980,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                         onTap: () => _guardServiceAccess(
                           context,
                           serviceTitle: PatientLocaleService().t('my_visits'),
+                          allowWithExistingHistory: true,
                           onAllowed: () {
                             _patientService.syncAppointmentsFromApi();
                             setState(() {
@@ -2755,6 +2786,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   _guardServiceAccess(
                     context,
                     serviceTitle: PatientLocaleService().t('my_referrals'),
+                    allowWithExistingHistory: true,
                     onAllowed: () => ReferredPatientsSheet.show(context),
                   );
                 },
@@ -3018,6 +3050,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 onTap: () => _guardServiceAccess(
                   context,
                   serviceTitle: 'Prescriptions',
+                  allowWithExistingHistory: true,
                   onAllowed: () {
                     _patientService.syncMedicalRecordsFromApi();
                     setState(() {
@@ -3089,6 +3122,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 onTap: () => _guardServiceAccess(
                   context,
                   serviceTitle: 'Diagnostics',
+                  allowWithExistingHistory: true,
                   onAllowed: () {
                     _patientService.syncMedicalRecordsFromApi();
                     setState(() {
@@ -3161,6 +3195,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
           onTap: () => _guardServiceAccess(
             context,
             serviceTitle: 'Previous Visits',
+            allowWithExistingHistory: true,
             onAllowed: () {
               _patientService.syncAppointmentsFromApi();
               setState(() {
@@ -4571,6 +4606,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     if (_patientService.currentPatient.id.isNotEmpty) {
       return _patientService.currentPatient.id;
     }
+    final sessId = SessionService().currentSession?.canonicalUserId ?? '';
+    if (sessId.isNotEmpty) return sessId;
     return _safeAuthUser?.id ?? '';
   }
 
@@ -8701,17 +8738,39 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                                   fit: BoxFit.cover,
                                 ),
                               )
-                            : Center(
-                                child: Text(
-                                  _getPatientInitials(displayName),
-                                  style: const TextStyle(
-                                    fontSize: 28,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.white,
-                                    letterSpacing: 0.5,
+                            : (patient.profileImageUrl != null &&
+                                    patient.profileImageUrl!.trim().isNotEmpty)
+                                ? ClipRRect(
+                                    borderRadius: BorderRadius.circular(28),
+                                    child: GsCachedNetworkImage(
+                                      imageUrl: patient.profileImageUrl!,
+                                      width: 84,
+                                      height: 84,
+                                      fit: BoxFit.cover,
+                                      errorWidget: Center(
+                                        child: Text(
+                                          _getPatientInitials(displayName),
+                                          style: const TextStyle(
+                                            fontSize: 28,
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.white,
+                                            letterSpacing: 0.5,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                : Center(
+                                    child: Text(
+                                      _getPatientInitials(displayName),
+                                      style: const TextStyle(
+                                        fontSize: 28,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.white,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ),
                       ),
                       const SizedBox(height: 16),
 

@@ -28,6 +28,11 @@ exports.getAdminDistricts = async (req, res) => {
         const districts = await District.find({});
         const result = [];
 
+        const [allUsers, allDentists] = await Promise.all([
+            User.find({}).catch(() => []),
+            require('../models/Schemas').Dentist.find({}).catch(() => []),
+        ]);
+
         for (const dist of districts) {
             const subAdminIds = await SubAdminDistrict.getSubAdminsForDistrict(dist.id);
             // Count active sub-admins
@@ -37,10 +42,32 @@ exports.getAdminDistricts = async (req, res) => {
                 if (u && (u.status === 'ACTIVE' || !u.status)) activeSubAdminCount++;
             }
 
+            const assignedPatientsCount = (allUsers || []).filter((u) => {
+                if (String(u?.role || '').trim().toLowerCase() !== 'patient') return false;
+                if (String(u?.status || '').trim().toUpperCase() === 'DELETED' || u?.is_deleted) return false;
+                return SubAdminDistrict.canSubAdminAccessPatientSync([dist], u).allowed;
+            }).length;
+
+            const userById = new Map((allUsers || []).map((u) => [String(u.id || '').trim(), u]));
+            const distNameLower = String(dist.name || '').trim().toLowerCase();
+            const assignedDoctorsCount = (allDentists || []).filter((d) => {
+                if (!d || d.is_deleted || String(d.status || '').trim().toUpperCase() === 'DELETED') return false;
+                const dUser = d.user_id ? userById.get(String(d.user_id).trim()) : null;
+                const dDistId = String(d.district_id || dUser?.district_id || '').trim();
+                if (dDistId) return dDistId === String(dist.id).trim();
+                const dDistName = String(d.district || dUser?.district || '').trim().toLowerCase();
+                return dDistName ? dDistName === distNameLower : false;
+            }).length;
+
             result.push({
                 ...dist,
                 sub_admins_count: subAdminIds.length,
-                active_sub_admins_count: activeSubAdminCount
+                active_sub_admins_count: activeSubAdminCount,
+                assigned_sub_admins_count: subAdminIds.length,
+                assigned_doctors_count: assignedDoctorsCount,
+                assigned_patients_count: assignedPatientsCount,
+                doctors_count: assignedDoctorsCount,
+                patients_count: assignedPatientsCount,
             });
         }
 
@@ -426,7 +453,38 @@ exports.getCoordinatorDashboard = async (req, res) => {
                 doctors: unmappedDoctors,
                 clinics: unmappedClinics
             },
-            recentAssignments: scopedAssignments.slice(0, 10)
+            recentAssignments: scopedAssignments.slice(0, 10).map((h) => {
+                const pid = String(h?.patient_id || h?.patientId || '').trim();
+                const did = String(h?.doctor_id || h?.doctorId || '').trim();
+                const pObj = pid ? patientsById.get(pid) : null;
+                const dObj = did ? doctorsById.get(did) : null;
+                const cid = String(h?.clinic_id || dObj?.clinic_id || '').trim();
+                const cObj = cid ? clinicsById.get(cid) : null;
+
+                const rawP = String(h?.patient_name || h?.patientName || h?.patient?.name || '').trim();
+                const resolvedP = (rawP && rawP.toLowerCase() !== 'patient')
+                    ? rawP
+                    : (pObj?.name && String(pObj.name).trim().toLowerCase() !== 'patient'
+                        ? String(pObj.name).trim()
+                        : (rawP || 'Patient'));
+                const rawD = String(h?.doctor_name || h?.doctorName || h?.dentist_name || '').trim();
+                const docCandidate = String(dObj?.users?.name || dObj?.name || rawD || '').trim();
+                const resolvedD = docCandidate
+                    ? (/^dr\.?\s/i.test(docCandidate) ? docCandidate : `Dr. ${docCandidate}`)
+                    : 'Doctor';
+                const resolvedC = String(h?.clinic_name || h?.clinicName || dObj?.clinics?.clinic_name || cObj?.clinic_name || cObj?.name || '').trim();
+
+                return {
+                    ...h,
+                    patient_name: resolvedP,
+                    patientName: resolvedP,
+                    doctor_name: resolvedD,
+                    doctorName: resolvedD,
+                    dentist_name: resolvedD,
+                    clinic_name: resolvedC,
+                    clinicName: resolvedC,
+                };
+            })
         });
     } catch (err) {
         console.error('Coordinator Dashboard Error:', err.message);

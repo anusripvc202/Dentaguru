@@ -7,9 +7,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$backendDir = Join-Path $repoRoot 'backend'
 $frontendDir = Join-Path $repoRoot 'frontend'
-$envFile = Join-Path $backendDir '.env'
+$localDefinesFile = Join-Path $frontendDir '.dart_defines.local.json'
+$supabaseEnvLocal = Join-Path $repoRoot 'supabase\.env.local'
 
 # 1. Verify current Git branch is 'staging' so we never accidentally build staging APK from 'main'
 Push-Location $repoRoot
@@ -24,49 +24,39 @@ try {
     Pop-Location
 }
 
-# 2. Read staging Supabase credentials (and optional STAGING_OTP_ACCESS_KEY) from gitignored backend/.env
-if (-not (Test-Path $envFile)) {
-    Write-Error "Missing $envFile. Configure staging SUPABASE_URL, SUPABASE_ANON_KEY, and STAGING_OTP_ACCESS_KEY in backend/.env."
-    exit 1
-}
-
-$envValues = @{}
-foreach ($line in Get-Content $envFile) {
-    $trimmed = $line.Trim()
-    if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
-    $idx = $trimmed.IndexOf('=')
-    if ($idx -lt 1) { continue }
-    $k = $trimmed.Substring(0, $idx).Trim()
-    $v = $trimmed.Substring($idx + 1).Trim()
-    if (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'"))) {
-        if ($v.Length -ge 2) { $v = $v.Substring(1, $v.Length - 2) }
-    }
-    $envValues[$k] = $v
-}
-
-$supabaseUrl = ($envValues['SUPABASE_URL'] | Out-String).Trim()
-$supabaseAnonKey = ($envValues['SUPABASE_ANON_KEY'] | Out-String).Trim()
-
-if ([string]::IsNullOrWhiteSpace($supabaseUrl) -or [string]::IsNullOrWhiteSpace($supabaseAnonKey)) {
-    Write-Error "SUPABASE_URL or SUPABASE_ANON_KEY is missing in $envFile."
-    exit 1
-}
-
-if (-not $supabaseUrl.ToLowerInvariant().Contains('ojinzcdldwugpnxrnjcq') -or $supabaseUrl.ToLowerInvariant().Contains('fommrwxpqzkcktweosgp')) {
-    Write-Error "ABORT: backend/.env SUPABASE_URL ($supabaseUrl) is NOT the staging project (ojinzcdldwugpnxrnjcq)."
-    exit 1
-}
-
+# 2. Resolve Supabase Edge credentials (without referencing deprecated Render/backend/.env)
+$supabaseUrl = 'https://wskeaqayzyyuvuupeiis.supabase.co'
+$supabaseAnonKey = ''
 $resolvedOtpKey = $StagingOtpAccessKey.Trim()
+
+if (Test-Path $localDefinesFile) {
+    $localCfg = Get-Content -Path $localDefinesFile -Raw | ConvertFrom-Json
+    if ($localCfg.TEST_SUPABASE_URL) { $supabaseUrl = ([string]$localCfg.TEST_SUPABASE_URL).Trim() }
+    if ($localCfg.TEST_SUPABASE_ANON_KEY) { $supabaseAnonKey = ([string]$localCfg.TEST_SUPABASE_ANON_KEY).Trim() }
+    if (-not $resolvedOtpKey -and $localCfg.STAGING_OTP_ACCESS_KEY) {
+        $resolvedOtpKey = ([string]$localCfg.STAGING_OTP_ACCESS_KEY).Trim()
+    }
+}
+
+if (-not $resolvedOtpKey -and (Test-Path $supabaseEnvLocal)) {
+    foreach ($line in Get-Content $supabaseEnvLocal) {
+        $t = $line.Trim()
+        if ($t -match '^STAGING_OTP_ACCESS_KEY\s*=\s*(.+)$') {
+            $resolvedOtpKey = $Matches[1].Trim().Trim('"').Trim("'")
+        }
+    }
+}
 if (-not $resolvedOtpKey -and $env:STAGING_OTP_ACCESS_KEY) {
     $resolvedOtpKey = $env:STAGING_OTP_ACCESS_KEY.Trim()
 }
-if (-not $resolvedOtpKey -and $envValues.ContainsKey('STAGING_OTP_ACCESS_KEY')) {
-    $resolvedOtpKey = ($envValues['STAGING_OTP_ACCESS_KEY'] | Out-String).Trim()
+
+if ($supabaseUrl.ToLowerInvariant() -match 'fommrwxpqzkcktweosgp|ojinzcdldwugpnxrnjcq' -or -not $supabaseUrl.ToLowerInvariant().Contains('wskeaqayzyyuvuupeiis')) {
+    Write-Error "ABORT: SUPABASE_URL ($supabaseUrl) must target wskeaqayzyyuvuupeiis."
+    exit 1
 }
 
 if ([string]::IsNullOrWhiteSpace($resolvedOtpKey)) {
-    Write-Warning "STAGING_OTP_ACCESS_KEY is NOT set in backend/.env or environment. Live Render Staging (dentaguru-backend-test.onrender.com) will return HTTP 403 (STAGING_OTP_KEY_REQUIRED) for OTP login until you add STAGING_OTP_ACCESS_KEY=<render-staging-key> to backend/.env or pass -StagingOtpAccessKey."
+    Write-Warning "STAGING_OTP_ACCESS_KEY is NOT set in frontend/.dart_defines.local.json, supabase/.env.local, or environment. Edge Function /auth/otp/request will return HTTP 403 (STAGING_OTP_KEY_REQUIRED) until STAGING_OTP_ACCESS_KEY is supplied."
 } else {
     Write-Host "STAGING_OTP_ACCESS_KEY detected (value redacted)."
 }
@@ -87,11 +77,13 @@ try {
     }
 
     $defines = [ordered]@{
-        APP_ENV                = 'staging'
-        TEST_API_URL           = 'https://dentaguru-backend-test.onrender.com/api/v1'
-        TEST_SUPABASE_URL      = $supabaseUrl
-        TEST_SUPABASE_ANON_KEY = $supabaseAnonKey
-        OTP_TEST_DISPLAY       = 'true'
+        APP_ENV          = 'staging'
+        TEST_API_URL     = 'https://wskeaqayzyyuvuupeiis.supabase.co/functions/v1'
+        TEST_SUPABASE_URL = $supabaseUrl
+        OTP_TEST_DISPLAY = 'true'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($supabaseAnonKey)) {
+        $defines['TEST_SUPABASE_ANON_KEY'] = $supabaseAnonKey
     }
     if (-not [string]::IsNullOrWhiteSpace($resolvedOtpKey)) {
         $defines['STAGING_OTP_ACCESS_KEY'] = $resolvedOtpKey
@@ -105,7 +97,7 @@ try {
     flutter build apk --flavor staging --release --dart-define-from-file=.dart_tool/staging_dart_defines.json
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    # 5. Binary-verify compiled libapp.so enforces strict staging isolation
+    # 5. Binary-verify compiled libapp.so routes strictly to Supabase Edge Functions
     $apkPath = Join-Path $frontendDir 'build\app\outputs\flutter-apk\app-staging-release.apk'
     if (-not (Test-Path $apkPath)) {
         Write-Error "Expected APK not found at $apkPath"
@@ -123,19 +115,17 @@ try {
         $text = [System.Text.Encoding]::ASCII.GetString($ms.ToArray())
         $ms.Close()
 
-        $hasStagingApi = $text.Contains('dentaguru-backend-test.onrender.com')
-        $hasStagingSupa = $text.Contains('ojinzcdldwugpnxrnjcq')
-        $hasProdApi = $text.Contains('dentaguru-backend.onrender.com')
-        $hasProdSupa = $text.Contains('fommrwxpqzkcktweosgp')
+        $hasEdgeSupa = $text.Contains('wskeaqayzyyuvuupeiis.supabase.co')
+        $hasLegacyApi = $text.Contains('dentaguru-backend-test.onrender.com') -or $text.Contains('dentaguru-backend.onrender.com')
+        $hasDeprecatedSupa = $text.Contains('fommrwxpqzkcktweosgp') -or $text.Contains('ojinzcdldwugpnxrnjcq')
 
         Write-Host "=== STAGING APK BINARY VERIFICATION ==="
         Write-Host "APK: $apkPath"
-        Write-Host "HAS_STAGING_BACKEND: $hasStagingApi"
-        Write-Host "HAS_STAGING_SUPABASE: $hasStagingSupa"
-        Write-Host "HAS_PROD_BACKEND: $hasProdApi"
-        Write-Host "HAS_PROD_SUPABASE: $hasProdSupa"
+        Write-Host "HAS_SUPABASE_EDGE: $hasEdgeSupa"
+        Write-Host "HAS_LEGACY_RENDER_API: $hasLegacyApi"
+        Write-Host "HAS_DEPRECATED_SUPABASE: $hasDeprecatedSupa"
 
-        if (-not $hasStagingApi -or -not $hasStagingSupa -or $hasProdApi -or $hasProdSupa) {
+        if (-not $hasEdgeSupa -or $hasLegacyApi -or $hasDeprecatedSupa) {
             Write-Error "BINARY ISOLATION CHECK FAILED! Do not distribute this APK."
             exit 1
         }

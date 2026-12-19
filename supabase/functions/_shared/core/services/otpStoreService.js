@@ -265,10 +265,15 @@ class OtpStoreService {
                 }
                 if (existing.windowStart && (now - existing.windowStart < OTP_RATE_LIMIT_WINDOW_SECONDS * 1000)) {
                     if (existing.requestCount >= OTP_MAX_REQUESTS_PER_WINDOW) {
+                        const remainingWindowSec = Math.max(
+                            1,
+                            Math.ceil((existing.windowStart + OTP_RATE_LIMIT_WINDOW_SECONDS * 1000 - now) / 1000)
+                        );
                         return {
                             allowed: false,
                             status: 429,
                             reason: 'RATE_LIMIT',
+                            remainingSeconds: remainingWindowSec,
                             message: 'Too many OTP requests. Please wait 15 minutes before requesting again.'
                         };
                     }
@@ -343,10 +348,15 @@ class OtpStoreService {
             let windowStart = now;
             if (existingLimit && existingLimit.windowStart && (now - existingLimit.windowStart < OTP_RATE_LIMIT_WINDOW_SECONDS * 1000)) {
                 if (existingLimit.requestCount >= OTP_MAX_REQUESTS_PER_WINDOW) {
+                    const remainingWindowSec = Math.max(
+                        1,
+                        Math.ceil((existingLimit.windowStart + OTP_RATE_LIMIT_WINDOW_SECONDS * 1000 - now) / 1000)
+                    );
                     return {
                         allowed: false,
                         status: 429,
                         reason: 'RATE_LIMIT',
+                        remainingSeconds: remainingWindowSec,
                         message: 'Too many OTP requests. Please wait 15 minutes before requesting again.'
                     };
                 }

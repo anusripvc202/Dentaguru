@@ -189,12 +189,12 @@ export function buildPushNotificationMessage(deviceToken, title, body, data = {}
 async function sendSingleFcmV1(message) {
     if (_messagingOverride && typeof _messagingOverride.send === 'function') {
         const messageId = await _messagingOverride.send(message);
-        return { success: true, messageId };
+        return { ok: true, success: true, messageId };
     }
 
     const sa = getServiceAccount();
     if (!sa) {
-        return { success: false, code: 'FIREBASE_NOT_INITIALIZED', error: 'FIREBASE_SERVICE_ACCOUNT not configured' };
+        return { ok: false, success: false, skipped: true, code: 'FIREBASE_NOT_INITIALIZED', error: 'FIREBASE_SERVICE_ACCOUNT not configured' };
     }
 
     const accessToken = await getGoogleOAuthAccessToken(sa);
@@ -211,7 +211,7 @@ async function sendSingleFcmV1(message) {
 
     const json = await resp.json().catch(() => ({}));
     if (resp.ok) {
-        return { success: true, messageId: json.name || 'sent' };
+        return { ok: true, success: true, messageId: json.name || 'sent' };
     }
 
     const fcmErrCode = json?.error?.details?.find((d) => d.errorCode)?.errorCode || json?.error?.status || `HTTP_${resp.status}`;
@@ -222,9 +222,9 @@ async function sendSingleFcmV1(message) {
 
 export async function sendPushNotification(deviceToken, title, body, data = {}, options = {}) {
     const cleanToken = String(deviceToken || '').trim();
-    if (!cleanToken) return { success: false, error: 'Missing device token' };
+    if (!cleanToken) return { ok: false, success: false, error: 'Missing device token' };
     if (!isPushMessagingReady()) {
-        return { success: false, code: 'FIREBASE_NOT_INITIALIZED', error: 'Firebase not configured' };
+        return { ok: false, success: false, skipped: true, code: 'FIREBASE_NOT_INITIALIZED', error: 'Firebase not configured' };
     }
 
     const badgeCount = await resolvePushBadgeCount(data, options.countResolver || null);
@@ -233,9 +233,12 @@ export async function sendPushNotification(deviceToken, title, body, data = {}, 
         return await sendSingleFcmV1(message);
     } catch (err) {
         return {
+            ok: false,
             success: false,
             error: err?.message || 'Push send failed',
+            errorMessage: err?.message || 'Push send failed',
             code: err?.code,
+            errorCode: err?.code || 'FCM_SEND_ERROR',
             invalidToken: isInvalidFcmTokenError(err),
         };
     }
@@ -244,10 +247,10 @@ export async function sendPushNotification(deviceToken, title, body, data = {}, 
 export async function sendMulticastNotification(deviceTokens = [], title, body, data = {}, options = {}) {
     const uniqueTokens = [...new Set((deviceTokens || []).map((t) => String(t || '').trim()).filter(Boolean))];
     if (uniqueTokens.length === 0) {
-        return { success: false, sentCount: 0, failureCount: 0, invalidTokens: [] };
+        return { ok: false, success: false, successCount: 0, sentCount: 0, failureCount: 0, invalidTokens: [] };
     }
     if (!isPushMessagingReady()) {
-        return { success: false, code: 'FIREBASE_NOT_INITIALIZED', sentCount: 0, failureCount: uniqueTokens.length, invalidTokens: [] };
+        return { ok: false, success: false, skipped: true, code: 'FIREBASE_NOT_INITIALIZED', successCount: 0, sentCount: 0, failureCount: uniqueTokens.length, invalidTokens: [] };
     }
 
     const badgeCount = await resolvePushBadgeCount(data, options.countResolver || null);
@@ -268,7 +271,7 @@ export async function sendMulticastNotification(deviceTokens = [], title, body, 
                 if (isInvalidFcmTokenError(r.error)) invalidTokens.push(uniqueTokens[i]);
             }
         });
-        return { success: sentCount > 0, sentCount, failureCount, invalidTokens };
+        return { ok: sentCount > 0, success: sentCount > 0, successCount: sentCount, sentCount, failureCount, invalidTokens };
     }
 
     const results = await Promise.allSettled(
@@ -284,22 +287,25 @@ export async function sendMulticastNotification(deviceTokens = [], title, body, 
         }
     });
 
-    return { success: sentCount > 0, sentCount, failureCount, invalidTokens };
+    return { ok: sentCount > 0, success: sentCount > 0, successCount: sentCount, sentCount, failureCount, invalidTokens };
 }
 
 export async function collectUserFcmTokens(userIds = []) {
-    const cleanIds = [...new Set((userIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
+    const rawList = Array.isArray(userIds) ? userIds : [userIds];
+    const cleanIds = [...new Set(rawList.map((id) => String(id || '').trim()).filter(Boolean))];
     if (cleanIds.length === 0) return [];
     const tokens = new Set();
 
     try {
         const { data: users } = await supabaseAdmin
             .from('users')
-            .select('id, fcm_token, device_token')
+            .select('id, device_token, status, is_deleted, deleted_at')
             .in('id', cleanIds);
         for (const u of users || []) {
-            if (u.fcm_token) tokens.add(String(u.fcm_token).trim());
-            for (const t of extractFcmTokens(u.device_token)) tokens.add(t);
+            if (!u || u.is_deleted === true || u.deleted_at) continue;
+            const statusUpper = String(u.status || 'ACTIVE').trim().toUpperCase();
+            if (['DELETED', 'SUSPENDED', 'INACTIVE', 'DISABLED', 'REJECTED'].includes(statusUpper)) continue;
+            for (const t of extractFcmTokens(u)) tokens.add(t);
         }
     } catch (_) { }
 
@@ -328,16 +334,25 @@ export async function resolvePushRecipients(notificationRow = {}) {
         if (roleLower === 'dentist' || roleLower === 'doctor') {
             const { data: d } = await supabaseAdmin.from('dentists').select('user_id').eq('id', recId).maybeSingle();
             if (d?.user_id) userIds.add(String(d.user_id));
-        } else if (roleLower === 'clinic') {
+        } else if (roleLower === 'clinic' || roleLower === 'clinic_admin') {
             const { data: c } = await supabaseAdmin.from('clinics').select('user_id').eq('id', recId).maybeSingle();
             if (c?.user_id) userIds.add(String(c.user_id));
         }
-    } else if (recId.toUpperCase() === 'ALL_ADMINS' || roleLower === 'admin') {
+    } else if (recId.toUpperCase() === 'ALL_ADMINS' || recId.toUpperCase() === 'ALL_COORDINATORS' || roleLower === 'admin' || roleLower === 'main_admin' || roleLower === 'sub-admin' || roleLower === 'coordinator' || roleLower === 'district_coordinator') {
         const { data: admins } = await supabaseAdmin
             .from('users')
-            .select('id, role')
-            .in('role', ['Admin', 'ADMIN', 'PrimaryAdmin', 'SuperAdmin']);
-        for (const a of admins || []) userIds.add(String(a.id));
+            .select('id, role, status, is_deleted, deleted_at');
+        const adminRoles = new Set(['admin', 'main_admin', 'mainadmin', 'primary_admin', 'primaryadmin', 'super_admin', 'superadmin']);
+        const coordRoles = new Set(['sub-admin', 'subadmin', 'sub_admin', 'coordinator', 'district_coordinator']);
+        for (const a of admins || []) {
+            if (!a || !a.id || a.is_deleted === true || a.deleted_at) continue;
+            const st = String(a.status || 'ACTIVE').trim().toUpperCase();
+            if (['DELETED', 'SUSPENDED', 'INACTIVE', 'DISABLED', 'REJECTED'].includes(st)) continue;
+            const rl = String(a.role || '').trim().toLowerCase();
+            if (adminRoles.has(rl) || coordRoles.has(rl)) {
+                userIds.add(String(a.id));
+            }
+        }
     }
 
     return [...userIds];

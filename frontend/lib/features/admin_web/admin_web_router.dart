@@ -30,7 +30,8 @@ bool isSubAdminRole(String rawRole) {
   return r == 'sub-admin' ||
       r == 'subadmin' ||
       r == 'sub_admin' ||
-      r == 'coordinator';
+      r == 'coordinator' ||
+      r == 'district_coordinator';
 }
 
 bool isAuthorizedAdminWebRole(String rawRole) =>

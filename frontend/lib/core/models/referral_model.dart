@@ -739,7 +739,29 @@ class PatientReferral {
       destinationClinicPhone: (json['destinationClinicPhone'] ?? json['destination_clinic_phone'] ?? '').toString().trim(),
 
       referredPatientId: json['referredPatientId']?.toString() ?? json['referred_patient_id']?.toString() ?? json['referredUserId']?.toString() ?? json['referred_user_id']?.toString(),
-      referredPatientName: json['referredPatientName']?.toString() ?? json['referred_patient_name']?.toString() ?? json['referredUserName']?.toString() ?? 'Referred Patient',
+      referredPatientName: () {
+        final nested = json['referred_patient'] is Map
+            ? (json['referred_patient'] as Map)['name']
+            : null;
+        for (final candidate in [
+          nested,
+          json['referredPatientName'],
+          json['referred_patient_name'],
+          json['referredUserName'],
+          json['referred_user_name'],
+        ]) {
+          final s = (candidate ?? '').toString().trim();
+          final lower = s.toLowerCase();
+          if (s.isNotEmpty &&
+              lower != 'patient' &&
+              lower != 'referred patient' &&
+              lower != 'null' &&
+              !RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}$').hasMatch(s)) {
+            return s;
+          }
+        }
+        return 'Referred Patient';
+      }(),
       referredPatientMobile: json['referredPatientMobile']?.toString() ?? json['referred_patient_mobile']?.toString() ?? json['referredUserPhone']?.toString() ?? '',
       referredPatientEmail: resolvedFriendEmail,
       referredPatientAge: json['referredPatientAge']?.toString() ?? json['referred_patient_age']?.toString() ?? '',

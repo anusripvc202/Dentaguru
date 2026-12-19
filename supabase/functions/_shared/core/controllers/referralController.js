@@ -139,7 +139,7 @@ const isDoctorRoleString = (role) => {
 
 const isClinicRoleString = (role) => {
     const r = String(role || '').trim().toLowerCase();
-    return r === 'clinic' || r === 'clinic_admin';
+    return r === 'clinic' || r === 'clinic_admin' || r === 'clinic_manager';
 };
 
 const isSyntheticPatientId = (rawId) => {
@@ -2588,7 +2588,7 @@ exports.getClinicReferrals = async (req, res) => {
             });
         }
         const callerRoleLower = String(caller?.role || req.user?.role || '').trim().toLowerCase();
-        const isCallerClinic = callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin';
+        const isCallerClinic = isClinicRoleString(callerRoleLower);
         const isCallerAdmin = isAdminRoleString(callerRoleLower);
 
         if (!isCallerClinic && !isCallerAdmin) {
@@ -2697,18 +2697,39 @@ exports.getClinicReferrals = async (req, res) => {
         const sortDesc = (a, b) => new Date(b.referralDate || b.createdAt || 0) - new Date(a.referralDate || a.createdAt || 0);
         incomingReferrals.sort(sortDesc);
         outgoingReferrals.sort(sortDesc);
-        const referrals = Array.from(combinedMap.values()).sort(sortDesc);
+        const allCombinedReferrals = Array.from(combinedMap.values()).sort(sortDesc);
+
+        const hasExplicitPagination = req.query?.page !== undefined || req.query?.limit !== undefined;
+        let pagedReferrals = allCombinedReferrals;
+        let pagination = null;
+        if (hasExplicitPagination) {
+            const parsedLimit = Math.min(Math.max(parseInt(String(req.query.limit || 50), 10) || 50, 1), 100);
+            const parsedPage = Math.max(parseInt(String(req.query.page || 1), 10) || 1, 1);
+            const offset = (parsedPage - 1) * parsedLimit;
+            pagedReferrals = allCombinedReferrals.slice(offset, offset + parsedLimit);
+            const total = allCombinedReferrals.length;
+            const totalPages = total === 0 ? 0 : Math.ceil(total / parsedLimit);
+            pagination = {
+                page: parsedPage,
+                limit: parsedLimit,
+                total,
+                totalPages,
+                hasMore: offset + pagedReferrals.length < total,
+            };
+        }
 
         return res.status(200).json({
             success: true,
-            count: referrals.length,
+            count: pagedReferrals.length,
+            totalCount: allCombinedReferrals.length,
             incomingCount: incomingReferrals.length,
             outgoingCount: outgoingReferrals.length,
             clinicId: resolvedClinicId,
             clinicName: resolvedClinicName,
+            ...(pagination ? { pagination } : {}),
             incomingReferrals,
             outgoingReferrals,
-            referrals
+            referrals: pagedReferrals
         });
     } catch (err) {
         console.error('❌ Error fetching clinic referrals:', err);

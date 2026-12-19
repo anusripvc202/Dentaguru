@@ -128,7 +128,7 @@ export async function sendRealSmsOtp(phone, otpCode, options = {}) {
     // 3. Twilio REST API (Global / E.164)
     const twilioSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
     const twilioToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
-    const twilioFrom = (process.env.TWILIO_PHONE_NUMBER || '').trim();
+    const twilioFrom = (process.env.TWILIO_PHONE_NUMBER || process.env.TWILIO_MESSAGING_SERVICE_SID || '').trim();
     if (twilioSid && twilioToken && twilioFrom) {
         try {
             const basic = Buffer.from(`${twilioSid}:${twilioToken}`).toString('base64');
@@ -166,8 +166,8 @@ export async function checkFast2SmsBalance() {
     if (!key) return { configured: false, balance: null };
     try {
         const resp = await fetch('https://www.fast2sms.com/dev/wallet', {
-            method: 'POST',
-            headers: { authorization: key, 'Content-Type': 'application/json' },
+            method: 'GET',
+            headers: { authorization: key },
             signal: AbortSignal.timeout(10_000),
         });
         const json = await resp.json().catch(() => ({}));

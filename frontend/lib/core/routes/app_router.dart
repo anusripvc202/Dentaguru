@@ -73,6 +73,8 @@ String? evaluateRouteRedirect({
   final expectedRoute = session.targetRoute;
   final userRole = session.role.trim().toLowerCase();
   final isMainAdmin = userRole == 'admin' ||
+      userRole == 'main_admin' ||
+      userRole == 'mainadmin' ||
       userRole == 'primaryadmin' ||
       userRole == 'primary_admin' ||
       userRole == 'superadmin' ||
@@ -80,7 +82,8 @@ String? evaluateRouteRedirect({
   final isSubAdmin = userRole == 'sub-admin' ||
       userRole == 'subadmin' ||
       userRole == 'sub_admin' ||
-      userRole == 'coordinator';
+      userRole == 'coordinator' ||
+      userRole == 'district_coordinator';
   final isDoctor = userRole == 'dentist' || userRole == 'doctor';
   final isClinic = userRole == 'clinic' || userRole == 'clinic_admin';
   final isPatient = userRole == 'patient';

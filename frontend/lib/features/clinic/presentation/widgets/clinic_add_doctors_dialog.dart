@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import '../../../../core/constants/api_constants.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -302,7 +303,9 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
       if (res['success'] == true) {
         _isOtpSent = true;
         _isOtpVerified = false;
-        _onScreenTestOtp = res['otp']?.toString();
+        _onScreenTestOtp = ApiConstants.shouldDisplayOnScreenOtp(res)
+            ? res['otp']?.toString().trim()
+            : null;
         _otpStatusMessage = (res['message'] ?? 'OTP sent to +91 $clean10').toString();
       } else {
         _errorMessage = (res['message'] ?? 'Failed to send OTP.').toString();
@@ -1255,7 +1258,9 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (_onScreenTestOtp != null && _onScreenTestOtp!.isNotEmpty)
+                          if (ApiConstants.allowOnScreenOtpDisplay &&
+                              _onScreenTestOtp != null &&
+                              _onScreenTestOtp!.isNotEmpty)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 8),
                               child: Row(

@@ -13,6 +13,13 @@ class SupabaseService {
   static String? _initializedUrl;
   static String? _lastInitError;
 
+  /// Updated by ApiService when backend explicitly signals `deliveryMode == 'on_screen'`
+  /// vs real SMS/email delivery modes.
+  static bool activeOnScreenTestingMode = false;
+
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(String email)? debugSendEmailOtpOverride;
+
   String? _activeRealtimeToken;
   DateTime? _activeRealtimeExpiresAt;
   Timer? _realtimeRefreshTimer;
@@ -61,10 +68,8 @@ class SupabaseService {
     );
   }
 
-  /// Initialize Supabase client with fail-closed debug/testing isolation:
-  /// - Release builds always initialize production Supabase.
-  /// - Debug/testing builds strictly require TEST_SUPABASE_URL & TEST_SUPABASE_ANON_KEY
-  ///   and refuse connecting to production Supabase (`fommrwxpqzkcktweosgp`).
+  /// Initialize Supabase client connected exclusively to wskeaqayzyyuvuupeiis
+  /// (with build-time validation rejecting service_role keys and deprecated project refs).
   static Future<void> initialize({
     @visibleForTesting bool? isReleaseOverride,
     @visibleForTesting bool? isStagingFlavorOverride,
@@ -282,10 +287,31 @@ class SupabaseService {
   }
 
   /// Dispatch Email OTP code directly via Supabase Auth (Resend Custom SMTP delivery)
-  Future<Map<String, dynamic>> sendEmailOtp(String email) async {
+  Future<Map<String, dynamic>> sendEmailOtp(
+    String email, {
+    bool? isOnScreenTesting,
+  }) async {
     final cleanEmail = email.trim();
     if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
       return {'success': false, 'message': 'Please enter a valid email address.'};
+    }
+
+    final bool suppressEmail = isOnScreenTesting == true ||
+        (isOnScreenTesting != false &&
+            ApiConstants.allowOnScreenOtpDisplay &&
+            activeOnScreenTestingMode);
+    if (suppressEmail) {
+      return {
+        'success': true,
+        'simulated': true,
+        'deliveryMode': 'on_screen',
+        'blockedRealEmail': true,
+        'message': 'Email OTP suppressed in on-screen testing mode.',
+      };
+    }
+
+    if (debugSendEmailOtpOverride != null) {
+      return debugSendEmailOtpOverride!(cleanEmail);
     }
 
     try {
@@ -345,10 +371,26 @@ class SupabaseService {
   }
 
   /// Dispatch Mobile SMS OTP code via Supabase Auth
-  Future<Map<String, dynamic>> sendPhoneOtp(String phone) async {
+  Future<Map<String, dynamic>> sendPhoneOtp(
+    String phone, {
+    bool? isOnScreenTesting,
+  }) async {
     final cleanPhone = phone.trim().replaceAll(RegExp(r'[^0-9+]'), '');
     if (cleanPhone.isEmpty) {
       return {'success': false, 'message': 'Please enter a valid mobile number.'};
+    }
+    final bool suppressSms = isOnScreenTesting == true ||
+        (isOnScreenTesting != false &&
+            ApiConstants.allowOnScreenOtpDisplay &&
+            activeOnScreenTestingMode);
+    if (suppressSms) {
+      return {
+        'success': true,
+        'simulated': true,
+        'deliveryMode': 'on_screen',
+        'blockedRealSms': true,
+        'message': 'SMS OTP suppressed in on-screen testing mode.',
+      };
     }
     final formattedPhone = cleanPhone.startsWith('+') ? cleanPhone : '+91$cleanPhone';
 

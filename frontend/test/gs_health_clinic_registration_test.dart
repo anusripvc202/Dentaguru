@@ -6,6 +6,8 @@ import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/core/services/session_service.dart';
 import 'package:dentaguru/core/theme/app_theme.dart';
+import 'package:dentaguru/core/utils/record_file_helper.dart';
+import 'package:dentaguru/core/widgets/map_location_picker_dialog.dart';
 import 'package:dentaguru/features/auth/presentation/screens/auth_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -315,6 +317,9 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     ApiService.debugLoginOverride = null;
     ApiService.debugRegisterOverride = null;
+    ApiService.debugLastRegisterPayload = null;
+    MapLocationPickerDialog.debugSearchOverride = null;
+    RecordFileHelper.testFilePickerOverride = null;
     await SessionService().clearSession();
     await PatientProblemService().clearAllData();
   });
@@ -322,6 +327,9 @@ void main() {
   tearDown(() async {
     ApiService.debugLoginOverride = null;
     ApiService.debugRegisterOverride = null;
+    ApiService.debugLastRegisterPayload = null;
+    MapLocationPickerDialog.debugSearchOverride = null;
+    RecordFileHelper.testFilePickerOverride = null;
     await SessionService().clearSession();
     await PatientProblemService().clearAllData();
   });
@@ -350,32 +358,36 @@ void main() {
       expect(find.byKey(const Key('reg_role_admin')), findsNothing);
       expect(find.byKey(const ValueKey('clinic_form_section')), findsOneWidget);
 
-      // Exact labels from the reference screenshots
+      // Exact labels from current Clinic Registration form (independent of doctor personal name)
       for (final label in [
-        'FULL NAME',
-        'CITY',
-        'CLINIC / HOSPITAL NAME',
+        'CLINIC NAME *',
         'CLINIC ADDRESS',
-        'PINCODE',
+        'CITY *',
+        'STATE',
+        'PINCODE *',
+        'CLINIC LOCATION (INDIA MAP)',
+        'DM&HO REGISTRATION CERTIFICATE *',
       ]) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
 
-      // Exact placeholders from reference screenshots
-      expect(find.text('e.g. Riya Sharma'), findsOneWidget);
-      expect(find.text('e.g. Mumbai'), findsOneWidget);
-      expect(find.text('e.g. Smile Studio'), findsOneWidget);
-      expect(find.text('Street, area'), findsOneWidget);
+      // Current clinic registration placeholders
+      expect(find.text('e.g. Smile Studio Medical Center'), findsOneWidget);
+      expect(find.text('Building, street, landmark, area'), findsOneWidget);
+      expect(find.text('e.g. Mumbai, Bengaluru, Vijayawada'), findsOneWidget);
+      expect(find.text('e.g. Maharashtra'), findsOneWidget);
       expect(find.text('e.g. 400050'), findsOneWidget);
 
-      // Vertical order matches reference
+      // Vertical order matches Clinic Registration layout
       double y(Key k) => tester.getTopLeft(find.byKey(k)).dy;
       final order = <Key>[
-        const Key('reg_full_name_field'),
-        const Key('reg_city_field'),
         const Key('reg_clinic_name_field'),
         const Key('reg_clinic_address_field'),
+        const Key('reg_city_field'),
+        const Key('reg_state_field'),
         const Key('reg_pincode_field'),
+        const Key('reg_open_map_picker_button'),
+        const Key('reg_clinic_cert_pick_button'),
         const Key('reg_continue_button'),
         const Key('reg_use_another_number_button'),
       ];
@@ -417,36 +429,47 @@ void main() {
 
       final continueFinder = find.byKey(const Key('reg_continue_button'));
 
-      // 1. Empty Form -> Validation errors
+      // 1. Empty Form -> Inline mandatory field + map + certificate validation errors
       await tester.ensureVisible(continueFinder);
       await tester.pumpAndSettle();
       await tester.tap(continueFinder);
       await tester.pumpAndSettle();
-      expect(find.text('Please enter your name'), findsOneWidget);
-      expect(find.text('Please enter clinic name'), findsOneWidget);
+      expect(find.text('Clinic name is required.'), findsOneWidget);
+      expect(find.text('Please enter clinic address'), findsOneWidget);
+      expect(find.text('City is required.'), findsOneWidget);
+      expect(find.text('Please enter state'), findsOneWidget);
+      expect(find.text('Pincode is required.'), findsOneWidget);
+      expect(
+        find.text('Please upload your DM&HO Registration Certificate (PDF, JPG, JPEG, or PNG).'),
+        findsOneWidget,
+      );
       expect(_clinicRegisterCalls, 0);
 
-      // 2. Fill Name & Clinic Name, City empty -> City is mandatory
-      await tester.enterText(
-        find.byKey(const Key('reg_full_name_field')),
-        'Riya Sharma',
-      );
+      // 2. Fill Clinic Name, Address, State, leave City empty -> City is mandatory
       await tester.enterText(
         find.byKey(const Key('reg_clinic_name_field')),
-        'Smile Studio',
+        'Smile Studio Medical Center',
+      );
+      await tester.enterText(
+        find.byKey(const Key('reg_clinic_address_field')),
+        'Hill Road, Bandra West',
       );
       await tester.enterText(
         find.byKey(const Key('reg_city_field')),
         '',
       );
+      await tester.enterText(
+        find.byKey(const Key('reg_state_field')),
+        'Maharashtra',
+      );
       await tester.ensureVisible(continueFinder);
       await tester.pumpAndSettle();
       await tester.tap(continueFinder);
       await tester.pumpAndSettle();
-      expect(find.text('⚠️ City is a mandatory field.'), findsOneWidget);
+      expect(find.text('City is required.'), findsOneWidget);
       expect(_clinicRegisterCalls, 0);
 
-      // 3. Fill invalid 5-digit Pincode -> 6-digit PIN error
+      // 3. Fill City & invalid 5-digit Pincode -> 6-digit pincode error
       await tester.enterText(
         find.byKey(const Key('reg_city_field')),
         'Mumbai',
@@ -459,14 +482,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(continueFinder);
       await tester.pumpAndSettle();
-      expect(find.text('6-digit PIN'), findsOneWidget);
+      expect(find.text('Please enter a valid 6-digit pincode.'), findsOneWidget);
       expect(_clinicRegisterCalls, 0);
 
-      // 4. Fill valid details & submit
-      await tester.enterText(
-        find.byKey(const Key('reg_clinic_address_field')),
-        'Hill Road, Bandra West',
-      );
+      // 4. Fill valid 6-digit Pincode without map location or certificate -> blocked cleanly
       await tester.enterText(
         find.byKey(const Key('reg_pincode_field')),
         '400050',
@@ -475,14 +494,54 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(continueFinder);
       await tester.pumpAndSettle();
+      expect(find.text('Please select your clinic location on the map.'), findsOneWidget);
+      expect(_clinicRegisterCalls, 0);
+
+      // 5. Select clinic location on map + upload DM&HO certificate + submit -> succeeds
+      ScaffoldMessenger.of(tester.element(continueFinder)).clearSnackBars();
+      await tester.pumpAndSettle();
+      final mapBtn = find.byKey(const Key('reg_open_map_picker_button'));
+      await tester.ensureVisible(mapBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(mapBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('osm_flutter_map')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('osm_picker_confirm_btn')));
+      await tester.pumpAndSettle();
+
+      RecordFileHelper.testFilePickerOverride = () async => PickedRecordFile(
+        name: 'dmho_certificate.pdf',
+        bytes: Uint8List.fromList([37, 80, 68, 70, 45, 49, 46, 52]),
+        sizeBytes: 8,
+        extension: 'pdf',
+        mimeType: 'application/pdf',
+      );
+      final certBtn = find.byKey(const Key('reg_clinic_cert_pick_button'));
+      await tester.ensureVisible(certBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(certBtn);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('dmho_certificate.pdf'), findsOneWidget);
+
+      ScaffoldMessenger.of(tester.element(continueFinder)).clearSnackBars();
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(continueFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(continueFinder);
+      await tester.pumpAndSettle();
 
       expect(_clinicRegisterCalls, greaterThanOrEqualTo(1));
       expect(_firstClinicPayload?['role'], 'Clinic');
-      expect(_firstClinicPayload?['name'], 'Riya Sharma');
-      expect(_firstClinicPayload?['clinicName'], 'Smile Studio');
+      expect(_firstClinicPayload?['name'], 'Smile Studio Medical Center');
+      expect(_firstClinicPayload?['clinicName'], 'Smile Studio Medical Center');
       expect(_firstClinicPayload?['clinicAddress'], 'Hill Road, Bandra West');
       expect(_firstClinicPayload?['city'], 'Mumbai');
       expect(_firstClinicPayload?['pincode'], '400050');
+      expect(ApiService.debugLastRegisterPayload?['state'], 'Maharashtra');
+      expect(ApiService.debugLastRegisterPayload?['latitude'], isNotNull);
+      expect(ApiService.debugLastRegisterPayload?['longitude'], isNotNull);
+      expect(ApiService.debugLastRegisterPayload?['certificateFileName'], 'dmho_certificate.pdf');
       expect(find.text('CLINIC_ROUTE'), findsOneWidget);
     },
   );
@@ -506,11 +565,13 @@ void main() {
 
         // Inputs and buttons fit within screen width
         for (final k in [
-          const Key('reg_full_name_field'),
-          const Key('reg_city_field'),
           const Key('reg_clinic_name_field'),
           const Key('reg_clinic_address_field'),
+          const Key('reg_city_field'),
+          const Key('reg_state_field'),
           const Key('reg_pincode_field'),
+          const Key('reg_open_map_picker_button'),
+          const Key('reg_clinic_cert_pick_button'),
           const Key('reg_continue_button'),
           const Key('reg_use_another_number_button'),
         ]) {

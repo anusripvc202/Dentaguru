@@ -117,12 +117,20 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
   }
 
   int _extractWaitSeconds(Map<String, dynamic> res, String msg) {
-    final retryAfter = res['retryAfterSeconds'] ?? res['cooldownSeconds'] ?? res['waitSeconds'];
+    final retryAfter = res['remainingSeconds'] ??
+        res['retryAfterSeconds'] ??
+        res['cooldownSeconds'] ??
+        res['waitSeconds'];
     if (retryAfter is num && retryAfter > 0) return retryAfter.ceil();
-    final match = RegExp(r'wait\s+(\d+)\s+second', caseSensitive: false).firstMatch(msg);
-    if (match != null) {
-      final parsed = int.tryParse(match.group(1) ?? '');
+    final secMatch = RegExp(r'wait\s+(\d+)\s+second', caseSensitive: false).firstMatch(msg);
+    if (secMatch != null) {
+      final parsed = int.tryParse(secMatch.group(1) ?? '');
       if (parsed != null && parsed > 0) return parsed;
+    }
+    final minMatch = RegExp(r'wait\s+(\d+)\s+minute', caseSensitive: false).firstMatch(msg);
+    if (minMatch != null) {
+      final parsedMin = int.tryParse(minMatch.group(1) ?? '');
+      if (parsedMin != null && parsedMin > 0) return parsedMin * 60;
     }
     return 0;
   }
@@ -165,8 +173,8 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
       if (!mounted) return;
 
       if (res['success'] == true) {
-        final devCode = ApiConstants.allowOnScreenOtpDisplay
-            ? (res['devOtp'] ?? res['otp'] ?? '').toString().trim()
+        final devCode = ApiConstants.shouldDisplayOnScreenOtp(res)
+            ? (res['otp'] ?? res['devOtp'] ?? '').toString().trim()
             : '';
         final waitSec = _extractWaitSeconds(res, '');
         setState(() {
@@ -175,7 +183,7 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
           _infoMessage = isResend
               ? 'A new verification code has been sent to $cleanPhone.'
               : 'Verification code dispatched to $cleanPhone.';
-          _devOtpBanner = devCode.isNotEmpty ? devCode : _devOtpBanner;
+          _devOtpBanner = devCode.isNotEmpty ? devCode : null;
         });
         _startResendCooldown(waitSec > 0 ? waitSec : widget.resendCooldownDurationSeconds);
       } else {
@@ -660,7 +668,9 @@ class _AdminWebLoginScreenState extends State<AdminWebLoginScreen> {
                 ),
               ),
 
-            if (_devOtpBanner != null)
+            if (ApiConstants.allowOnScreenOtpDisplay &&
+                _devOtpBanner != null &&
+                _devOtpBanner!.isNotEmpty)
               Container(
                 key: const Key('admin_web_staging_otp_banner'),
                 margin: const EdgeInsets.only(bottom: 14),

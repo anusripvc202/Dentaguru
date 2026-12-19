@@ -300,7 +300,7 @@ const User = {
         };
 
         // Explicit safe column projection for directory queries: NEVER fetches `password`, `refresh_tokens`, or base64 `biometric_token`
-        const USER_LIST_COLUMNS = 'id, name, email, phone, role, status, city, state, pincode, district, district_id, age, gender, languages, latitude, longitude, referral_code, fcm_token, device_token, created_at, updated_at';
+        const USER_LIST_COLUMNS = 'id, name, email, phone, role, status, city, state, pincode, district, district_id, age, gender, languages, latitude, longitude, referral_code, device_token, created_at, updated_at';
 
         try {
             let req = supabaseAdmin.from('users').select(USER_LIST_COLUMNS);
@@ -1798,9 +1798,7 @@ const PatientAssignmentHistory = {
 
     async getHistory(filters = {}) {
         const ASSIGNMENT_HISTORY_COLUMNS = 'id, patient_id, doctor_id, appointment_id, request_id, assigned_by_user_id, assigned_by_name, assigned_by_role, assignment_source, district_id, district_name, previous_assignment_id, assignment_reason, status, created_at';
-        let dbRows = [];
-        try {
-            let req = supabaseAdmin.from('patient_assignment_history').select(ASSIGNMENT_HISTORY_COLUMNS);
+        const applyHistoryFilters = (req) => {
             if (filters.patientId) req = req.eq('patient_id', filters.patientId);
             if (filters.doctorId) req = req.eq('doctor_id', filters.doctorId);
             if (filters.districtId) req = req.eq('district_id', filters.districtId);
@@ -1808,8 +1806,21 @@ const PatientAssignmentHistory = {
             if (filters.assignedByRole) req = req.eq('assigned_by_role', filters.assignedByRole);
             if (filters.assignmentSource) req = req.eq('assignment_source', filters.assignmentSource);
             if (filters.status) req = req.eq('status', filters.status);
-            req = req.order('created_at', { ascending: false });
-            let { data, error } = await req;
+            return req.order('created_at', { ascending: false });
+        };
+        let dbRows = [];
+        try {
+            let { data, error } = await applyHistoryFilters(
+                supabaseAdmin
+                    .from('patient_assignment_history')
+                    .select(`${ASSIGNMENT_HISTORY_COLUMNS}, patient:users!patient_id(id, name, phone, email)`)
+            );
+            if (error) {
+                let fbReq = applyHistoryFilters(
+                    supabaseAdmin.from('patient_assignment_history').select(ASSIGNMENT_HISTORY_COLUMNS)
+                );
+                ({ data, error } = await fbReq);
+            }
             if (error && (String(error.message || '').toLowerCase().includes('column') || error.code === '42703')) {
                 let fbReq = supabaseAdmin.from('patient_assignment_history').select('*').order('created_at', { ascending: false });
                 if (filters.patientId) fbReq = fbReq.eq('patient_id', filters.patientId);
@@ -1818,7 +1829,12 @@ const PatientAssignmentHistory = {
                 ({ data, error } = await fbReq);
             }
             if (!error && Array.isArray(data)) {
-                dbRows = data;
+                dbRows = data.map((row) => {
+                    const pName = row?.patient?.name && String(row.patient.name).trim();
+                    return (pName && !row.patient_name)
+                        ? { ...row, patient_name: pName, patientName: pName }
+                        : row;
+                });
             }
         } catch (_) { }
 
@@ -1945,7 +1961,7 @@ function _hydrateClinicRecord(c) {
 // 2. CLINIC MODEL (Supabase PostgreSQL)
 const Clinic = {
     async findOne(query) {
-        let req = supabaseAdmin.from('clinics').select('*, users(id, name, email, phone, role, state, city, pincode, latitude, longitude, device_token)');
+        let req = supabaseAdmin.from('clinics').select('*, users!clinics_user_id_fkey(id, name, email, phone, role, state, city, pincode, latitude, longitude, device_token)');
         for (const [key, val] of Object.entries(query)) {
             if (key === 'clinic_name' && typeof val === 'string') {
                 const safePattern = val.trim().replace(/[%_]/g, '\\$&');
@@ -1974,7 +1990,7 @@ const Clinic = {
     },
 
     async findById(id) {
-        let { data, error } = await supabaseAdmin.from('clinics').select('*, users(id, name, email, phone, role, state, city, pincode, latitude, longitude, device_token)').eq('id', id).single();
+        let { data, error } = await supabaseAdmin.from('clinics').select('*, users!clinics_user_id_fkey(id, name, email, phone, role, state, city, pincode, latitude, longitude, device_token)').eq('id', id).single();
         if (error) {
             const fb = await supabaseAdmin.from('clinics').select('*').eq('id', id).single();
             if (fb.error) return null;
@@ -1985,7 +2001,7 @@ const Clinic = {
 
     async find(query = {}) {
         try {
-            let req = supabaseAdmin.from('clinics').select('*, users(id, name, email, phone, role, state, city, pincode, latitude, longitude, device_token)');
+            let req = supabaseAdmin.from('clinics').select('*, users!clinics_user_id_fkey(id, name, email, phone, role, state, city, pincode, latitude, longitude, device_token)');
             if (query.clinicName) {
                 req = req.ilike('clinic_name', `%${query.clinicName}%`);
             }
@@ -2838,7 +2854,7 @@ const Dentist = {
     async findOne(query) {
         if (!query) return null;
         try {
-            let req = supabaseAdmin.from('dentists').select('*, users(id, status, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)');
+            let req = supabaseAdmin.from('dentists').select('*, users!dentists_user_id_fkey(id, status, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)');
             if (query.$or && Array.isArray(query.$or)) {
                 const conds = [];
                 for (const item of query.$or) {
@@ -2895,7 +2911,7 @@ const Dentist = {
 
     async find(query = {}) {
         try {
-            let req = supabaseAdmin.from('dentists').select('*, users(id, status, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)');
+            let req = supabaseAdmin.from('dentists').select('*, users!dentists_user_id_fkey(id, status, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)');
             // Apply direct dentists table filters
             if (query.state) {
                 req = req.ilike('state', `%${query.state}%`);
@@ -2957,7 +2973,7 @@ const Dentist = {
                 return await this.findOne({ $or: [{ name: str }, { email: str }] });
             }
             const { data, error } = await supabaseAdmin.from('dentists')
-                .select('*, users(id, status, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(clinic_name, location, latitude, longitude)')
+                .select('*, users!dentists_user_id_fkey(id, status, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(clinic_name, location, latitude, longitude)')
                 .or(`id.eq.${str},user_id.eq.${str}`)
                 .maybeSingle();
             if (error || !data) {
@@ -3166,7 +3182,7 @@ const Dentist = {
         payload.updated_at = new Date().toISOString();
 
         try {
-            const dentistJoinSelect = '*, users(id, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)';
+            const dentistJoinSelect = '*, users!dentists_user_id_fkey(id, name, email, phone, state, city, pincode, latitude, longitude, device_token, biometric_token), clinics(id, clinic_name, location, latitude, longitude)';
             const { data, error } = await supabaseAdmin
                 .from('dentists')
                 .update(payload)
@@ -3487,7 +3503,7 @@ const Appointment = {
     },
 
     async find(query = {}) {
-        let req = supabaseAdmin.from('appointments').select('*, patient:users!patient_id(*), dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users(id, name, phone, email, biometric_token, device_token), clinics(*, users(id, role, phone))), clinic:clinics!clinic_id(*, users(id, role, phone))');
+        let req = supabaseAdmin.from('appointments').select('*, patient:users!patient_id(*), dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users!dentists_user_id_fkey(id, name, phone, email, biometric_token, device_token), clinics(*, users!clinics_user_id_fkey(id, role, phone))), clinic:clinics!clinic_id(*, users!clinics_user_id_fkey(id, role, phone))');
         const pId = query.patient_id || query.patientId;
         if (pId) {
             const resolvedP = await resolveUserUuid(pId);
@@ -3602,7 +3618,7 @@ const Appointment = {
     },
 
     async findById(id) {
-        const { data, error } = await supabaseAdmin.from('appointments').select('*, patient:users!patient_id(*), dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users(id, name, phone, email, biometric_token, device_token), clinics(*, users(id, role, phone))), clinic:clinics!clinic_id(*, users(id, role, phone))').eq('id', id).single();
+        const { data, error } = await supabaseAdmin.from('appointments').select('*, patient:users!patient_id(*), dentist:dentists!dentist_id(id, user_id, clinic_id, speciality, qualifications, experience_years, availability_status, users!dentists_user_id_fkey(id, name, phone, email, biometric_token, device_token), clinics(*, users!clinics_user_id_fkey(id, role, phone))), clinic:clinics!clinic_id(*, users!clinics_user_id_fkey(id, role, phone))').eq('id', id).single();
         if (error) return null;
         return data;
     },
@@ -4584,7 +4600,7 @@ const ChatMessage = {
         try {
             const { data: problemReqs } = await supabaseAdmin
                 .from('patient_problem_requests')
-                .select('patient_name, patient_id, suggested_dentist_id, suggested_dentist:dentists!suggested_dentist_id(id, user_id, users(name))');
+                .select('patient_name, patient_id, suggested_dentist_id, suggested_dentist:dentists!suggested_dentist_id(id, user_id, users!dentists_user_id_fkey(name))');
             if (problemReqs) {
                 for (const pr of problemReqs) {
                     const prDentist = /** @type {any} */ (Array.isArray(pr.suggested_dentist) ? pr.suggested_dentist[0] : pr.suggested_dentist);
@@ -4604,7 +4620,7 @@ const ChatMessage = {
 
             const { data: appointments } = await supabaseAdmin
                 .from('appointments')
-                .select('patient_id, dentist_id, dentist:dentists!dentist_id(id, user_id, users(name)), patient:users!patient_id(name)');
+                .select('patient_id, dentist_id, dentist:dentists!dentist_id(id, user_id, users!dentists_user_id_fkey(name)), patient:users!patient_id(name)');
             if (appointments) {
                 for (const ap of appointments) {
                     const apDentist = /** @type {any} */ (Array.isArray(ap.dentist) ? ap.dentist[0] : ap.dentist);
@@ -4655,27 +4671,35 @@ const ChatMessage = {
                     }
                 }
             } else if (roomId.startsWith('CHAT_')) {
-                const parts = roomId.replace(/^CHAT_/, '').split('_').filter(Boolean);
-                if (parts.length >= 2) {
-                    if (!inferredPatientName) {
-                        inferredPatientName = parts[0].charAt(0).toUpperCase() + parts[0].slice(1).toLowerCase();
-                    }
-                    if (!inferredDoctorName) {
-                        const dToken = parts.slice(1).join(' ');
-                        inferredDoctorName = dToken.toLowerCase().startsWith('dr') ? dToken : `Dr. ${dToken.charAt(0).toUpperCase() + dToken.slice(1).toLowerCase()}`;
+                const rawAfterChat = roomId.replace(/^CHAT_/, '');
+                const compactHex = rawAfterChat.replace(/[-_]/g, '');
+                const looksLikeUuidChat = /^[0-9a-f]{16,}$/i.test(compactHex) ||
+                    /^[0-9a-f]{8}_[0-9a-f]{4}_/i.test(rawAfterChat);
+                if (!looksLikeUuidChat) {
+                    const parts = rawAfterChat.split('_').filter(Boolean);
+                    if (parts.length >= 2) {
+                        if (!inferredPatientName && !/^[0-9a-f]{6,}$/i.test(parts[0])) {
+                            inferredPatientName = parts[0].charAt(0).toUpperCase() + parts[0].slice(1).toLowerCase();
+                        }
+                        if (!inferredDoctorName && !/^[0-9a-f]{6,}$/i.test(parts[1])) {
+                            const dToken = parts.slice(1).join(' ');
+                            inferredDoctorName = dToken.toLowerCase().startsWith('dr') ? dToken : `Dr. ${dToken.charAt(0).toUpperCase() + dToken.slice(1).toLowerCase()}`;
+                        }
                     }
                 }
             }
 
             if (!inferredPatientName) {
-                inferredPatientName = roomId.replace(/^PATIENT[-_]/i, '').replace(/_/g, ' ');
-                if (!inferredPatientName || inferredPatientName.length === 0) {
+                const candidate = roomId.replace(/^(?:PATIENT|CHAT)[-_]/i, '').replace(/_/g, ' ').trim();
+                const looksLikeUuidOrHex = /^[0-9a-f-]{16,}$/i.test(candidate.replace(/\s+/g, ''));
+                if (!candidate || looksLikeUuidOrHex) {
                     inferredPatientName = 'Patient Consultation';
+                } else {
+                    inferredPatientName = candidate.split(' ')
+                        .filter(Boolean)
+                        .map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+                        .join(' ');
                 }
-                inferredPatientName = inferredPatientName.split(' ')
-                    .filter(Boolean)
-                    .map(word => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-                    .join(' ');
             }
 
             const cleanKey = inferredPatientName.toLowerCase();
@@ -4818,7 +4842,7 @@ const PatientProblemRequest = {
     },
 
     async find(query = {}) {
-        let req = supabaseAdmin.from('patient_problem_requests').select('*, patient:users!patient_id(name, email, phone), suggested_dentist:dentists!suggested_dentist_id(*, users(name, phone, email), clinics(clinic_name, location))');
+        let req = supabaseAdmin.from('patient_problem_requests').select('*, patient:users!patient_id(name, email, phone), suggested_dentist:dentists!suggested_dentist_id(*, users!dentists_user_id_fkey(name, phone, email), clinics(clinic_name, location))');
         if (query.status) {
             req = req.eq('status', query.status);
         }
@@ -4884,7 +4908,7 @@ const PatientProblemRequest = {
     },
 
     async findById(id) {
-        const { data, error } = await supabaseAdmin.from('patient_problem_requests').select('*, patient:users!patient_id(name, email, phone), suggested_dentist:dentists!suggested_dentist_id(*, users(name, phone, email), clinics(clinic_name, location))').eq('id', id).maybeSingle();
+        const { data, error } = await supabaseAdmin.from('patient_problem_requests').select('*, patient:users!patient_id(name, email, phone), suggested_dentist:dentists!suggested_dentist_id(*, users!dentists_user_id_fkey(name, phone, email), clinics(clinic_name, location))').eq('id', id).maybeSingle();
         if (error || !data) {
             const simple = await supabaseAdmin.from('patient_problem_requests').select('*').eq('id', id).maybeSingle();
             return simple.data || null;
@@ -5004,7 +5028,7 @@ const DentistSuggestion = {
     },
 
     async find(query = {}) {
-        let req = supabaseAdmin.from('dentist_suggestions').select('*, dentist:dentists!dentist_id(*, users(name, phone, email), clinics(clinic_name, location))');
+        let req = supabaseAdmin.from('dentist_suggestions').select('*, dentist:dentists!dentist_id(*, users!dentists_user_id_fkey(name, phone, email), clinics(clinic_name, location))');
         if (query.patient_id || query.patientId) {
             const pId = await resolveUserUuid(query.patient_id || query.patientId);
             if (pId) req = req.eq('patient_id', pId);
@@ -5253,27 +5277,40 @@ const Notification = {
                 if (resolvedP) candidateUserIds.add(String(resolvedP));
             }
 
-            let req = supabaseAdmin.from('notifications').select('id, recipient_role, recipient_id, is_read, read, district_id, district, data, created_at');
-            const safeIds = Array.from(candidateUserIds).filter(id => /^[a-zA-Z0-9_-]+$/.test(id));
-            const supportsSqlScoping = typeof req.in === 'function' && typeof req.or === 'function';
-            if (supportsSqlScoping) {
-                if (isPatientRole && safeIds.length > 0) {
-                    req = req.in('recipient_id', safeIds);
-                } else if (isDoctorRole && safeIds.length > 0) {
-                    req = req.in('recipient_id', [...safeIds, 'ALL']);
-                } else if (isClinicRole && safeIds.length > 0) {
-                    req = req.in('recipient_id', [...safeIds, 'ALL_CLINICS']);
-                } else if (isAdminRole) {
-                    const adminRecIds = [...safeIds, 'ALL_ADMINS', 'ALL', 'ALL_COORDINATORS'];
-                    req = req.or(`recipient_id.in.(${adminRecIds.join(',')}),recipient_role.in.(Admin,Sub-Admin,Coordinator)`);
-                } else if (safeIds.length > 0) {
-                    req = req.in('recipient_id', safeIds);
+            const buildScopedNotifQuery = (cols) => {
+                let req = supabaseAdmin.from('notifications').select(cols);
+                const safeIds = Array.from(candidateUserIds).filter(id => /^[a-zA-Z0-9_-]+$/.test(id));
+                const supportsSqlScoping = typeof req.in === 'function' && typeof req.or === 'function';
+                if (supportsSqlScoping) {
+                    if (isPatientRole && safeIds.length > 0) {
+                        req = req.in('recipient_id', safeIds);
+                    } else if (isDoctorRole && safeIds.length > 0) {
+                        req = req.in('recipient_id', [...safeIds, 'ALL']);
+                    } else if (isClinicRole && safeIds.length > 0) {
+                        req = req.in('recipient_id', [...safeIds, 'ALL_CLINICS']);
+                    } else if (isAdminRole) {
+                        const adminRecIds = [...safeIds, 'ALL_ADMINS', 'ALL', 'ALL_COORDINATORS'];
+                        req = req.or(`recipient_id.in.(${adminRecIds.join(',')}),recipient_role.in.(Admin,Sub-Admin,Coordinator)`);
+                    } else if (safeIds.length > 0) {
+                        req = req.in('recipient_id', safeIds);
+                    }
                 }
-            }
+                return { req, supportsSqlScoping };
+            };
 
-            const { data: allRows, error } = await req
+            const primaryQuery = buildScopedNotifQuery(
+                'id, recipient_role, recipient_id, title, message, type, is_read, read, referral_id, appointment_id, request_id, district_id, district, data, created_at'
+            );
+            const supportsSqlScoping = primaryQuery.supportsSqlScoping;
+            let { data: allRows, error } = await primaryQuery.req
                 .order('created_at', { ascending: false })
                 .limit(supportsSqlScoping ? 200 : 300);
+            if (error && (String(error.message || '').toLowerCase().includes('column') || error.code === '42703')) {
+                const fbQuery = buildScopedNotifQuery('id, recipient_role, recipient_id, title, message, type, read, referral_id, notification_type, created_at');
+                ({ data: allRows, error } = await fbQuery.req
+                    .order('created_at', { ascending: false })
+                    .limit(supportsSqlScoping ? 200 : 300));
+            }
             if (error || !Array.isArray(allRows)) return [];
 
             const scopedSubAdmin = Boolean(isSubAdmin || isCoordinatorRole);
@@ -5665,7 +5702,7 @@ const Referral = {
             const req = applyFilters(
                 supabaseAdmin
                     .from('referrals')
-                    .select('*, referrer:users!referrer_patient_id(id, name, email, phone), doctor:dentists!doctor_id(id, user_id, speciality, users(name, email, phone), clinics(clinic_name, location))')
+                    .select('*, referrer:users!referrer_patient_id(id, name, email, phone), referred_patient:users!referred_patient_id(id, name, email, phone), doctor:dentists!doctor_id(id, user_id, speciality, users!dentists_user_id_fkey(name, email, phone), clinics(clinic_name, location))')
             );
             const { data, error } = await req.order('created_at', { ascending: false });
             if (!error && Array.isArray(data)) {
@@ -5711,7 +5748,7 @@ const Referral = {
         try {
             const { data, error } = await supabaseAdmin
                 .from('referrals')
-                .select('*, referrer:users!referrer_patient_id(id, name, email, phone), doctor:dentists!doctor_id(id, speciality, users(name, email, phone), clinics(clinic_name, location))')
+                .select('*, referrer:users!referrer_patient_id(id, name, email, phone), doctor:dentists!doctor_id(id, speciality, users!dentists_user_id_fkey(name, email, phone), clinics(clinic_name, location))')
                 .eq('id', id)
                 .maybeSingle();
             if (!error && data) return data;

@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:dentaguru/core/constants/permissions.dart';
 import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
+import 'package:dentaguru/core/services/session_service.dart';
 import 'package:dentaguru/features/admin/presentation/screens/admin_dashboard.dart';
 import 'package:dentaguru/features/admin/presentation/screens/sub_admin_dashboard.dart';
 import 'package:flutter/material.dart';
@@ -105,6 +106,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     ApiService.debugAdminAppointmentsOverride = null;
+    await SessionService().clearSession();
     await PatientProblemService().clearAllData();
     PatientProblemService().clearSubAdminSession();
   });
@@ -112,6 +114,7 @@ void main() {
   tearDown(() async {
     ApiService.debugAdminAppointmentsOverride = null;
     PatientProblemService().clearSubAdminSession();
+    await SessionService().clearSession();
     await PatientProblemService().clearAllData();
   });
 
@@ -181,6 +184,9 @@ void main() {
       emergencyContact: '9000000200',
       city: 'Mumbai',
       pincode: '400050',
+      state: 'Maharashtra',
+      district: 'Mumbai City',
+      districtId: 'dist-mumbai-city',
     );
     service.updatePatientProfile(
       id: 'pat-amit',
@@ -193,6 +199,9 @@ void main() {
       emergencyContact: '9876543210',
       city: 'Mumbai',
       pincode: '400051',
+      state: 'Maharashtra',
+      district: 'Mumbai City',
+      districtId: 'dist-mumbai-city',
     );
 
     // 2 waiting consultation requests awaiting a doctor
@@ -207,6 +216,11 @@ void main() {
         severity: 'Moderate',
         status: 'Pending Admin Review',
         submittedAt: DateTime(2026, 11, 14, 9, 30),
+        state: 'Maharashtra',
+        district: 'Mumbai City',
+        districtId: 'dist-mumbai-city',
+        city: 'Mumbai',
+        pincode: '400050',
       ),
     );
     service.addTestRequest(
@@ -220,6 +234,11 @@ void main() {
         severity: 'Low',
         status: 'Pending Admin Review',
         submittedAt: DateTime(2026, 11, 14, 10, 15),
+        state: 'Maharashtra',
+        district: 'Mumbai City',
+        districtId: 'dist-mumbai-city',
+        city: 'Mumbai',
+        pincode: '400051',
       ),
     );
 
@@ -242,8 +261,11 @@ void main() {
     final rows = <Map<String, dynamic>>[
       {
         'id': 'appt-1',
+        'patient_id': 'pat-riya',
         'patient_name': 'Riya Sharma',
         'patient_phone': '+919000000200',
+        'patientDistrictId': 'dist-mumbai-city',
+        'patient_district': 'Mumbai City',
         'dentist_name': 'Dr. Ananya Rao',
         'clinic_name': 'Bandra West Dental Clinic',
         'date': '2026-11-27',
@@ -255,8 +277,11 @@ void main() {
       },
       {
         'id': 'appt-2',
+        'patient_id': 'pat-riya',
         'patient_name': 'Riya Sharma',
         'patient_phone': '+919000000200',
+        'patientDistrictId': 'dist-mumbai-city',
+        'patient_district': 'Mumbai City',
         'dentist_name': 'Dr. Ananya Rao',
         'clinic_name': 'Bandra West Dental Clinic',
         'date': '2026-08-27',
@@ -267,8 +292,11 @@ void main() {
       },
       {
         'id': 'appt-3',
+        'patient_id': 'pat-amit',
         'patient_name': 'Amit Verma',
         'patient_phone': '+919876543210',
+        'patientDistrictId': 'dist-mumbai-city',
+        'patient_district': 'Mumbai City',
         'dentist_name': 'Dr. Kavita Deshmukh',
         'clinic_name': 'Smile Care Dadar',
         'date': '2026-11-28',
@@ -350,16 +378,13 @@ void main() {
     expect(find.text('Latest appointments'), findsOneWidget);
     expect(find.text('SPONSORED'), findsNothing);
     expect(find.text('IN-CLINIC'), findsWidgets);
-    expect(find.byKey(const Key('admin_appointments_load_more')), findsOneWidget);
-    expect(find.text('Load more (2 remaining)'), findsOneWidget);
+    // Strict 2-record preview on Overview with View All navigation to full appointments panel
+    expect(find.byKey(const Key('admin_appointment_card_0')), findsOneWidget);
+    expect(find.byKey(const Key('admin_appointment_card_1')), findsOneWidget);
+    expect(find.byKey(const Key('admin_appointment_card_2')), findsNothing);
+    expect(find.byKey(const Key('admin_view_all_appointments_btn')), findsOneWidget);
 
     await _capturePngIfPossible(tester, boundaryKey, '$artifactDir/gs_health_admin_bottom.png');
-
-    // Pagination expands remaining 2 appointments
-    await tester.ensureVisible(find.byKey(const Key('admin_appointments_load_more')));
-    await tester.tap(find.byKey(const Key('admin_appointments_load_more')));
-    await tester.pump();
-    expect(find.byKey(const Key('admin_appointment_card_11')), findsOneWidget);
 
     // Appointment details sheet opens on tap
     await tester.ensureVisible(find.byKey(const Key('admin_appointment_card_0')));
@@ -413,6 +438,9 @@ void main() {
         AppPermissions.assignmentView,
         AppPermissions.assignmentCreate,
         AppPermissions.patientView,
+      ],
+      assignedDistricts: const [
+        {'id': 'dist-mumbai-city', 'name': 'Mumbai City'},
       ],
     );
     ApiService.debugAdminAppointmentsOverride = () async => sampleAppointments(count: 2);
@@ -498,6 +526,9 @@ void main() {
       permissions: const [
         AppPermissions.appointmentView,
       ],
+      assignedDistricts: const [
+        {'id': 'dist-mumbai-city', 'name': 'Mumbai City'},
+      ],
     );
     ApiService.debugAdminAppointmentsOverride = () async => sampleAppointments(count: 1);
 
@@ -506,8 +537,13 @@ void main() {
         child: MaterialApp(home: SubAdminDashboardScreen()),
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
+    for (int i = 0; i < 15; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+      await tester.pump(const Duration(milliseconds: 100));
+      if (find.text('Riya Sharma').evaluate().isNotEmpty) {
+        break;
+      }
+    }
 
     expect(find.text('Riya Sharma'), findsOneWidget);
     expect(find.textContaining('9000000200'), findsNothing);
@@ -532,13 +568,23 @@ void main() {
         child: MaterialApp(home: AdminDashboardScreen()),
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
+    for (int i = 0; i < 15; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+      await tester.pump(const Duration(milliseconds: 100));
+      if (find.byKey(const Key('admin_overview_error_banner')).evaluate().isNotEmpty) {
+        break;
+      }
+    }
 
     expect(find.byKey(const Key('admin_overview_error_banner')), findsOneWidget);
     await tester.tap(find.byKey(const Key('admin_overview_retry')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
+    for (int i = 0; i < 20; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 80)));
+      await tester.pump(const Duration(milliseconds: 100));
+      if (find.byKey(const Key('admin_appointments_empty')).evaluate().isNotEmpty) {
+        break;
+      }
+    }
 
     expect(find.byKey(const Key('admin_overview_error_banner')), findsNothing);
     expect(find.byKey(const Key('admin_appointments_empty')), findsOneWidget);

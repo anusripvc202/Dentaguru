@@ -116,6 +116,47 @@ function isAutoCreatedEmptyPatientStub(userRecord) {
     return !hasPersonalDetails;
 }
 
+// Helper: Check whether a candidate user already owns operational/historical records so an existing
+// patient account (e.g. migrated history with default stub metadata) is NEVER treated as an empty new stub.
+async function hasExistingPatientHistory(userId) {
+    const cleanId = String(userId || '').trim();
+    if (!cleanId || !supabaseAdmin || typeof supabaseAdmin.from !== 'function') return false;
+    const checks = [
+        ['appointments', 'patient_id'],
+        ['medical_records', 'patient_id'],
+        ['patient_problem_requests', 'patient_id'],
+        ['referrals', 'referred_patient_id'],
+        ['referrals', 'referrer_user_id'],
+        ['patient_doctors', 'patient_id'],
+        ['patient_clinics', 'patient_id'],
+        ['chat_participants', 'user_id'],
+    ];
+    try {
+        const results = await Promise.all(
+            checks.map(([table, col]) => {
+                try {
+                    const query = supabaseAdmin.from(table).select('id', { count: 'exact', head: true }).eq(col, cleanId);
+                    return Promise.resolve(query).then(
+                        (res) => Boolean(res && !res.error && Number(res.count || 0) > 0),
+                        () => false
+                    );
+                } catch (_) {
+                    return Promise.resolve(false);
+                }
+            })
+        );
+        return results.some(Boolean);
+    } catch (_) {
+        return false;
+    }
+}
+
+async function isUpgradableEmptyPatientStub(userRecord) {
+    if (!isAutoCreatedEmptyPatientStub(userRecord)) return false;
+    const hasHistory = await hasExistingPatientHistory(userRecord.id);
+    return !hasHistory;
+}
+
 // Helper: Generate JWT tokens (embeds unique `jti` on every token + optional `sid` for multi-device sessions)
 const generateTokens = (user, { sessionId = null } = {}) => {
     const accessPayload = {
@@ -605,7 +646,7 @@ exports.register = async (req, res) => {
                 normalizedRole.toLowerCase().includes('dentist') ||
                 normalizedRole.toLowerCase().includes('doctor') ||
                 normalizedRole.toLowerCase() === 'patient') &&
-                isAutoCreatedEmptyPatientStub(existingPhone);
+                (await isUpgradableEmptyPatientStub(existingPhone));
             if (canUpgradeStub) {
                 upgradablePatientStub = existingPhone;
             } else {
@@ -3471,7 +3512,7 @@ exports.getSubAdmins = async (req, res) => {
         const allUsers = await User.find();
         const subAdmins = allUsers.filter(u => {
             const r = (u.role || '').toLowerCase();
-            return r === 'sub-admin' || r === 'subadmin' || r === 'sub_admin';
+            return r === 'sub-admin' || r === 'subadmin' || r === 'sub_admin' || r === 'coordinator' || r === 'district_coordinator';
         });
 
         // Pre-fetch all assignment history for patient assignment counts
@@ -3932,12 +3973,13 @@ exports.deletePatientAccount = async (req, res) => {
         try {
             if (AuditLog && typeof AuditLog.create === 'function') {
                 await AuditLog.create({
-                    actor_id: req.user?.id || null,
-                    actor_role: req.user?.role || 'ADMIN',
+                    user_id: req.user?.id || null,
+                    user_email: req.user?.email || null,
+                    user_role: req.user?.role || 'ADMIN',
                     action: 'PATIENT_DEACTIVATED_BY_ADMIN',
-                    target_id: cleanId,
-                    target_type: 'patient',
+                    target_resource: cleanId,
                     details: {
+                        targetType: 'patient',
                         patientName: target.name || 'Patient',
                         dependencyCounts,
                     },
@@ -4073,7 +4115,32 @@ exports.getSubAdminAssignmentHistory = async (req, res) => {
     const { id } = req.params;
     try {
         const { PatientAssignmentHistory } = require('../models/Schemas');
-        const assignments = await PatientAssignmentHistory.getHistory({ assignedByUserId: id });
+        const rawAssignments = await PatientAssignmentHistory.getHistory({ assignedByUserId: id });
+        const [allUsers, allDentists, allClinics] = await Promise.all([
+            User.find({}).catch(() => []),
+            Dentist.find({}).catch(() => []),
+            Clinic.find({}).catch(() => []),
+        ]);
+        const userMap = new Map((allUsers || []).map((u) => [String(u.id || '').trim(), u]));
+        const docMap = new Map();
+        for (const d of (allDentists || [])) {
+            if (d?.id) docMap.set(String(d.id).trim(), d);
+            if (d?.user_id) docMap.set(String(d.user_id).trim(), d);
+        }
+        const clinicMap = new Map((allClinics || []).map((c) => [String(c.id || '').trim(), c]));
+
+        const assignments = (rawAssignments || []).map((item) => {
+            const pObj = userMap.get(String(item.patient_id || '').trim());
+            const dObj = docMap.get(String(item.doctor_id || item.dentist_id || '').trim());
+            const dUserObj = dObj?.user_id ? userMap.get(String(dObj.user_id).trim()) : userMap.get(String(item.doctor_id || '').trim());
+            const cObj = dObj?.clinic_id ? clinicMap.get(String(dObj.clinic_id).trim()) : clinicMap.get(String(item.clinic_id || '').trim());
+            return {
+                ...item,
+                patient_name: item.patient_name || pObj?.name || 'Patient',
+                dentist_name: item.dentist_name || item.doctor_name || dObj?.name || dUserObj?.name || 'Doctor',
+                clinic_name: item.clinic_name || cObj?.clinic_name || dObj?.clinic_name || '',
+            };
+        });
         res.json({
             success: true,
             subAdminId: id,
@@ -4351,6 +4418,13 @@ exports.requestOTP = async (req, res) => {
         if (!storeResult.allowed) {
             return res.status(storeResult.status || 429).json({
                 success: false,
+                ...(storeResult.reason ? { reason: storeResult.reason, code: `OTP_${storeResult.reason}` } : {}),
+                ...(Number.isFinite(Number(storeResult.remainingSeconds)) && Number(storeResult.remainingSeconds) > 0
+                    ? {
+                        remainingSeconds: Number(storeResult.remainingSeconds),
+                        retryAfterSeconds: Number(storeResult.remainingSeconds),
+                    }
+                    : {}),
                 message: storeResult.message
             });
         }
@@ -4503,7 +4577,7 @@ exports.verifyOTP = async (req, res) => {
                 // During Clinic/Doctor registration, allow upgrading an auto-created empty Patient stub cleanly
                 if (isForRegistration && (requestedRoleLower.includes('clinic') || requestedRoleLower.includes('dentist') || requestedRoleLower.includes('doctor'))) {
                     const rawMatch = await User.findByMobile(pNum).catch(() => null);
-                    if (rawMatch && isAutoCreatedEmptyPatientStub(rawMatch)) {
+                    if (rawMatch && (await isUpgradableEmptyPatientStub(rawMatch))) {
                         return res.json({
                             success: true,
                             verified: true,
@@ -4546,7 +4620,7 @@ exports.verifyOTP = async (req, res) => {
                         requestedRoleLower.includes('doctor') ||
                         requestedRoleLower === 'patient' ||
                         requestedRoleLower === '') &&
-                    isAutoCreatedEmptyPatientStub(lookupResult.user)) {
+                    (await isUpgradableEmptyPatientStub(lookupResult.user))) {
                     return res.json({
                         success: true,
                         verified: true,
@@ -5356,6 +5430,13 @@ exports.forgotPassword = async (req, res) => {
                 req.body?.provider === 'msg91_widget' ||
                 req.body?.widgetMode === true);
         if (useMsg91WidgetPreflight) {
+            const adminCheck = evaluateMainAdminAuthorization({
+                user,
+                normalizedPhone: user.phone ? normalizeAdminPhone(user.phone) : '',
+                isPhoneAuth: Boolean(user.phone)
+            });
+            const isAdmin = adminCheck.authorized;
+            const isSubAdmin = Boolean(isSubAdminRole(user.role) && isAccountActive(user, parseUserTokenMeta(user)));
             return res.json({
                 success: true,
                 deliveryMode: 'msg91_widget',
@@ -5369,13 +5450,33 @@ exports.forgotPassword = async (req, res) => {
         if (user.phone && user.phone.length >= 10) {
             const pStore = await otpStoreService.requestAndStoreOtp(user.phone, realOtp);
             if (!pStore.allowed) {
-                return res.status(pStore.status || 429).json({ success: false, message: pStore.message });
+                return res.status(pStore.status || 429).json({
+                    success: false,
+                    ...(pStore.reason ? { reason: pStore.reason, code: `OTP_${pStore.reason}` } : {}),
+                    ...(Number.isFinite(Number(pStore.remainingSeconds)) && Number(pStore.remainingSeconds) > 0
+                        ? {
+                            remainingSeconds: Number(pStore.remainingSeconds),
+                            retryAfterSeconds: Number(pStore.remainingSeconds),
+                        }
+                        : {}),
+                    message: pStore.message
+                });
             }
         }
         if (user.email && !user.email.endsWith('@dentaguru.internal')) {
             const eStore = await otpStoreService.requestAndStoreOtp(user.email, realOtp);
             if (!eStore.allowed && (!user.phone || user.phone.length < 10)) {
-                return res.status(eStore.status || 429).json({ success: false, message: eStore.message });
+                return res.status(eStore.status || 429).json({
+                    success: false,
+                    ...(eStore.reason ? { reason: eStore.reason, code: `OTP_${eStore.reason}` } : {}),
+                    ...(Number.isFinite(Number(eStore.remainingSeconds)) && Number(eStore.remainingSeconds) > 0
+                        ? {
+                            remainingSeconds: Number(eStore.remainingSeconds),
+                            retryAfterSeconds: Number(eStore.remainingSeconds),
+                        }
+                        : {}),
+                    message: eStore.message
+                });
             }
         }
 

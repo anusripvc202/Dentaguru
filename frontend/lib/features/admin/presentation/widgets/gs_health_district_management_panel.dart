@@ -266,17 +266,23 @@ class _GsHealthDistrictManagementPanelState extends State<GsHealthDistrictManage
     final String code = (d['code'] ?? '').toString().toUpperCase();
     final bool isActive = d['is_active'] != false;
 
-    final int subAdminsCount = (d['assigned_sub_admins_count'] ?? (d['sub_admins'] is List ? (d['sub_admins'] as List).length : 0)) is int
-        ? (d['assigned_sub_admins_count'] ?? (d['sub_admins'] is List ? (d['sub_admins'] as List).length : 0))
-        : int.tryParse(d['assigned_sub_admins_count']?.toString() ?? '0') ?? 0;
+    final int subAdminsCount = int.tryParse(
+          (d['assigned_sub_admins_count'] ??
+                  d['sub_admins_count'] ??
+                  (d['sub_admins'] is List ? (d['sub_admins'] as List).length : 0))
+              .toString(),
+        ) ??
+        0;
 
-    final int doctorsCount = (d['assigned_doctors_count'] ?? (d['doctors_count'] ?? 0)) is int
-        ? (d['assigned_doctors_count'] ?? (d['doctors_count'] ?? 0))
-        : int.tryParse(d['assigned_doctors_count']?.toString() ?? '0') ?? 0;
+    final int doctorsCount = int.tryParse(
+          (d['assigned_doctors_count'] ?? d['doctors_count'] ?? 0).toString(),
+        ) ??
+        0;
 
-    final int patientsCount = (d['assigned_patients_count'] ?? (d['patients_count'] ?? 0)) is int
-        ? (d['assigned_patients_count'] ?? (d['patients_count'] ?? 0))
-        : int.tryParse(d['assigned_patients_count']?.toString() ?? '0') ?? 0;
+    final int patientsCount = int.tryParse(
+          (d['assigned_patients_count'] ?? d['patients_count'] ?? 0).toString(),
+        ) ??
+        0;
 
     final List subAdmins = (d['sub_admins'] is List) ? (d['sub_admins'] as List) : [];
 

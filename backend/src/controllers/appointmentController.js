@@ -838,7 +838,7 @@ exports.bookAppointment = async (req, res) => {
 
         // Fetch enriched record so notifications and response carry full patient, doctor, and clinic metadata
         const fullAppt = await Appointment.findById(appointment.id).catch(() => null);
-        const includeFees = isAdminFeeViewer(req);
+        const includeFees = isAdminFeeViewer(req) || isCallerDoctor || isCallerClinic;
         const enrichedAppt = enrichAppointmentRecord(fullAppt || appointment, { includeFees });
         const patientDisplayName = enrichedAppt.patient_name || 'Patient';
         const doctorDisplayName = enrichedAppt.dentist_name || 'Selected Doctor';
@@ -982,7 +982,7 @@ exports.getAppointments = async (req, res) => {
         }
         const isCallerPatient = callerRoleLower === 'patient';
         const isCallerDoctor = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
-        const isCallerClinic = callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin';
+        const isCallerClinic = callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin' || callerRoleLower === 'clinic_manager';
         const isAdmin = callerCtx.isMainAdmin || callerCtx.isSubAdmin;
 
         if (!isCallerPatient && !isCallerDoctor && !isCallerClinic && !isAdmin) {
@@ -1126,10 +1126,17 @@ exports.getAppointments = async (req, res) => {
 
         const totalCount = uniqueRawList.length;
         const parsedLimit = req.query.limit !== undefined ? parseInt(String(req.query.limit), 10) : NaN;
-        const parsedOffset = req.query.offset !== undefined ? parseInt(String(req.query.offset), 10) : 0;
+        const effectiveLimitForPage = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 100) : 50;
+        const parsedPage = req.query.page !== undefined ? parseInt(String(req.query.page), 10) : NaN;
+        const parsedOffset = req.query.offset !== undefined
+            ? parseInt(String(req.query.offset), 10)
+            : (Number.isFinite(parsedPage) && parsedPage > 1 ? (parsedPage - 1) * effectiveLimitForPage : 0);
         const safeOffset = Number.isFinite(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0;
-        const pagedRawList = Number.isFinite(parsedLimit) && parsedLimit > 0
-            ? uniqueRawList.slice(safeOffset, safeOffset + parsedLimit)
+        const effectiveSliceLimit = Number.isFinite(parsedLimit) && parsedLimit > 0
+            ? Math.min(parsedLimit, 100)
+            : (Number.isFinite(parsedPage) ? effectiveLimitForPage : NaN);
+        const pagedRawList = Number.isFinite(effectiveSliceLimit) && effectiveSliceLimit > 0
+            ? uniqueRawList.slice(safeOffset, safeOffset + effectiveSliceLimit)
             : (safeOffset > 0 ? uniqueRawList.slice(safeOffset) : uniqueRawList);
 
         const allReferrals = await Referral.find().catch(() => []);
@@ -1138,7 +1145,7 @@ exports.getAppointments = async (req, res) => {
             if (r?.appointment_id) referralByApptId.set(String(r.appointment_id), r);
         }
 
-        const includeFees = isAdminFeeViewer(req);
+        const includeFees = isAdminFeeViewer(req) || isCallerDoctor || isCallerClinic;
         const clinicCacheById = new Map();
         const dentistCacheById = new Map();
         const patientCacheById = new Map();
@@ -2656,6 +2663,27 @@ exports.getLiveSchedulingStatus = async (req, res) => {
             }
         }
         const enrichedAppts = (rawAppts || []).map(enrichAppointmentRecord);
+        const missingSchedulePids = Array.from(new Set(
+            enrichedAppts
+                .filter(a => (!a.patient_name || String(a.patient_name).trim().toLowerCase() === 'patient') && a.patient_id)
+                .map(a => String(a.patient_id).trim())
+        ));
+        if (missingSchedulePids.length > 0) {
+            const pMap = new Map();
+            await Promise.all(missingSchedulePids.map(async (pid) => {
+                const u = await User.findById(pid).catch(() => null);
+                if (u && u.name && String(u.name).trim().toLowerCase() !== 'patient') {
+                    pMap.set(pid, String(u.name).trim());
+                }
+            }));
+            for (const a of enrichedAppts) {
+                const resolved = pMap.get(String(a.patient_id || '').trim());
+                if (resolved) {
+                    a.patient_name = resolved;
+                    a.patientName = resolved;
+                }
+            }
+        }
 
         const pendingRescheduleRequests = enrichedAppts
             .filter(a => a.reschedule_request && String(a.reschedule_request.status || '').toUpperCase() === 'PENDING')
@@ -3751,7 +3779,9 @@ exports.getDoctorVisitsCalendar = async (req, res) => {
                 appointmentId: a.id,
                 id: a.id,
                 patientId: pId || null,
-                patientName: a.patient_name || pUser?.name || 'Patient',
+                patientName: (a.patient_name && String(a.patient_name).trim().toLowerCase() !== 'patient')
+                    ? a.patient_name
+                    : (pUser?.name || a.patient_name || 'Patient'),
                 patientProfileImage: pUser?.profile_image_url || pUser?.profile_photo || pUser?.biometric_token || a.patient?.profile_image_url || a.patient?.profilePhoto || null,
                 patientPhone: canViewPatientContact ? (a.patient_phone || pUser?.phone || '') : null,
                 patientEmail: canViewPatientContact ? (a.patient_email || pUser?.email || '') : null,
@@ -4052,7 +4082,7 @@ exports.getAdminGlobalVisitsCalendar = async (req, res) => {
         }
 
         // Enrich and scope appointments (Strictly by PATIENT's verified districtId for Sub-Admins; never doctor/clinic district!)
-        const includeFees = isAdminFeeViewer(req);
+        const includeFees = isAdminFeeViewer(req) || isCallerDoctor || isCallerClinic;
         const allPermittedAppts = (rawAppts || [])
             .map(a => {
                 const enriched = enrichAppointmentRecord(a, { includeFees });
@@ -4295,7 +4325,9 @@ exports.getAdminGlobalVisitsCalendar = async (req, res) => {
                 appointmentId: a.id,
                 id: a.id,
                 patientId: pId || null,
-                patientName: a.patient_name || pUser?.name || 'Patient',
+                patientName: (a.patient_name && String(a.patient_name).trim().toLowerCase() !== 'patient')
+                    ? a.patient_name
+                    : (pUser?.name || a.patient_name || 'Patient'),
                 patientProfileImage: pUser?.biometric_token || null,
                 patientPhone: canViewPatientContact ? (a.patient_phone || pUser?.phone || '') : null,
                 patientEmail: canViewPatientContact ? (a.patient_email || pUser?.email || '') : null,

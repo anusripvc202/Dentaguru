@@ -14,17 +14,32 @@ const SUB_ADMIN_ROLES = new Set([
     'subadmin',
     'sub_admin',
     'coordinator',
+    'district_coordinator',
 ]);
 
 function normalizeText(val) {
     return String(val || '').trim();
 }
 
+const DELETED_STATUS_SET = new Set([
+    'DELETED',
+    'PERMANENTLY_DELETED',
+    'SOFT_DELETED',
+    'ACCOUNT_DELETED',
+    'REMOVED',
+    'PURGED',
+    'DEACTIVATED',
+]);
+
 function isRecordDeleted(row) {
     if (!row || typeof row !== 'object') return false;
     if (row.is_deleted === true || row.isDeleted === true) return true;
     const deletedAt = row.deleted_at ?? row.deletedAt;
-    return Boolean(deletedAt && String(deletedAt).trim() !== '' && String(deletedAt).trim() !== 'null');
+    if (deletedAt && String(deletedAt).trim() !== '' && String(deletedAt).trim() !== 'null') {
+        return true;
+    }
+    const statusUpper = normalizeText(row.status ?? row.account_status ?? row.accountStatus).toUpperCase();
+    return DELETED_STATUS_SET.has(statusUpper);
 }
 
 function parseJsonMeta(raw) {
@@ -84,24 +99,42 @@ function isRequestAwaitingDoctor(reqRow) {
 }
 
 const METRICS_TABLE_COLUMNS = {
-    users: 'id, role, status, city, state, pincode, district, district_id, created_at',
+    users: 'id, role, status, city, state, pincode, district, district_id, device_token, biometric_token, created_at',
     dentists: 'id, user_id, clinic_id, speciality, verification_status, availability_status, status, city, state, pincode, district, district_id, created_at',
-    clinics: 'id, user_id, clinic_name, status, verification_status, city, state, pincode, district, district_id, created_at',
-    appointments: 'id, patient_id, dentist_id, clinic_id, status, appointment_date, created_at',
-    referrals: 'id, patient_id, referring_doctor_id, referred_doctor_id, referring_clinic_id, referred_clinic_id, status, district_id, created_at',
-    patient_problem_requests: 'id, patient_id, suggested_dentist_id, assigned_doctor_id, status, district, district_id, created_at',
+    clinics: 'id, user_id, clinic_name, verification_status, city, state, pincode, district, district_id, created_at',
+    appointments: 'id, patient_id, dentist_id, clinic_id, status, date, created_at',
+    referrals: 'id, referrer_patient_id, referred_patient_id, referrer_id, doctor_id, assigned_doctor_id, status, patient_district_id, referred_patient_district, referred_patient_city, referred_patient_state, referred_patient_pincode, created_at',
+    patient_problem_requests: 'id, patient_id, suggested_dentist_id, status, city, state, pincode, district, district_id, created_at',
     districts: 'id, name, state, is_active, created_at',
-    patient_assignment_history: 'id, patient_id, dentist_id, request_id, status, district, district_id, created_at',
+    patient_assignment_history: 'id, patient_id, doctor_id, request_id, status, district_name, district_id, created_at',
 };
 
 async function fetchAllTableRows(client, tableName, { optional = false } = {}) {
+    const pageSize = 1000;
+    const runPagedSelect = async (cols) => {
+        const query = client.from(tableName).select(cols);
+        // Unit-test mock clients without `.range()` resolve directly as a promise
+        if (!query || typeof query.range !== 'function') {
+            return await query;
+        }
+        const rows = [];
+        for (let from = 0; ; from += pageSize) {
+            const { data, error } = await client.from(tableName).select(cols).range(from, from + pageSize - 1);
+            if (error) return { data: null, error };
+            const batch = Array.isArray(data) ? data : [];
+            rows.push(...batch);
+            if (batch.length < pageSize) break;
+        }
+        return { data: rows, error: null };
+    };
+
     const projectedCols = METRICS_TABLE_COLUMNS[tableName];
-    let { data, error } = await client.from(tableName).select(projectedCols || '*');
+    let { data, error } = await runPagedSelect(projectedCols || '*');
     // Safe fallback if a staging table is missing an optional projected column
     if (error && projectedCols) {
         const errMsg = String(error.message || '').toLowerCase();
         if (errMsg.includes('column') || error.code === '42703' || error.code === 'PGRST204') {
-            ({ data, error } = await client.from(tableName).select('*'));
+            ({ data, error } = await runPagedSelect('*'));
         }
     }
     if (error) {
@@ -398,3 +431,5 @@ exports.getAdminDashboardMetrics = async (req, res) => {
 };
 
 exports.computeAdminDashboardMetrics = computeAdminDashboardMetrics;
+exports.METRICS_TABLE_COLUMNS = METRICS_TABLE_COLUMNS;
+exports.fetchAllTableRows = fetchAllTableRows;

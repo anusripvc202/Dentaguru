@@ -18,11 +18,11 @@ function normalizeCallerRole(role) {
 }
 
 function isMainAdminRole(roleLower) {
-    return ['admin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(roleLower);
+    return ['admin', 'main_admin', 'mainadmin', 'primaryadmin', 'primary_admin', 'superadmin', 'super_admin'].includes(roleLower);
 }
 
 function isSubAdminRole(roleLower) {
-    return ['sub-admin', 'subadmin', 'sub_admin', 'coordinator'].includes(roleLower);
+    return ['sub-admin', 'subadmin', 'sub_admin', 'coordinator', 'district_coordinator'].includes(roleLower);
 }
 
 function isDoctorRole(roleLower) {
@@ -97,10 +97,21 @@ function formatRecord(r, { listView = false } = {}) {
         ? rawAttachments.filter((a) => !isInlineDataUri(a))
         : rawAttachments;
 
+    const rawNotesName = String(parsedNotes.patientName || parsedNotes.patient_name || '').trim();
+    const liveJoinName = String(patientObj.name || patientObj.full_name || '').trim();
+    const isPlaceholderName = (val) => {
+        const lower = String(val || '').trim().toLowerCase();
+        return !lower || lower === 'patient' || lower === 'null' || lower === 'undefined';
+    };
+    const resolvedRecordPatientName = !isPlaceholderName(liveJoinName)
+        ? liveJoinName
+        : (!isPlaceholderName(rawNotesName) ? rawNotesName : (liveJoinName || rawNotesName || ''));
+
     return {
         id: r.id,
         patientId: r.patient_id,
-        patientName: parsedNotes.patientName || patientObj.name || '',
+        patientName: resolvedRecordPatientName,
+        patient_name: resolvedRecordPatientName,
         dentistId: r.dentist_id || parsedNotes.dentistId || null,
         appointmentId: r.appointment_id || parsedNotes.appointmentId || null,
         referralId: parsedNotes.referralId || '',
@@ -270,6 +281,35 @@ async function buildDoctorIdentifierSet(rawDoctorId, reqUser) {
     return ids;
 }
 
+async function enrichRecordsPatientNames(formattedRecords) {
+    const list = Array.isArray(formattedRecords) ? formattedRecords : [];
+    const unresolvedIds = [...new Set(
+        list
+            .filter((r) => r && r.patientId && (!r.patientName || String(r.patientName).trim().toLowerCase() === 'patient'))
+            .map((r) => String(r.patientId).trim())
+            .filter(Boolean)
+    )];
+    if (unresolvedIds.length === 0) return list;
+    const pMap = new Map();
+    await Promise.all(unresolvedIds.map(async (pid) => {
+        try {
+            const u = await User.findById(pid);
+            const nm = String(u?.name || '').trim();
+            if (nm && nm.toLowerCase() !== 'patient') {
+                pMap.set(pid, nm);
+            }
+        } catch (_) {}
+    }));
+    for (const rec of list) {
+        const resolved = pMap.get(String(rec.patientId || '').trim());
+        if (resolved) {
+            rec.patientName = resolved;
+            rec.patient_name = resolved;
+        }
+    }
+    return list;
+}
+
 // 1. GET ALL RECORDS FOR A PATIENT (OR SHARED WITH DOCTOR)
 exports.getPatientRecords = async (req, res) => {
     const { patientId, doctorId, clinicId } = req.query;
@@ -308,6 +348,7 @@ exports.getPatientRecords = async (req, res) => {
                 .map(formatRecord)
                 .filter(rec => isClinicAuthorizedForRecord(rec, clinicIdSet))
                 .map(rec => sanitizeRecordForClinicViewer(rec, clinicIdSet));
+            await enrichRecordsPatientNames(formatted);
 
             return res.json({
                 success: true,
@@ -337,6 +378,7 @@ exports.getPatientRecords = async (req, res) => {
                 }
                 return isDoctorAuthorizedForRecord(rec, docIdSet);
             });
+            await enrichRecordsPatientNames(formatted);
 
             return res.json({
                 success: true,
@@ -361,6 +403,7 @@ exports.getPatientRecords = async (req, res) => {
             }
             const records = await MedicalRecord.find({ patient_id: effectiveCallerId });
             const formatted = records.map(formatRecord);
+            await enrichRecordsPatientNames(formatted);
             return res.json({
                 success: true,
                 count: formatted.length,
@@ -386,6 +429,7 @@ exports.getPatientRecords = async (req, res) => {
                 }
                 return isDoctorAuthorizedForRecord(rec, docIdSet);
             });
+            await enrichRecordsPatientNames(formatted);
             return res.json({
                 success: true,
                 count: formatted.length,
@@ -424,6 +468,7 @@ exports.getPatientRecords = async (req, res) => {
         const formatted = records.map((rec) => formatRecord(rec, { listView: true }));
         const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
         const { items: pagedRecords, pagination } = paginateArray(formatted, pageParams);
+        await enrichRecordsPatientNames(pagedRecords);
 
         return res.json({
             success: true,
@@ -488,6 +533,27 @@ exports.getSharedRecordsForDoctor = async (req, res) => {
             .filter(rec => isDoctorAuthorizedForRecord(rec, docIdSet));
         const pageParams = parsePaginationParams(req.query, { defaultLimit: 50 });
         const { items: pagedShared, pagination } = paginateArray(sharedRecords, pageParams);
+
+        const missingIds = Array.from(new Set(
+            pagedShared
+                .filter(rec => (!rec.patientName || String(rec.patientName).trim().toLowerCase() === 'patient') && rec.patientId)
+                .map(rec => String(rec.patientId).trim())
+                .filter(Boolean)
+        ));
+        if (missingIds.length > 0) {
+            const pMap = new Map();
+            await Promise.all(missingIds.map(async (pid) => {
+                const u = await User.findById(pid).catch(() => null);
+                if (u && (u.name || u.full_name)) pMap.set(pid, String(u.name || u.full_name).trim());
+            }));
+            for (const rec of pagedShared) {
+                const resolved = pMap.get(String(rec.patientId || '').trim());
+                if (resolved) {
+                    rec.patientName = resolved;
+                    rec.patient_name = resolved;
+                }
+            }
+        }
 
         return res.json({
             success: true,
@@ -640,8 +706,8 @@ exports.createRecord = async (req, res) => {
             }
             if (!clinicAllowed && String(referralId || '').trim()) {
                 try {
-                    const { PatientReferral } = require('../models/Schemas');
-                    const refRow = await PatientReferral.findById(String(referralId).trim()).catch(() => null);
+                    const { Referral } = require('../models/Schemas');
+                    const refRow = await Referral.findById(String(referralId).trim()).catch(() => null);
                     if (refRow) {
                         const clinicIdSet = await buildClinicIdentifierSet(req.user.id, req.user);
                         const refOwners = [refRow.referring_clinic_id, refRow.referrer_patient_id, refRow.clinic_id]
@@ -759,8 +825,8 @@ exports.createRecord = async (req, res) => {
         let referralDoctorEmail = '';
         if (cleanReferralId) {
             try {
-                const { PatientReferral } = require('../models/Schemas');
-                const refRow = await PatientReferral.findById(cleanReferralId).catch(() => null);
+                const { Referral } = require('../models/Schemas');
+                const refRow = await Referral.findById(cleanReferralId).catch(() => null);
                 if (refRow && callerIsPatient) {
                     const refOwnerIds = new Set(
                         [refRow.referrer_patient_id, refRow.referred_patient_id]
@@ -1722,8 +1788,8 @@ exports.getReferralAttachments = async (req, res) => {
             return res.status(400).json({ success: false, message: 'referralId is required.' });
         }
 
-        const { PatientReferral } = require('../models/Schemas');
-        const refRow = await PatientReferral.findById(referralId).catch(() => null);
+        const { Referral } = require('../models/Schemas');
+        const refRow = await Referral.findById(referralId).catch(() => null);
         if (!refRow) {
             return res.status(404).json({ success: false, message: 'Referral not found.' });
         }

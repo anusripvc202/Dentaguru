@@ -431,11 +431,11 @@ exports.getPatientProblemRequests = async (req, res) => {
             const reqObj = r.toObject ? r.toObject() : { ...r };
             const u = userMap.get(r.patient_id) || (r.patient_id ? userMap.get(String(r.patient_id).toLowerCase()) : null);
 
-            let realName = r.patient_name || r.patientName;
-            if ((!realName || realName.trim().toLowerCase() === 'patient') && u) {
+            let realName = r.patient?.name || r.patient_name || r.patientName;
+            if ((!realName || String(realName).trim().toLowerCase() === 'patient') && u) {
                 realName = u.name || (u.email ? u.email.split('@')[0] : 'Patient');
             }
-            if (!realName || realName.trim().length === 0) {
+            if (!realName || String(realName).trim().length === 0) {
                 realName = 'Patient';
             }
 
@@ -469,6 +469,7 @@ exports.getPatientProblemRequests = async (req, res) => {
                 patientId: r.patient_id || (u ? u.id : targetId),
                 patient_id: r.patient_id || (u ? u.id : targetId),
                 patientName: realName,
+                patient_name: realName,
                 patientPhone: realPhone || (u ? u.phone : ''),
                 patientLanguages: patientLangInfo.languages,
                 patient_languages: patientLangInfo.languages,
@@ -577,11 +578,11 @@ exports.getAdminProblemRequests = async (req, res) => {
                 }
             }
 
-            let realName = r.patient_name || r.patientName;
-            if ((!realName || realName.trim().toLowerCase() === 'patient') && u) {
+            let realName = r.patient?.name || r.patient_name || r.patientName;
+            if ((!realName || String(realName).trim().toLowerCase() === 'patient') && u) {
                 realName = u.name || (u.email ? u.email.split('@')[0] : 'Patient');
             }
-            if (!realName || realName.trim().toLowerCase() === 'patient') {
+            if (!realName || String(realName).trim().toLowerCase() === 'patient') {
                 realName = 'Patient';
             }
 
@@ -606,6 +607,7 @@ exports.getAdminProblemRequests = async (req, res) => {
             requests.push({
                 ...reqObj,
                 patientName: realName,
+                patient_name: realName,
                 patientPhone: realPhone || (u ? u.phone : ''),
                 patientLanguages: patientLangInfo.languages,
                 patient_languages: patientLangInfo.languages,
@@ -1355,14 +1357,29 @@ exports.getDentistAssignedRequests = async (req, res) => {
             userMap.set(u.id, u);
             if (u.email) userMap.set(u.email.toLowerCase(), u);
         }
+        const missingIds = Array.from(new Set(
+            activeOwnedRequests
+                .map(r => String(r.patient_id || '').trim())
+                .filter(pid => pid && !userMap.has(pid) && !userMap.has(pid.toLowerCase()))
+        ));
+        for (const pid of missingIds) {
+            const u = await User.findById(pid).catch(() => null);
+            if (u) {
+                userMap.set(u.id, u);
+                if (u.email) userMap.set(u.email.toLowerCase(), u);
+            }
+        }
 
         const requests = activeOwnedRequests.map(r => {
             const reqObj = r.toObject ? r.toObject() : { ...r };
             const u = userMap.get(r.patient_id) || (r.patient_id ? userMap.get(String(r.patient_id).toLowerCase()) : null);
 
-            let realName = r.patient_name || r.patientName;
-            if ((!realName || realName.trim().toLowerCase() === 'patient') && u) {
+            let realName = r.patient?.name || r.patient_name || r.patientName;
+            if ((!realName || String(realName).trim().toLowerCase() === 'patient') && u) {
                 realName = u.name || (u.email ? u.email.split('@')[0] : 'Patient');
+            }
+            if (!realName || String(realName).trim().length === 0) {
+                realName = 'Patient';
             }
 
             let realPhone = r.patient_phone || r.patientPhone;
@@ -1378,6 +1395,7 @@ exports.getDentistAssignedRequests = async (req, res) => {
             return {
                 ...reqObj,
                 patientName: realName,
+                patient_name: realName,
                 patientPhone: realPhone || (u ? u.phone : ''),
                 patientLanguages: patientLangInfo.languages,
                 patient_languages: patientLangInfo.languages,

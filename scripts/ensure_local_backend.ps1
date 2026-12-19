@@ -34,8 +34,8 @@ if ([string]::IsNullOrWhiteSpace($supabaseUrl) -or [string]::IsNullOrWhiteSpace(
     exit 1
 }
 
-if ($supabaseUrl.ToLowerInvariant().Contains('fommrwxpqzkcktweosgp')) {
-    Write-Error "Refusing to write production Supabase URL ($supabaseUrl) into local debug dart-defines."
+if ($supabaseUrl.ToLowerInvariant() -match 'fommrwxpqzkcktweosgp|ojinzcdldwugpnxrnjcq') {
+    Write-Error "ABORT: Legacy/restricted Supabase URL ($supabaseUrl) in $envFile. Configure active target project (wskeaqayzyyuvuupeiis) before starting local dev."
     exit 1
 }
 

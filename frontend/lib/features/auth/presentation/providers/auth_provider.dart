@@ -43,14 +43,25 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  /// Login directly against Vercel live backend
+  Map<String, String> _edgeJsonHeaders() {
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (ApiConstants.isUsingEdgeFunctions) {
+      try {
+        final anonKey = ApiConstants.supabaseAnonKey.trim();
+        if (anonKey.isNotEmpty) headers['apikey'] = anonKey;
+      } catch (_) {}
+    }
+    return headers;
+  }
+
+  /// Login directly via Supabase Edge Functions (/auth/login)
   Future<bool> login(String email, String password) async {
     state = state.copyWith(isLoading: true, error: null);
 
     try {
       final response = await http.post(
         Uri.parse(ApiConstants.login),
-        headers: {'Content-Type': 'application/json'},
+        headers: _edgeJsonHeaders(),
         body: jsonEncode({'email': email, 'password': password}),
       );
 
@@ -84,13 +95,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
       debugPrint('Live Login Error: $e');
       state = state.copyWith(
         isLoading: false,
-        error: 'Unable to connect to Vercel cloud server.',
+        error: 'Unable to connect to Supabase Edge Functions.',
       );
       return false;
     }
   }
 
-  /// Register user directly on Vercel live backend
+  /// Register user via Supabase Edge Functions (/auth/register)
   Future<bool> register({
     required String name,
     required String email,
@@ -103,7 +114,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     try {
       final response = await http.post(
         Uri.parse(ApiConstants.register),
-        headers: {'Content-Type': 'application/json'},
+        headers: _edgeJsonHeaders(),
         body: jsonEncode({
           'name': name,
           'email': email,
@@ -141,20 +152,20 @@ class AuthNotifier extends StateNotifier<AuthState> {
     } catch (e) {
       state = state.copyWith(
         isLoading: false,
-        error: 'Network error connecting to Vercel backend.',
+        error: 'Network error connecting to Supabase Edge Functions.',
       );
       return false;
     }
   }
 
-  /// Verify Mobile OTP on Vercel API
+  /// Verify Mobile OTP via Supabase Edge Functions (/auth/otp/verify)
   Future<bool> verifyMobileOTP(String phone, String code) async {
     state = state.copyWith(isLoading: true, error: null);
 
     try {
       final response = await http.post(
         Uri.parse(ApiConstants.verifyOtp),
-        headers: {'Content-Type': 'application/json'},
+        headers: _edgeJsonHeaders(),
         body: jsonEncode({'phone': phone, 'code': code}),
       );
 
