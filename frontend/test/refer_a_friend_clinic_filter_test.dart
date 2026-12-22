@@ -1,6 +1,7 @@
 import 'package:dentaguru/core/l10n/patient_locale_service.dart';
 import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
+import 'package:dentaguru/features/patient/presentation/screens/my_favourite_clinics_screen.dart';
 import 'package:dentaguru/features/patient/presentation/screens/refer_a_friend_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -218,6 +219,7 @@ void main() {
   });
 
   tearDown(() {
+    ApiService.debugFetchClinicsOverride = null;
     ApiService.debugFetchClinicDentistsOverride = null;
     ApiService.debugSearchReferralTargetsOverride = null;
     ApiService.debugCreateReferralPayloadOverride = null;
@@ -314,7 +316,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('4. Switching Clinic A -> Clinic B clears non-Clinic-B doctor and refreshes list to Clinic B', (tester) async {
+  testWidgets('4. Switching Clinic A -> Change Clinic -> Clinic B hides other clinics while locked, clears non-Clinic-B doctor, and refreshes list to Clinic B', (tester) async {
     tester.view.physicalSize = const Size(420, 1400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -327,12 +329,22 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // While locked to preselected Clinic A, Clinic B MUST be hidden
+    expect(find.byKey(const Key('referral_clinic_result_clinic-b')), findsNothing);
+    expect(find.text('SELECTED CLINIC'), findsOneWidget);
+
     // Select Dr. Aarav (only in Clinic A)
     final docACard = find.byKey(const Key('referral_doctor_result_doc-a'));
     await tester.ensureVisible(docACard);
     await tester.tap(docACard);
     await tester.pumpAndSettle();
     expect(find.text('SELECTED DOCTOR'), findsOneWidget);
+
+    // Intentionally unlock via Change Clinic button -> Clinic B appears
+    final changeClinicBtn = find.byKey(const Key('patient_refer_change_clinic_btn'));
+    await tester.ensureVisible(changeClinicBtn);
+    await tester.tap(changeClinicBtn);
+    await tester.pumpAndSettle();
 
     // Switch to Clinic B
     final clinicBCard = find.byKey(const Key('referral_clinic_result_clinic-b'));
@@ -384,8 +396,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('referral_doctor_result_doc-b')), findsNothing);
 
-    // Scenario 7: Clear selected clinic via close button
-    await tester.tap(find.byKey(const Key('referral_clear_selected_target_btn')));
+    // Scenario 7: Clear selected preselected clinic via Change Clinic button
+    await tester.tap(find.byKey(const Key('patient_refer_change_clinic_btn')));
     await tester.pumpAndSettle();
     expect(find.text('Doctors (5)'), findsOneWidget);
     expect(find.byKey(const Key('referral_doctor_result_doc-a')), findsOneWidget);
@@ -467,6 +479,150 @@ void main() {
     expect(submittedPayload!['doctorId'], equals('doc-multi'));
     expect(submittedPayload!['doctorClinicName'], equals('Alpha Dental Care'));
     expect(find.text(PatientLocaleService().t('referral_sent_title')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('10. MyFavouriteClinicsScreen -> Refer Friend on Raghu Hospital hides all other clinics (anus clinic, GLS) and shows only Raghu Hospital doctors', (tester) async {
+    tester.view.physicalSize = const Size(420, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final clinicRaghu = ClinicModel(
+      id: 'clinic-raghu',
+      clinicName: 'Raghu Hospital',
+      location: '6-2-65, kakaji colony, Hanumakonda',
+      city: 'Hanumakonda',
+      verified: true,
+      verificationStatus: 'APPROVED',
+    );
+    final clinicAnus = ClinicModel(
+      id: 'clinic-anus',
+      clinicName: 'anus clinic',
+      location: 'Gangastan, Doolapally',
+      city: 'Medchal',
+      verified: true,
+      verificationStatus: 'APPROVED',
+    );
+    final clinicGls = ClinicModel(
+      id: 'clinic-gls',
+      clinicName: 'GLS DENTAL LASER & IMPLANT',
+      location: 'Kazipet',
+      city: 'Hanumakonda',
+      verified: true,
+      verificationStatus: 'APPROVED',
+    );
+
+    final docSri = DoctorModel(
+      id: 'doc-sri',
+      userId: 'u-sri',
+      name: 'Dr. sri',
+      specialty: 'Neurology',
+      qualification: 'MBBS, MD, DM (Neurology)',
+      experienceYears: 9,
+      rating: 4.8,
+      reviewCount: 12,
+      clinicId: 'clinic-raghu',
+      clinicName: 'Raghu Hospital',
+      phone: '9000011111',
+      email: 'sri@gshealth.test',
+      licenseNumber: 'LIC-SRI',
+      status: 'Available',
+      verificationStatus: 'VERIFIED',
+      nextAvailableSlots: const ['10:00 AM'],
+      consultationFee: '₹500',
+    );
+    final docRaghu = DoctorModel(
+      id: 'doc-raghu',
+      userId: 'u-raghu',
+      name: 'Dr. Raghu',
+      specialty: 'Dermatology',
+      qualification: 'MBBS, MD',
+      experienceYears: 10,
+      rating: 4.7,
+      reviewCount: 10,
+      clinicId: 'clinic-raghu',
+      clinicName: 'Raghu Hospital',
+      phone: '9000011112',
+      email: 'raghu@gshealth.test',
+      licenseNumber: 'LIC-RAGHU',
+      status: 'Available',
+      verificationStatus: 'VERIFIED',
+      nextAvailableSlots: const ['11:00 AM'],
+      consultationFee: '₹500',
+    );
+
+    ApiService.debugFetchClinicsOverride = () async => [
+          {
+            'id': 'clinic-raghu',
+            'clinicName': 'Raghu Hospital',
+            'location': '6-2-65, kakaji colony, Hanumakonda',
+            'city': 'Hanumakonda',
+            'verified': true,
+            'verificationStatus': 'APPROVED',
+          },
+          {
+            'id': 'clinic-anus',
+            'clinicName': 'anus clinic',
+            'location': 'Gangastan, Doolapally',
+            'city': 'Medchal',
+            'verified': true,
+            'verificationStatus': 'APPROVED',
+          },
+          {
+            'id': 'clinic-gls',
+            'clinicName': 'GLS DENTAL LASER & IMPLANT',
+            'location': 'Kazipet',
+            'city': 'Hanumakonda',
+            'verified': true,
+            'verificationStatus': 'APPROVED',
+          },
+        ];
+
+    ApiService.debugFetchClinicDentistsOverride = (
+      String clinicId, {
+      bool includeUnavailable = true,
+    }) async {
+      if (clinicId == 'clinic-raghu') {
+        return [docSri.toJson(), docRaghu.toJson()];
+      }
+      return const [];
+    };
+
+    service.setClinicsForTesting(
+      [clinicRaghu, clinicAnus, clinicGls],
+      myFavouriteClinics: [clinicRaghu, clinicAnus, clinicGls],
+    );
+    service.setDoctorsForTesting([docSri, docRaghu]);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(home: MyFavouriteClinicsScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final referBtn = find.byKey(const Key('fav_clinic_refer_friend_clinic-raghu'));
+    await tester.ensureVisible(referBtn);
+    await tester.tap(referBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // Only Raghu Hospital is shown; anus clinic and GLS DENTAL LASER & IMPLANT are hidden!
+    expect(find.text('SELECTED CLINIC'), findsOneWidget);
+    expect(find.text('Raghu Hospital'), findsWidgets);
+    expect(find.text('anus clinic'), findsNothing);
+    expect(find.textContaining('GLS DENTAL'), findsNothing);
+    expect(find.byKey(const Key('referral_clinic_result_clinic-anus')), findsNothing);
+    expect(find.byKey(const Key('referral_clinic_result_clinic-gls')), findsNothing);
+    expect(find.textContaining('Clinics ('), findsNothing);
+
+    // Only Raghu Hospital doctors appear
+    expect(find.text('Doctors at Raghu Hospital (2)'), findsOneWidget);
+    expect(find.byKey(const Key('referral_doctor_result_doc-sri')), findsOneWidget);
+    expect(find.byKey(const Key('referral_doctor_result_doc-raghu')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -421,6 +421,8 @@ exports.bookAppointment = async (req, res) => {
         }
         const callerRoleLower = String(req.user.role || '').trim().toLowerCase();
         const isCallerPatient = callerRoleLower === 'patient';
+        const isCallerDoctor = callerRoleLower === 'dentist' || callerRoleLower === 'doctor';
+        const isCallerClinic = callerRoleLower === 'clinic' || callerRoleLower === 'clinic_admin' || callerRoleLower === 'clinic_manager';
         if (isCallerPatient && patientId && String(patientId).trim() !== String(req.user.id).trim()) {
             return res.status(403).json({
                 success: false,

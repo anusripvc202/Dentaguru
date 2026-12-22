@@ -23,6 +23,83 @@ const GOOGLE_GEOCODE_ENDPOINT = 'https://maps.googleapis.com/maps/api/geocode/js
 const NOMINATIM_SEARCH_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
 const NOMINATIM_LOOKUP_ENDPOINT = 'https://nominatim.openstreetmap.org/lookup';
 const NOMINATIM_REVERSE_ENDPOINT = 'https://nominatim.openstreetmap.org/reverse';
+const PHOTON_SEARCH_ENDPOINT = 'https://photon.komoot.io/api';
+const PHOTON_REVERSE_ENDPOINT = 'https://photon.komoot.io/reverse';
+
+// Lightweight per-IP rate limiter for public location proxy (60 req/min per IP; bypassed in unit tests)
+const LOCATION_RATE_LIMIT_WINDOW_MS = 60_000;
+const LOCATION_RATE_LIMIT_MAX = 60;
+const _locationRateBuckets = new Map();
+
+function enforceLocationRateLimit(req, res) {
+    if (String(process.env.NODE_ENV || '').trim().toLowerCase() === 'test') return true;
+    const rawIp = String(req.headers?.['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+    const now = Date.now();
+    let bucket = _locationRateBuckets.get(rawIp);
+    if (!bucket || now >= bucket.resetAt) {
+        bucket = { count: 0, resetAt: now + LOCATION_RATE_LIMIT_WINDOW_MS };
+        _locationRateBuckets.set(rawIp, bucket);
+        if (_locationRateBuckets.size > 5000) {
+            for (const [k, v] of _locationRateBuckets.entries()) {
+                if (now >= v.resetAt) _locationRateBuckets.delete(k);
+            }
+        }
+    }
+    bucket.count += 1;
+    if (bucket.count > LOCATION_RATE_LIMIT_MAX) {
+        res.status(429).json({
+            success: false,
+            countryRestriction: 'IN',
+            message: 'Too many location requests. Please wait a moment before searching again.',
+            predictions: [],
+        });
+        return false;
+    }
+    return true;
+}
+
+function parsePhotonFeature(feature) {
+    if (!feature || typeof feature !== 'object') return null;
+    const props = feature.properties || {};
+    const coords = Array.isArray(feature.geometry?.coordinates) ? feature.geometry.coordinates : [];
+    const lng = Number(coords[0]);
+    const lat = Number(coords[1]);
+    if (!isWithinIndiaBounds(lat, lng)) return null;
+    const cc = String(props.countrycode || '').trim().toUpperCase();
+    if (cc && cc !== 'IN') return null;
+
+    const city = String(props.city || props.town || props.village || props.locality || '').trim();
+    const district = String(props.county || props.district || props.state_district || city || '').trim();
+    const state = String(props.state || '').trim();
+    const pincode = normalizePincode(props.postcode || '');
+    const country = String(props.country || 'India').trim() || 'India';
+    const street = [props.housenumber, props.street].filter(Boolean).join(' ').trim();
+    const primaryName = String(props.name || street || city || district || state || 'India Location').trim();
+    const secondaryParts = [street && street !== primaryName ? street : '', city && city !== primaryName ? city : '', district && district !== city && district !== primaryName ? district : '', state, pincode]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+    const formattedAddress = [primaryName, ...secondaryParts, country].filter(Boolean).join(', ');
+    const osmPrefix = String(props.osm_type || 'N').trim().charAt(0).toUpperCase() || 'N';
+    const osmId = props.osm_id !== undefined && props.osm_id !== null ? String(props.osm_id).trim() : '';
+    const placeId = osmId ? `osm:${osmPrefix}${osmId}` : `photon:${lat.toFixed(5)},${lng.toFixed(5)}`;
+
+    return {
+        placeId,
+        name: primaryName,
+        description: formattedAddress,
+        mainText: primaryName,
+        secondaryText: secondaryParts.join(', ') || country,
+        formattedAddress,
+        city,
+        district,
+        state,
+        pincode,
+        country,
+        latitude: Number(lat.toFixed(6)),
+        longitude: Number(lng.toFixed(6)),
+        source: 'photon_india',
+    };
+}
 
 // India geographic bounding box (approximate, including islands & UTs)
 const INDIA_BOUNDS = {
@@ -262,6 +339,7 @@ function parseNominatimPlace(item) {
  * Returns India-wide location predictions without auto-selecting any result.
  */
 exports.autocompleteLocations = async (req, res) => {
+    if (!enforceLocationRateLimit(req, res)) return;
     const input = String(req.query.input || req.query.q || req.query.query || '').trim();
     const sessionToken = String(req.query.sessionToken || req.query.sessiontoken || '').trim();
 
@@ -304,7 +382,7 @@ exports.autocompleteLocations = async (req, res) => {
         }
     }
 
-    // Resilient India-wide fallback (strictly restricted to IN via countrycodes=in, zero city/state bias)
+    // Tier 2: India-restricted OpenStreetMap Nominatim
     try {
         const url = new URL(NOMINATIM_SEARCH_ENDPOINT);
         url.searchParams.set('format', 'json');
@@ -315,6 +393,8 @@ exports.autocompleteLocations = async (req, res) => {
 
         const raw = await httpGetJson(url.toString(), {
             'Accept-Language': 'en-IN,en;q=0.9',
+            'User-Agent': 'GSHealthApp/2.0 (https://gshealth.in; support@gshealth.in)',
+            Referer: 'https://gshealth.in/',
         });
         const items = Array.isArray(raw) ? raw : [];
         const predictions = items
@@ -328,7 +408,34 @@ exports.autocompleteLocations = async (req, res) => {
             predictions,
         });
     } catch (err) {
-        console.error('India location autocomplete error:', err.message);
+        console.warn(`⚠️ India Nominatim autocomplete error (${err.message}); falling back to Photon India search.`);
+    }
+
+    // Tier 3: Komoot Photon (OSM-backed, Edge-egress friendly, strict India bbox + countrycode=IN)
+    try {
+        const photonUrl = new URL(PHOTON_SEARCH_ENDPOINT);
+        photonUrl.searchParams.set('q', input);
+        photonUrl.searchParams.set('limit', '8');
+        photonUrl.searchParams.set('lang', 'en');
+        photonUrl.searchParams.set('bbox', `${INDIA_BOUNDS.minLng},${INDIA_BOUNDS.minLat},${INDIA_BOUNDS.maxLng},${INDIA_BOUNDS.maxLat}`);
+
+        const raw = await httpGetJson(photonUrl.toString(), {
+            'Accept-Language': 'en-IN,en;q=0.9',
+            'User-Agent': 'GSHealthApp/2.0 (https://gshealth.in; support@gshealth.in)',
+        });
+        const features = Array.isArray(raw?.features) ? raw.features : [];
+        const predictions = features
+            .map(parsePhotonFeature)
+            .filter(Boolean);
+
+        return res.json({
+            success: true,
+            countryRestriction: 'IN',
+            provider: 'photon_india',
+            predictions,
+        });
+    } catch (err) {
+        console.error('India location autocomplete error (all providers failed):', err.message);
         return res.status(502).json({
             success: false,
             countryRestriction: 'IN',
@@ -445,6 +552,7 @@ exports.getPlaceDetails = async (req, res) => {
  * Reverse-geocodes an adjusted map pin anywhere in India into full structured address + Place ID.
  */
 exports.reverseGeocodeLocation = async (req, res) => {
+    if (!enforceLocationRateLimit(req, res)) return;
     const lat = Number(req.query.lat ?? req.query.latitude);
     const lng = Number(req.query.lng ?? req.query.longitude);
 
@@ -452,6 +560,13 @@ exports.reverseGeocodeLocation = async (req, res) => {
         return res.status(400).json({
             success: false,
             message: 'Valid lat and lng query parameters are required.',
+        });
+    }
+
+    if (!isWithinIndiaBounds(lat, lng)) {
+        return res.status(400).json({
+            success: false,
+            message: 'Selected location must be within India.',
         });
     }
 
@@ -499,6 +614,8 @@ exports.reverseGeocodeLocation = async (req, res) => {
         url.searchParams.set('lon', lng.toFixed(6));
         const raw = await httpGetJson(url.toString(), {
             'Accept-Language': 'en-IN,en;q=0.9',
+            'User-Agent': 'GSHealthApp/2.0 (https://gshealth.in; support@gshealth.in)',
+            Referer: 'https://gshealth.in/',
         });
         const parsed = parseNominatimPlace(raw);
         if (parsed) {
@@ -513,7 +630,33 @@ exports.reverseGeocodeLocation = async (req, res) => {
             });
         }
     } catch (err) {
-        console.warn('Nominatim reverse geocode error:', err.message);
+        console.warn(`⚠️ Nominatim reverse geocode error (${err.message}); falling back to Photon.`);
+    }
+
+    try {
+        const photonUrl = new URL(PHOTON_REVERSE_ENDPOINT);
+        photonUrl.searchParams.set('lat', lat.toFixed(6));
+        photonUrl.searchParams.set('lon', lng.toFixed(6));
+        photonUrl.searchParams.set('lang', 'en');
+        const raw = await httpGetJson(photonUrl.toString(), {
+            'Accept-Language': 'en-IN,en;q=0.9',
+            'User-Agent': 'GSHealthApp/2.0 (https://gshealth.in; support@gshealth.in)',
+        });
+        const features = Array.isArray(raw?.features) ? raw.features : [];
+        const parsed = features.length > 0 ? parsePhotonFeature(features[0]) : null;
+        if (parsed) {
+            return res.json({
+                success: true,
+                provider: 'photon_india',
+                place: {
+                    ...parsed,
+                    latitude: Number(lat.toFixed(6)),
+                    longitude: Number(lng.toFixed(6)),
+                },
+            });
+        }
+    } catch (err) {
+        console.warn('Photon reverse geocode error:', err.message);
     }
 
     return res.json({

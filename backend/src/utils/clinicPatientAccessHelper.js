@@ -138,11 +138,17 @@ async function resolveStrictClinicScope(clinicOrUserId) {
         } catch (_) { }
 
         try {
-            if (ClinicDoctor && typeof ClinicDoctor.findByClinicId === 'function') {
-                const links = await ClinicDoctor.findByClinicId(clinicId).catch(() => []);
-                for (const l of (links || [])) {
-                    if (l?.doctor_id) doctorIds.add(String(l.doctor_id).trim());
-                    if (l?.dentist_id) doctorIds.add(String(l.dentist_id).trim());
+            const clinicDoctorIds = ClinicDoctor && typeof ClinicDoctor.getDoctorIdsForClinic === 'function'
+                ? await ClinicDoctor.getDoctorIdsForClinic(clinicId).catch(() => [])
+                : (ClinicDoctor && typeof ClinicDoctor.findByClinicId === 'function'
+                    ? await ClinicDoctor.findByClinicId(clinicId).catch(() => [])
+                    : []);
+            for (const entry of (clinicDoctorIds || [])) {
+                if (typeof entry === 'string' && entry.trim()) {
+                    doctorIds.add(entry.trim());
+                } else if (entry && typeof entry === 'object') {
+                    if (entry.doctor_id) doctorIds.add(String(entry.doctor_id).trim());
+                    if (entry.dentist_id) doctorIds.add(String(entry.dentist_id).trim());
                 }
             }
         } catch (_) { }

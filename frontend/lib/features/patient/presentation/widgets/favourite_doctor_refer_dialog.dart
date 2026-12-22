@@ -335,9 +335,32 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
     });
   }
 
+  bool get _isDoctorUnavailable =>
+      !widget.favouriteDoctor.isAvailable || !widget.favouriteDoctor.isPubliclyEligible;
+
+  List<String> get _doctorClinicNames {
+    final resolved = widget.favouriteDoctor
+        .resolveAssociatedClinicContacts(_patientService.allClinics);
+    final seen = <String>{};
+    final names = <String>[];
+    for (final entry in resolved) {
+      final n = (entry['clinicName'] ?? '').trim();
+      if (n.isNotEmpty && seen.add(n.toLowerCase())) {
+        names.add(n);
+      }
+    }
+    return names;
+  }
+
   Future<void> _submitReferral() async {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_isSubmitting) return;
+    if (_isDoctorUnavailable) {
+      setState(() {
+        _errorMessage = 'Selected doctor is currently unavailable for referrals.';
+      });
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
 
     final doc = widget.favouriteDoctor;
@@ -649,14 +672,26 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              if (doc.clinicName.trim().isNotEmpty || _clinicLocationLine.isNotEmpty) ...[
+                              if (_doctorClinicNames.isNotEmpty) ...[
                                 const SizedBox(height: 2),
                                 Text(
                                   [
-                                    if (doc.clinicName.trim().isNotEmpty) doc.clinicName.trim(),
+                                    _doctorClinicNames.join(', '),
                                     if (_clinicLocationLine.isNotEmpty) _clinicLocationLine,
                                   ].join(' • '),
                                   style: const TextStyle(fontSize: 11, color: AppTheme.textMedium),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ] else ...[
+                                const SizedBox(height: 2),
+                                const Text(
+                                  'Clinic information not available',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontStyle: FontStyle.italic,
+                                    color: AppTheme.textMedium,
+                                  ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -670,6 +705,37 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
                     ),
                   ),
                   const SizedBox(height: 14),
+
+                  if (_isDoctorUnavailable) ...[
+                    Container(
+                      key: const Key('refer_dialog_unavailable_banner'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(11),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: const Color(0x14FE3434),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0x40FE3434)),
+                      ),
+                      child: const Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.error_outline_rounded, color: AppTheme.gsRed, size: 18),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'This doctor is currently unavailable for referrals. Please close this dialog and choose another doctor.',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.gsRed,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
 
                   if (_errorMessage != null) ...[
                     Container(
@@ -816,7 +882,7 @@ class _FavouriteDoctorReferDialogState extends State<FavouriteDoctorReferDialog>
                         flex: 2,
                         child: ElevatedButton.icon(
                           key: const Key('refer_dialog_submit_btn'),
-                          onPressed: _isSubmitting ? null : _submitReferral,
+                          onPressed: (_isSubmitting || _isDoctorUnavailable) ? null : _submitReferral,
                           icon: _isSubmitting
                               ? const SizedBox(
                                   width: 16,

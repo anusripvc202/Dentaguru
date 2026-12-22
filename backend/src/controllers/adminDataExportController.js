@@ -31,6 +31,8 @@ const MAIN_ADMIN_ROLES = new Set([
     'admin',
     'primaryadmin',
     'primary_admin',
+    'mainadmin',
+    'main_admin',
     'superadmin',
     'super_admin',
 ]);
@@ -65,7 +67,9 @@ const EXPORT_CATEGORIES = [
 
 const CATEGORY_MAP = new Map(EXPORT_CATEGORIES.map((c) => [c.key, c]));
 
-const SAFE_USER_EXPORT_COLUMNS = 'id, name, email, phone, role, status, gender, dob, age, city, district, state, pincode, languages, created_at';
+// Note: `public.users` has NO `dob` or `languages` columns; `device_token` is fetched internally
+// ONLY to unpack non-sensitive `languages`/`dob` metadata and is immediately stripped by `stripForbiddenKeys`.
+const SAFE_USER_EXPORT_COLUMNS = 'id, name, email, phone, role, status, gender, age, city, district, state, pincode, device_token, created_at';
 
 function normalizeText(val) {
     return String(val || '').trim();
@@ -174,7 +178,7 @@ async function fetchAllRowsBatched(tableName, selectCols, fallbackFn, { pageSize
                         const to = Math.min(from + pageSize - 1, maxRows - 1);
                         let q = supabaseAdmin.from(tableName).select(selectCols);
                         if (typeof q.order === 'function') {
-                            q = q.order('created_at', { ascending: false });
+                            q = q.order('created_at', { ascending: false }).order('id', { ascending: true });
                         }
                         const { data, error } = await q.range(from, to);
                         if (error) {
@@ -359,7 +363,27 @@ async function buildExportDataset(filters) {
         fetchAllRowsBatched('clinics', '*', () => Clinic.find({}).catch(() => [])),
     ]);
 
-    const users = deduplicateById(rawUsers).filter((u) => !isRecordDeleted(u)).map(stripForbiddenKeys);
+    const unpackExportUser = (u) => {
+        if (!u || typeof u !== 'object') return u;
+        const enriched = { ...u };
+        if (typeof u.device_token === 'string' && u.device_token.trim().startsWith('{')) {
+            try {
+                const meta = JSON.parse(u.device_token);
+                if (!enriched.languages && Array.isArray(meta.languages)) {
+                    enriched.languages = meta.languages;
+                } else if (!enriched.languages && typeof meta.preferredLanguage === 'string' && meta.preferredLanguage.trim()) {
+                    enriched.languages = meta.preferredLanguage.split(',').map(s => s.trim()).filter(Boolean);
+                }
+                if (!enriched.dob && meta.dob) enriched.dob = meta.dob;
+                if (!enriched.age && meta.age) enriched.age = meta.age;
+                if (!enriched.gender && meta.gender) enriched.gender = meta.gender;
+                if (!enriched.district && meta.district) enriched.district = meta.district;
+            } catch (_) { }
+        }
+        return stripForbiddenKeys(enriched);
+    };
+
+    const users = deduplicateById(rawUsers).filter((u) => !isRecordDeleted(u)).map(unpackExportUser);
     const dentists = deduplicateById(rawDentists).filter((d) => !isRecordDeleted(d)).map(stripForbiddenKeys);
     const clinics = deduplicateById(rawClinics).filter((c) => !isRecordDeleted(c)).map(stripForbiddenKeys);
 

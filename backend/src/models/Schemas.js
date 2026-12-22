@@ -147,6 +147,9 @@ function _unpackUserRecord(record) {
             if (meta.emergencyContact && !record.emergency_contact) record.emergency_contact = meta.emergencyContact;
             if (meta.address && !record.address) record.address = meta.address;
             if (meta.profilePhoto && !record.biometric_token) record.biometric_token = meta.profilePhoto;
+            if (meta.isDeleted === true && record.is_deleted === undefined) record.is_deleted = true;
+            if (meta.deletedAt && !record.deleted_at) record.deleted_at = meta.deletedAt;
+            if (meta.biometricToken && !record.biometricToken) record.biometricToken = meta.biometricToken;
         } catch (_) { }
     }
     const resolvedFcmToken = extractFcmToken(record);
@@ -268,52 +271,100 @@ const User = {
         };
 
         // Explicit safe column projection for directory queries: NEVER fetches `password`, `refresh_tokens`, or base64 `biometric_token`
-        const USER_LIST_COLUMNS = 'id, name, email, phone, role, status, city, state, pincode, district, district_id, age, gender, languages, latitude, longitude, referral_code, device_token, created_at, updated_at';
+        // Note: `public.users` has NO `languages` column (user languages live inside `device_token` JSON and are unpacked by `_unpackUserRecord`).
+        const USER_LIST_COLUMNS = 'id, name, email, phone, role, status, city, state, pincode, district, district_id, age, gender, latitude, longitude, referral_code, device_token, created_at, updated_at';
+        const USER_FALLBACK_COLUMNS = 'id, name, email, phone, role, status, city, state, pincode, district, district_id, age, gender, referral_code, device_token, created_at, updated_at';
 
-        try {
-            let req = supabaseAdmin.from('users').select(USER_LIST_COLUMNS);
+        const applyUserFilters = (builder) => {
+            let q = builder;
             if (query.role) {
                 if (typeof query.role === 'object' && Array.isArray(query.role.$in)) {
-                    req = req.in('role', query.role.$in);
+                    q = q.in('role', query.role.$in);
                 } else {
-                    req = req.ilike('role', query.role);
+                    q = q.ilike('role', query.role);
                 }
             }
             for (const [key, val] of Object.entries(query)) {
                 if (key !== 'role' && key !== 'limit' && key !== 'offset') {
-                    req = req.eq(key, val);
+                    q = q.eq(key, val);
                 }
             }
-            req = req.order('created_at', { ascending: false });
-            if (Number.isFinite(Number(query.limit)) && Number(query.limit) > 0) {
+            return q;
+        };
+
+        const runBatchedSelect = async (columns) => {
+            const hasExplicitLimit = Number.isFinite(Number(query.limit)) && Number(query.limit) > 0;
+            const buildOrdered = () => {
+                let q = applyUserFilters(supabaseAdmin.from('users').select(columns));
+                if (q && typeof q.order === 'function') {
+                    q = q.order('created_at', { ascending: false });
+                    if (q && typeof q.order === 'function') {
+                        q = q.order('id', { ascending: true });
+                    }
+                }
+                return q;
+            };
+
+            if (hasExplicitLimit) {
                 const start = Math.max(0, Number(query.offset) || 0);
-                req = req.range(start, start + Number(query.limit) - 1);
-            }
-            let { data, error } = await req;
-            if (error) {
-                console.warn('⚠️ User find query error, falling back to core column select:', error.message);
-                const simple = await supabaseAdmin
-                    .from('users')
-                    .select('id, name, email, phone, role, city, state, pincode, age, gender, referral_code, device_token, created_at')
-                    .order('created_at', { ascending: false });
-                let result = simple.data || [];
-                if (query.role) {
-                    result = result.filter(u => matchesRoleFilter(u.role, query.role));
+                const end = start + Number(query.limit) - 1;
+                let req = buildOrdered();
+                if (req && typeof req.range === 'function') {
+                    req = req.range(start, end);
                 }
-                return result.map(unpackUser);
+                const { data, error } = await req;
+                if (error) return { data: null, error };
+                return { data: data || [], error: null };
             }
-            return (data || []).map(unpackUser);
-        } catch (e) {
-            console.warn('⚠️ User find exception, falling back to core column select:', e.message);
-            const simple = await supabaseAdmin
-                .from('users')
-                .select('id, name, email, phone, role, city, state, pincode, age, gender, referral_code, device_token, created_at')
+
+            const batchSize = 1000;
+            const maxBatches = 50;
+            const allRows = [];
+            for (let page = 0; page < maxBatches; page++) {
+                const from = page * batchSize;
+                const to = from + batchSize - 1;
+                let req = buildOrdered();
+                const hasRange = Boolean(req && typeof req.range === 'function');
+                if (hasRange) {
+                    req = req.range(from, to);
+                }
+                const { data, error } = await req;
+                if (error) return { data: null, error };
+                const rows = Array.isArray(data) ? data : [];
+                allRows.push(...rows);
+                if (!hasRange || rows.length < batchSize) break;
+            }
+            return { data: allRows, error: null };
+        };
+
+        const runFallbackSelect = async () => {
+            const fb = await runBatchedSelect(USER_FALLBACK_COLUMNS);
+            if (!fb.error && Array.isArray(fb.data)) {
+                return fb.data.map(unpackUser);
+            }
+            const simple = await applyUserFilters(
+                supabaseAdmin
+                    .from('users')
+                    .select('id, name, email, phone, role, status, city, state, pincode, age, gender, referral_code, device_token, created_at')
+            )
                 .order('created_at', { ascending: false });
             let result = simple.data || [];
             if (query.role) {
                 result = result.filter(u => matchesRoleFilter(u.role, query.role));
             }
             return result.map(unpackUser);
+        };
+
+        try {
+            const { data, error } = await runBatchedSelect(USER_LIST_COLUMNS);
+            if (error) {
+                console.warn('⚠️ User find query error, falling back to core column select:', error.message);
+                return await runFallbackSelect();
+            }
+            return (data || []).map(unpackUser);
+        } catch (e) {
+            console.warn('⚠️ User find exception, falling back to core column select:', e.message);
+            return await runFallbackSelect();
         }
     },
 
@@ -602,6 +653,9 @@ const User = {
         delete dbPayload.address;
         delete dbPayload.status_updated_at;
         delete dbPayload.status_updated_by;
+        delete dbPayload.is_deleted;
+        delete dbPayload.deleted_at;
+        delete dbPayload.biometricToken;
         if (dbPayload.status !== undefined) {
             dbPayload.status = String(dbPayload.status).trim().toUpperCase();
         }
@@ -637,6 +691,9 @@ const User = {
             delete safeUpdate.district_id;
             delete safeUpdate.latitude;
             delete safeUpdate.longitude;
+            delete safeUpdate.is_deleted;
+            delete safeUpdate.deleted_at;
+            delete safeUpdate.biometricToken;
             if (err && typeof err.message === 'string' && err.message.toLowerCase().includes('status')) {
                 delete safeUpdate.status;
             }
@@ -644,7 +701,7 @@ const User = {
                 const { data, error } = await supabaseAdmin.from('users').update(safeUpdate).eq('id', id).select().maybeSingle();
                 if (error) {
                     const minimalUpdate = {};
-                    for (const k of ['name', 'email', 'password', 'phone', 'role', 'city', 'pincode', 'state', 'device_token', 'biometric_token']) {
+                    for (const k of ['name', 'email', 'password', 'phone', 'role', 'status', 'refresh_tokens', 'city', 'pincode', 'state', 'device_token', 'biometric_token']) {
                         if (safeUpdate[k] !== undefined) minimalUpdate[k] = safeUpdate[k];
                     }
                     if (Object.keys(minimalUpdate).length > 0) {
@@ -671,7 +728,10 @@ const User = {
             updateData.address !== undefined ||
             updateData.blood_group !== undefined ||
             updateData.emergency_contact !== undefined ||
-            updateData.biometric_token !== undefined;
+            updateData.biometric_token !== undefined ||
+            updateData.is_deleted !== undefined ||
+            updateData.deleted_at !== undefined ||
+            updateData.biometricToken !== undefined;
 
         if (updateData.status || updateData.permissions || hasLanguageUpdate || updateData.status_updated_at || updateData.status_updated_by || updateData.refresh_tokens !== undefined || hasProfileMetaUpdates) {
             try {
@@ -704,6 +764,15 @@ const User = {
                 if (updateData.emergency_contact !== undefined) meta.emergencyContact = String(updateData.emergency_contact || '');
                 if (updateData.biometric_token !== undefined && updateData.biometric_token) {
                     meta.profilePhoto = String(updateData.biometric_token);
+                }
+                if (updateData.is_deleted !== undefined) {
+                    meta.isDeleted = Boolean(updateData.is_deleted);
+                }
+                if (updateData.deleted_at !== undefined) {
+                    meta.deletedAt = updateData.deleted_at ? String(updateData.deleted_at) : null;
+                }
+                if (updateData.biometricToken !== undefined) {
+                    meta.biometricToken = updateData.biometricToken ? String(updateData.biometricToken) : null;
                 }
                 if (updateData.status === 'INACTIVE' || updateData.status === 'DEACTIVATED') {
                     meta.revokedBefore = Date.now();
@@ -936,24 +1005,36 @@ const District = {
     },
 
     async create(districtData) {
+        const nowIso = new Date().toISOString();
         const row = {
-            id: districtData.id || `dist-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             name: (districtData.name || '').trim(),
             state: (districtData.state || 'Telangana').trim(),
             country: districtData.country || 'India',
             is_active: districtData.is_active !== undefined ? districtData.is_active : true,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString()
+            created_at: nowIso,
+            updated_at: nowIso
         };
+        if (districtData.id && isUUID(String(districtData.id).trim())) {
+            row.id = String(districtData.id).trim();
+        }
 
-        try {
-            const { data, error } = await supabaseAdmin.from('districts').insert(row).select().single();
-            if (!error && data) {
-                return _syncDistrictToMemory(data);
+        const { data, error } = await supabaseAdmin.from('districts').insert(row).select().single();
+        if (!error && data) {
+            return _syncDistrictToMemory(data);
+        }
+        if (error) {
+            const isTestEnv = String(process.env.NODE_ENV || '').trim().toLowerCase() === 'test';
+            if (!isTestEnv) {
+                throw error;
             }
-        } catch (_) { }
+            console.warn('⚠️ District.create DB insert failed in test mode, falling back to memory:', error.message);
+        }
 
-        return _syncDistrictToMemory(row);
+        const fallbackRow = {
+            id: row.id || `dist-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            ...row
+        };
+        return _syncDistrictToMemory(fallbackRow);
     },
 
     async findByIdAndUpdate(id, updates) {
@@ -2159,6 +2240,10 @@ const ClinicDoctor = {
             }
         } catch (_) { }
         return Array.from(ids);
+    },
+
+    async findByClinicId(clinicId) {
+        return this.getDoctorIdsForClinic(clinicId);
     },
 
     async associate(clinicId, doctorId) {
@@ -3783,10 +3868,10 @@ function mapUserRoleToChatRole(rawRole) {
     if (rawRole === null || rawRole === undefined) return null;
     const r = String(rawRole).trim().toLowerCase().replace(/\s+/g, '');
     if (!r) return null;
-    if (r === 'sub-admin' || r === 'subadmin' || r === 'sub_admin') return 'SUB_ADMIN';
-    if (r === 'admin' || r === 'primaryadmin' || r === 'primary_admin' || r === 'superadmin' || r === 'super_admin' || r === 'mainadmin') return 'ADMIN';
+    if (r === 'sub-admin' || r === 'subadmin' || r === 'sub_admin' || r === 'coordinator' || r === 'district_coordinator') return 'SUB_ADMIN';
+    if (r === 'admin' || r === 'primaryadmin' || r === 'primary_admin' || r === 'superadmin' || r === 'super_admin' || r === 'mainadmin' || r === 'main_admin') return 'ADMIN';
     if (r === 'dentist' || r === 'doctor' || r === 'specialist') return 'DOCTOR';
-    if (r === 'clinic' || r === 'clinic_admin' || r === 'clinicadmin' || r === 'clinic-admin') return 'CLINIC';
+    if (r === 'clinic' || r === 'clinic_admin' || r === 'clinicadmin' || r === 'clinic-admin' || r === 'clinic_manager' || r === 'clinicmanager' || r === 'clinic-manager') return 'CLINIC';
     if (r === 'patient') return 'PATIENT';
     return null;
 }
@@ -3881,7 +3966,7 @@ async function computeChatLinkedPairs(user, chatRole, options = {}) {
     const rawPairs = [];
     if (chatRole === 'PATIENT') {
         const pid = String(user.id);
-        const reqs = await _chatRows(supabaseAdmin.from('patient_problem_requests').select('patient_id, patient_name, suggested_dentist_id').eq('patient_id', pid));
+        const reqs = await _chatRows(supabaseAdmin.from('patient_problem_requests').select('patient_id, suggested_dentist_id').eq('patient_id', pid));
         const appts = await _chatRows(supabaseAdmin.from('appointments').select('patient_id, dentist_id').eq('patient_id', pid));
         const suggs = await _chatRows(supabaseAdmin.from('dentist_suggestions').select('patient_id, dentist_id').eq('patient_id', pid));
         const refs = await _chatRows(supabaseAdmin.from('referrals').select('referred_patient_id, doctor_id, assigned_doctor_id').eq('referred_patient_id', pid));
@@ -3907,16 +3992,30 @@ async function computeChatLinkedPairs(user, chatRole, options = {}) {
         } else {
             const c = await resolveClinicIds(user.id);
             if (c.clinicId) {
-                myDentists = await _chatRows(supabaseAdmin.from('dentists').select('id, user_id, clinic_id').eq('clinic_id', c.clinicId));
+                const directDentists = await _chatRows(supabaseAdmin.from('dentists').select('id, user_id, clinic_id').eq('clinic_id', c.clinicId));
+                let linkedDocIds = [];
+                try {
+                    if (typeof ClinicDoctor !== 'undefined' && ClinicDoctor && typeof ClinicDoctor.getDoctorIdsForClinic === 'function') {
+                        linkedDocIds = await ClinicDoctor.getDoctorIdsForClinic(c.clinicId);
+                    }
+                } catch (_) { linkedDocIds = []; }
+                const assocDentists = linkedDocIds.length > 0 ? await _chatDentistRows(linkedDocIds) : [];
+                const mergedMap = new Map();
+                for (const d of [...directDentists, ...assocDentists]) {
+                    if (d && d.id) mergedMap.set(String(d.id), d);
+                }
+                myDentists = Array.from(mergedMap.values());
             }
         }
         for (const d of myDentists) {
             const dIds = [d.id, d.user_id].filter(Boolean).map(String);
             if (dIds.length === 0) continue;
-            const reqs = await _chatRows(supabaseAdmin.from('patient_problem_requests').select('patient_id, patient_name, suggested_dentist_id').in('suggested_dentist_id', dIds));
+            const reqs = await _chatRows(supabaseAdmin.from('patient_problem_requests').select('patient_id, suggested_dentist_id').in('suggested_dentist_id', dIds));
             const appts = await _chatRows(supabaseAdmin.from('appointments').select('patient_id, dentist_id').in('dentist_id', dIds));
             const suggs = await _chatRows(supabaseAdmin.from('dentist_suggestions').select('patient_id, dentist_id').in('dentist_id', dIds));
-            const refs = await _chatRows(supabaseAdmin.from('referrals').select('referred_patient_id, referred_patient_name, doctor_id').in('doctor_id', dIds));
+            const refsByDoc = await _chatRows(supabaseAdmin.from('referrals').select('referred_patient_id, referred_patient_name, doctor_id, assigned_doctor_id').in('doctor_id', dIds));
+            const refsByAssigned = await _chatRows(supabaseAdmin.from('referrals').select('referred_patient_id, referred_patient_name, doctor_id, assigned_doctor_id').in('assigned_doctor_id', dIds));
+            const refs = [...refsByDoc, ...refsByAssigned];
             const patientIds = new Set([
                 ...reqs.map(r => r.patient_id),
                 ...appts.map(r => r.patient_id),
@@ -4484,17 +4583,72 @@ const ChatMessage = {
         const isMainAdmin = chatRole === 'ADMIN';
         const role = (user.role || '').toString().trim().toLowerCase();
 
+        const fetchMessagesBatched = async (selectExpr, participantIds = null) => {
+            const batchSize = 1000;
+            const maxBatches = isMainAdmin ? 10 : 20;
+            const allMsgs = [];
+            const cleanParticipantIds = Array.isArray(participantIds)
+                ? Array.from(new Set(participantIds.map(v => String(v || '').trim()).filter(isUUID)))
+                : [];
+            const orFilter = cleanParticipantIds.length > 0
+                ? cleanParticipantIds.map(id => `sender_id.eq.${id},receiver_id.eq.${id}`).join(',')
+                : null;
+
+            for (let page = 0; page < maxBatches; page++) {
+                const from = page * batchSize;
+                const to = from + batchSize - 1;
+                let q = supabaseAdmin.from('chat_messages').select(selectExpr);
+                if (orFilter && q && typeof q.or === 'function') {
+                    q = q.or(orFilter);
+                }
+                if (q && typeof q.order === 'function') {
+                    q = q.order('created_at', { ascending: false });
+                    if (q && typeof q.order === 'function') {
+                        q = q.order('id', { ascending: true });
+                    }
+                }
+                const hasRange = Boolean(q && typeof q.range === 'function');
+                if (hasRange) {
+                    q = q.range(from, to);
+                }
+                const { data, error } = await q;
+                if (error) return { data: null, error };
+                const rows = Array.isArray(data) ? data : [];
+                allMsgs.push(...rows);
+                if (!hasRange || rows.length < batchSize) break;
+            }
+            return { data: allMsgs, error: null };
+        };
+
         try {
-            const { data: messages, error } = await supabaseAdmin
-                .from('chat_messages')
-                .select(CHAT_MESSAGE_SELECT)
-                .order('created_at', { ascending: false });
+            let participantIds = null;
+            if (!isMainAdmin) {
+                const ids = new Set([String(user.id).trim()]);
+                if (chatRole === 'CLINIC') {
+                    try {
+                        const c = await resolveClinicIds(user.id);
+                        if (c.clinicId) {
+                            const clinicDocs = await _chatRows(supabaseAdmin.from('dentists').select('id, user_id').eq('clinic_id', c.clinicId));
+                            for (const d of clinicDocs) {
+                                if (d?.user_id) ids.add(String(d.user_id).trim());
+                            }
+                            const assocDocIds = await ClinicDoctor.getDoctorIdsForClinic(c.clinicId);
+                            if (assocDocIds.length > 0) {
+                                const assocDocs = await _chatDentistRows(assocDocIds);
+                                for (const d of assocDocs) {
+                                    if (d?.user_id) ids.add(String(d.user_id).trim());
+                                }
+                            }
+                        }
+                    } catch (_) { }
+                }
+                participantIds = Array.from(ids);
+            }
+
+            const { data: messages, error } = await fetchMessagesBatched(CHAT_MESSAGE_SELECT, participantIds);
 
             if (error) {
-                const fallback = await supabaseAdmin
-                    .from('chat_messages')
-                    .select('*, sender:users!sender_id(id, name, email, role)')
-                    .order('created_at', { ascending: false });
+                const fallback = await fetchMessagesBatched('*, sender:users!sender_id(id, name, email, role)', participantIds);
                 if (!fallback.data || fallback.data.length === 0) return [];
                 return this._assembleConversations(fallback.data, user, isMainAdmin, role, chatRole);
             }
@@ -4568,20 +4722,22 @@ const ChatMessage = {
         try {
             const { data: problemReqs } = await supabaseAdmin
                 .from('patient_problem_requests')
-                .select('patient_name, patient_id, suggested_dentist_id, suggested_dentist:dentists!suggested_dentist_id(id, user_id, users!dentists_user_id_fkey(name))');
+                .select('patient_id, patient:users!patient_id(name), suggested_dentist_id, suggested_dentist:dentists!suggested_dentist_id(id, user_id, users!dentists_user_id_fkey(name))');
             if (problemReqs) {
                 for (const pr of problemReqs) {
                     const prDentist = /** @type {any} */ (Array.isArray(pr.suggested_dentist) ? pr.suggested_dentist[0] : pr.suggested_dentist);
                     const prUser = Array.isArray(prDentist?.users) ? prDentist.users[0] : prDentist?.users;
+                    const prPatient = /** @type {any} */ (Array.isArray(pr.patient) ? pr.patient[0] : pr.patient);
+                    const resolvedPatientName = prPatient?.name || pr.patient_name || '';
                     const dName = prUser?.name;
                     if (dName) {
                         const formatted = dName.toLowerCase().startsWith('dr') ? dName : `Dr. ${dName}`;
-                        if (pr.patient_name) doctorLookup.set(pr.patient_name.toLowerCase(), formatted);
+                        if (resolvedPatientName) doctorLookup.set(resolvedPatientName.toLowerCase(), formatted);
                         if (pr.patient_id) doctorLookup.set(String(pr.patient_id).toLowerCase(), formatted);
                         if (prDentist?.id) dentistNameById.set(String(prDentist.id).toLowerCase(), formatted);
                     }
-                    if (pr.patient_name && pr.patient_id) {
-                        patientLookup.set(String(pr.patient_id).toLowerCase(), pr.patient_name);
+                    if (resolvedPatientName && pr.patient_id) {
+                        patientLookup.set(String(pr.patient_id).toLowerCase(), resolvedPatientName);
                     }
                 }
             }
@@ -6479,12 +6635,13 @@ const DoctorFavouriteClinic = {
         if (Array.isArray(rawRecords)) {
             for (const item of rawRecords) {
                 if (!item || typeof item !== 'object') continue;
-                const clinicId = String(item.clinic_id || item.clinicId || '').trim();
+                const clinicId = String(item.favourite_clinic_id || item.clinic_id || item.clinicId || '').trim();
                 if (!clinicId || byClinicId.has(clinicId)) continue;
                 byClinicId.set(clinicId, {
                     id: String(item.id || `dfc_${cleanOwner}_${clinicId}`),
                     owner_doctor_user_id: cleanOwner,
                     clinic_id: clinicId,
+                    favourite_clinic_id: clinicId,
                     created_at: String(item.created_at || item.createdAt || new Date().toISOString()),
                 });
             }
@@ -6554,15 +6711,16 @@ const DoctorFavouriteClinic = {
         const cleanOwnerId = doctorUserId.toString().trim();
         if (!cleanOwnerId) return [];
 
-        // 1. Optional primary table (if provisioned in future migration)
+        // 1. Primary table (`favourite_clinic_id` per Migration 20261202000001), merged with any legacy user meta records
         try {
             const { data, error } = await supabaseAdmin
                 .from('doctor_favourite_clinics')
-                .select('id, owner_doctor_user_id, clinic_id, created_at')
+                .select('id, owner_doctor_user_id, favourite_clinic_id, created_at')
                 .eq('owner_doctor_user_id', cleanOwnerId)
                 .order('created_at', { ascending: false });
             if (!error && Array.isArray(data)) {
-                return this._normalizeRecords(data, [], cleanOwnerId);
+                const metaRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+                return this._normalizeRecords([...data, ...(metaRecords || [])], [], cleanOwnerId);
             }
         } catch (_) { }
 
@@ -6595,25 +6753,27 @@ const DoctorFavouriteClinic = {
         const nowIso = new Date().toISOString();
         const generatedId = `dfc_${cleanOwnerId}_${cleanClinicId}`;
 
-        // 1. Optional primary table (if provisioned in future migration)
+        // 1. Primary table (`favourite_clinic_id` per Migration 20261202000001)
         try {
             const { data: existingRows, error: checkErr } = await supabaseAdmin
                 .from('doctor_favourite_clinics')
-                .select('id, owner_doctor_user_id, clinic_id, created_at')
+                .select('id, owner_doctor_user_id, favourite_clinic_id, created_at')
                 .eq('owner_doctor_user_id', cleanOwnerId)
-                .eq('clinic_id', cleanClinicId)
+                .eq('favourite_clinic_id', cleanClinicId)
                 .limit(1);
             if (!checkErr && Array.isArray(existingRows)) {
                 if (existingRows.length > 0) {
-                    return { success: true, data: existingRows[0] };
+                    const norm = this._normalizeRecords(existingRows, [], cleanOwnerId)[0];
+                    return { success: true, data: norm };
                 }
                 const { data: inserted, error: insErr } = await supabaseAdmin
                     .from('doctor_favourite_clinics')
-                    .insert([{ owner_doctor_user_id: cleanOwnerId, clinic_id: cleanClinicId }])
-                    .select('id, owner_doctor_user_id, clinic_id, created_at')
+                    .insert([{ owner_doctor_user_id: cleanOwnerId, favourite_clinic_id: cleanClinicId }])
+                    .select('id, owner_doctor_user_id, favourite_clinic_id, created_at')
                     .single();
                 if (!insErr && inserted) {
-                    return { success: true, data: inserted };
+                    const norm = this._normalizeRecords([inserted], [], cleanOwnerId)[0];
+                    return { success: true, data: norm };
                 }
             }
         } catch (_) { }
@@ -6664,14 +6824,20 @@ const DoctorFavouriteClinic = {
             return { success: false, message: 'Missing doctorUserId or clinicId' };
         }
 
-        // 1. Optional primary table (if provisioned in future migration)
+        // 1. Primary table (`favourite_clinic_id` per Migration 20261202000001) + prune any legacy user meta copy
         try {
             const { error } = await supabaseAdmin
                 .from('doctor_favourite_clinics')
                 .delete()
                 .eq('owner_doctor_user_id', cleanOwnerId)
-                .eq('clinic_id', cleanClinicId);
+                .eq('favourite_clinic_id', cleanClinicId);
             if (!error) {
+                try {
+                    const existingMeta = await this._getRecordsFromUserMeta(cleanOwnerId);
+                    if (Array.isArray(existingMeta) && existingMeta.some(r => r.clinic_id === cleanClinicId)) {
+                        await this._saveRecordsToUserMeta(cleanOwnerId, existingMeta.filter(r => r.clinic_id !== cleanClinicId));
+                    }
+                } catch (_) { }
                 return { success: true };
             }
         } catch (_) { }
@@ -6930,12 +7096,13 @@ const ClinicFavouriteClinic = {
         if (Array.isArray(rawRecords)) {
             for (const item of rawRecords) {
                 if (!item || typeof item !== 'object') continue;
-                const clinicId = String(item.clinic_id || item.clinicId || '').trim();
+                const clinicId = String(item.favourite_clinic_id || item.clinic_id || item.clinicId || '').trim();
                 if (!clinicId || byClinicId.has(clinicId)) continue;
                 byClinicId.set(clinicId, {
                     id: String(item.id || `cfc_${cleanOwner}_${clinicId}`),
                     owner_clinic_user_id: cleanOwner,
                     clinic_id: clinicId,
+                    favourite_clinic_id: clinicId,
                     created_at: String(item.created_at || item.createdAt || new Date().toISOString()),
                 });
             }
@@ -7008,11 +7175,12 @@ const ClinicFavouriteClinic = {
         try {
             const { data, error } = await supabaseAdmin
                 .from('clinic_favourite_clinics')
-                .select('id, owner_clinic_user_id, clinic_id, created_at')
+                .select('id, owner_clinic_user_id, favourite_clinic_id, created_at')
                 .eq('owner_clinic_user_id', cleanOwnerId)
                 .order('created_at', { ascending: false });
             if (!error && Array.isArray(data)) {
-                return this._normalizeRecords(data, [], cleanOwnerId);
+                const metaRecords = await this._getRecordsFromUserMeta(cleanOwnerId);
+                return this._normalizeRecords([...data, ...(metaRecords || [])], [], cleanOwnerId);
             }
         } catch (_) { }
 
@@ -7046,21 +7214,23 @@ const ClinicFavouriteClinic = {
         try {
             const { data: existingRows, error: checkErr } = await supabaseAdmin
                 .from('clinic_favourite_clinics')
-                .select('id, owner_clinic_user_id, clinic_id, created_at')
+                .select('id, owner_clinic_user_id, favourite_clinic_id, created_at')
                 .eq('owner_clinic_user_id', cleanOwnerId)
-                .eq('clinic_id', cleanClinicId)
+                .eq('favourite_clinic_id', cleanClinicId)
                 .limit(1);
             if (!checkErr && Array.isArray(existingRows)) {
                 if (existingRows.length > 0) {
-                    return { success: true, data: existingRows[0] };
+                    const norm = this._normalizeRecords(existingRows, [], cleanOwnerId)[0];
+                    return { success: true, data: norm };
                 }
                 const { data: inserted, error: insErr } = await supabaseAdmin
                     .from('clinic_favourite_clinics')
-                    .insert([{ owner_clinic_user_id: cleanOwnerId, clinic_id: cleanClinicId }])
-                    .select('id, owner_clinic_user_id, clinic_id, created_at')
+                    .insert([{ owner_clinic_user_id: cleanOwnerId, favourite_clinic_id: cleanClinicId }])
+                    .select('id, owner_clinic_user_id, favourite_clinic_id, created_at')
                     .single();
                 if (!insErr && inserted) {
-                    return { success: true, data: inserted };
+                    const norm = this._normalizeRecords([inserted], [], cleanOwnerId)[0];
+                    return { success: true, data: norm };
                 }
             }
         } catch (_) { }
@@ -7114,8 +7284,14 @@ const ClinicFavouriteClinic = {
                 .from('clinic_favourite_clinics')
                 .delete()
                 .eq('owner_clinic_user_id', cleanOwnerId)
-                .eq('clinic_id', cleanClinicId);
+                .eq('favourite_clinic_id', cleanClinicId);
             if (!error) {
+                try {
+                    const existingMeta = await this._getRecordsFromUserMeta(cleanOwnerId);
+                    if (Array.isArray(existingMeta) && existingMeta.some(r => r.clinic_id === cleanClinicId)) {
+                        await this._saveRecordsToUserMeta(cleanOwnerId, existingMeta.filter(r => r.clinic_id !== cleanClinicId));
+                    }
+                } catch (_) { }
                 return { success: true };
             }
         } catch (_) { }

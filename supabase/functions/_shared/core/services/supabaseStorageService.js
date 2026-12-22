@@ -22,6 +22,7 @@ const { supabase, supabaseAdmin } = require('../config/supabase');
 class SupabaseStorageService {
     constructor() {
         this.defaultBucket = 'dentaguru-storage';
+        this.phiBucket = 'medical-records-phi';
     }
 
     /**
@@ -77,7 +78,8 @@ class SupabaseStorageService {
             return {
                 success: true,
                 signedUrl: data.signedUrl,
-                expiresIn
+                expiresIn,
+                bucket
             };
         } catch (err) {
             console.error('Supabase Signed URL Error:', err.message);
@@ -86,9 +88,26 @@ class SupabaseStorageService {
     }
 
     /**
+     * Dual-bucket signed URL resolution for zero-downtime PHI bucket migration:
+     * tries primaryBucket first (e.g. private 'medical-records-phi'), then falls back
+     * to fallbackBucket (e.g. legacy 'dentaguru-storage') when an older object has not yet moved.
+     */
+    async getSignedUrlWithFallback(filePath, expiresIn = 900, primaryBucket = this.phiBucket, fallbackBucket = this.defaultBucket) {
+        const primary = primaryBucket || this.phiBucket;
+        try {
+            return await this.getSignedUrl(filePath, expiresIn, primary);
+        } catch (primaryErr) {
+            if (fallbackBucket && fallbackBucket !== primary) {
+                return await this.getSignedUrl(filePath, expiresIn, fallbackBucket);
+            }
+            throw primaryErr;
+        }
+    }
+
+    /**
      * Upload a private file (e.g. verification certificates, medical reports) WITHOUT exposing a public URL.
      * Uses conservative private cacheControl ('0' -> max-age=0) separate from public image uploads ('86400').
-     * Falls back to defaultBucket under a private prefix if the dedicated private bucket does not exist yet.
+     * Fails closed if the dedicated private bucket is unavailable — NEVER drops private PHI/certificates into a public bucket.
      */
     async uploadPrivateFile(fileBuffer, fileName, mimeType, bucket = 'verification-certificates') {
         const targetBucket = bucket || 'verification-certificates';
@@ -102,23 +121,6 @@ class SupabaseStorageService {
                 });
 
             if (error) {
-                // If dedicated private bucket isn't provisioned yet, fall back to defaultBucket with private prefix
-                if (targetBucket !== this.defaultBucket) {
-                    const fallbackPath = `private-verification/${fileName.replace(/^\/+/, '')}`;
-                    const fb = await supabaseAdmin.storage
-                        .from(this.defaultBucket)
-                        .upload(fallbackPath, fileBuffer, {
-                            contentType: mimeType,
-                            cacheControl: '0',
-                            upsert: true
-                        });
-                    if (fb.error) throw fb.error;
-                    return {
-                        success: true,
-                        path: fb.data?.path || fallbackPath,
-                        bucket: this.defaultBucket
-                    };
-                }
                 throw error;
             }
 
@@ -173,6 +175,22 @@ class SupabaseStorageService {
         } catch (err) {
             console.error('Supabase Storage Delete Error:', err.message);
             throw err;
+        }
+    }
+
+    async deleteFileWithFallback(filePath, primaryBucket = this.phiBucket, fallbackBucket = this.defaultBucket) {
+        const primary = primaryBucket || this.phiBucket;
+        try {
+            const res = await this.deleteFile(filePath, primary);
+            if (fallbackBucket && fallbackBucket !== primary) {
+                await this.deleteFile(filePath, fallbackBucket).catch(() => {});
+            }
+            return res;
+        } catch (primaryErr) {
+            if (fallbackBucket && fallbackBucket !== primary) {
+                return await this.deleteFile(filePath, fallbackBucket);
+            }
+            throw primaryErr;
         }
     }
 }

@@ -18,6 +18,8 @@ const MAIN_ADMIN_ROLES = new Set([
     'admin',
     'primaryadmin',
     'primary_admin',
+    'mainadmin',
+    'main_admin',
     'superadmin',
     'super_admin',
 ]);
@@ -26,6 +28,8 @@ const SUB_ADMIN_ROLES = new Set([
     'sub-admin',
     'subadmin',
     'sub_admin',
+    'coordinator',
+    'district_coordinator',
 ]);
 
 const formatDoctorDisplayName = (rawName, fallback = 'Unassigned') => {
@@ -237,7 +241,7 @@ exports.getRequestsReferralsCalendar = async (req, res) => {
 
         const timeZone = 'Asia/Kolkata';
         const nowParts = getNowPartsInTimezone(new Date(), timeZone);
-        const todayYmd = nowParts.dateYmd;
+        const todayYmd = nowParts.ymd || nowParts.dateYmd || new Date().toISOString().slice(0, 10);
 
         const rawDateParam = String(req.query.date || '').trim();
         const rawMonthParam = String(req.query.month || '').trim();
@@ -538,7 +542,7 @@ exports.getRequestsReferralsCalendar = async (req, res) => {
             if (authCheck.isSubAdmin) {
                 const locPayload = (referredUser || refRow.referred_patient_city || refRow.referred_patient_pincode)
                     ? {
-                        districtId: referredUser?.district_id || referredUser?.districtId || refRow.referred_patient_district_id || null,
+                        districtId: referredUser?.district_id || referredUser?.districtId || refRow.patient_district_id || refRow.referred_patient_district_id || null,
                         district: referredUser?.district || refRow.referred_patient_district || null,
                         city: referredUser?.city || refRow.referred_patient_city || '',
                         state: referredUser?.state || refRow.referred_patient_state || '',

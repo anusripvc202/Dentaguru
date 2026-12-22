@@ -72,7 +72,27 @@ void main() {
         createdAt: now,
       );
       expect(subAdminSession.targetRoute, '/sub-admin');
-      expect(subAdminSession.displayRole, 'Sub-Admin');
+      // Commit 4251ed2 standardized all Sub-Admin / Coordinator UI display labels to 'Coordinator'
+      // while keeping the internal route '/sub-admin' and RBAC permissions unchanged.
+      expect(subAdminSession.displayRole, 'Coordinator');
+
+      final coordinatorSession = UserSession(
+        token: 'token_coord',
+        userId: 'coord_1',
+        role: 'district_coordinator',
+        createdAt: now,
+      );
+      expect(coordinatorSession.targetRoute, '/sub-admin');
+      expect(coordinatorSession.displayRole, 'Coordinator');
+
+      final mainAdminSession = UserSession(
+        token: 'token_main_admin',
+        userId: 'admin_main_1',
+        role: 'main_admin',
+        createdAt: now,
+      );
+      expect(mainAdminSession.targetRoute, '/admin');
+      expect(mainAdminSession.displayRole, 'Admin');
 
       final clinicSession = UserSession(
         token: 'token_clinic',
@@ -82,6 +102,15 @@ void main() {
       );
       expect(clinicSession.targetRoute, '/clinic');
       expect(clinicSession.displayRole, 'Clinic');
+
+      final clinicManagerSession = UserSession(
+        token: 'token_clinic_mgr',
+        userId: 'clinic_mgr_1',
+        role: 'clinic_manager',
+        createdAt: now,
+      );
+      expect(clinicManagerSession.targetRoute, '/clinic');
+      expect(clinicManagerSession.displayRole, 'Clinic');
     });
 
     test('Correctly determines session expiration state', () {

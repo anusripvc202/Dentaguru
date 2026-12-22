@@ -1367,8 +1367,29 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           }
         } else {
           // Patient Role (defer profile completion until service access)
+          // Always clear any stale session cache / operational lists from a
+          // previous account (even if currentPatient.id was already cleared on logout).
           final existingCurId = PatientProblemService().currentPatient.id.trim();
-          if (existingCurId.isNotEmpty && existingCurId != effectiveUserId) {
+          final hasResidualForeignRecords =
+              PatientProblemService().requests.any(
+                    (r) => (r.patientId ?? '').trim().isNotEmpty &&
+                        (r.patientId ?? '').trim() != effectiveUserId,
+                  ) ||
+              PatientProblemService().medicalRecords.any((m) {
+                final pid =
+                    (m['patientId'] ?? m['patient_id'] ?? '').toString().trim();
+                return pid.isNotEmpty && pid != effectiveUserId;
+              }) ||
+              PatientProblemService().myCreatedPatientReferrals.any(
+                    (r) => r.referrerPatientId.trim().isNotEmpty &&
+                        r.referrerPatientId.trim() != effectiveUserId,
+                  ) ||
+              PatientProblemService().receivedForMePatientReferrals.any(
+                    (r) => (r.referredPatientId ?? '').trim().isNotEmpty &&
+                        (r.referredPatientId ?? '').trim() != effectiveUserId,
+                  );
+          if ((existingCurId.isNotEmpty && existingCurId != effectiveUserId) ||
+              hasResidualForeignRecords) {
             await PatientProblemService().clearPatientSessionCache();
           }
 
@@ -1505,6 +1526,29 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
               fallbackLanguages: loginLanguages,
             );
           }
+          final bool isFreshNewPatient = res['isNewPatient'] == true ||
+              res['data']?['isNewPatient'] == true ||
+              res['isNewUser'] == true ||
+              res['data']?['isNewUser'] == true ||
+              userData['isNewPatient'] == true;
+          final bool backendProfileComplete =
+              userData['isProfileComplete'] == true ||
+                  userData['profileCompleted'] == true ||
+                  dbProfileMeta['profileCompleted'] == true;
+          final bool looksLikeStub =
+              (resolvedPatientLoginName.isEmpty ||
+                      resolvedPatientLoginName.toLowerCase() == 'patient') &&
+                  (effectiveEmail.isEmpty ||
+                      effectiveEmail
+                          .toLowerCase()
+                          .endsWith('@dentaguru.internal')) &&
+                  loginCity.isEmpty &&
+                  loginPincode.isEmpty &&
+                  loginAge.isEmpty &&
+                  loginGender.isEmpty;
+          final bool requiresRegistrationCompletion =
+              isFreshNewPatient || (looksLikeStub && !backendProfileComplete);
+
           await SessionService().saveSession(
             token: effectiveToken,
             refreshToken: effectiveRefreshToken,
@@ -1521,6 +1565,10 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
             metadata: {
               ...userData,
               'accountUserId': effectiveUserId,
+              'isNewPatient': isFreshNewPatient,
+              'profileCompleted':
+                  !isFreshNewPatient && (backendProfileComplete || !looksLikeStub),
+              'requiresProfileCompletion': requiresRegistrationCompletion,
               'age': loginAge,
               'gender': loginGender,
               'pincode': loginPincode,
@@ -1541,11 +1589,30 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
                 'profileImageUrl': effectiveImageUrl,
             },
           );
-          PatientProblemService().syncCurrentPatientProfileFromApi();
-          PatientProblemService().syncAllDataFromApi();
+          final bool isConfirmedRegisteredAtLogin =
+              !isFreshNewPatient && (backendProfileComplete || !looksLikeStub);
+          final PatientRegistrationStatus initialRegStatus = isFreshNewPatient
+              ? PatientRegistrationStatus.incomplete
+              : (isConfirmedRegisteredAtLogin
+                  ? PatientRegistrationStatus.registered
+                  : PatientRegistrationStatus.loading);
+
+          PatientProblemService().beginPatientRegistrationSession(
+            userId: effectiveUserId,
+            initialStatus: initialRegStatus,
+          );
+
+          // For uncertain returning stub accounts, verify registration status
+          // against backend BEFORE navigating so Dashboard never guesses.
+          if (initialRegStatus == PatientRegistrationStatus.loading) {
+            await PatientProblemService()
+                .syncCurrentPatientProfileFromApi(forceRefresh: true);
+          } else {
+            unawaited(PatientProblemService().syncCurrentPatientProfileFromApi());
+          }
+          unawaited(PatientProblemService().syncAllDataFromApi());
           if (!mounted) return;
           setState(() => _isLoggingIn = false);
-          final bool isFreshNewPatient = res['data']?['isNewPatient'] == true || res['isNewUser'] == true;
           final String cleanDisplayName = cleanVal(userData['name']);
           final String welcomeText = cleanDisplayName.isNotEmpty && cleanDisplayName.toLowerCase() != 'patient'
               ? '🎉 Welcome back, $cleanDisplayName!'

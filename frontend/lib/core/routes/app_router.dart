@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import '../models/user_session.dart';
 import '../services/session_service.dart';
 import '../services/patient_problem_service.dart';
+import '../utils/patient_registration_guard.dart';
 import '../widgets/session_gate_screen.dart';
 import '../../features/patient/presentation/screens/patient_dashboard.dart';
 import '../../features/patient/presentation/screens/patient_profile_completion_screen.dart';
@@ -86,20 +87,23 @@ String? evaluateRouteRedirect({
       userRole == 'coordinator' ||
       userRole == 'district_coordinator';
   final isDoctor = userRole == 'dentist' || userRole == 'doctor';
-  final isClinic = userRole == 'clinic' || userRole == 'clinic_admin';
+  final isClinic = userRole == 'clinic' ||
+      userRole == 'clinic_admin' ||
+      userRole == 'clinic_manager' ||
+      userRole == 'clinicmanager';
   final isPatient = userRole == 'patient';
 
-  // Doctor routes (strictly Doctor/Dentist, plus Admin inspecting /dentist)
+  // Doctor routes (strictly Doctor/Dentist, plus Main Admin inspecting /dentist)
   if (path == '/dentist' || path == '/dentist/patient-record' || path == '/dentist/profile') {
     if (isDoctor) return null;
-    if ((isMainAdmin || isSubAdmin) && path == '/dentist') return null;
+    if (isMainAdmin && path == '/dentist') return null;
     return expectedRoute;
   }
 
-  // Clinic routes (strictly Clinic, plus Admin inspecting /clinic)
+  // Clinic routes (strictly Clinic, plus Main Admin inspecting /clinic)
   if (path == '/clinic' || path == '/clinic/profile') {
     if (isClinic) return null;
-    if ((isMainAdmin || isSubAdmin) && path == '/clinic') return null;
+    if (isMainAdmin && path == '/clinic') return null;
     return expectedRoute;
   }
 
@@ -117,9 +121,9 @@ String? evaluateRouteRedirect({
     return expectedRoute;
   }
 
-  // Patient routes (Patient, plus Admins inspecting /patient)
+  // Patient routes (Patient, plus Main Admin inspecting /patient; Sub-Admins stay on /sub-admin)
   if (path == '/patient' || kPatientServiceRoutes.contains(path) || path == '/patient/complete-profile') {
-    if (isMainAdmin || isSubAdmin) return null;
+    if (isMainAdmin) return null;
     if (isPatient) {
       if (kPatientServiceRoutes.contains(path) &&
           !isPatientProfileComplete &&
@@ -155,22 +159,39 @@ final GoRouter appRouter = GoRouter(
 
     final patientService = PatientProblemService();
     final activePatientId = (session?.userId ?? patientService.currentPatient.id).trim();
-    final hasOwnRequestHistory = activePatientId.isNotEmpty
-        ? patientService.requests.any((r) => (r.patientId ?? '').trim() == activePatientId)
-        : patientService.requests.isNotEmpty;
-    final hasExistingHistory = hasOwnRequestHistory ||
-        patientService.medicalRecords.isNotEmpty ||
-        patientService.myCreatedPatientReferrals.isNotEmpty ||
-        patientService.receivedForMePatientReferrals.isNotEmpty ||
-        patientService.myDoctors.isNotEmpty ||
-        patientService.myFavouriteClinics.isNotEmpty;
+    final hasOperationalHistory = PatientRegistrationGuard.hasOperationalPatientHistory(
+      patientService,
+      patientId: activePatientId,
+    );
+    bool isRegistered = true;
+    if (kPatientServiceRoutes.contains(path) &&
+        session != null &&
+        session.role.trim().toLowerCase() == 'patient') {
+      final verifiedStatus = await PatientRegistrationGuard.resolveVerifiedStatus(
+        patientService: patientService,
+        hasOperationalHistoryOverride: hasOperationalHistory,
+      );
+      isRegistered = verifiedStatus == PatientRegistrationStatus.registered;
+    } else {
+      final hasFavouriteHistory =
+          PatientRegistrationGuard.hasFavouritePatientHistory(patientService);
+      isRegistered = PatientRegistrationGuard.isRegisteredPatient(
+        patient: patientService.currentPatient,
+        session: session,
+        hasOperationalHistory: hasOperationalHistory,
+        hasFavouriteHistory: hasFavouriteHistory,
+        verifiedStatus: patientService.patientRegistrationUserId == activePatientId
+            ? patientService.patientRegistrationStatus
+            : null,
+      );
+    }
 
     return evaluateRouteRedirect(
       path: path,
       session: session,
       fullUriString: state.uri.toString(),
-      isPatientProfileComplete: patientService.currentPatient.isProfileComplete,
-      hasExistingPatientHistory: hasExistingHistory,
+      isPatientProfileComplete: isRegistered,
+      hasExistingPatientHistory: hasOperationalHistory,
     );
   },
   routes: [
@@ -218,12 +239,16 @@ final GoRouter appRouter = GoRouter(
         final bookingDate = state.uri.queryParameters['bookingDate'];
         final bookingSlot = state.uri.queryParameters['bookingSlot'];
         final bookingMode = state.uri.queryParameters['bookingMode'];
+        final openSection = state.uri.queryParameters['openSection'];
+        final notificationId = state.uri.queryParameters['notificationId'];
         return PatientDashboardScreen(
           initialTabIndex: tab,
           openBookingDoctorId: openBookingDoctorId,
           initialBookingDate: bookingDate,
           initialBookingSlot: bookingSlot,
           initialBookingMode: bookingMode,
+          initialOpenSection: openSection,
+          initialNotificationId: notificationId,
         );
       },
     ),
@@ -263,7 +288,13 @@ final GoRouter appRouter = GoRouter(
       path: '/dentist',
       builder: (context, state) {
         final tab = int.tryParse(state.uri.queryParameters['tab'] ?? '0') ?? 0;
-        return DentistTimelineScreen(initialTabIndex: tab);
+        final openSection = state.uri.queryParameters['openSection'];
+        final referralId = state.uri.queryParameters['referralId'];
+        return DentistTimelineScreen(
+          initialTabIndex: tab,
+          initialOpenSection: openSection,
+          initialReferralId: referralId,
+        );
       },
     ),
     GoRoute(
@@ -283,7 +314,11 @@ final GoRouter appRouter = GoRouter(
       path: '/clinic',
       builder: (context, state) {
         final tab = int.tryParse(state.uri.queryParameters['tab'] ?? '0') ?? 0;
-        return ClinicDashboardScreen(initialTab: tab);
+        final openSection = state.uri.queryParameters['openSection'];
+        return ClinicDashboardScreen(
+          initialTab: tab,
+          initialOpenSection: openSection,
+        );
       },
     ),
     GoRoute(
@@ -292,7 +327,14 @@ final GoRouter appRouter = GoRouter(
     ),
     GoRoute(
       path: '/admin',
-      builder: (context, state) => const AdminDashboardScreen(),
+      builder: (context, state) {
+        final tab = int.tryParse(state.uri.queryParameters['tab'] ?? '0') ?? 0;
+        final openSection = state.uri.queryParameters['openSection'];
+        return AdminDashboardScreen(
+          initialTab: tab,
+          initialOpenSection: openSection,
+        );
+      },
     ),
     GoRoute(
       path: '/admin/profile',
@@ -304,7 +346,14 @@ final GoRouter appRouter = GoRouter(
     ),
     GoRoute(
       path: '/sub-admin',
-      builder: (context, state) => const SubAdminDashboardScreen(),
+      builder: (context, state) {
+        final tab = int.tryParse(state.uri.queryParameters['tab'] ?? '0') ?? 0;
+        final openSection = state.uri.queryParameters['openSection'];
+        return SubAdminDashboardScreen(
+          initialTab: tab,
+          initialOpenSection: openSection,
+        );
+      },
     ),
   ],
 );

@@ -10,6 +10,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/models/doctor_availability.dart';
 import '../../../../core/models/specialty_clinical_config.dart';
+import '../../../../core/utils/selection_toggle_helper.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/widgets/gs_cached_network_image.dart';
 
@@ -1199,9 +1200,20 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                         borderRadius: BorderRadius.circular(14),
                         onTap: () {
                           setState(() {
-                            _selectedDoctor = doc;
-                            _syncSelectedClinicForDoctor(doc);
-                            _syncConsultationModeForDoctor(doc);
+                            final nextDoc = SelectionToggleHelper.toggleSingle<DoctorModel>(
+                              current: _selectedDoctor,
+                              tapped: doc,
+                              idOf: (d) => d.id.trim().isNotEmpty ? d.id : d.userId,
+                            );
+                            _selectedDoctor = nextDoc;
+                            if (nextDoc == null) {
+                              _selectedClinicId = '';
+                              _selectedClinicName = '';
+                              _selectedTimeSlot = null;
+                              return;
+                            }
+                            _syncSelectedClinicForDoctor(nextDoc);
+                            _syncConsultationModeForDoctor(nextDoc);
                             _selectedCategory = _categories.first;
                             _selectedTimeSlot = null; // reset slot on doctor change
                           });
@@ -1472,8 +1484,13 @@ class _BookVisitFlowDialogState extends State<BookVisitFlowDialog> {
                           borderRadius: BorderRadius.circular(12),
                           onTap: () {
                             setState(() {
-                              _selectedClinicId = cid;
-                              _selectedClinicName = cname;
+                              if ((_selectedClinicId ?? '').trim() == cid.trim() && cid.trim().isNotEmpty) {
+                                _selectedClinicId = '';
+                                _selectedClinicName = '';
+                              } else {
+                                _selectedClinicId = cid;
+                                _selectedClinicName = cname;
+                              }
                             });
                           },
                           child: Container(

@@ -98,6 +98,12 @@ class FirebaseService {
   );
   static String? _verificationId;
   static Map<String, dynamic>? _pendingNotificationData;
+  static int _notificationTapSeq = 0;
+
+  /// Broadcasts each accepted notification tap (with a unique `_tapSeq`) so
+  /// already-mounted dashboards react even when navigating to the same route.
+  static final ValueNotifier<Map<String, dynamic>?> notificationTapEvents =
+      ValueNotifier<Map<String, dynamic>?>(null);
 
   /// Optional test hook to intercept resolved navigation routes deterministically.
   @visibleForTesting
@@ -358,7 +364,7 @@ class FirebaseService {
       unawaited(PatientProblemService().syncNotificationsFromApi());
     });
 
-    // 7b. Handle notification tap when app was launched from terminated state
+    // 7b. Handle notification tap when app was launched from terminated state (FCM)
     final initialMessage = await _messaging.getInitialMessage();
     if (initialMessage != null) {
       AnalyticsService.logNotificationReceived(
@@ -368,6 +374,42 @@ class FirebaseService {
       handleNotificationPayload(initialMessage.data, source: 'terminated_launch');
       unawaited(PatientProblemService().syncNotificationsFromApi());
     }
+
+    // 7c. Handle terminated-state launch from local notifications (flutter_local_notifications)
+    try {
+      final launchDetails =
+          await _localNotificationsPlugin.getNotificationAppLaunchDetails();
+      if (launchDetails?.didNotificationLaunchApp == true &&
+          initialMessage == null) {
+        final rawPayload = launchDetails?.notificationResponse?.payload;
+        handleLocalNotificationPayloadString(
+          rawPayload,
+          source: 'terminated_local_launch',
+        );
+        unawaited(PatientProblemService().syncNotificationsFromApi());
+      }
+    } catch (e) {
+      debugPrint('⚠️ Local notification launch details check notice: $e');
+    }
+
+    // 7d. Handle taps on the native Android silent badge-sync notification
+    AppBadgeService().registerNativeNotificationTapHandler((nativeData) {
+      handleNotificationPayload(nativeData, source: 'native_badge_tap');
+      unawaited(PatientProblemService().syncNotificationsFromApi());
+    });
+    try {
+      final pendingNative =
+          await AppBadgeService().consumePendingNativeNotificationIntent();
+      if (pendingNative != null &&
+          pendingNative.isNotEmpty &&
+          _pendingNotificationData == null &&
+          initialMessage == null) {
+        handleNotificationPayload(
+          pendingNative,
+          source: 'terminated_native_badge_launch',
+        );
+      }
+    } catch (_) {}
 
     // 8. Get & sync FCM token with backend without blocking app cold start
     unawaited(_syncFcmToken());
@@ -432,15 +474,32 @@ class FirebaseService {
     final targetId = (data['recipientId'] ?? data['recipient_id'] ?? '').toString().trim();
     if (targetId.isEmpty) return true;
     final upper = targetId.toUpperCase();
-    if (upper == 'ALL' || upper == 'ALL_ADMINS' || upper == 'ALL_CLINICS') return true;
+    if (upper == 'ALL' ||
+        upper == 'ALL_ADMINS' ||
+        upper == 'ALL_CLINICS' ||
+        upper == 'ALL_COORDINATORS') {
+      return true;
+    }
     final session = SessionService().currentSession;
     if (session == null || session.userId.trim().isEmpty) return true;
-    if (targetId == session.userId.trim()) return true;
-    final docId = PatientProblemService().currentDoctor?.id.trim() ?? '';
-    final clinicId = PatientProblemService().authenticatedClinicId.trim();
-    if (docId.isNotEmpty && targetId == docId) return true;
-    if (clinicId.isNotEmpty && targetId == clinicId) return true;
-    return false;
+
+    final candidateIds = <String>{
+      session.userId.trim(),
+      session.canonicalUserId.trim(),
+      (session.metadata['accountUserId'] ?? '').toString().trim(),
+      (session.metadata['userId'] ?? '').toString().trim(),
+      (session.metadata['dentistId'] ?? session.metadata['dentist_id'] ?? '')
+          .toString()
+          .trim(),
+      (session.metadata['clinicId'] ?? session.metadata['clinic_id'] ?? '')
+          .toString()
+          .trim(),
+      PatientProblemService().currentDoctor?.id.trim() ?? '',
+      PatientProblemService().currentDoctor?.userId.trim() ?? '',
+      PatientProblemService().authenticatedClinicId.trim(),
+    }..removeWhere((id) => id.isEmpty);
+
+    return candidateIds.contains(targetId);
   }
 
   /// Sync FCM device token immediately after user login/session creation.
@@ -554,7 +613,10 @@ class FirebaseService {
           color: const Color(0xFF012A58),
           icon: android?.smallIcon ?? '@mipmap/ic_launcher',
           channelShowBadge: true,
-          number: resolvedBadge,
+          // Use 1 per individual Android tray alert so launchers that sum
+          // Notification.number across active notifications never double-count;
+          // AppBadgeService synchronizes the exact total unread count separately.
+          number: 1,
           visibility: NotificationVisibility.public,
         ),
         iOS: DarwinNotificationDetails(
@@ -576,6 +638,34 @@ class FirebaseService {
     return val;
   }
 
+  /// True when a referral notification represents a status update on a
+  /// referral *sent* by the logged-in Doctor (should open Sent Referrals).
+  static bool isDoctorSentReferralStatusPayload(Map<String, dynamic> data) {
+    final rawType =
+        (data['notificationType'] ?? data['type'] ?? '').toString().trim().toLowerCase();
+    final dir = (data['direction'] ?? data['referralDirection'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (dir == 'sent' || dir == 'outgoing') return true;
+    if (rawType == 'referral_accepted' ||
+        rawType == 'referral_rejected' ||
+        rawType == 'referral_contacted' ||
+        rawType == 'referral_completed' ||
+        rawType == 'referral_consultation_booked') {
+      return true;
+    }
+    if (rawType.startsWith('referral_') &&
+        (rawType.contains('accepted') ||
+            rawType.contains('rejected') ||
+            rawType.contains('contacted') ||
+            rawType.contains('completed') ||
+            rawType.contains('status'))) {
+      return true;
+    }
+    return false;
+  }
+
   /// Resolves the target GoRouter path from an FCM/local notification data payload.
   static String resolveRouteFromNotificationData(
     Map<String, dynamic> data, {
@@ -584,7 +674,10 @@ class FirebaseService {
     final rawType = (data['notificationType'] ?? data['type'] ?? '').toString().trim().toLowerCase();
     final roleLower = (userRole ?? SessionService().currentSession?.role ?? 'Patient').trim().toLowerCase();
     final isDoctor = roleLower == 'dentist' || roleLower == 'doctor';
-    final isClinic = roleLower == 'clinic' || roleLower == 'clinic_admin';
+    final isClinic = roleLower == 'clinic' ||
+        roleLower == 'clinic_admin' ||
+        roleLower == 'clinic_manager' ||
+        roleLower == 'clinicmanager';
     final isSubAdmin = roleLower == 'sub-admin' ||
         roleLower == 'subadmin' ||
         roleLower == 'sub_admin' ||
@@ -596,6 +689,27 @@ class FirebaseService {
     final bookingDate = _cleanDeepLinkId(data['appointmentDate'] ?? data['date']);
     final bookingSlot = _cleanDeepLinkId(data['startTime'] ?? data['timeSlot']);
     final bookingMode = _cleanDeepLinkId(data['consultationType'] ?? data['consultationMode']);
+    final notificationId = _cleanDeepLinkId(data['notificationId'] ?? data['notification_id']);
+    final referralId = _cleanDeepLinkId(data['referralId'] ?? data['referral_id']);
+    final appointmentId = _cleanDeepLinkId(data['appointmentId'] ?? data['appointment_id']);
+
+    String withQuery(String path, Map<String, String> params) {
+      final clean = <String, String>{};
+      params.forEach((k, v) {
+        if (v.trim().isNotEmpty) clean[k] = v.trim();
+      });
+      if (clean.isEmpty) return path;
+      return Uri(path: path, queryParameters: clean).toString();
+    }
+
+    // Native silent badge-sync tap -> open the active role's notifications modal
+    if (rawType == 'open_notifications' || data['openNotifications'] == 'true') {
+      if (isDoctor) return withQuery('/dentist', {'tab': '0', 'openSection': 'notifications'});
+      if (isClinic) return withQuery('/clinic', {'tab': '0', 'openSection': 'notifications'});
+      if (isSubAdmin) return withQuery('/sub-admin', {'openSection': 'notifications'});
+      if (isAdmin) return withQuery('/admin', {'tab': '0', 'openSection': 'notifications'});
+      return withQuery('/patient', {'tab': '0', 'openSection': 'notifications'});
+    }
 
     // Early slot release / direct booking deep-link -> open Patient booking dialog only when doctorId is valid
     if (rawType == 'early_slot_released' ||
@@ -619,45 +733,198 @@ class FirebaseService {
         rawType == 'consultation_completed' ||
         rawType == 'record_shared' ||
         rawType.contains('medical_record')) {
-      if (isDoctor) return rawType == 'record_shared' ? '/dentist?tab=1' : '/dentist?tab=4';
-      if (isClinic) return '/clinic';
-      if (isSubAdmin) return '/sub-admin';
-      if (isAdmin) return '/admin';
-      return '/patient?tab=3';
+      if (isDoctor) {
+        return withQuery('/dentist', {
+          'tab': rawType == 'record_shared' ? '1' : '4',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isClinic) {
+        return withQuery('/clinic', {
+          'tab': '0',
+          'openSection': rawType == 'record_shared' ? 'shared_records' : 'notifications',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isSubAdmin) {
+        return withQuery('/sub-admin', {
+          'openSection': 'notifications',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isAdmin) {
+        return withQuery('/admin', {
+          'tab': '0',
+          'openSection': 'notifications',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      return withQuery('/patient', {
+        'tab': '3',
+        if (notificationId != null) 'notificationId': notificationId,
+      });
     }
 
     if (rawType.contains('referral')) {
-      if (isDoctor) return '/dentist?tab=2';
+      if (isDoctor) {
+        if (isDoctorSentReferralStatusPayload(data)) {
+          return withQuery('/dentist', {
+            'tab': '0',
+            'openSection': 'sent_referrals',
+            if (referralId != null) 'referralId': referralId,
+            if (notificationId != null) 'notificationId': notificationId,
+          });
+        }
+        return withQuery('/dentist', {
+          'tab': '2',
+          'openSection': 'received_referrals',
+          if (referralId != null) 'referralId': referralId,
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
       if (isAdmin) return '/admin/referrals';
-      if (isSubAdmin) return '/sub-admin';
-      if (isClinic) return '/clinic?tab=1';
-      return '/patient?tab=0';
+      if (isSubAdmin) {
+        return withQuery('/sub-admin', {
+          'openSection': 'notifications',
+          if (referralId != null) 'referralId': referralId,
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isClinic) {
+        return withQuery('/clinic', {
+          'tab': '1',
+          if (referralId != null) 'referralId': referralId,
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      return withQuery('/patient', {
+        'tab': '0',
+        'openSection': 'referrals',
+        if (referralId != null) 'referralId': referralId,
+        if (notificationId != null) 'notificationId': notificationId,
+      });
+    }
+
+    if (rawType.contains('verification') ||
+        rawType.contains('certificate') ||
+        rawType.contains('approval')) {
+      if (isAdmin) {
+        final isClinicVerif = rawType.contains('clinic');
+        return withQuery('/admin', {
+          'tab': isClinicVerif ? '1' : '2',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isSubAdmin) {
+        return withQuery('/sub-admin', {
+          'openSection': 'notifications',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isClinic) {
+        return withQuery('/clinic', {
+          'tab': '0',
+          'openSection': 'notifications',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isDoctor) {
+        return withQuery('/dentist', {
+          'tab': '0',
+          'openSection': 'notifications',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
     }
 
     if (rawType.contains('doctor_suggested') ||
         rawType.contains('dentist_reassigned') ||
         rawType.contains('problem_request') ||
         rawType.contains('coordinator')) {
-      if (isDoctor) return '/dentist?tab=2';
-      if (isSubAdmin) return '/sub-admin';
-      if (isAdmin) return '/admin';
-      if (isClinic) return '/clinic';
-      return '/patient?tab=0';
+      if (isDoctor) {
+        return withQuery('/dentist', {
+          'tab': '2',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isSubAdmin) {
+        return withQuery('/sub-admin', {
+          'openSection': 'notifications',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isAdmin) {
+        return withQuery('/admin', {
+          'tab': '13',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isClinic) {
+        return withQuery('/clinic', {
+          'tab': '0',
+          'openSection': 'notifications',
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      return withQuery('/patient', {
+        'tab': '0',
+        'openSection': 'notifications',
+        if (notificationId != null) 'notificationId': notificationId,
+      });
     }
 
     if (rawType.contains('appointment') || rawType.contains('doctor_ready') || rawType.contains('delay')) {
-      if (isDoctor) return '/dentist?tab=0';
-      if (isClinic) return '/clinic';
-      if (isSubAdmin) return '/sub-admin';
-      if (isAdmin) return '/admin';
-      return '/patient?tab=2';
+      if (isDoctor) {
+        return withQuery('/dentist', {
+          'tab': '0',
+          if (appointmentId != null) 'appointmentId': appointmentId,
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isClinic) {
+        return withQuery('/clinic', {
+          'tab': '0',
+          'openSection': 'appointments',
+          if (appointmentId != null) 'appointmentId': appointmentId,
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isSubAdmin) {
+        return withQuery('/sub-admin', {
+          'openSection': 'notifications',
+          if (appointmentId != null) 'appointmentId': appointmentId,
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      if (isAdmin) {
+        return withQuery('/admin', {
+          'tab': '4',
+          if (appointmentId != null) 'appointmentId': appointmentId,
+          if (notificationId != null) 'notificationId': notificationId,
+        });
+      }
+      return withQuery('/patient', {
+        'tab': '2',
+        if (appointmentId != null) 'appointmentId': appointmentId,
+        if (notificationId != null) 'notificationId': notificationId,
+      });
     }
 
-    if (isDoctor) return '/dentist';
-    if (isClinic) return '/clinic';
-    if (isSubAdmin) return '/sub-admin';
-    if (isAdmin) return '/admin';
-    return '/patient';
+    if (isDoctor) return withQuery('/dentist', {'tab': '0', 'openSection': 'notifications'});
+    if (isClinic) return withQuery('/clinic', {'tab': '0', 'openSection': 'notifications'});
+    if (isSubAdmin) return withQuery('/sub-admin', {'openSection': 'notifications'});
+    if (isAdmin) return withQuery('/admin', {'tab': '0', 'openSection': 'notifications'});
+    return withQuery('/patient', {'tab': '0', 'openSection': 'notifications'});
+  }
+
+  static String? _lastDispatchedTapKey;
+  static DateTime? _lastDispatchedTapAt;
+
+  /// Reset tap deduplication state (for unit tests).
+  @visibleForTesting
+  static void resetNotificationTapDeduplicationForTesting() {
+    _lastDispatchedTapKey = null;
+    _lastDispatchedTapAt = null;
   }
 
   /// Handles any notification tap (foreground local banner, background resume, or terminated app launch).
@@ -683,16 +950,45 @@ class FirebaseService {
       return;
     }
 
+    final notifId = _cleanDeepLinkId(data['notificationId'] ?? data['notification_id']);
     final targetRoute = resolveRouteFromNotificationData(
       data,
       userRole: userRoleOverride ?? session?.role,
     );
+
+    // Deduplicate rapid duplicate dispatches for the same notification tap (e.g. native + FCM)
+    final dedupeKey =
+        '${notifId ?? ''}|$targetRoute|${_cleanDeepLinkId(data['referralId'] ?? data['referral_id']) ?? ''}|${_cleanDeepLinkId(data['appointmentId'] ?? data['appointment_id']) ?? ''}';
+    final now = DateTime.now();
+    if (_lastDispatchedTapKey == dedupeKey &&
+        _lastDispatchedTapAt != null &&
+        now.difference(_lastDispatchedTapAt!) < const Duration(seconds: 2)) {
+      debugPrint('📲 Skipping duplicate notification tap dispatch ($source): $dedupeKey');
+      return;
+    }
+    _lastDispatchedTapKey = dedupeKey;
+    _lastDispatchedTapAt = now;
+
+    // Immediately mark tapped notification read and clear its tray alert so badge decrements cleanly
+    if (hasSession && notifId != null) {
+      unawaited(PatientProblemService().markNotificationRead(notifId));
+      unawaited(cancelLocalNotification(notifId));
+    }
+
     _pendingNotificationData = null;
 
     if (debugNavigateOverride != null) {
       debugNavigateOverride!(targetRoute);
       return;
     }
+
+    _notificationTapSeq++;
+    notificationTapEvents.value = {
+      ...data,
+      '_targetRoute': targetRoute,
+      '_tapSeq': _notificationTapSeq,
+      '_source': source,
+    };
 
     try {
       appRouter.go(targetRoute);
@@ -726,9 +1022,12 @@ class FirebaseService {
   }
 
   /// Parses raw local notification payload JSON string and routes cleanly.
-  static void handleLocalNotificationPayloadString(String? rawPayload) {
+  static void handleLocalNotificationPayloadString(
+    String? rawPayload, {
+    String source = 'foreground_tap',
+  }) {
     if (rawPayload == null || rawPayload.trim().isEmpty) {
-      handleNotificationPayload(const <String, dynamic>{}, source: 'foreground_tap');
+      handleNotificationPayload(const <String, dynamic>{}, source: source);
       return;
     }
     try {
@@ -736,11 +1035,11 @@ class FirebaseService {
       if (decoded is Map) {
         handleNotificationPayload(
           Map<String, dynamic>.from(decoded),
-          source: 'foreground_tap',
+          source: source,
         );
         return;
       }
     } catch (_) {}
-    handleNotificationPayload(const <String, dynamic>{}, source: 'foreground_tap');
+    handleNotificationPayload(const <String, dynamic>{}, source: source);
   }
 }

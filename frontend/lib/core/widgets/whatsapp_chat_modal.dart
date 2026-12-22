@@ -81,9 +81,20 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
   RealtimeChannel? _realtimeChannel;
 
   bool get _isDentist => widget.currentUserRole.toLowerCase().contains('dentist') || widget.currentUserRole.toLowerCase().contains('doctor');
+  bool get _isClinic {
+    final lower = widget.currentUserRole.trim().toLowerCase();
+    return lower == 'clinic' ||
+        lower == 'clinic_admin' ||
+        lower == 'clinic_manager' ||
+        lower == 'clinicmanager';
+  }
   bool get _isAdmin => widget.currentUserRole.toLowerCase().contains('admin');
   bool get _isPatient => widget.currentUserRole.trim().toLowerCase() == 'patient';
   String _tr(String key, String fallback) => _isPatient ? PatientLocaleService().t(key) : fallback;
+
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
 
   String get _currentUserId {
     final sessId = SessionService().currentSession?.canonicalUserId ?? '';
@@ -91,7 +102,7 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
     return SupabaseService.safeCurrentUser?.id ?? '';
   }
 
-  String get _counterpartName => _isDentist
+  String get _counterpartName => (_isDentist || _isClinic)
       ? (widget.patientName.isNotEmpty ? widget.patientName : 'Patient')
       : (widget.doctorName.isNotEmpty ? widget.doctorName : 'Doctor');
 
@@ -136,12 +147,21 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _roomId = (widget.roomIdOverride != null && widget.roomIdOverride!.trim().isNotEmpty)
-        ? ApiService.normalizeRoomId(widget.roomIdOverride!)
-        : ApiService.getChatRoomId(
-            patientIdOrName: widget.patientName.isNotEmpty ? widget.patientName : (widget.patientId ?? 'PATIENT'),
-            dentistIdOrName: widget.doctorName.isNotEmpty ? widget.doctorName : (widget.doctorId ?? 'DOCTOR'),
-          );
+    final cleanPatientId = (widget.patientId ?? '').trim();
+    final cleanDoctorId = (widget.doctorId ?? '').trim();
+    if (widget.roomIdOverride != null && widget.roomIdOverride!.trim().isNotEmpty) {
+      _roomId = ApiService.normalizeRoomId(widget.roomIdOverride!);
+    } else if (_uuidPattern.hasMatch(cleanPatientId) && _uuidPattern.hasMatch(cleanDoctorId)) {
+      _roomId = ApiService.getChatRoomId(
+        patientIdOrName: cleanPatientId,
+        dentistIdOrName: cleanDoctorId,
+      );
+    } else {
+      _roomId = ApiService.getChatRoomId(
+        patientIdOrName: widget.patientName.isNotEmpty ? widget.patientName : (cleanPatientId.isNotEmpty ? cleanPatientId : 'PATIENT'),
+        dentistIdOrName: widget.doctorName.isNotEmpty ? widget.doctorName : (cleanDoctorId.isNotEmpty ? cleanDoctorId : 'DOCTOR'),
+      );
+    }
 
     _loadMessages();
     _subscribeRealtime();
@@ -367,11 +387,14 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
 
     final effectiveSenderId = _isAdmin
         ? (currentUserId.isNotEmpty ? currentUserId : 'ADMIN')
-        : (_isDentist
-            ? (currentUserId.isNotEmpty ? currentUserId : (widget.doctorId?.isNotEmpty == true ? widget.doctorId! : widget.doctorName))
-            : (currentUserId.isNotEmpty ? currentUserId : (widget.patientId?.isNotEmpty == true ? widget.patientId! : widget.patientName)));
+        : (_isClinic
+            ? (currentUserId.isNotEmpty ? currentUserId : (widget.clinicName?.isNotEmpty == true ? widget.clinicName! : 'CLINIC'))
+            : (_isDentist
+                ? (currentUserId.isNotEmpty ? currentUserId : (widget.doctorId?.isNotEmpty == true ? widget.doctorId! : widget.doctorName))
+                : (currentUserId.isNotEmpty ? currentUserId : (widget.patientId?.isNotEmpty == true ? widget.patientId! : widget.patientName))));
 
-    final msgType = _isAdmin ? 'admin' : (_isDentist ? 'doctor' : 'patient');
+    final msgType = _isAdmin ? 'admin' : (_isClinic ? 'clinic' : (_isDentist ? 'doctor' : 'patient'));
+    final senderRoleStr = _isAdmin ? 'Admin' : (_isClinic ? 'Clinic' : (_isDentist ? 'Dentist' : 'Patient'));
     final tempId = 'temp_${DateTime.now().millisecondsSinceEpoch}';
 
     final optimisticMsg = {
@@ -382,8 +405,8 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
       'type': msgType,
       'sender': {
         'id': effectiveSenderId,
-        'name': currentUserName.isNotEmpty ? currentUserName : (_isAdmin ? 'Admin' : (_isDentist ? widget.doctorName : widget.patientName)),
-        'role': widget.currentUserRole,
+        'name': currentUserName.isNotEmpty ? currentUserName : (_isAdmin ? 'Admin' : (_isClinic ? (widget.clinicName ?? 'Clinic') : (_isDentist ? widget.doctorName : widget.patientName))),
+        'role': senderRoleStr,
       },
       'created_at': DateTime.now().toIso8601String(),
       'read': false,
@@ -402,8 +425,8 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
         message: text,
         roomId: _roomId,
         type: msgType,
-        senderRole: _isAdmin ? 'Admin' : (_isDentist ? 'Dentist' : 'Patient'),
-        receiverId: _isDentist ? widget.patientId : widget.doctorId,
+        senderRole: senderRoleStr,
+        receiverId: (_isDentist || _isClinic) ? widget.patientId : widget.doctorId,
       );
 
       if (sendRes['success'] != true) {
@@ -426,14 +449,14 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
       }
 
       // Notify recipient
-      final targetRecipientId = _isDentist
+      final targetRecipientId = (_isDentist || _isClinic)
           ? ((widget.patientId != null && widget.patientId!.isNotEmpty) ? widget.patientId! : _counterpartName)
           : ((widget.doctorId != null && widget.doctorId!.isNotEmpty) ? widget.doctorId! : _counterpartName);
       _problemService.addNotification(
-        recipientRole: _isDentist ? 'Patient' : 'Dentist',
+        recipientRole: (_isDentist || _isClinic) ? 'Patient' : 'Dentist',
         recipientId: targetRecipientId,
-        title: _isDentist ? '💬 Doctor Reply' : '💬 New Patient Message',
-        message: '${_isDentist ? widget.doctorName : widget.patientName}: "$text"',
+        title: _isClinic ? '💬 Clinic Reply' : (_isDentist ? '💬 Doctor Reply' : '💬 New Patient Message'),
+        message: '${_isClinic ? (widget.clinicName ?? 'Clinic') : (_isDentist ? widget.doctorName : widget.patientName)}: "$text"',
       );
 
       final updated = await _apiService.fetchChatMessages(roomId: _roomId);
@@ -571,47 +594,49 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                       ],
                     ),
                   ),
-                  IconButton(
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                    icon: const Icon(Icons.delete_outline_rounded, color: Colors.white, size: 20),
-                    tooltip: _tr('clear_chat_history', 'Clear Chat History'),
-                    onPressed: () {
-                      showDialog(
-                        context: context,
-                        builder: (confirmCtx) => AlertDialog(
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                          title: Row(
-                            children: [
-                              const Icon(Icons.delete_forever_rounded, color: Color(0xFFFE3434)),
-                              const SizedBox(width: 8),
-                              Text(_tr('clear_chat_history', 'Clear Chat History?'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  if (_isAdmin) ...[
+                    IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      icon: const Icon(Icons.delete_outline_rounded, color: Colors.white, size: 20),
+                      tooltip: _tr('clear_chat_history', 'Clear Chat History'),
+                      onPressed: () {
+                        showDialog(
+                          context: context,
+                          builder: (confirmCtx) => AlertDialog(
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                            title: Row(
+                              children: [
+                                const Icon(Icons.delete_forever_rounded, color: Color(0xFFFE3434)),
+                                const SizedBox(width: 8),
+                                Text(_tr('clear_chat_history', 'Clear Chat History?'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                            content: Text(_tr('clear_chat_confirm', 'This will permanently delete all messages in this conversation. Are you sure?')),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.pop(confirmCtx), child: Text(_tr('cancel', 'Cancel'))),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
+                                onPressed: () async {
+                                  final messenger = ScaffoldMessenger.of(context);
+                                  Navigator.pop(confirmCtx);
+                                  final ok = await _apiService.clearChatMessages(roomId: _roomId);
+                                  if (ok && mounted) {
+                                    setState(() => _messages = []);
+                                    messenger.showSnackBar(
+                                      SnackBar(content: Text(_tr('chat_cleared_msg', '🗑️ Chat history cleared!')), backgroundColor: const Color(0xFF012A58)),
+                                    );
+                                  }
+                                },
+                                child: Text(_tr('clear_chat', 'Clear Chat'), style: const TextStyle(fontWeight: FontWeight.bold)),
+                              ),
                             ],
                           ),
-                          content: Text(_tr('clear_chat_confirm', 'This will permanently delete all messages in this conversation. Are you sure?')),
-                          actions: [
-                            TextButton(onPressed: () => Navigator.pop(confirmCtx), child: Text(_tr('cancel', 'Cancel'))),
-                            ElevatedButton(
-                              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
-                              onPressed: () async {
-                                final messenger = ScaffoldMessenger.of(context);
-                                Navigator.pop(confirmCtx);
-                                final ok = await _apiService.clearChatMessages(roomId: _roomId);
-                                if (ok && mounted) {
-                                  setState(() => _messages = []);
-                                  messenger.showSnackBar(
-                                    SnackBar(content: Text(_tr('chat_cleared_msg', '🗑️ Chat history cleared!')), backgroundColor: const Color(0xFF012A58)),
-                                  );
-                                }
-                              },
-                              child: Text(_tr('clear_chat', 'Clear Chat'), style: const TextStyle(fontWeight: FontWeight.bold)),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 8),
+                        );
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   IconButton(
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
@@ -698,47 +723,55 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                                   : (mType == 'admin' ? 'Admin' : widget.patientName));
 
                           // Is this message sent by the current user?
-                          final bool isSentByMe = _isAdmin
-                              ? (mType == 'admin' || senderRole.toLowerCase().contains('admin'))
-                              : (_isDentist
-                                  ? (mType == 'doctor' || senderRole == 'Dentist' || senderRole == 'Doctor' || senderName.contains(widget.doctorName) || (widget.doctorId != null && senderName.contains(widget.doctorId!)))
-                                  : (mType == 'patient' || senderRole == 'Patient' || senderName.contains(widget.patientName) || (widget.patientId != null && senderName.contains(widget.patientId!))));
+                          final senderRoleLower = senderRole.trim().toLowerCase();
+                          final senderIdStr = (m['sender_id'] ?? '').toString().trim();
+                          final bool isSentByMe = (_currentUserId.isNotEmpty && senderIdStr == _currentUserId)
+                              ? true
+                              : _isAdmin
+                                  ? (mType == 'admin' || senderRoleLower.contains('admin'))
+                                  : (_isClinic
+                                      ? (mType == 'clinic' || senderRoleLower.contains('clinic'))
+                                      : (_isDentist
+                                          ? (mType == 'doctor' || senderRoleLower == 'dentist' || senderRoleLower == 'doctor' || senderName.contains(widget.doctorName) || (widget.doctorId != null && senderName.contains(widget.doctorId!)))
+                                          : (mType == 'patient' || senderRoleLower == 'patient' || senderName.contains(widget.patientName) || (widget.patientId != null && senderName.contains(widget.patientId!)))));
 
                           final bool isRead = m['read'] == true;
 
                           return Align(
                             alignment: isSentByMe ? Alignment.centerRight : Alignment.centerLeft,
                             child: GestureDetector(
-                              onLongPress: () {
-                                showModalBottomSheet(
-                                  context: context,
-                                  useSafeArea: true,
-                                  builder: (bCtx) => SafeArea(
-                                    top: false,
-                                    child: Container(
-                                      padding: const EdgeInsets.all(16),
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          ListTile(
-                                            leading: const Icon(Icons.delete_outline, color: Color(0xFFFE3434)),
-                                            title: Text(_tr('delete_message', 'Delete Message')),
-                                            onTap: () async {
-                                              Navigator.pop(bCtx);
-                                              final ok = await _apiService.clearChatMessages(roomId: _roomId, messageId: msgId);
-                                              if (ok && mounted) {
-                                                setState(() {
-                                                  _messages.removeAt(index);
-                                                });
-                                              }
-                                            },
+                              onLongPress: !_isAdmin
+                                  ? null
+                                  : () {
+                                      showModalBottomSheet(
+                                        context: context,
+                                        useSafeArea: true,
+                                        builder: (bCtx) => SafeArea(
+                                          top: false,
+                                          child: Container(
+                                            padding: const EdgeInsets.all(16),
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                ListTile(
+                                                  leading: const Icon(Icons.delete_outline, color: Color(0xFFFE3434)),
+                                                  title: Text(_tr('delete_message', 'Delete Message')),
+                                                  onTap: () async {
+                                                    Navigator.pop(bCtx);
+                                                    final ok = await _apiService.clearChatMessages(roomId: _roomId, messageId: msgId);
+                                                    if (ok && mounted) {
+                                                      setState(() {
+                                                        _messages.removeAt(index);
+                                                      });
+                                                    }
+                                                  },
+                                                ),
+                                              ],
+                                            ),
                                           ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
+                                        ),
+                                      );
+                                    },
                               child: Container(
                                 margin: const EdgeInsets.symmetric(vertical: 3),
                                 padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
@@ -817,10 +850,6 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
               color: const Color(0xFFF1F5F9),
               child: Row(
                 children: [
-                  const Icon(Icons.sentiment_satisfied_alt_rounded, color: Color(0xFF475569), size: 24),
-                  const SizedBox(width: 8),
-                  const Icon(Icons.attach_file_rounded, color: Color(0xFF475569), size: 22),
-                  const SizedBox(width: 8),
                   Expanded(
                     child: Container(
                       decoration: BoxDecoration(

@@ -35,7 +35,13 @@ import 'package:go_router/go_router.dart';
 class ClinicDashboardScreen extends StatefulWidget {
   final String? clinicName;
   final int initialTab;
-  const ClinicDashboardScreen({super.key, this.clinicName, this.initialTab = 0});
+  final String? initialOpenSection;
+  const ClinicDashboardScreen({
+    super.key,
+    this.clinicName,
+    this.initialTab = 0,
+    this.initialOpenSection,
+  });
 
   @override
   State<ClinicDashboardScreen> createState() => _ClinicDashboardScreenState();
@@ -43,6 +49,7 @@ class ClinicDashboardScreen extends StatefulWidget {
 
 class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with WidgetsBindingObserver {
   int _currentIndex = 0;
+  int _lastHandledNotificationTapSeq = 0;
   Timer? _realtimeDebounceTimer;
   final Set<String> _pendingRealtimeTables = <String>{};
   bool _realtimeDisconnected = false;
@@ -233,10 +240,117 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     unawaited(_initClinicRealtime());
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        FirebaseService.consumePendingNotificationNavigation();
-      }
+      if (!mounted) return;
+      if (FirebaseService.consumePendingNotificationNavigation()) return;
+      _applyClinicOpenSection(widget.initialOpenSection);
     });
+    FirebaseService.notificationTapEvents
+        .addListener(_onClinicNotificationTapEvent);
+  }
+
+  @override
+  void didUpdateWidget(covariant ClinicDashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTab != oldWidget.initialTab) {
+      setState(() => _currentIndex = widget.initialTab >= 1 ? 1 : 0);
+    }
+    if (widget.initialOpenSection != oldWidget.initialOpenSection) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyClinicOpenSection(widget.initialOpenSection);
+      });
+    }
+  }
+
+  void _onClinicNotificationTapEvent() {
+    final ev = FirebaseService.notificationTapEvents.value;
+    if (!mounted || ev == null) return;
+    final seq = (ev['_tapSeq'] as int?) ?? 0;
+    if (seq <= _lastHandledNotificationTapSeq) return;
+    final targetRoute = (ev['_targetRoute'] ?? '').toString();
+    if (!targetRoute.startsWith('/clinic')) return;
+    _lastHandledNotificationTapSeq = seq;
+    final uri = Uri.tryParse(targetRoute);
+    if (uri == null) return;
+    final nextTab = int.tryParse(uri.queryParameters['tab'] ?? '') ?? 0;
+    final section = uri.queryParameters['openSection'];
+    if (mounted) {
+      setState(() => _currentIndex = nextTab >= 1 ? 1 : 0);
+    }
+    if (section != null && section.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyClinicOpenSection(section);
+      });
+    }
+  }
+
+  String? _lastAppliedOpenSection;
+  DateTime? _lastAppliedOpenSectionAt;
+
+  void _applyClinicOpenSection(String? rawSection) {
+    final section = (rawSection ?? '').trim().toLowerCase();
+    if (section.isEmpty || !mounted) return;
+    final now = DateTime.now();
+    if (_lastAppliedOpenSection == section &&
+        _lastAppliedOpenSectionAt != null &&
+        now.difference(_lastAppliedOpenSectionAt!) < const Duration(milliseconds: 1500)) {
+      return;
+    }
+    _lastAppliedOpenSection = section;
+    _lastAppliedOpenSectionAt = now;
+    final clinic = _problemService.resolveClinic();
+    final clinicId = (clinic?.id ?? _problemService.authenticatedClinicId).trim();
+    final clinicName = (clinic?.clinicName ??
+            _selectedClinicOverride ??
+            _problemService.authenticatedClinicName)
+        .trim();
+    if (section == 'shared_records') {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ClinicSharedRecordsScreen(
+            clinicName: clinicName,
+            clinicId: clinicId,
+          ),
+        ),
+      );
+    } else if (section == 'notifications') {
+      _problemService.syncNotificationsFromApi(role: 'Clinic');
+      showClinicNotificationsSheet(
+        context: context,
+        notifications: _problemService.getNotificationsForRole(
+          'Clinic',
+          clinicId: clinicId,
+          clinicName: clinicName,
+        ),
+        listenable: _problemService,
+        notificationsBuilder: () => _problemService.getNotificationsForRole(
+          'Clinic',
+          clinicId: clinicId,
+          clinicName: clinicName,
+        ),
+        onMarkRead: (id) async {
+          await _problemService.markNotificationRead(id);
+          if (mounted) setState(() {});
+        },
+        onMarkAllRead: () async {
+          await _problemService.markAllNotificationsRead(
+            'Clinic',
+            clinicId: clinicId,
+            clinicName: clinicName,
+          );
+          if (mounted) setState(() {});
+        },
+        onTapNotification: (notif) {
+          final text = '${notif.title} ${notif.message}'.toLowerCase();
+          if (text.contains('referral')) {
+            if (mounted) setState(() => _currentIndex = 1);
+          } else {
+            if (mounted) setState(() => _currentIndex = 0);
+          }
+        },
+      );
+    } else if (section == 'appointments') {
+      if (mounted) setState(() => _currentIndex = 0);
+    }
   }
 
   Timer? _fallbackSyncTimer;
@@ -431,6 +545,8 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
 
   @override
   void dispose() {
+    FirebaseService.notificationTapEvents
+        .removeListener(_onClinicNotificationTapEvent);
     WidgetsBinding.instance.removeObserver(this);
     _fallbackSyncTimer?.cancel();
     _realtimeDebounceTimer?.cancel();
@@ -542,13 +658,20 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
       ]);
     }
 
-    void openReferPatientSheet() {
+    void openReferPatientSheet({
+      String initialDestinationMode = 'clinic',
+      Map<String, dynamic>? initialSelectedDoctor,
+      Map<String, dynamic>? initialSelectedClinic,
+    }) {
       ClinicReferPatientSheet.show(
         context,
         clinicId: clinicId,
         clinicName: clinicName,
         clinicPhone: clinic?.phone ?? _problemService.authenticatedClinicPhone,
         clinicAddress: clinicLocation,
+        initialDestinationMode: initialDestinationMode,
+        initialSelectedDoctor: initialSelectedDoctor,
+        initialSelectedClinic: initialSelectedClinic,
         onReferralSubmitted: () {
           _problemService.syncClinicReferralsFromApi(clinicId: clinicId, clinicName: clinicName);
           if (mounted) setState(() {});
@@ -577,16 +700,45 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
       showClinicNotificationsSheet(
         context: context,
         notifications: notifications,
-        onMarkRead: (id) {
-          _problemService.markNotificationRead(id);
+        listenable: _problemService,
+        notificationsBuilder: () => _problemService.getNotificationsForRole(
+          'Clinic',
+          clinicId: clinicId,
+          clinicName: clinicName,
+        ),
+        onMarkRead: (id) async {
+          final ok = await _problemService.markNotificationRead(id);
+          if (!mounted) return;
+          if (!ok) {
+            ScaffoldMessenger.of(this.context).showSnackBar(
+              const SnackBar(
+                content: Text('Could not mark notification as read. Please retry.'),
+                backgroundColor: AppTheme.gsRed,
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
           setState(() {});
         },
         onMarkAllRead: () async {
-          await _problemService.markAllNotificationsRead('Clinic');
-          if (mounted) setState(() {});
+          final ok = await _problemService.markAllNotificationsRead(
+            'Clinic',
+            clinicId: clinicId,
+            clinicName: clinicName,
+          );
+          if (!mounted) return;
+          if (!ok) {
+            ScaffoldMessenger.of(this.context).showSnackBar(
+              const SnackBar(
+                content: Text('Could not mark all notifications as read. Please retry.'),
+                backgroundColor: AppTheme.gsRed,
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+          setState(() {});
         },
         onTapNotification: (notif) {
-          _problemService.markNotificationRead(notif.id);
           final lower = '${notif.title} ${notif.message}'.toLowerCase();
           if (lower.contains('referral')) {
             openReferralsSheet();
@@ -909,9 +1061,29 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                 Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => ClinicFavouriteDoctorsScreen(
-                      onReferPatientToDoctor: (_) {
+                      onReferPatientToDoctor: (doc) {
                         Navigator.of(context).pop();
-                        openReferPatientSheet();
+                        openReferPatientSheet(
+                          initialDestinationMode: 'doctor',
+                          initialSelectedDoctor: {
+                            'id': doc.id,
+                            'userId': doc.userId,
+                            'name': doc.name,
+                            'specialty': doc.specialty,
+                            'qualification': doc.qualification,
+                            'clinicId': doc.clinicId,
+                            'clinicName': doc.clinicName,
+                            'city': doc.city,
+                            'pincode': doc.pincode,
+                            'clinicAddress': doc.clinicAddress,
+                            'isApproved': doc.isPubliclyEligible,
+                            'verificationStatus': doc.verificationStatus,
+                            'isAvailable': doc.isAvailable,
+                            'isDeleted': doc.isDeleted,
+                            'accountStatus': doc.accountStatus,
+                            'associatedClinics': doc.associatedClinics,
+                          },
+                        );
                       },
                     ),
                   ),
@@ -921,9 +1093,21 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                 Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => ClinicFavouriteClinicsScreen(
-                      onReferPatientToClinic: (_) {
+                      onReferPatientToClinic: (selectedClinic) {
                         Navigator.of(context).pop();
-                        openReferPatientSheet();
+                        openReferPatientSheet(
+                          initialDestinationMode: 'doctor',
+                          initialSelectedClinic: {
+                            'id': selectedClinic.id,
+                            'clinicId': selectedClinic.id,
+                            'clinicName': selectedClinic.clinicName,
+                            'clinicAddress': selectedClinic.displayAddress,
+                            'location': selectedClinic.location,
+                            'city': selectedClinic.city,
+                            'pincode': selectedClinic.pincode,
+                            'phone': selectedClinic.phone,
+                          },
+                        );
                       },
                     ),
                   ),

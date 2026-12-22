@@ -45,7 +45,12 @@ import 'admin_profile_screen.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   final int initialTab;
-  const AdminDashboardScreen({super.key, this.initialTab = 0});
+  final String? initialOpenSection;
+  const AdminDashboardScreen({
+    super.key,
+    this.initialTab = 0,
+    this.initialOpenSection,
+  });
 
   @override
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
@@ -55,6 +60,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _adminScaffoldKey = GlobalKey<ScaffoldState>();
   late int _selectedNavIndex = widget.initialTab; // 0: Overview, 1: Clinics, 2: Dentists, 3: Patients, 4: Appointments, 5: Revenue, 6: Reports, 7: Reviews, 8: Settings, 9: Sub-Admins, 13: Requests
+  int _lastHandledNotificationTapSeq = 0;
+  String? _lastAppliedOpenSection;
+  DateTime? _lastAppliedOpenSectionAt;
   final PatientProblemService _problemService = PatientProblemService();
   final AdminWebMetricsService _adminWebMetrics = AdminWebMetricsService();
   bool _isAdminWebPortal = false;
@@ -159,10 +167,64 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     _entryController.forward();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        FirebaseService.consumePendingNotificationNavigation();
-      }
+      if (!mounted) return;
+      if (FirebaseService.consumePendingNotificationNavigation()) return;
+      _applyAdminOpenSection(widget.initialOpenSection);
     });
+    FirebaseService.notificationTapEvents
+        .addListener(_onAdminNotificationTapEvent);
+  }
+
+  @override
+  void didUpdateWidget(covariant AdminDashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTab != oldWidget.initialTab) {
+      setState(() => _selectedNavIndex = widget.initialTab);
+    }
+    if (widget.initialOpenSection != oldWidget.initialOpenSection) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyAdminOpenSection(widget.initialOpenSection);
+      });
+    }
+  }
+
+  void _onAdminNotificationTapEvent() {
+    final ev = FirebaseService.notificationTapEvents.value;
+    if (!mounted || ev == null) return;
+    final seq = (ev['_tapSeq'] as int?) ?? 0;
+    if (seq <= _lastHandledNotificationTapSeq) return;
+    final targetRoute = (ev['_targetRoute'] ?? '').toString();
+    if (!targetRoute.startsWith('/admin') ||
+        targetRoute.startsWith('/admin/referrals')) {
+      return;
+    }
+    _lastHandledNotificationTapSeq = seq;
+    final uri = Uri.tryParse(targetRoute);
+    if (uri == null) return;
+    final nextTab = int.tryParse(uri.queryParameters['tab'] ?? '') ?? 0;
+    final section = uri.queryParameters['openSection'];
+    if (mounted) {
+      setState(() => _selectedNavIndex = nextTab);
+    }
+    if (section != null && section.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyAdminOpenSection(section);
+      });
+    }
+  }
+
+  void _applyAdminOpenSection(String? rawSection) {
+    final section = (rawSection ?? '').trim().toLowerCase();
+    if (section != 'notifications' || !mounted) return;
+    final now = DateTime.now();
+    if (_lastAppliedOpenSection == section &&
+        _lastAppliedOpenSectionAt != null &&
+        now.difference(_lastAppliedOpenSectionAt!) < const Duration(milliseconds: 1500)) {
+      return;
+    }
+    _lastAppliedOpenSection = section;
+    _lastAppliedOpenSectionAt = now;
+    _showNotificationsModal(context, 'Admin');
   }
 
   Future<void> _initAdminRealtimeSubscription() async {
@@ -374,6 +436,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   @override
   void dispose() {
+    FirebaseService.notificationTapEvents
+        .removeListener(_onAdminNotificationTapEvent);
     WidgetsBinding.instance.removeObserver(this);
     _adminRealtimeDebounceTimer?.cancel();
     _autoSyncTimer?.cancel();
@@ -8533,10 +8597,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     showDialog(
       context: context,
       builder: (dialogCtx) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final notifs = _problemService.getNotificationsForRole(role);
-            final unreadCount = notifs.where((n) => !n.isRead).length;
+        return ListenableBuilder(
+          listenable: _problemService,
+          builder: (context, _) {
+            return StatefulBuilder(
+              builder: (context, setModalState) {
+                final notifs = _problemService.getNotificationsForRole(role);
+                final unreadCount = notifs.where((n) => !n.isRead).length;
 
             return Dialog(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -8581,7 +8648,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                           TextButton(
                             key: const Key('admin_mark_all_notifications_read'),
                             onPressed: () async {
-                              await _problemService.markAllNotificationsRead(role);
+                              final ok = await _problemService.markAllNotificationsRead(role);
+                              if (!ok && mounted) {
+                                ScaffoldMessenger.of(this.context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Could not mark all notifications as read. Please retry.'),
+                                    backgroundColor: AppTheme.gsRed,
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                              }
                               if (dialogCtx.mounted) setModalState(() {});
                             },
                             child: const Text(
@@ -8613,7 +8689,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                               key: Key('admin_notification_item_${n.id}'),
                               onTap: () async {
                                 if (isUnread) {
-                                  await _problemService.markNotificationRead(n.id);
+                                  final ok = await _problemService.markNotificationRead(n.id);
+                                  if (!ok && mounted) {
+                                    ScaffoldMessenger.of(this.context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Could not mark notification as read. Please retry.'),
+                                        backgroundColor: AppTheme.gsRed,
+                                        behavior: SnackBarBehavior.floating,
+                                      ),
+                                    );
+                                  }
                                   if (dialogCtx.mounted) setModalState(() {});
                                 }
                               },
@@ -8678,6 +8763,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             );
           },
         );
+      },
+    );
       },
     );
   }

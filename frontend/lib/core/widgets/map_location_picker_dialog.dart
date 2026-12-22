@@ -247,6 +247,62 @@ class _MapLocationPickerDialogState extends State<MapLocationPickerDialog> {
     } catch (_) {}
   }
 
+  Future<Map<String, dynamic>?> _directIndiaNominatimReverseGeocode(LatLng point) async {
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
+        'format': 'json',
+        'addressdetails': '1',
+        'lat': point.latitude.toStringAsFixed(6),
+        'lon': point.longitude.toStringAsFixed(6),
+      });
+      final res = await http.get(
+        uri,
+        headers: const {
+          'User-Agent': 'GSHealthApp/1.0 (in.gshealth.app)',
+          'Accept': 'application/json',
+          'Accept-Language': 'en-IN,en;q=0.9',
+        },
+      ).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          final addr = map['address'] is Map
+              ? Map<String, dynamic>.from(map['address'] as Map)
+              : const <String, dynamic>{};
+          final rawPid = (map['place_id'] ?? '').toString().trim();
+          final city = (addr['city'] ??
+                  addr['town'] ??
+                  addr['village'] ??
+                  addr['municipality'] ??
+                  addr['hamlet'] ??
+                  addr['suburb'] ??
+                  '')
+              .toString()
+              .trim();
+          final rawDistrict =
+              (addr['state_district'] ?? addr['district'] ?? addr['county'] ?? city)
+                  .toString()
+                  .trim();
+          final district =
+              rawDistrict.replaceAll(RegExp(r'\s+district$', caseSensitive: false), '').trim();
+          return {
+            'formattedAddress': (map['display_name'] ?? '').toString().trim(),
+            'name': (map['name'] ?? '').toString().trim(),
+            'city': city,
+            'district': district,
+            'state': (addr['state'] ?? addr['region'] ?? '').toString().trim(),
+            'pincode': (addr['postcode'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), ''),
+            'country': (addr['country'] ?? 'India').toString().trim(),
+            if (rawPid.isNotEmpty) 'placeId': rawPid.startsWith('osm:') ? rawPid : 'osm:$rawPid',
+            'source': 'nominatim_direct',
+          };
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<void> _maybeReverseGeocode(LatLng point) async {
     final override = MapLocationPickerDialog.debugReverseGeocodeOverride;
     // Skip live HTTP reverse-geocode when widget tests use debugSearchOverride without reverse hook
@@ -254,12 +310,27 @@ class _MapLocationPickerDialogState extends State<MapLocationPickerDialog> {
       return;
     }
     try {
-      final place = override != null
+      Map<String, dynamic>? place = override != null
           ? await override(point.latitude, point.longitude)
           : await ApiService().reverseGeocodeLocation(
               latitude: point.latitude,
               longitude: point.longitude,
             );
+      if (!mounted) return;
+      final initialSource = (place?['source'] ?? '').toString().trim().toLowerCase();
+      final initialAddr =
+          (place?['formattedAddress'] ?? place?['display_name'] ?? '').toString().trim();
+      final initialCity = (place?['city'] ?? '').toString().trim();
+      if (override == null &&
+          (place == null ||
+              initialSource == 'coordinates_only' ||
+              (initialAddr.isEmpty && initialCity.isEmpty))) {
+        final directPlace = await _directIndiaNominatimReverseGeocode(point);
+        if (!mounted) return;
+        if (directPlace != null) {
+          place = directPlace;
+        }
+      }
       if (!mounted || place == null) return;
       final addr = (place['formattedAddress'] ?? place['display_name'] ?? '').toString().trim();
       final city = (place['city'] ?? '').toString().trim();
@@ -267,8 +338,12 @@ class _MapLocationPickerDialogState extends State<MapLocationPickerDialog> {
       final state = (place['state'] ?? '').toString().trim();
       final pincode = (place['pincode'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
       final country = (place['country'] ?? '').toString().trim();
-      final placeId = (place['placeId'] ?? place['place_id'] ?? '').toString().trim();
+      final rawPlaceId = (place['placeId'] ?? place['place_id'] ?? '').toString().trim();
+      final placeId = RegExp(r'^\d+$').hasMatch(rawPlaceId) ? 'osm:$rawPlaceId' : rawPlaceId;
       final name = (place['name'] ?? '').toString().trim();
+      final isGenericPinName = name.toLowerCase().contains('adjusted clinic') ||
+          name.toLowerCase() == 'selected clinic location' ||
+          name.toLowerCase() == 'selected clinic pin';
 
       setState(() {
         if (addr.isNotEmpty) _customAddressController.text = addr;
@@ -278,7 +353,7 @@ class _MapLocationPickerDialogState extends State<MapLocationPickerDialog> {
         if (pincode.length == 6) _customPincodeController.text = pincode;
         if (country.isNotEmpty) _customCountryController.text = country;
         if (placeId.isNotEmpty) _selectedPlaceId = placeId;
-        if (name.isNotEmpty) _selectedName = name;
+        if (name.isNotEmpty && !isGenericPinName) _selectedName = name;
       });
     } catch (_) {
       // Keep coordinates & manual address fields untouched on offline reverse-geocode failure
@@ -330,7 +405,16 @@ class _MapLocationPickerDialogState extends State<MapLocationPickerDialog> {
     if (res.statusCode == 200) {
       final decoded = jsonDecode(res.body);
       if (decoded is List) {
-        return decoded.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        return decoded.whereType<Map>().map((e) {
+          final m = Map<String, dynamic>.from(e);
+          final rawPid = (m['place_id'] ?? m['placeId'] ?? '').toString().trim();
+          if (rawPid.isNotEmpty && !rawPid.startsWith('osm:')) {
+            m['placeId'] = 'osm:$rawPid';
+            m['place_id'] = 'osm:$rawPid';
+          }
+          m['source'] = 'nominatim_direct';
+          return m;
+        }).toList();
       }
     }
     return const [];
@@ -364,6 +448,9 @@ class _MapLocationPickerDialogState extends State<MapLocationPickerDialog> {
             query: query,
             sessionToken: _sessionToken,
           );
+          if (results.isEmpty) {
+            results = await _directIndiaNominatimFallback(query);
+          }
         } catch (_) {
           // Graceful India-restricted fallback if backend proxy is temporarily offline
           results = await _directIndiaNominatimFallback(query);
@@ -486,7 +573,10 @@ class _MapLocationPickerDialogState extends State<MapLocationPickerDialog> {
         .toString()
         .replaceAll(RegExp(r'[^0-9]'), '');
     final foundCountry = (resolved['country'] ?? addr['country'] ?? 'India').toString().trim();
-    final resolvedPlaceId = (resolved['placeId'] ?? resolved['place_id'] ?? rawPlaceId).toString().trim();
+    final rawResolvedPlaceId = (resolved['placeId'] ?? resolved['place_id'] ?? rawPlaceId).toString().trim();
+    final resolvedPlaceId = RegExp(r'^\d+$').hasMatch(rawResolvedPlaceId)
+        ? 'osm:$rawResolvedPlaceId'
+        : rawResolvedPlaceId;
 
     _setPin(
       LatLng(lat!, lng!),

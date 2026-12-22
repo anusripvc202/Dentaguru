@@ -264,7 +264,15 @@ router.get('/admin/dentists', authenticateJWT, clinics.getAdminDentists);
 router.get('/admin/doctors', authenticateJWT, clinics.getAdminDentists);
 router.get('/dentists/:id', optionalAuth, clinics.getDoctorById);
 router.get('/doctors/:id', optionalAuth, clinics.getDoctorById);
-router.get('/referrals/search', optionalAuth, clinics.searchDoctorsAndClinicsForReferral);
+const { isCloudEnv: _isCloudEnvForReferrals } = require('../config/secrets');
+const authenticateReferralJWT = (req, res, next) => {
+    const isLocalTest = !_isCloudEnvForReferrals() && String(process.env.NODE_ENV || '').trim().toLowerCase() === 'test';
+    if (isLocalTest && !req.headers?.authorization && req.headers?.['x-user-id']) {
+        return optionalAuth(req, res, next);
+    }
+    return authenticateJWT(req, res, next);
+};
+router.get('/referrals/search', authenticateReferralJWT, clinics.searchDoctorsAndClinicsForReferral);
 router.patch('/dentists/:id/availability', authenticateJWT, invalidateOnSuccess(['dentists']), clinics.updateDoctorAvailability);
 router.put('/dentists/:id/availability', authenticateJWT, invalidateOnSuccess(['dentists']), clinics.updateDoctorAvailability);
 router.post('/dentists/:id/availability', authenticateJWT, invalidateOnSuccess(['dentists']), clinics.updateDoctorAvailability);
@@ -380,24 +388,24 @@ router.get('/records/:id/access', authenticateJWT, records.getRecordFileAccess);
 // ─────────────────────────────────────────────
 // 9. REFERRAL MANAGEMENT & GROWTH ENDPOINTS
 // ─────────────────────────────────────────────
-router.post('/referrals', optionalAuth, referrals.createReferral);
-router.get('/referrals/my-referrals', optionalAuth, referrals.getMyReferrals);
-router.get('/referrals/doctor', optionalAuth, referrals.getDoctorReferrals);
-router.get('/referrals/clinic', optionalAuth, referrals.getClinicReferrals);
-router.get('/referrals/received', optionalAuth, referrals.getDoctorReferrals);
-router.get('/referrals/for-me', optionalAuth, referrals.getReferralsForReferredPatient);
-router.post('/referrals/check-patient', optionalAuth, referrals.checkPatientExists);
-router.get('/referrals/all', optionalAuth, enforceSubAdminPermissionIfAuthenticated('REFERRAL_VIEW', ['ASSIGNMENT_VIEW']), referrals.getAllReferralsAdmin);
-router.get('/referrals/analytics', optionalAuth, enforceSubAdminPermissionIfAuthenticated('REFERRAL_VIEW', ['REPORT_VIEW']), referrals.getAdminReferralAnalytics);
-router.get('/referrals/whatsapp-config-status', optionalAuth, referrals.getWhatsAppConfigStatus);
+router.post('/referrals', authenticateReferralJWT, referrals.createReferral);
+router.get('/referrals/my-referrals', authenticateReferralJWT, referrals.getMyReferrals);
+router.get('/referrals/doctor', authenticateReferralJWT, referrals.getDoctorReferrals);
+router.get('/referrals/clinic', authenticateReferralJWT, referrals.getClinicReferrals);
+router.get('/referrals/received', authenticateReferralJWT, referrals.getDoctorReferrals);
+router.get('/referrals/for-me', authenticateReferralJWT, referrals.getReferralsForReferredPatient);
+router.post('/referrals/check-patient', authenticateReferralJWT, referrals.checkPatientExists);
+router.get('/referrals/all', authenticateReferralJWT, enforceSubAdminPermissionIfAuthenticated('REFERRAL_VIEW', ['ASSIGNMENT_VIEW']), referrals.getAllReferralsAdmin);
+router.get('/referrals/analytics', authenticateReferralJWT, enforceSubAdminPermissionIfAuthenticated('REFERRAL_VIEW', ['REPORT_VIEW']), referrals.getAdminReferralAnalytics);
+router.get('/referrals/whatsapp-config-status', authenticateReferralJWT, referrals.getWhatsAppConfigStatus);
 router.get('/referrals/:referralId/attachments', authenticateJWT, records.getReferralAttachments);
-router.get('/referrals/:referralId', optionalAuth, referrals.getReferralById);
-router.patch('/referrals/:referralId/accept', optionalAuth, referrals.acceptReferral);
-router.patch('/referrals/:referralId/reject', optionalAuth, referrals.rejectReferral);
-router.patch('/referrals/:referralId/status', optionalAuth, referrals.updateReferralStatus);
-router.put('/referrals/:referralId/status', optionalAuth, referrals.updateReferralStatus);
-router.delete('/referrals/:referralId', optionalAuth, referrals.deleteReferral);
-router.post('/referrals/:referralId/notify-whatsapp', optionalAuth, referrals.notifyWhatsApp);
+router.get('/referrals/:referralId', authenticateReferralJWT, referrals.getReferralById);
+router.patch('/referrals/:referralId/accept', authenticateReferralJWT, referrals.acceptReferral);
+router.patch('/referrals/:referralId/reject', authenticateReferralJWT, referrals.rejectReferral);
+router.patch('/referrals/:referralId/status', authenticateReferralJWT, referrals.updateReferralStatus);
+router.put('/referrals/:referralId/status', authenticateReferralJWT, referrals.updateReferralStatus);
+router.delete('/referrals/:referralId', authenticateReferralJWT, referrals.deleteReferral);
+router.post('/referrals/:referralId/notify-whatsapp', authenticateReferralJWT, referrals.notifyWhatsApp);
 router.get('/webhooks/whatsapp', referrals.verifyWhatsAppWebhook);
 router.post('/webhooks/whatsapp', referrals.handleWhatsAppWebhook);
 

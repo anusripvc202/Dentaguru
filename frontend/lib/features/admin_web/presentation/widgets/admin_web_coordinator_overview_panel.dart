@@ -153,6 +153,7 @@ class AdminWebCoordinatorOverviewPanel extends StatelessWidget {
   final VoidCallback onOpenDoctors;
   final VoidCallback onOpenNotifications;
   final VoidCallback onMarkAllNotificationsRead;
+  final ValueChanged<String>? onMarkNotificationRead;
 
   const AdminWebCoordinatorOverviewPanel({
     super.key,
@@ -177,6 +178,7 @@ class AdminWebCoordinatorOverviewPanel extends StatelessWidget {
     required this.onOpenDoctors,
     required this.onOpenNotifications,
     required this.onMarkAllNotificationsRead,
+    this.onMarkNotificationRead,
   });
 
   @override
@@ -1119,7 +1121,16 @@ class AdminWebCoordinatorOverviewPanel extends StatelessWidget {
   }
 
   Widget _buildNotificationRow(AppNotificationModel n) {
-    return Padding(
+    return InkWell(
+      key: Key('coordinator_overview_notification_item_${n.id}'),
+      onTap: onMarkNotificationRead == null
+          ? null
+          : () {
+              if (!n.isRead) {
+                onMarkNotificationRead!(n.id);
+              }
+            },
+      child: Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1162,6 +1173,7 @@ class AdminWebCoordinatorOverviewPanel extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }

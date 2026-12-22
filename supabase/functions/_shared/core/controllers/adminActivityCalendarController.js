@@ -41,6 +41,8 @@ const MAIN_ADMIN_ROLES = new Set([
     'admin',
     'primaryadmin',
     'primary_admin',
+    'mainadmin',
+    'main_admin',
     'superadmin',
     'super_admin',
 ]);
@@ -49,6 +51,8 @@ const SUB_ADMIN_ROLES = new Set([
     'sub-admin',
     'subadmin',
     'sub_admin',
+    'coordinator',
+    'district_coordinator',
 ]);
 
 function normalizeText(val) {
@@ -372,7 +376,7 @@ async function loadPlatformDatasets(allowedDistrictKeys) {
             const referredUser = referredId ? userById.get(normalizeText(referredId)) : null;
             const referrerUser = referrerId ? userById.get(normalizeText(referrerId)) : null;
             const referralLocPayload = {
-                district_id: referredUser?.district_id || r.referred_patient_district_id || r.district_id || null,
+                district_id: referredUser?.district_id || r.patient_district_id || r.referred_patient_district_id || r.district_id || null,
                 district: referredUser?.district || r.referred_patient_district || r.district || null,
                 city: referredUser?.city || r.referred_patient_city || r.city || null,
                 state: referredUser?.state || r.referred_patient_state || r.state || null,
@@ -597,10 +601,12 @@ function buildDayDetail(datasets, selectedDate, { search = '', statusFilter = ''
                 r.referred_patient_mobile || r.patient_phone || r.friend_phone
             );
             const doc = resolveDoctor(r.doctor_id || r.dentist_id || r.assigned_doctor_id, r.doctor_name || r.dentist_name);
-            const referrerUser = userById.get(normalizeText(r.referred_by_id || r.referrer_id || r.created_by));
+            const resolvedReferrerId = normalizeText(r.referrer_patient_id || r.referrer_id || r.referred_by_id || r.created_by);
+            const referrerUser = userById.get(resolvedReferrerId);
             const referredByName = normalizeText(r.referred_by_name || r.referrer_name || referrerUser?.name || 'System / User');
             const referredByRole = normalizeText(r.referred_by_role || r.referrer_role || referrerUser?.role || '');
-            const clinic = clinicById.get(normalizeText(r.clinic_id));
+            const resolvedClinicId = normalizeText(r.clinic_id || doc.clinicId);
+            const clinic = clinicById.get(resolvedClinicId);
             const normStatus = classifyReferralStatus(r.status);
             return {
                 id: normalizeText(r.id),
@@ -608,17 +614,17 @@ function buildDayDetail(datasets, selectedDate, { search = '', statusFilter = ''
                 patientId: pat.id,
                 patientName: pat.name,
                 patientPhone: pat.phone,
-                referredById: normalizeText(r.referred_by_id || r.referrer_id || ''),
+                referredById: resolvedReferrerId,
                 referredByName,
                 referredByRole,
                 assignedDoctorId: doc.id,
                 assignedDoctorName: doc.name,
-                clinicId: normalizeText(r.clinic_id || doc.clinicId),
+                clinicId: resolvedClinicId,
                 clinicName: normalizeText(r.clinic_name || clinic?.clinic_name || doc.clinicName),
                 specialty: normalizeText(r.specialty || r.speciality || doc.specialty),
                 status: normStatus,
                 rawStatus: normalizeText(r.status || 'Pending'),
-                notes: normalizeText(r.notes || r.reason || r.problem_description || ''),
+                notes: normalizeText(r.clinical_complaint || r.notes || r.reason || r.problem_description || ''),
                 createdAt: r.created_at || r.createdAt || null,
                 createdTime: formatTimeIst(r.created_at || r.createdAt),
                 createdDateTime: formatDateTimeIst(r.created_at || r.createdAt),
@@ -950,16 +956,28 @@ function buildDayDetail(datasets, selectedDate, { search = '', statusFilter = ''
     const dayAudits = datasets.auditLogs.filter((log) => toYmd(log.created_at || log.timestamp) === selectedDate);
     for (const log of dayAudits) {
         const action = normalizeText(log.action || log.event_type || 'AUDIT_EVENT');
+        const resolvedEntityType = normalizeText(log.target_resource || log.entity_type || 'audit');
+        let resolvedDetailsText = '';
+        let resolvedEntityId = normalizeText(log.entity_id || '');
+        if (typeof log.details === 'string') {
+            resolvedDetailsText = log.details.trim();
+        } else if (log.details && typeof log.details === 'object') {
+            resolvedEntityId = resolvedEntityId || normalizeText(log.details.entityId || log.details.targetId || log.details.id || '');
+            resolvedDetailsText = normalizeText(log.details.summary || log.details.message || log.details.reason || '');
+            if (!resolvedDetailsText) {
+                try { resolvedDetailsText = JSON.stringify(log.details).slice(0, 200); } catch (_) { }
+            }
+        }
         if (hasStatusFilter && action.toLowerCase() !== st) continue;
-        if (!matchesSearch(log.id, action, log.details, log.entity_type)) continue;
+        if (!matchesSearch(log.id, action, resolvedDetailsText, resolvedEntityType)) continue;
         otherActivities.push({
             id: `audit-${log.id}`,
             eventType: 'AUDIT_EVENT',
             category: 'Audit Log',
             title: action.replace(/_/g, ' '),
-            description: normalizeText(typeof log.details === 'string' ? log.details : (log.entity_type || 'System audit record')),
-            entityId: normalizeText(log.entity_id || log.id),
-            entityType: normalizeText(log.entity_type || 'audit'),
+            description: resolvedDetailsText || resolvedEntityType || 'System audit record',
+            entityId: resolvedEntityId || normalizeText(log.id),
+            entityType: resolvedEntityType,
             status: 'RECORDED',
             timestamp: log.created_at || log.timestamp || null,
             timeDisplay: formatTimeIst(log.created_at || log.timestamp),
@@ -1028,7 +1046,7 @@ exports.getMonthlyActivityCalendar = async (req, res) => {
         }
 
         const nowParts = getNowPartsInTimezone(new Date(), TIMEZONE);
-        const todayYmd = nowParts.dateYmd;
+        const todayYmd = nowParts.ymd || nowParts.dateYmd || new Date().toISOString().slice(0, 10);
 
         const rawDate = normalizeText(req.query?.date);
         const rawMonth = normalizeText(req.query?.month);
@@ -1080,8 +1098,9 @@ exports.getDailyActivitySummary = async (req, res) => {
         }
 
         const nowParts = getNowPartsInTimezone(new Date(), TIMEZONE);
+        const todayYmd = nowParts.ymd || nowParts.dateYmd || new Date().toISOString().slice(0, 10);
         const rawDate = normalizeText(req.query?.date);
-        const selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : nowParts.dateYmd;
+        const selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : todayYmd;
 
         const datasets = await loadPlatformDatasets(authCheck.allowedDistrictKeys);
         const dayDetail = buildDayDetail(datasets, selectedDate, {

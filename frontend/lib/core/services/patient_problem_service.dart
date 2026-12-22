@@ -13,11 +13,29 @@ import '../constants/api_constants.dart';
 import '../constants/booking_rules_config.dart';
 import '../constants/patient_profile_requirements.dart';
 import '../models/referral_model.dart';
+import '../models/user_session.dart';
 import '../models/doctor_availability.dart';
 import '../models/medical_specialty_model.dart';
 import '../models/specialty_clinical_config.dart';
 import '../utils/clinic_directions_helper.dart';
 import '../widgets/gs_cached_network_image.dart';
+
+/// Explicit registration verification state for the authenticated Patient.
+///
+/// Never treat `loading` or `error` as `registered`.
+enum PatientRegistrationStatus {
+  /// Checking patient registration status against backend / session.
+  loading,
+
+  /// Patient registration is verified complete (or verified existing patient).
+  registered,
+
+  /// Patient registration is verified incomplete; mandatory Registration Form required.
+  incomplete,
+
+  /// Registration status could not be verified due to an API/network error.
+  error,
+}
 
 /// Model representing a Doctor/Dentist registered in DentaGuru platform
 class DoctorModel {
@@ -882,14 +900,22 @@ class DoctorModel {
       canViewPersonalPhone: parsedCanViewPersonal,
       email: DoctorModel.sanitizeDisplayEmail(
           json['email'] ?? uMap['email'] ?? ''),
-      status: (json['status'] ?? json['availability_status'] ?? 'Available')
-          .toString(),
+      status: json['isAvailable'] == false
+          ? 'Unavailable'
+          : (json['status'] ??
+                  json['availabilityStatus'] ??
+                  json['availability_status'] ??
+                  'Available')
+              .toString()
+              .trim(),
       onlineStatus:
           (json['onlineStatus'] ?? json['online_status'] ?? '').toString(),
-      verificationStatus: (json['verification_status'] ??
-              json['verificationStatus'] ??
-              'VERIFIED')
-          .toString(),
+      verificationStatus: json['isApproved'] == false
+          ? 'PENDING_VERIFICATION'
+          : (json['verification_status'] ??
+                  json['verificationStatus'] ??
+                  'VERIFIED')
+              .toString(),
       nextAvailableSlots: List<String>.from(json['nextAvailableSlots'] ?? []),
       consultationFee:
           (json['consultationFee'] ?? json['consultation_fee'] ?? '')
@@ -988,6 +1014,10 @@ class DoctorModel {
     final seen = <String>{};
     for (final item in raw) {
       if (item is! Map) continue;
+      final cStatus = (item['status'] ?? '').toString().trim().toUpperCase();
+      if (cStatus == 'REMOVED' || cStatus == 'DELETED' || cStatus == 'INACTIVE') {
+        continue;
+      }
       final cid = (item['clinicId'] ?? item['clinic_id'] ?? item['id'] ?? '')
           .toString()
           .trim();
@@ -2656,6 +2686,8 @@ class AppNotificationModel {
   final String message;
   final DateTime timestamp;
   bool isRead;
+  final String type;
+  final String referralId;
 
   AppNotificationModel({
     required this.id,
@@ -2665,6 +2697,8 @@ class AppNotificationModel {
     required this.message,
     required this.timestamp,
     this.isRead = false,
+    this.type = '',
+    this.referralId = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -2675,6 +2709,8 @@ class AppNotificationModel {
         'message': message,
         'timestamp': timestamp.toIso8601String(),
         'isRead': isRead,
+        'type': type,
+        'referralId': referralId,
       };
 
   factory AppNotificationModel.fromJson(Map<String, dynamic> json) =>
@@ -2688,6 +2724,8 @@ class AppNotificationModel {
             ? DateTime.parse(json['timestamp'])
             : DateTime.now(),
         isRead: json['isRead'] ?? false,
+        type: (json['type'] ?? '').toString(),
+        referralId: (json['referralId'] ?? json['referral_id'] ?? '').toString(),
       );
 }
 
@@ -2738,9 +2776,159 @@ class PatientProblemService extends ChangeNotifier {
   int _appointmentsSyncSeq = 0;
   int _dentistAssignedSyncSeq = 0;
   int _problemReqsSyncSeq = 0;
+
+  // Monotonic epoch & single-flight state machine for Patient registration verification
+  int _patientProfileSyncEpoch = 0;
+  PatientRegistrationStatus _patientRegistrationStatus =
+      PatientRegistrationStatus.loading;
+  String _patientRegistrationUserId = '';
+  String? _patientRegistrationError;
+  Future<PatientRegistrationStatus>? _patientProfileVerifyInFlight;
+  String _patientProfileVerifyInFlightUserId = '';
+
+  PatientRegistrationStatus get patientRegistrationStatus =>
+      _patientRegistrationStatus;
+  String get patientRegistrationUserId => _patientRegistrationUserId;
+  String? get patientRegistrationError => _patientRegistrationError;
+  bool get isVerifyingPatientRegistration =>
+      _patientProfileVerifyInFlight != null;
+
+  /// Initializes or updates the authoritative patient registration state for
+  /// [userId] and bumps the monotonic sync epoch so any older in-flight profile
+  /// requests from a previous session or pre-registration state are ignored.
+  void beginPatientRegistrationSession({
+    required String userId,
+    required PatientRegistrationStatus initialStatus,
+    String? errorMessage,
+  }) {
+    final cleanUid = userId.trim();
+    _patientProfileSyncEpoch++;
+    if (_patientProfileVerifyInFlightUserId != cleanUid) {
+      _patientProfileVerifyInFlight = null;
+      _patientProfileVerifyInFlightUserId = '';
+    }
+    _patientRegistrationUserId = cleanUid;
+    _patientRegistrationStatus = initialStatus;
+    _patientRegistrationError = errorMessage;
+    notifyListeners();
+  }
+
+  /// True when [patient] looks like an auto-created OTP stub account rather
+  /// than a real registered patient profile.
+  bool _looksLikePatientStubProfile(
+    PatientProfile patient, {
+    UserSession? session,
+  }) {
+    final name = (patient.name.trim().isNotEmpty
+            ? patient.name.trim()
+            : (session?.name?.trim() ?? ''))
+        .toLowerCase();
+    final email = (patient.email.trim().isNotEmpty
+            ? patient.email.trim()
+            : (session?.email?.trim() ?? ''))
+        .toLowerCase();
+
+    final hasGenericName =
+        name.isEmpty || name == 'patient' || name.startsWith('user_');
+    final hasSyntheticOrEmptyEmail = email.isEmpty ||
+        email.endsWith('@dentaguru.internal') ||
+        email == 'patient@dentaguru.com' ||
+        (email.startsWith('user_') && email.contains('@dentaguru.'));
+    final hasCoreProfileDetails = patient.city.trim().isNotEmpty ||
+        patient.pincode.trim().isNotEmpty ||
+        patient.address.trim().isNotEmpty ||
+        patient.age.trim().isNotEmpty ||
+        patient.hasValidGender;
+
+    return hasGenericName && hasSyntheticOrEmptyEmail && !hasCoreProfileDetails;
+  }
+
+  /// Strictly patient-scoped operational history check (appointments/requests,
+  /// medical records, sent/received referrals — NEVER favourites and NEVER
+  /// records belonging to a different patient account).
+  bool hasOwnOperationalPatientHistory({String? patientId}) {
+    final cleanId = (patientId ??
+            SessionService().currentSession?.userId ??
+            currentPatient.id)
+        .trim();
+
+    final hasOwnRequests = cleanId.isNotEmpty
+        ? _requests.any((r) => (r.patientId ?? '').trim() == cleanId)
+        : _requests.isNotEmpty;
+    if (hasOwnRequests) return true;
+
+    final hasOwnMedicalRecords = cleanId.isNotEmpty
+        ? _medicalRecords.any((m) {
+            final pid = (m['patientId'] ?? m['patient_id'] ?? '')
+                .toString()
+                .trim();
+            return pid == cleanId;
+          })
+        : _medicalRecords.isNotEmpty;
+    if (hasOwnMedicalRecords) return true;
+
+    final hasOwnSentReferrals = cleanId.isNotEmpty
+        ? _myCreatedPatientReferrals
+            .any((r) => r.referrerPatientId.trim() == cleanId)
+        : _myCreatedPatientReferrals.isNotEmpty;
+    if (hasOwnSentReferrals) return true;
+
+    final hasOwnReceivedReferrals = cleanId.isNotEmpty
+        ? _receivedForMePatientReferrals
+            .any((r) => (r.referredPatientId ?? '').trim() == cleanId)
+        : _receivedForMePatientReferrals.isNotEmpty;
+    return hasOwnReceivedReferrals;
+  }
+
+  /// Evaluates deterministic registration status from local session + profile
+  /// + strictly scoped operational history without guessing `registered` when
+  /// explicitly pending or stubbed.
+  PatientRegistrationStatus evaluateLocalPatientRegistrationStatus({
+    UserSession? sessionOverride,
+  }) {
+    final sess = sessionOverride ?? SessionService().currentSession;
+    final meta = sess?.metadata ?? const <String, dynamic>{};
+    final activeUid = (sess?.canonicalUserId.trim().isNotEmpty == true
+        ? sess!.canonicalUserId.trim()
+        : (sess?.userId.trim().isNotEmpty == true
+            ? sess!.userId.trim()
+            : currentPatient.id.trim()));
+
+    final explicitlyCompleted = meta['profileCompleted'] == true;
+    final explicitlyNewOrPending =
+        meta['isNewPatient'] == true || meta['requiresProfileCompletion'] == true;
+
+    if (explicitlyCompleted) return PatientRegistrationStatus.registered;
+
+    if (hasOwnOperationalPatientHistory(patientId: activeUid)) {
+      return PatientRegistrationStatus.registered;
+    }
+
+    if (explicitlyNewOrPending) {
+      return PatientRegistrationStatus.incomplete;
+    }
+
+    if (currentPatient.isProfileComplete) {
+      return PatientRegistrationStatus.registered;
+    }
+
+    final isStub =
+        _looksLikePatientStubProfile(currentPatient, session: sess);
+    if (!isStub || _myDoctorIds.isNotEmpty || _myClinicIds.isNotEmpty) {
+      return PatientRegistrationStatus.registered;
+    }
+
+    return PatientRegistrationStatus.incomplete;
+  }
   bool _hasSyncedDoctorActivity = false;
   bool _isSyncingDoctorActivity = false;
   String? _doctorActivitySyncError;
+  bool _isSyncingMyReferrals = false;
+  bool get isSyncingMyReferrals => _isSyncingMyReferrals;
+  bool _hasSyncedMyReferrals = false;
+  bool get hasSyncedMyReferrals => _hasSyncedMyReferrals;
+  String? _myReferralsSyncError;
+  String? get myReferralsSyncError => _myReferralsSyncError;
 
   bool get hasSyncedDoctorActivity => _hasSyncedDoctorActivity;
   bool get isSyncingDoctorActivity => _isSyncingDoctorActivity;
@@ -3961,62 +4149,15 @@ class PatientProblemService extends ChangeNotifier {
         }
       }
 
-      // 3. Load Consultation Requests
-      final reqStr = prefs.getString('dentaguru_requests');
-      if (reqStr != null && reqStr.isNotEmpty) {
-        final List list = jsonDecode(reqStr);
-        _requests.clear();
-        for (final item in list) {
-          _requests.add(PatientConsultationRequest.fromJson(item));
-        }
-      }
-
-      // 3b. Load Dentist Assigned Requests
-      final dReqStr = prefs.getString('dentaguru_dentist_assigned_requests');
-      if (dReqStr != null && dReqStr.isNotEmpty) {
-        final List list = jsonDecode(dReqStr);
-        _dentistAssignedRequests.clear();
-        for (final item in list) {
-          _dentistAssignedRequests
-              .add(PatientConsultationRequest.fromJson(item));
-        }
-      }
-
-      // 4. Load Medical Records
-      final medStr = prefs.getString('dentaguru_medical_records');
-      if (medStr != null && medStr.isNotEmpty) {
-        final List list = jsonDecode(medStr);
-        _medicalRecords.clear();
-        _medicalRecords.addAll(List<Map<String, dynamic>>.from(list));
-      }
-
-      // 4b. Load In-App Notifications
-      final notifStr = prefs.getString('dentaguru_app_notifications');
-      if (notifStr != null && notifStr.isNotEmpty) {
-        try {
-          final List list = jsonDecode(notifStr);
-          _appNotifications.clear();
-          for (final item in list) {
-            if (item is Map) {
-              _appNotifications.add(AppNotificationModel.fromJson(
-                  Map<String, dynamic>.from(item)));
-            }
-          }
-        } catch (_) {}
-      }
-
-      // 5. Load Master Patients List
-      final patStr = prefs.getString('dentaguru_all_patients');
-      if (patStr != null && patStr.isNotEmpty) {
-        final List list = jsonDecode(patStr);
-        _allPatients.clear();
-        for (final item in list) {
-          final p = PatientProfile.fromJson(item);
-          if (!p.email.toLowerCase().contains('admin')) {
-            _allPatients.add(p);
-          }
-        }
-      }
+      // 3-5. Purge any legacy unscoped PHI disk keys from older APK builds so
+      // cross-account data can never leak on shared devices or upgrades.
+      unawaited(prefs.remove('dentaguru_patient_profile'));
+      unawaited(prefs.remove('dentaguru_current_doctor'));
+      unawaited(prefs.remove('dentaguru_requests'));
+      unawaited(prefs.remove('dentaguru_dentist_assigned_requests'));
+      unawaited(prefs.remove('dentaguru_medical_records'));
+      unawaited(prefs.remove('dentaguru_all_patients'));
+      unawaited(prefs.remove('dentaguru_app_notifications'));
 
       // 5b. Load Sub-Admin Session (never overwrite an already-restored Main Admin session)
       final subAdminSessionStr = prefs.getString('dentaguru_sub_admin_session');
@@ -5913,6 +6054,9 @@ class PatientProblemService extends ChangeNotifier {
     _hasSyncedDoctorActivity = false;
     _isSyncingDoctorActivity = false;
     _doctorActivitySyncError = null;
+    _isSyncingMyReferrals = false;
+    _hasSyncedMyReferrals = false;
+    _myReferralsSyncError = null;
     _medicalRecords.clear();
     _doctorSharedRecords.clear();
     _clinicSharedRecords.clear();
@@ -6247,23 +6391,152 @@ class PatientProblemService extends ChangeNotifier {
     }
   }
 
-  /// Syncs the currently authenticated Patient's own profile from backend/Supabase.
-  Future<void> syncCurrentPatientProfileFromApi() async {
-    try {
-      final sess = SessionService().currentSession;
-      if (sess == null || sess.role.trim().toLowerCase() != 'patient') return;
-      final remoteUser =
-          await ApiService().fetchCurrentPatientProfile(patientId: sess.userId);
-      if (remoteUser == null) return;
+  /// Ensures the active Patient's registration status is verified before
+  /// opening any protected feature. Joins any in-flight verification request
+  /// so rapid clicks never trigger duplicate API calls or bypass the guard.
+  Future<PatientRegistrationStatus> ensurePatientRegistrationVerified({
+    bool forceRefresh = false,
+  }) async {
+    final sess = SessionService().currentSession;
+    if (sess == null || sess.role.trim().toLowerCase() != 'patient') {
+      return evaluateLocalPatientRegistrationStatus(sessionOverride: sess);
+    }
 
-      final expectedSessionUid = sess.canonicalUserId.trim().isNotEmpty
-          ? sess.canonicalUserId.trim()
-          : sess.userId.trim();
+    final expectedUid = sess.canonicalUserId.trim().isNotEmpty
+        ? sess.canonicalUserId.trim()
+        : sess.userId.trim();
+
+    if (_patientProfileVerifyInFlight != null &&
+        _patientProfileVerifyInFlightUserId == expectedUid &&
+        !forceRefresh) {
+      return _patientProfileVerifyInFlight!;
+    }
+
+    if (!forceRefresh &&
+        _patientRegistrationUserId == expectedUid &&
+        (_patientRegistrationStatus == PatientRegistrationStatus.registered ||
+            _patientRegistrationStatus == PatientRegistrationStatus.incomplete)) {
+      return _patientRegistrationStatus;
+    }
+
+    return syncCurrentPatientProfileFromApi(forceRefresh: forceRefresh);
+  }
+
+  /// Syncs the currently authenticated Patient's own profile from backend/Supabase.
+  /// Single-flight per user and guarded by a monotonic epoch so out-of-order
+  /// responses can never overwrite a newer verified registration state.
+  Future<PatientRegistrationStatus> syncCurrentPatientProfileFromApi({
+    bool forceRefresh = false,
+  }) {
+    final sess = SessionService().currentSession;
+    if (sess == null || sess.role.trim().toLowerCase() != 'patient') {
+      return Future.value(
+        evaluateLocalPatientRegistrationStatus(sessionOverride: sess),
+      );
+    }
+    final expectedSessionUid = sess.canonicalUserId.trim().isNotEmpty
+        ? sess.canonicalUserId.trim()
+        : sess.userId.trim();
+
+    if (_patientProfileVerifyInFlight != null &&
+        _patientProfileVerifyInFlightUserId == expectedSessionUid &&
+        !forceRefresh) {
+      return _patientProfileVerifyInFlight!;
+    }
+
+    final myEpoch = ++_patientProfileSyncEpoch;
+    final bool wasAlreadyConfirmedRegistered =
+        _patientRegistrationUserId == expectedSessionUid &&
+            _patientRegistrationStatus == PatientRegistrationStatus.registered;
+    final bool wasAlreadyKnownIncomplete =
+        _patientRegistrationUserId == expectedSessionUid &&
+            _patientRegistrationStatus == PatientRegistrationStatus.incomplete;
+
+    if (!wasAlreadyConfirmedRegistered && !wasAlreadyKnownIncomplete) {
+      _patientRegistrationUserId = expectedSessionUid;
+      _patientRegistrationStatus = PatientRegistrationStatus.loading;
+      _patientRegistrationError = null;
+    }
+
+    final future = _runSyncCurrentPatientProfileFromApi(
+      sess: sess,
+      expectedSessionUid: expectedSessionUid,
+      myEpoch: myEpoch,
+    );
+    _patientProfileVerifyInFlight = future;
+    _patientProfileVerifyInFlightUserId = expectedSessionUid;
+    future.whenComplete(() {
+      if (identical(_patientProfileVerifyInFlight, future)) {
+        _patientProfileVerifyInFlight = null;
+        _patientProfileVerifyInFlightUserId = '';
+      }
+    });
+    return future;
+  }
+
+  Future<PatientRegistrationStatus> _runSyncCurrentPatientProfileFromApi({
+    required UserSession sess,
+    required String expectedSessionUid,
+    required int myEpoch,
+  }) async {
+    try {
+      final detailed = await ApiService()
+          .fetchCurrentPatientProfileDetailed(patientId: sess.userId);
+
+      // Discard stale or cross-account responses immediately
+      final latestSess = SessionService().currentSession;
+      final latestUid = latestSess == null
+          ? ''
+          : (latestSess.canonicalUserId.trim().isNotEmpty
+              ? latestSess.canonicalUserId.trim()
+              : latestSess.userId.trim());
+      if (myEpoch != _patientProfileSyncEpoch ||
+          latestSess == null ||
+          latestSess.role.trim().toLowerCase() != 'patient' ||
+          latestUid != expectedSessionUid) {
+        return _patientRegistrationStatus;
+      }
+
+      if (detailed['ok'] != true) {
+        final errMsg = detailed['error']?.toString() ??
+            'Unable to verify your registration status. Please retry.';
+        final bool confirmedExistingRegistered =
+            latestSess.metadata['profileCompleted'] == true ||
+                hasOwnOperationalPatientHistory(patientId: expectedSessionUid) ||
+                (!_looksLikePatientStubProfile(currentPatient,
+                        session: latestSess) &&
+                    latestSess.metadata['isNewPatient'] != true &&
+                    latestSess.metadata['requiresProfileCompletion'] != true &&
+                    latestSess.metadata['profileCompleted'] != false);
+        _patientRegistrationUserId = expectedSessionUid;
+        if (confirmedExistingRegistered) {
+          _patientRegistrationStatus = PatientRegistrationStatus.registered;
+          _patientRegistrationError = null;
+        } else {
+          _patientRegistrationStatus = PatientRegistrationStatus.error;
+          _patientRegistrationError = errMsg;
+        }
+        notifyListeners();
+        return _patientRegistrationStatus;
+      }
+
+      if (detailed['mockNoRemoteData'] == true || detailed['user'] == null) {
+        final resolvedLocal = evaluateLocalPatientRegistrationStatus(
+          sessionOverride: latestSess,
+        );
+        _patientRegistrationUserId = expectedSessionUid;
+        _patientRegistrationStatus = resolvedLocal;
+        _patientRegistrationError = null;
+        notifyListeners();
+        return resolvedLocal;
+      }
+
+      final remoteUser = Map<String, dynamic>.from(detailed['user'] as Map);
       final remoteUid = PatientProfile._cleanString(remoteUser['id']);
       if (remoteUid.isNotEmpty &&
           expectedSessionUid.isNotEmpty &&
           remoteUid != expectedSessionUid) {
-        return;
+        return _patientRegistrationStatus;
       }
 
       Map<String, dynamic> remoteMeta = const {};
@@ -6355,9 +6628,13 @@ class PatientProblemService extends ChangeNotifier {
       if (rEmergency.isNotEmpty) currentPatient.emergencyContact = rEmergency;
       if (parsedPhoto.bytes != null) {
         currentPatient.photoBytes = parsedPhoto.bytes;
-      }
-      if (parsedPhoto.url != null) {
         currentPatient.profileImageUrl = parsedPhoto.url;
+      } else if (parsedPhoto.url != null) {
+        currentPatient.photoBytes = null;
+        currentPatient.profileImageUrl = parsedPhoto.url;
+      } else {
+        currentPatient.photoBytes = null;
+        currentPatient.profileImageUrl = null;
       }
 
       final persistedPhotoValue = parsedPhoto.url ??
@@ -6365,10 +6642,38 @@ class PatientProblemService extends ChangeNotifier {
                   PatientProfile._cleanString(rawPhotoCandidate).isNotEmpty
               ? rawPhotoCandidate
               : null);
-      final existingSessName = (sess.name ?? '').trim();
+      final existingSessName = (latestSess.name ?? '').trim();
       final hasRealSessName = existingSessName.isNotEmpty &&
           existingSessName.toLowerCase() != 'patient' &&
           !existingSessName.toLowerCase().startsWith('user_');
+
+      final bool sessionAlreadyCompleted =
+          latestSess.metadata['profileCompleted'] == true;
+      final bool remoteExplicitlyCompleted =
+          remoteUser['isProfileComplete'] == true ||
+              remoteUser['profileCompleted'] == true ||
+              remoteMeta['profileCompleted'] == true;
+      final bool remoteLooksLikeStub =
+          _looksLikePatientStubProfile(currentPatient, session: latestSess);
+      final bool remoteExplicitlyIncomplete =
+          !sessionAlreadyCompleted &&
+              !remoteExplicitlyCompleted &&
+              (remoteMeta['profileCompleted'] == false ||
+                  remoteUser['isProfileComplete'] == false ||
+                  remoteLooksLikeStub) &&
+              !isRealRemoteName &&
+              !currentPatient.isProfileComplete;
+
+      final bool hasOwnHistory =
+          hasOwnOperationalPatientHistory(patientId: expectedSessionUid);
+      final bool resolvedRegistered = sessionAlreadyCompleted ||
+          remoteExplicitlyCompleted ||
+          hasOwnHistory ||
+          (currentPatient.isProfileComplete &&
+              latestSess.metadata['isNewPatient'] != true) ||
+          (!remoteLooksLikeStub &&
+              latestSess.metadata['isNewPatient'] != true &&
+              !remoteExplicitlyIncomplete);
 
       try {
         await SessionService().updateSessionUser(
@@ -6390,12 +6695,32 @@ class PatientProblemService extends ChangeNotifier {
             if (rDistrictId.isNotEmpty) 'districtId': rDistrictId,
             if (rBloodGroup.isNotEmpty) 'bloodGroup': rBloodGroup,
             if (rEmergency.isNotEmpty) 'emergencyContact': rEmergency,
+            if (resolvedRegistered) ...{
+              'isProfileComplete': true,
+              'profileCompleted': true,
+              'isNewPatient': false,
+              'requiresProfileCompletion': false,
+            } else if (remoteExplicitlyIncomplete || remoteLooksLikeStub) ...{
+              'profileCompleted': false,
+              'requiresProfileCompletion': true,
+            },
             if (persistedPhotoValue != null)
               'profilePhoto': persistedPhotoValue,
             if (parsedPhoto.url != null) 'profileImageUrl': parsedPhoto.url,
           },
         );
       } catch (_) {}
+
+      // Re-check epoch after async storage write so stale responses never win
+      if (myEpoch != _patientProfileSyncEpoch) {
+        return _patientRegistrationStatus;
+      }
+
+      _patientRegistrationUserId = expectedSessionUid;
+      _patientRegistrationStatus = resolvedRegistered
+          ? PatientRegistrationStatus.registered
+          : PatientRegistrationStatus.incomplete;
+      _patientRegistrationError = null;
 
       final remotePrefLang = PatientProfile._cleanString(
         remoteUser['preferredLanguage'] ?? remoteUser['preferred_language'],
@@ -6433,8 +6758,26 @@ class PatientProblemService extends ChangeNotifier {
 
       await _saveToStorage();
       notifyListeners();
+      return _patientRegistrationStatus;
     } catch (e) {
       debugPrint('Sync current patient profile notice: $e');
+      if (myEpoch == _patientProfileSyncEpoch) {
+        final latestSess = SessionService().currentSession;
+        final confirmedExisting =
+            latestSess?.metadata['profileCompleted'] == true ||
+                hasOwnOperationalPatientHistory(patientId: expectedSessionUid);
+        _patientRegistrationUserId = expectedSessionUid;
+        if (confirmedExisting) {
+          _patientRegistrationStatus = PatientRegistrationStatus.registered;
+          _patientRegistrationError = null;
+        } else {
+          _patientRegistrationStatus = PatientRegistrationStatus.error;
+          _patientRegistrationError =
+              'Unable to verify your registration status. Please try again.';
+        }
+        notifyListeners();
+      }
+      return _patientRegistrationStatus;
     }
   }
 
@@ -7684,7 +8027,7 @@ class PatientProblemService extends ChangeNotifier {
   }
 
   /// Return doctors belonging strictly to a specific clinic (matches clinicId first, then exact clinicName).
-  List<DoctorModel> getDoctorsForClinic(ClinicModel clinic) {
+  List<DoctorModel> getDoctorsForClinic(ClinicModel clinic, {bool onlyEligible = false}) {
     final cId = clinic.id.trim();
     final cUserId = clinic.userId.trim();
     final cName = clinic.clinicName.trim().toLowerCase();
@@ -7696,32 +8039,46 @@ class PatientProblemService extends ChangeNotifier {
       'gs health practice',
       'gs health care clinic',
     };
+    final seenIds = <String>{};
     return _allDoctors.where((d) {
+      if (onlyEligible && (!d.isPubliclyEligible || !d.isAvailable)) {
+        return false;
+      }
+      bool matches = false;
       final dClinicId = d.clinicId.trim();
       if (dClinicId.isNotEmpty &&
           (dClinicId == cId || (cUserId.isNotEmpty && dClinicId == cUserId))) {
-        return true;
+        matches = true;
       }
-      for (final ac in d.associatedClinics) {
-        final acId = (ac['clinicId'] ?? '').trim();
-        final acName = (ac['clinicName'] ?? '').trim().toLowerCase();
-        if (acId.isNotEmpty &&
-            (acId == cId || (cUserId.isNotEmpty && acId == cUserId))) {
-          return true;
+      if (!matches) {
+        for (final ac in d.associatedClinics) {
+          final acId = (ac['clinicId'] ?? ac['clinic_id'] ?? ac['id'] ?? '').trim();
+          final acName = (ac['clinicName'] ?? ac['clinic_name'] ?? '').trim().toLowerCase();
+          if (acId.isNotEmpty &&
+              (acId == cId || (cUserId.isNotEmpty && acId == cUserId))) {
+            matches = true;
+            break;
+          }
+          if (cName.isNotEmpty &&
+              !genericPlaceholders.contains(acName) &&
+              acName == cName) {
+            matches = true;
+            break;
+          }
         }
+      }
+      if (!matches) {
+        final dCName = d.clinicName.trim().toLowerCase();
         if (cName.isNotEmpty &&
-            !genericPlaceholders.contains(acName) &&
-            acName == cName) {
-          return true;
+            !genericPlaceholders.contains(dCName) &&
+            dCName == cName) {
+          matches = true;
         }
       }
-      final dCName = d.clinicName.trim().toLowerCase();
-      if (cName.isNotEmpty &&
-          !genericPlaceholders.contains(dCName) &&
-          dCName == cName) {
-        return true;
-      }
-      return false;
+      if (!matches) return false;
+      final dedupKey = d.id.trim().isNotEmpty ? d.id.trim() : d.userId.trim();
+      if (dedupKey.isNotEmpty && !seenIds.add(dedupKey)) return false;
+      return true;
     }).toList();
   }
 
@@ -9566,7 +9923,11 @@ class PatientProblemService extends ChangeNotifier {
       return false;
     });
 
-    final cachedAvail = _availabilityCache['${dentistId}_$cleanDate'];
+    final normModeForCache =
+        BookingRulesConfig.normalizeConsultationMode(reqMode);
+    final availCacheKey = '${dentistId}_${cleanDate}_$normModeForCache';
+    final cachedAvail =
+        _availabilityCache[availCacheKey] ?? _availabilityCache['${dentistId}_$cleanDate'];
     if (alreadyBooked ||
         (cachedAvail != null &&
             (cachedAvail.isBlocked ||
@@ -9729,11 +10090,15 @@ class PatientProblemService extends ChangeNotifier {
           .where((s) =>
               !updatedBooked.any((b) => b.toLowerCase() == s.toLowerCase()))
           .toList();
-      _availabilityCache['${dentistId}_$cleanDate'] = cachedAvail.copyWith(
+      _availabilityCache[availCacheKey] = cachedAvail.copyWith(
         bookedSlots: updatedBooked,
         availableSlots: updatedAvailable,
       );
     }
+    final otherModeForCache =
+        normModeForCache == 'Online' ? 'In-Person' : 'Online';
+    _availabilityCache.remove('${dentistId}_${cleanDate}_$otherModeForCache');
+    _availabilityCache.remove('${dentistId}_$cleanDate');
 
     await syncAppointmentsFromApi();
     _saveToStorage();
@@ -10012,8 +10377,7 @@ class PatientProblemService extends ChangeNotifier {
   Future<void> _saveToStorage() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-          'dentaguru_patient_profile', jsonEncode(currentPatient.toJson()));
+      await prefs.remove('dentaguru_patient_profile');
       if (currentPatient.id.trim().isNotEmpty) {
         await prefs.setString(
             'dentaguru_patient_profile_${currentPatient.id.trim()}',
@@ -10024,9 +10388,8 @@ class PatientProblemService extends ChangeNotifier {
             'dentaguru_patient_profile_${currentPatient.email.trim().toLowerCase()}',
             jsonEncode(currentPatient.toJson()));
       }
+      await prefs.remove('dentaguru_current_doctor');
       if (currentDoctor != null) {
-        await prefs.setString(
-            'dentaguru_current_doctor', jsonEncode(currentDoctor!.toJson()));
         if (currentDoctor!.email.isNotEmpty) {
           await prefs.setString(
               'dentaguru_current_doctor_${currentDoctor!.email.trim().toLowerCase()}',
@@ -10078,6 +10441,12 @@ class PatientProblemService extends ChangeNotifier {
 
       await prefs.setString(
           'dentaguru_districts_cache', jsonEncode(_districts));
+
+      // Persist in-app notifications (with read status) so read state survives app restart
+      await prefs.setString(
+        'dentaguru_app_notifications',
+        jsonEncode(_appNotifications.take(200).map((n) => n.toJson()).toList()),
+      );
 
       if (_isClinicMode) {
         await prefs.setString(
@@ -10135,6 +10504,9 @@ class PatientProblemService extends ChangeNotifier {
       _hasSyncedDoctorActivity = false;
       _isSyncingDoctorActivity = false;
       _doctorActivitySyncError = null;
+      _isSyncingMyReferrals = false;
+      _hasSyncedMyReferrals = false;
+      _myReferralsSyncError = null;
       _appointmentsSyncSeq++;
       _dentistAssignedSyncSeq++;
       _problemReqsSyncSeq++;
@@ -10457,9 +10829,7 @@ class PatientProblemService extends ChangeNotifier {
             : currentPatient.emergencyContact);
     final resolvedBlood = bloodGroup.trim().isNotEmpty
         ? bloodGroup.trim()
-        : (currentPatient.bloodGroup.isNotEmpty
-            ? currentPatient.bloodGroup
-            : 'O Positive (O+)');
+        : currentPatient.bloodGroup.trim();
 
     String? photoPayload;
     if (removePhoto) {
@@ -10495,6 +10865,7 @@ class PatientProblemService extends ChangeNotifier {
     final apiRes = await _api.updatePatientProfileApi(
       patientId: effectiveId,
       name: cleanName,
+      email: email.trim().isNotEmpty ? email.trim() : null,
       age: cleanAge,
       gender: cleanGender,
       pincode: cleanPincode,
@@ -10721,9 +11092,24 @@ class PatientProblemService extends ChangeNotifier {
       };
     }
 
-    final String photoData = effectiveBytes != null && effectiveBytes.isNotEmpty
-        ? 'data:image/png;base64,${base64Encode(effectiveBytes)}'
-        : (effectiveUrl ?? '');
+    String photoData = effectiveUrl ?? '';
+    if (effectiveBytes != null && effectiveBytes.isNotEmpty) {
+      if (_api.hasUpdatePatientProfileTestOverride) {
+        photoData = 'data:image/png;base64,${base64Encode(effectiveBytes)}';
+      } else {
+        final uploadRes = await _api.uploadProfilePhotoToStorage(
+          bytes: effectiveBytes,
+          filename: 'patient_${existingPatientId}_avatar.jpg',
+          folder: 'avatars',
+        );
+        if (uploadRes['success'] == true &&
+            (uploadRes['url'] ?? '').toString().trim().isNotEmpty) {
+          photoData = uploadRes['url'].toString().trim();
+        } else {
+          photoData = 'data:image/png;base64,${base64Encode(effectiveBytes)}';
+        }
+      }
+    }
     final effectiveName = cleanNameInput.isNotEmpty
         ? cleanNameInput
         : (currentPatient.name.trim().isNotEmpty
@@ -10792,6 +11178,12 @@ class PatientProblemService extends ChangeNotifier {
       );
     }
 
+    // Bump sync epoch BEFORE committing verified registration state so any
+    // older in-flight GET /auth/patient/profile cannot overwrite completion.
+    _patientProfileSyncEpoch++;
+    _patientProfileVerifyInFlight = null;
+    _patientProfileVerifyInFlightUserId = '';
+
     await SessionService().updateSessionUser(
       name: effectiveName,
       additionalMetadata: {
@@ -10805,8 +11197,20 @@ class PatientProblemService extends ChangeNotifier {
         'preferredLanguage': effectivePreferredLanguage,
         if (photoData.isNotEmpty) 'profilePhoto': photoData,
         'isProfileComplete': true,
+        'profileCompleted': true,
+        'isNewPatient': false,
+        'requiresProfileCompletion': false,
       },
     );
+
+    _patientRegistrationUserId = existingPatientId;
+    _patientRegistrationStatus = PatientRegistrationStatus.registered;
+    _patientRegistrationError = null;
+    notifyListeners();
+
+    // Refresh remote patient profile in the background with epoch protection
+    // (sessionAlreadyCompleted ensures this never downgrades verified status).
+    unawaited(syncCurrentPatientProfileFromApi(forceRefresh: true));
 
     return {'success': true, 'message': 'Profile completed successfully.'};
   }
@@ -10847,31 +11251,126 @@ class PatientProblemService extends ChangeNotifier {
     _clinicFavouriteClinicsOwnerId = '';
     _clinicFavouriteClinicsError = null;
     _lastClinicFavouriteClinicActionError = null;
+    _appNotifications.clear();
+    _pendingReadNotificationIds.clear();
+    _localConfirmedReadNotificationIds.clear();
     notifyListeners();
   }
 
-  /// Clears cached active patient profile and per-patient Favourite Doctors/Clinics on logout or user switch.
-  Future<void> clearPatientSessionCache() async {
+  /// Unified account-switch and logout cache wipe across ALL roles (Patient,
+  /// Doctor, Clinic, Sub-Admin, Main Admin) so zero stale lists or PHI ever leak
+  /// across accounts on shared devices.
+  Future<void> clearAllAccountCaches() async {
     currentPatient = PatientProfile();
+    currentDoctor = null;
+    _isAdminMode = false;
+    _isSubAdminMode = false;
+    _subAdminId = '';
+    _subAdminName = '';
+    _subAdminEmail = '';
+    _subAdminPhone = '';
+    _subAdminStatus = 'ACTIVE';
+    _subAdminPermissions.clear();
+    _subAdminDistricts.clear();
+    _subAdmins.clear();
+    _isClinicMode = false;
+    _authenticatedClinicId = '';
+    _authenticatedClinicName = '';
+    _authenticatedClinicLocation = '';
+    _authenticatedClinicPhone = '';
+    _authenticatedClinicEmail = '';
+    _authenticatedClinicIsFeatured = false;
+    _authenticatedClinicFeaturedPlan = '';
+    _authenticatedClinicCoverUrl = '';
+    _authenticatedClinicCoverBytes = null;
+    _clinicCoverBytesByKey.clear();
+    _clinicCoverUrlByKey.clear();
+    _clinicFeaturedByKey.clear();
+    _clinicFeaturedPlanByKey.clear();
+    _isDentistMode = false;
+    _requests.clear();
+    _dentistAssignedRequests.clear();
+    _syncedAppointmentIds.clear();
+    _syncedProblemRequestIds.clear();
+    _hasSyncedDoctorActivity = false;
+    _isSyncingDoctorActivity = false;
+    _doctorActivitySyncError = null;
+    _isSyncingMyReferrals = false;
+    _hasSyncedMyReferrals = false;
+    _myReferralsSyncError = null;
+    _medicalRecords.clear();
+    _doctorSharedRecords.clear();
+    _clinicSharedRecords.clear();
+    _allPatients.clear();
+    _allDoctors.clear();
+    _myDoctorProfiles.clear();
+    _allClinics.clear();
+    _doctorOwnedPatients.clear();
+    _doctorOwnedPatientsOwnerId = '';
+    _doctorFavouriteDoctors.clear();
+    _doctorFavouriteDoctorIds.clear();
+    _doctorFavouriteDoctorsOwnerId = '';
+    _doctorFavouriteClinicIds.clear();
+    _doctorFavouriteClinicsOwnerId = '';
+    _doctorFavouriteClinicsError = null;
+    _lastDoctorFavouriteClinicActionError = null;
+    _clinicFavouriteDoctors.clear();
+    _clinicFavouriteDoctorIds.clear();
+    _clinicFavouriteDoctorsOwnerId = '';
+    _clinicFavouriteDoctorsError = null;
+    _lastClinicFavouriteDoctorActionError = null;
+    _clinicFavouriteClinicIds.clear();
+    _clinicFavouriteClinicsOwnerId = '';
+    _clinicFavouriteClinicsError = null;
+    _lastClinicFavouriteClinicActionError = null;
+    _myCreatedPatientReferrals.clear();
+    _doctorReceivedPatientReferrals.clear();
+    _receivedForMePatientReferrals.clear();
+    _clinicPatientReferrals.clear();
+    _adminPatientReferrals.clear();
     _myDoctorIds.clear();
     _myDoctorsOwnerPatientId = '';
     _myDoctorsMutationEpoch++;
     _myClinicIds.clear();
     _myClinicsOwnerPatientId = '';
     _myClinicsMutationEpoch++;
+    _assignmentHistory.clear();
+    _assignmentStats.clear();
+    _districtReports.clear();
+    _specialtyAnalyticsReport.clear();
+    _availabilityCache.clear();
     _userPhotoCache.clear();
     _appNotifications.clear();
     _inFlightSyncs.clear();
     _syncAllInFlight = null;
+    _patientProfileSyncEpoch++;
+    _patientProfileVerifyInFlight = null;
+    _patientProfileVerifyInFlightUserId = '';
+    _patientRegistrationUserId = '';
+    _patientRegistrationStatus = PatientRegistrationStatus.loading;
+    _patientRegistrationError = null;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('dentaguru_patient_profile');
+      await prefs.remove('dentaguru_current_doctor');
+      await prefs.remove('dentaguru_requests');
+      await prefs.remove('dentaguru_dentist_assigned_requests');
+      await prefs.remove('dentaguru_medical_records');
+      await prefs.remove('dentaguru_all_patients');
       await prefs.remove('dentaguru_my_doctor_ids');
       await prefs.remove('dentaguru_my_clinic_ids');
       await prefs.remove('dentaguru_app_notifications');
+      await prefs.remove('dentaguru_sub_admin_session');
     } catch (_) {}
     await AppBadgeService().clearBadge();
     notifyListeners();
+  }
+
+  /// Clears cached active patient profile, operational history lists, and
+  /// per-patient Favourite Doctors/Clinics on logout or user switch so stale
+  /// records from a previous account can NEVER leak into a new OTP patient.
+  Future<void> clearPatientSessionCache() async {
+    await clearAllAccountCaches();
   }
 
   Future<void> updatePatientLanguages(
@@ -12548,21 +13047,67 @@ class PatientProblemService extends ChangeNotifier {
     }
   }
 
+  /// Resolves the canonical owner ID set for sent referrals.
+  /// For Doctor sessions, `SessionService.userId` holds `dentists.id` while
+  /// `referrals.referrer_patient_id` stores `users.id` — so both must be included.
+  Set<String> resolveSentReferralOwnerIds([String? explicitUserId]) {
+    final ids = <String>{};
+    if (explicitUserId != null && explicitUserId.trim().isNotEmpty) {
+      ids.add(explicitUserId.trim());
+    }
+    final sess = SessionService().currentSession;
+    if (sess != null) {
+      if (sess.userId.trim().isNotEmpty) ids.add(sess.userId.trim());
+      for (final key in const ['userId', 'accountUserId', 'user_id', 'dentistId', 'doctorId']) {
+        final v = (sess.metadata[key] ?? '').toString().trim();
+        if (v.isNotEmpty) ids.add(v);
+      }
+    }
+    final doc = currentDoctor;
+    if (doc != null) {
+      if (doc.userId.trim().isNotEmpty) ids.add(doc.userId.trim());
+      if (doc.id.trim().isNotEmpty) ids.add(doc.id.trim());
+    }
+    if (currentPatient.id.trim().isNotEmpty) {
+      ids.add(currentPatient.id.trim());
+    }
+    final authUid = (SupabaseService.safeCurrentUser?.id ?? '').trim();
+    if (authUid.isNotEmpty) ids.add(authUid);
+    return ids;
+  }
+
   /// Sync Patient Referrals created by or received for the logged-in user
   Future<void> syncReferralsFromApi({String? overrideUserId}) async {
     try {
       final authUser = SupabaseService.safeCurrentUser;
       final sess = SessionService().currentSession;
       final doc = currentDoctor;
+      final metaAccountUserId = (sess?.metadata['accountUserId'] ??
+              sess?.metadata['userId'] ??
+              sess?.metadata['user_id'] ??
+              '')
+          .toString()
+          .trim();
+      final isDoctorRole = _isDentistMode ||
+          (sess?.role.trim().toLowerCase() == 'dentist') ||
+          (sess?.role.trim().toLowerCase() == 'doctor');
       final userId = overrideUserId ??
-          (sess != null && sess.userId.trim().isNotEmpty
-              ? sess.userId.trim()
-              : (doc != null && doc.userId.isNotEmpty
-                  ? doc.userId
+          (isDoctorRole
+              ? (doc != null && doc.userId.trim().isNotEmpty
+                  ? doc.userId.trim()
+                  : (metaAccountUserId.isNotEmpty
+                      ? metaAccountUserId
+                      : (sess != null && sess.userId.trim().isNotEmpty
+                          ? sess.userId.trim()
+                          : (doc?.id.trim().isNotEmpty == true
+                              ? doc!.id.trim()
+                              : authUser?.id))))
+              : (sess != null && sess.userId.trim().isNotEmpty
+                  ? sess.userId.trim()
                   : (currentPatient.id.isNotEmpty
                       ? currentPatient.id
-                      : (doc != null && doc.id.isNotEmpty
-                          ? doc.id
+                      : (doc != null && doc.userId.isNotEmpty
+                          ? doc.userId
                           : authUser?.id))));
       final phone = currentPatient.phone.isNotEmpty
           ? currentPatient.phone
@@ -12571,9 +13116,23 @@ class PatientProblemService extends ChangeNotifier {
               : (sess?.phone ?? ''));
       final code = myReferralCode;
 
-      // 1. Fetch organic invites
-      final res = await ApiService().fetchMyReferrals(
-          userId: userId, userPhone: phone, referralCode: code);
+      _isSyncingMyReferrals = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_isSyncingMyReferrals) notifyListeners();
+      });
+
+      // 1. Fetch organic invites & patient/doctor sent referrals in parallel
+      final ownerIds = resolveSentReferralOwnerIds(userId);
+      final organicFuture = isDoctorRole
+          ? Future<Map<String, dynamic>>.value(const {})
+          : ApiService().fetchMyReferrals(
+              userId: userId, userPhone: phone, referralCode: code);
+      final patientRefsFuture =
+          ApiService().fetchMyPatientReferrals(userId: userId);
+      final receivedFuture = ApiService().fetchReceivedPatientReferrals(
+          patientId: userId, patientPhone: phone);
+
+      final res = await organicFuture;
       if (res['success'] == true) {
         if (res['referralCode'] != null &&
             res['referralCode'].toString().isNotEmpty) {
@@ -12590,26 +13149,41 @@ class PatientProblemService extends ChangeNotifier {
         }
       }
 
-      // 2. Fetch Patient Referrals created by this user
-      final rawPatientRefs =
-          await ApiService().fetchMyPatientReferrals(userId: userId);
-      final Map<String, PatientReferral> createdMap = {};
-      for (final r in rawPatientRefs) {
-        try {
-          final pref = PatientReferral.fromJson(Map<String, dynamic>.from(r));
-          final key = pref.id.isNotEmpty
-              ? pref.id
-              : '${pref.referredPatientMobile}_${pref.doctorId}';
-          createdMap[key] = pref;
-        } catch (_) {}
+      // 2. Fetch Patient/Doctor Referrals created by this user
+      final rawPatientRefs = await patientRefsFuture;
+      final fetchOk = ApiService().lastFetchMyPatientReferralsSucceeded;
+      _isSyncingMyReferrals = false;
+      if (fetchOk) {
+        _hasSyncedMyReferrals = true;
+        _myReferralsSyncError = null;
+        final Map<String, PatientReferral> createdMap = {};
+        for (final r in rawPatientRefs) {
+          try {
+            final pref = PatientReferral.fromJson(Map<String, dynamic>.from(r));
+            final refOwner = pref.referrerPatientId.trim();
+            if (ownerIds.isNotEmpty &&
+                refOwner.isNotEmpty &&
+                !ownerIds.contains(refOwner)) {
+              continue;
+            }
+            final key = pref.id.isNotEmpty
+                ? pref.id
+                : '${pref.referredPatientMobile}_${pref.doctorId}';
+            createdMap[key] = pref;
+          } catch (_) {}
+        }
+        final sorted = createdMap.values.toList()
+          ..sort((a, b) => b.referralDate.compareTo(a.referralDate));
+        _myCreatedPatientReferrals
+          ..clear()
+          ..addAll(sorted);
+      } else {
+        _myReferralsSyncError =
+            'Unable to refresh sent referrals. Please try again.';
       }
-      _myCreatedPatientReferrals
-        ..clear()
-        ..addAll(createdMap.values);
 
       // 3. Fetch referrals where this user is the referred patient
-      final rawReceived = await ApiService().fetchReceivedPatientReferrals(
-          patientId: userId, patientPhone: phone);
+      final rawReceived = await receivedFuture;
       final Map<String, PatientReferral> receivedMap = {};
       for (final r in rawReceived) {
         try {
@@ -12626,7 +13200,11 @@ class PatientProblemService extends ChangeNotifier {
 
       notifyListeners();
     } catch (e) {
+      _isSyncingMyReferrals = false;
+      _myReferralsSyncError =
+          'Unable to load sent referrals. Please try again.';
       debugPrint('Error in syncReferralsFromApi: $e');
+      notifyListeners();
     }
   }
 
@@ -12914,6 +13492,7 @@ class PatientProblemService extends ChangeNotifier {
     if (sessRole == 'patient' ||
         sessRole == 'clinic' ||
         sessRole == 'clinic_admin' ||
+        sessRole == 'clinic_manager' ||
         sessRole.contains('admin')) {
       return false;
     }
@@ -13037,8 +13616,12 @@ class PatientProblemService extends ChangeNotifier {
       personalPhone: '',
       canViewPersonalPhone: false,
       email: '',
-      status: (m['status'] ?? 'Available').toString().trim(),
-      verificationStatus: verStatus.isNotEmpty ? verStatus : 'VERIFIED',
+      status: (m['isAvailable'] == false || m['is_available'] == false)
+          ? 'Unavailable'
+          : (m['availabilityStatus'] ?? m['availability_status'] ?? m['status'] ?? 'Available').toString().trim(),
+      verificationStatus: m['isApproved'] == false
+          ? 'PENDING_VERIFICATION'
+          : (verStatus.isNotEmpty ? verStatus : 'VERIFIED'),
       nextAvailableSlots: const [],
       consultationFee: (m['consultationFee'] ?? m['consultation_fee'] ?? '')
           .toString()
@@ -14382,8 +14965,9 @@ class PatientProblemService extends ChangeNotifier {
       final isDoctorSession =
           sessRoleLower == 'dentist' || sessRoleLower == 'doctor';
       final isPatientSession = sessRoleLower == 'patient';
-      final isClinicSession =
-          sessRoleLower == 'clinic' || sessRoleLower == 'clinic_admin';
+      final isClinicSession = sessRoleLower == 'clinic' ||
+          sessRoleLower == 'clinic_admin' ||
+          sessRoleLower == 'clinic_manager';
       final doc = isDoctorSession ? currentDoctor : null;
 
       // Resolve referrerId strictly from the authenticated active session (NEVER leak stale currentDoctor into Patient/Clinic referrals!)
@@ -14535,40 +15119,11 @@ class PatientProblemService extends ChangeNotifier {
       for (int i = 0; i < list.length; i++) {
         if (list[i].id == referralId) {
           final old = list[i];
-          list[i] = PatientReferral(
-            id: old.id,
-            referrerPatientId: old.referrerPatientId,
-            referrerPatientName: old.referrerPatientName,
-            referrerPatientPhone: old.referrerPatientPhone,
-            referrerPatientEmail: old.referrerPatientEmail,
-            referredPatientId: old.referredPatientId,
-            referredPatientName: old.referredPatientName,
-            referredPatientMobile: old.referredPatientMobile,
-            referredPatientEmail: old.referredPatientEmail,
-            referredPatientAge: old.referredPatientAge,
-            referredPatientGender: old.referredPatientGender,
-            referredPatientCity: old.referredPatientCity,
-            referredPatientPincode: old.referredPatientPincode,
-            referredPatientLocation: old.referredPatientLocation,
-            requiredSpecialist: old.requiredSpecialist,
-            clinicalComplaint: old.clinicalComplaint,
-            doctorId: old.doctorId,
-            doctorName: old.doctorName,
-            doctorSpecialty: old.doctorSpecialty,
-            doctorClinicName: old.doctorClinicName,
-            doctorCity: old.doctorCity,
-            doctorPincode: old.doctorPincode,
-            doctorLocation: old.doctorLocation,
-            doctorPhone: old.doctorPhone,
-            doctorLanguages: old.doctorLanguages,
-            status: status,
-            rejectionReason: status == 'Rejected' ? rejectionReason : null,
-            whatsappStatus: old.whatsappStatus,
-            referralCode: old.referralCode,
-            referralDate: old.referralDate,
-            createdAt: old.createdAt,
-            updatedAt: DateTime.now(),
-          );
+          final merged = old.toJson()
+            ..['status'] = status
+            ..['rejectionReason'] = status == 'Rejected' ? rejectionReason : null
+            ..['updatedAt'] = DateTime.now().toIso8601String();
+          list[i] = PatientReferral.fromJson(merged);
           updatedAny = true;
         }
       }
@@ -14586,6 +15141,7 @@ class PatientProblemService extends ChangeNotifier {
         role == 'doctor' ||
         role == 'clinic' ||
         role == 'clinic_admin' ||
+        role == 'clinic_manager' ||
         role == 'admin' ||
         role == 'sub-admin' ||
         role == 'subadmin' ||
@@ -14806,7 +15362,9 @@ class PatientProblemService extends ChangeNotifier {
         normRole == 'sub-admin' ||
         normRole == 'subadmin';
     final isDoctorRole = normRole == 'dentist' || normRole == 'doctor';
-    final isClinicRole = normRole == 'clinic' || normRole == 'clinic_admin';
+    final isClinicRole = normRole == 'clinic' ||
+        normRole == 'clinic_admin' ||
+        normRole == 'clinic_manager';
     final isPatientRole = normRole == 'patient';
 
     final sess = SessionService().currentSession;
@@ -14877,21 +15435,30 @@ class PatientProblemService extends ChangeNotifier {
       if (isAdminRole) {
         return nRole == 'admin' ||
             nRole == 'sub-admin' ||
+            nRole == 'subadmin' ||
+            nRole == 'sub_admin' ||
+            nRole == 'coordinator' ||
+            nRole == 'district_coordinator' ||
             nRecUpper == 'ALL_ADMINS' ||
+            nRecUpper == 'ALL_COORDINATORS' ||
             (nRole == 'all' &&
-                (nRecUpper == 'ALL' || nRecUpper == 'ALL_ADMINS'));
+                (nRecUpper == 'ALL' ||
+                    nRecUpper == 'ALL_ADMINS' ||
+                    nRecUpper == 'ALL_COORDINATORS'));
       }
       if (isDoctorRole) {
         final roleMatch =
             nRole == 'dentist' || nRole == 'doctor' || nRole == 'all';
         if (!roleMatch) return false;
         if (nRecUpper == 'ALL') return true;
-        if (candidateIds.isEmpty) return false;
-        return candidateIds.contains(nRec);
+        if (candidateLower.isEmpty) return false;
+        return candidateLower.contains(nRecLower);
       }
       if (isClinicRole) {
-        final roleMatch =
-            nRole == 'clinic' || nRole == 'clinic_admin' || nRole == 'all';
+        final roleMatch = nRole == 'clinic' ||
+            nRole == 'clinic_admin' ||
+            nRole == 'clinic_manager' ||
+            nRole == 'all';
         if (!roleMatch) return false;
         if (nRecUpper == 'ALL_CLINICS') return true;
         if (candidateLower.isEmpty) return false;
@@ -14905,7 +15472,7 @@ class PatientProblemService extends ChangeNotifier {
         if (!roleMatch) return false;
         return candidateLower.contains(nRecLower);
       }
-      return nRole == normRole || candidateIds.contains(nRec);
+      return nRole == normRole || candidateLower.contains(nRecLower);
     }).toList();
   }
 
@@ -14972,7 +15539,7 @@ class PatientProblemService extends ChangeNotifier {
       }
       return (sess?.userId ?? authUserId ?? '').trim();
     }
-    if (norm == 'clinic' || norm == 'clinic_admin') {
+    if (norm == 'clinic' || norm == 'clinic_admin' || norm == 'clinic_manager') {
       final resolved = resolveClinic();
       if (resolved != null && resolved.id.isNotEmpty) return resolved.id;
       if (_authenticatedClinicId.isNotEmpty) return _authenticatedClinicId;
@@ -15024,7 +15591,9 @@ class PatientProblemService extends ChangeNotifier {
       if (docId.isNotEmpty) {
         await AppBadgeService().addActiveUserAlias(docId);
       }
-    } else if (roleLower == 'clinic' || roleLower == 'clinic_admin') {
+    } else if (roleLower == 'clinic' ||
+        roleLower == 'clinic_admin' ||
+        roleLower == 'clinic_manager') {
       final resolvedClinicId =
           (clinicId ?? resolveClinic()?.id ?? _authenticatedClinicId).trim();
       if (resolvedClinicId.isNotEmpty) {
@@ -15069,7 +15638,8 @@ class PatientProblemService extends ChangeNotifier {
                   ? currentDoctor!.userId
                   : (sess?.userId ?? authUser?.id));
         } else if (effectiveRole == 'Clinic' ||
-            effectiveRole == 'clinic_admin') {
+            effectiveRole == 'clinic_admin' ||
+            effectiveRole == 'clinic_manager') {
           final resolved = resolveClinic();
           effectiveUserId = (resolved != null && resolved.id.isNotEmpty)
               ? resolved.id
@@ -15117,8 +15687,9 @@ class PatientProblemService extends ChangeNotifier {
       final String activeRoleLower = effectiveRole.trim().toLowerCase();
       final bool isDoctorSync =
           activeRoleLower == 'dentist' || activeRoleLower == 'doctor';
-      final bool isClinicSync =
-          activeRoleLower == 'clinic' || activeRoleLower == 'clinic_admin';
+      final bool isClinicSync = activeRoleLower == 'clinic' ||
+          activeRoleLower == 'clinic_admin' ||
+          activeRoleLower == 'clinic_manager';
       final bool isAdminSync = activeRoleLower.contains('admin') ||
           activeRoleLower.contains('coordinator');
 
@@ -15126,12 +15697,15 @@ class PatientProblemService extends ChangeNotifier {
       for (final n in _appNotifications) {
         if (n.id.isEmpty) continue;
         final nRoleLower = n.recipientRole.trim().toLowerCase();
+        if (nRoleLower == 'all') continue;
         if (isPatientSync && nRoleLower == 'patient') continue;
         if (isDoctorSync && (nRoleLower == 'dentist' || nRoleLower == 'doctor')) {
           continue;
         }
         if (isClinicSync &&
-            (nRoleLower == 'clinic' || nRoleLower == 'clinic_admin')) {
+            (nRoleLower == 'clinic' ||
+                nRoleLower == 'clinic_admin' ||
+                nRoleLower == 'clinic_manager')) {
           continue;
         }
         if (isAdminSync &&
@@ -15153,7 +15727,15 @@ class PatientProblemService extends ChangeNotifier {
               '';
           final title = item['title']?.toString() ?? 'GS HEALTH Notification';
           final message = item['message']?.toString() ?? '';
-          final isRead = item['read'] == true || item['is_read'] == true;
+          final serverIsRead = item['read'] == true || item['is_read'] == true;
+          if (serverIsRead) {
+            _localConfirmedReadNotificationIds.remove(id);
+          }
+          final isRead = serverIsRead ||
+              _pendingReadNotificationIds.contains(id) ||
+              _localConfirmedReadNotificationIds.contains(id);
+          final type = (item['type'] ?? '').toString();
+          final referralId = (item['referral_id'] ?? item['referralId'] ?? '').toString();
           final ts = item['created_at'] != null
               ? (DateTime.tryParse(item['created_at'].toString()) ??
                   DateTime.now())
@@ -15167,6 +15749,8 @@ class PatientProblemService extends ChangeNotifier {
             message: message,
             timestamp: ts,
             isRead: isRead,
+            type: type,
+            referralId: referralId,
           );
         } catch (_) {}
       }
@@ -15198,36 +15782,106 @@ class PatientProblemService extends ChangeNotifier {
     }
   }
 
-  /// Mark single notification as read
-  Future<void> markNotificationRead(String notifId) async {
-    final idx = _appNotifications.indexWhere((n) => n.id == notifId);
-    if (idx != -1) {
-      final targetRole = _appNotifications[idx].recipientRole;
-      _appNotifications[idx].isRead = true;
+  final Set<String> _pendingReadNotificationIds = {};
+  final Set<String> _localConfirmedReadNotificationIds = {};
+
+  bool _isLocalSyntheticNotificationId(String id) {
+    final trimmed = id.trim();
+    return trimmed.isEmpty ||
+        trimmed.startsWith('NOTIF-') ||
+        trimmed.startsWith('REF-NOTIF-') ||
+        trimmed.startsWith('REQ-NOTIF-');
+  }
+
+  /// Mark single notification as read with optimistic UI update, duplicate guard,
+  /// stale-sync protection, and rollback on backend failure.
+  Future<bool> markNotificationRead(String notifId) async {
+    final cleanId = notifId.trim();
+    if (cleanId.isEmpty) return false;
+    final idx = _appNotifications.indexWhere((n) => n.id == cleanId);
+    if (idx == -1) return false;
+    if (_appNotifications[idx].isRead) return true;
+    if (_pendingReadNotificationIds.contains(cleanId)) return true;
+
+    final targetRole = _appNotifications[idx].recipientRole;
+    _appNotifications[idx].isRead = true;
+    _pendingReadNotificationIds.add(cleanId);
+    notifyListeners();
+    _saveToStorage();
+    unawaited(FirebaseService.cancelLocalNotification(cleanId));
+    await syncAppIconBadge(
+      role: targetRole.trim().isNotEmpty ? targetRole : null,
+      force: true,
+    );
+
+    if (_isLocalSyntheticNotificationId(cleanId)) {
+      _pendingReadNotificationIds.remove(cleanId);
+      _localConfirmedReadNotificationIds.add(cleanId);
+      return true;
+    }
+
+    final ok = await _api.markNotificationAsRead(cleanId);
+    _pendingReadNotificationIds.remove(cleanId);
+    if (ok) {
+      _localConfirmedReadNotificationIds.add(cleanId);
+      return true;
+    }
+
+    // Roll back on API/network failure so UI never claims false persistence
+    final rollbackIdx = _appNotifications.indexWhere((n) => n.id == cleanId);
+    if (rollbackIdx != -1) {
+      _appNotifications[rollbackIdx].isRead = false;
       notifyListeners();
       _saveToStorage();
-      unawaited(FirebaseService.cancelLocalNotification(notifId));
       await syncAppIconBadge(
         role: targetRole.trim().isNotEmpty ? targetRole : null,
         force: true,
       );
-      await _api.markNotificationAsRead(notifId);
     }
+    return false;
   }
 
-  /// Mark all notifications as read for a given role
-  Future<void> markAllNotificationsRead(String role) async {
-    final targetNotifs = getNotificationsForRole(role);
+  /// Mark all notifications as read for a given role via a single read-all API call,
+  /// with optimistic UI update, stale-sync protection, and rollback on failure.
+  Future<bool> markAllNotificationsRead(
+    String role, {
+    String? clinicId,
+    String? clinicName,
+  }) async {
+    final targetNotifs = getNotificationsForRole(
+      role,
+      clinicId: clinicId,
+      clinicName: clinicName,
+    );
+    final previouslyUnreadIds = <String>[];
     for (final n in targetNotifs) {
       if (!n.isRead) {
+        previouslyUnreadIds.add(n.id);
         n.isRead = true;
-        _api.markNotificationAsRead(n.id);
+        _pendingReadNotificationIds.add(n.id);
       }
     }
+    if (previouslyUnreadIds.isEmpty) return true;
+
     notifyListeners();
     _saveToStorage();
     unawaited(FirebaseService.cancelAllLocalNotifications());
-    await syncAppIconBadge(role: role, force: true);
+    await syncAppIconBadge(
+      role: role,
+      clinicId: clinicId,
+      clinicName: clinicName,
+      force: true,
+    );
+
+    final hasServerIds =
+        previouslyUnreadIds.any((id) => !_isLocalSyntheticNotificationId(id));
+    if (!hasServerIds) {
+      for (final id in previouslyUnreadIds) {
+        _pendingReadNotificationIds.remove(id);
+        _localConfirmedReadNotificationIds.add(id);
+      }
+      return true;
+    }
 
     final sess = SessionService().currentSession;
     String? effectiveUserId;
@@ -15238,20 +15892,51 @@ class PatientProblemService extends ChangeNotifier {
           : (currentDoctor?.userId.isNotEmpty == true
               ? currentDoctor!.userId
               : sess?.userId);
-    } else if (lowerRole == 'clinic' || lowerRole == 'clinic_admin') {
+    } else if (lowerRole == 'clinic' ||
+        lowerRole == 'clinic_admin' ||
+        lowerRole == 'clinic_manager') {
       final resolved = resolveClinic();
-      effectiveUserId = (resolved != null && resolved.id.isNotEmpty)
-          ? resolved.id
-          : (_authenticatedClinicId.isNotEmpty
-              ? _authenticatedClinicId
-              : sess?.userId);
-    } else if (lowerRole.contains('admin')) {
+      effectiveUserId = (clinicId != null && clinicId.trim().isNotEmpty)
+          ? clinicId.trim()
+          : ((resolved != null && resolved.id.isNotEmpty)
+              ? resolved.id
+              : (_authenticatedClinicId.isNotEmpty
+                  ? _authenticatedClinicId
+                  : sess?.userId));
+    } else if (lowerRole.contains('admin') || lowerRole.contains('coordinator')) {
       effectiveUserId = _subAdminId.isNotEmpty ? _subAdminId : sess?.userId;
     } else {
       effectiveUserId =
           currentPatient.id.isNotEmpty ? currentPatient.id : sess?.userId;
     }
-    await _api.markAllNotificationsAsRead(role: role, userId: effectiveUserId);
+
+    final ok = await _api.markAllNotificationsAsRead(
+      role: role,
+      userId: effectiveUserId,
+    );
+    for (final id in previouslyUnreadIds) {
+      _pendingReadNotificationIds.remove(id);
+      if (ok) {
+        _localConfirmedReadNotificationIds.add(id);
+      }
+    }
+    if (ok) return true;
+
+    // Roll back unread status on API/network failure
+    for (final n in _appNotifications) {
+      if (previouslyUnreadIds.contains(n.id)) {
+        n.isRead = false;
+      }
+    }
+    notifyListeners();
+    _saveToStorage();
+    await syncAppIconBadge(
+      role: role,
+      clinicId: clinicId,
+      clinicName: clinicName,
+      force: true,
+    );
+    return false;
   }
 
   // ─────────────────────────────────────────────

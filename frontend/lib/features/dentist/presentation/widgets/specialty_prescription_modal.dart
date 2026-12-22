@@ -4,6 +4,7 @@ import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/prescription_pdf_generator.dart';
+import 'rx_patient_selector_sheet.dart';
 
 /// Dynamic multi-specialty E-Prescription creation modal.
 /// Adapts clinical fields to the doctor's registered specialization across ALL medical departments.
@@ -11,6 +12,7 @@ import '../../../../core/utils/prescription_pdf_generator.dart';
 class SpecialtyPrescriptionModal extends StatefulWidget {
   final String patientId;
   final String patientName;
+  final String patientPhone;
   final String doctorId;
   final String doctorName;
   final String doctorSpecialty;
@@ -19,12 +21,18 @@ class SpecialtyPrescriptionModal extends StatefulWidget {
   final String? appointmentId;
   final String? initialDiagnosis;
   final String? initialSymptoms;
+  final bool allowSwitchPatient;
+  final Future<PatientProfile?> Function(
+      BuildContext context, String currentPatientId)? onSwitchPatient;
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)?
+      createRecordOverride;
   final void Function(Map<String, dynamic> savedRecord)? onIssued;
 
   const SpecialtyPrescriptionModal({
     super.key,
     required this.patientId,
     required this.patientName,
+    this.patientPhone = '',
     required this.doctorId,
     required this.doctorName,
     required this.doctorSpecialty,
@@ -33,6 +41,9 @@ class SpecialtyPrescriptionModal extends StatefulWidget {
     this.appointmentId,
     this.initialDiagnosis,
     this.initialSymptoms,
+    this.allowSwitchPatient = false,
+    this.onSwitchPatient,
+    this.createRecordOverride,
     this.onIssued,
   });
 
@@ -40,6 +51,7 @@ class SpecialtyPrescriptionModal extends StatefulWidget {
     BuildContext context, {
     required String patientId,
     required String patientName,
+    String patientPhone = '',
     required String doctorId,
     required String doctorName,
     required String doctorSpecialty,
@@ -48,6 +60,11 @@ class SpecialtyPrescriptionModal extends StatefulWidget {
     String? appointmentId,
     String? initialDiagnosis,
     String? initialSymptoms,
+    bool allowSwitchPatient = false,
+    Future<PatientProfile?> Function(
+        BuildContext context, String currentPatientId)? onSwitchPatient,
+    Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)?
+        createRecordOverride,
     void Function(Map<String, dynamic> savedRecord)? onIssued,
   }) {
     return showDialog<Map<String, dynamic>>(
@@ -56,6 +73,7 @@ class SpecialtyPrescriptionModal extends StatefulWidget {
       builder: (_) => SpecialtyPrescriptionModal(
         patientId: patientId,
         patientName: patientName,
+        patientPhone: patientPhone,
         doctorId: doctorId,
         doctorName: doctorName,
         doctorSpecialty: doctorSpecialty,
@@ -64,6 +82,9 @@ class SpecialtyPrescriptionModal extends StatefulWidget {
         appointmentId: appointmentId,
         initialDiagnosis: initialDiagnosis,
         initialSymptoms: initialSymptoms,
+        allowSwitchPatient: allowSwitchPatient,
+        onSwitchPatient: onSwitchPatient,
+        createRecordOverride: createRecordOverride,
         onIssued: onIssued,
       ),
     );
@@ -89,6 +110,11 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
   final TextEditingController _durationController = TextEditingController();
   final TextEditingController _medInstructionsController = TextEditingController();
 
+  late String _activePatientId;
+  late String _activePatientName;
+  late String _activePatientPhone;
+  String? _activeAppointmentId;
+
   final List<Map<String, dynamic>> _medications = [];
   int? _editingIndex;
   bool _doctorApproved = true;
@@ -98,6 +124,10 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
   @override
   void initState() {
     super.initState();
+    _activePatientId = widget.patientId.trim();
+    _activePatientName = widget.patientName.trim();
+    _activePatientPhone = widget.patientPhone.trim();
+    _activeAppointmentId = widget.appointmentId;
     _profile = SpecialtyClinicalConfig.forSpecialty(widget.doctorSpecialty);
     _diagnosisController = TextEditingController(text: (widget.initialDiagnosis ?? '').trim());
 
@@ -107,6 +137,123 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
           : '';
       _sectionControllers[sec.key] = TextEditingController(text: initialText);
     }
+  }
+
+  bool _hasUnsavedChanges() {
+    if (_diagnosisController.text.trim().isNotEmpty) return true;
+    if (_sectionControllers.values.any((c) => c.text.trim().isNotEmpty)) return true;
+    if (_followUpController.text.trim().isNotEmpty) return true;
+    if (_generalAdviceController.text.trim().isNotEmpty) return true;
+    if (_medications.isNotEmpty) return true;
+    if (_medNameController.text.trim().isNotEmpty) return true;
+    if (_dosageController.text.trim().isNotEmpty) return true;
+    if (_frequencyController.text.trim().isNotEmpty) return true;
+    if (_durationController.text.trim().isNotEmpty) return true;
+    if (_medInstructionsController.text.trim().isNotEmpty) return true;
+    return false;
+  }
+
+  void _resetFormForPatient(PatientProfile nextPatient) {
+    _diagnosisController.clear();
+    for (final c in _sectionControllers.values) {
+      c.clear();
+    }
+    _followUpController.clear();
+    _generalAdviceController.clear();
+    _medNameController.clear();
+    _dosageController.clear();
+    _frequencyController.clear();
+    _durationController.clear();
+    _medInstructionsController.clear();
+
+    setState(() {
+      _activePatientId = nextPatient.id.trim();
+      _activePatientName = nextPatient.name.trim();
+      _activePatientPhone = nextPatient.phone.trim();
+      _activeAppointmentId = null;
+      _medications.clear();
+      _editingIndex = null;
+      _doctorApproved = true;
+      _validationError = null;
+    });
+  }
+
+  Future<void> _handleChangePatient() async {
+    if (_isSaving) return;
+    final currentName = _activePatientName.isNotEmpty ? _activePatientName : 'the current patient';
+
+    final picked = await (widget.onSwitchPatient != null
+        ? widget.onSwitchPatient!(context, _activePatientId)
+        : RxPatientSelectorSheet.show(
+            context,
+            selectedPatientId: _activePatientId,
+          ));
+
+    if (!mounted || picked == null) return;
+    if (picked.id.trim() == _activePatientId) return;
+
+    if (_hasUnsavedChanges()) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          key: const Key('rx_switch_patient_confirm_dialog'),
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Text(
+            'Switch Patient?',
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF0F172A),
+            ),
+          ),
+          content: Text(
+            'Unsaved prescription details for $currentName will be cleared when switching to ${picked.name.trim().isNotEmpty ? picked.name.trim() : "the selected patient"}.',
+            style: const TextStyle(
+              fontSize: 13.5,
+              color: Color(0xFF475569),
+              height: 1.4,
+            ),
+          ),
+          actions: [
+            TextButton(
+              key: const Key('rx_switch_patient_cancel_btn'),
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text(
+                'Cancel',
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+            ),
+            ElevatedButton(
+              key: const Key('rx_switch_patient_confirm_btn'),
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.gsNavy,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              child: const Text(
+                'Switch & Clear',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+
+    _resetFormForPatient(picked);
+  }
+
+  String _shortActivePatientId() {
+    final id = _activePatientId.trim();
+    if (id.isEmpty || PatientProblemService.isSyntheticPatientId(id)) return '';
+    if (id.length > 10) return id.substring(0, 8).toUpperCase();
+    return id.toUpperCase();
   }
 
   @override
@@ -216,12 +363,12 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
 
     return {
       'id': 'RX-${DateTime.now().millisecondsSinceEpoch}',
-      'patient_id': widget.patientId,
-      'patientId': widget.patientId,
-      'patientName': widget.patientName,
+      'patient_id': _activePatientId,
+      'patientId': _activePatientId,
+      'patientName': _activePatientName,
       'dentistId': widget.doctorId,
       'doctorId': widget.doctorId,
-      'appointmentId': widget.appointmentId ?? '',
+      'appointmentId': _activeAppointmentId ?? '',
       'recordSource': 'doctor_issued',
       'type': 'prescription',
       'category': 'Prescription',
@@ -229,7 +376,7 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
       'department': _profile.name,
       'title': diagnosis.isNotEmpty ? diagnosis : '${_profile.name} E-Prescription',
       'diagnosis': diagnosis.isNotEmpty ? diagnosis : '${_profile.name} Consultation',
-      'symptoms': (sections['symptoms'] ?? widget.initialSymptoms ?? '').toString(),
+      'symptoms': (sections['symptoms'] ?? (_activePatientId == widget.patientId.trim() ? (widget.initialSymptoms ?? '') : '')).toString(),
       'subtitle': '${_profile.name} · ${diagnosis.isNotEmpty ? diagnosis : "Clinical Assessment"} ($primaryMedLabel)',
       'doctorName': widget.doctorName,
       'doctorQualification': widget.doctorQualification,
@@ -246,6 +393,15 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
   }
 
   Future<void> _submitPrescription() async {
+    if (_isSaving) return;
+
+    if (_activePatientId.isEmpty ||
+        PatientProblemService.isSyntheticPatientId(_activePatientId)) {
+      setState(() => _validationError =
+          'Please select a registered patient account before issuing an E-Prescription.');
+      return;
+    }
+
     final diagnosis = _diagnosisController.text.trim();
     if (diagnosis.isEmpty) {
       setState(() => _validationError = 'Please enter ${_profile.prescriptionSchema.diagnosisLabel}.');
@@ -285,29 +441,52 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
     });
 
     final record = _buildDraftRecordPayload(effectiveItems);
+    final payload = <String, dynamic>{
+      'patientId': _activePatientId,
+      'patientName': _activePatientName,
+      'dentistId': widget.doctorId,
+      'appointmentId': _activeAppointmentId,
+      'type': 'prescription',
+      'title': record['title'].toString(),
+      'subtitle': record['subtitle'].toString(),
+      'doctorName': widget.doctorName,
+      'doctorQualification': widget.doctorQualification,
+      'clinicName': widget.clinicName,
+      'specialty': _profile.name,
+      'department': _profile.name,
+      'diagnosis': record['diagnosis'].toString(),
+      'symptoms': record['symptoms'].toString(),
+      'clinicalSections': Map<String, dynamic>.from(record['clinicalSections'] as Map),
+      'followUpDate': record['followUpDate'].toString(),
+      'instructions': record['instructions'].toString(),
+      'approvedByDoctor': true,
+      'items': effectiveItems,
+    };
 
     try {
-      final apiRes = await ApiService().createMedicalRecord(
-        patientId: widget.patientId.isNotEmpty ? widget.patientId : widget.patientName,
-        patientName: widget.patientName,
-        dentistId: widget.doctorId,
-        appointmentId: widget.appointmentId,
-        type: 'prescription',
-        title: record['title'].toString(),
-        subtitle: record['subtitle'].toString(),
-        doctorName: widget.doctorName,
-        doctorQualification: widget.doctorQualification,
-        clinicName: widget.clinicName,
-        specialty: _profile.name,
-        department: _profile.name,
-        diagnosis: record['diagnosis'].toString(),
-        symptoms: record['symptoms'].toString(),
-        clinicalSections: Map<String, dynamic>.from(record['clinicalSections'] as Map),
-        followUpDate: record['followUpDate'].toString(),
-        instructions: record['instructions'].toString(),
-        approvedByDoctor: true,
-        items: effectiveItems,
-      );
+      final apiRes = widget.createRecordOverride != null
+          ? await widget.createRecordOverride!(payload)
+          : await ApiService().createMedicalRecord(
+              patientId: _activePatientId,
+              patientName: _activePatientName,
+              dentistId: widget.doctorId,
+              appointmentId: _activeAppointmentId,
+              type: 'prescription',
+              title: record['title'].toString(),
+              subtitle: record['subtitle'].toString(),
+              doctorName: widget.doctorName,
+              doctorQualification: widget.doctorQualification,
+              clinicName: widget.clinicName,
+              specialty: _profile.name,
+              department: _profile.name,
+              diagnosis: record['diagnosis'].toString(),
+              symptoms: record['symptoms'].toString(),
+              clinicalSections: Map<String, dynamic>.from(record['clinicalSections'] as Map),
+              followUpDate: record['followUpDate'].toString(),
+              instructions: record['instructions'].toString(),
+              approvedByDoctor: true,
+              items: effectiveItems,
+            );
 
       if (apiRes['success'] != true) {
         if (mounted) {
@@ -319,14 +498,29 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
         return;
       }
 
-      final savedRecord = (apiRes['record'] is Map<String, dynamic>)
-          ? <String, dynamic>{...record, ...Map<String, dynamic>.from(apiRes['record'] as Map)}
-          : record;
+      final serverRecord = (apiRes['record'] is Map)
+          ? Map<String, dynamic>.from(apiRes['record'] as Map)
+          : const <String, dynamic>{};
+      final savedRecord = <String, dynamic>{
+        ...record,
+        ...serverRecord,
+        if ((serverRecord['patientId'] ?? '').toString().trim().isEmpty)
+          'patientId': _activePatientId,
+        if ((serverRecord['patient_id'] ?? '').toString().trim().isEmpty)
+          'patient_id': _activePatientId,
+        if ((serverRecord['patientName'] ?? '').toString().trim().isEmpty)
+          'patientName': _activePatientName,
+        if ((serverRecord['patient_name'] ?? '').toString().trim().isEmpty)
+          'patient_name': _activePatientName,
+        if ((serverRecord['doctorId'] ?? '').toString().trim().isEmpty &&
+            (serverRecord['dentistId'] ?? '').toString().trim().isEmpty)
+          'dentistId': widget.doctorId,
+      };
 
       _problemService.addMedicalRecord(savedRecord);
       _problemService.addNotification(
         recipientRole: 'Patient',
-        recipientId: widget.patientId.isNotEmpty ? widget.patientId : widget.patientName,
+        recipientId: _activePatientId,
         title: 'New ${_profile.name} E-Prescription Issued',
         message:
             '${widget.doctorName} (${_profile.name}) issued your E-Prescription for ${record['diagnosis']}. View or download PDF in Locker.',
@@ -428,7 +622,7 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Patient: ${widget.patientName} · ${widget.doctorName}',
+                          'Doctor: ${widget.doctorName}',
                           style: const TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -440,6 +634,67 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
                     onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
                   ),
                 ],
+              ),
+              const SizedBox(height: 12),
+
+              // Selected Patient Context Bar (supports safe switching when enabled)
+              Container(
+                key: const Key('rx_selected_patient_banner'),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.person_outline_rounded, size: 18, color: AppTheme.gsNavy),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _activePatientName.isNotEmpty ? _activePatientName : 'No patient selected',
+                            key: const Key('rx_selected_patient_name'),
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF0F172A),
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (_activePatientPhone.isNotEmpty || _shortActivePatientId().isNotEmpty)
+                            Text(
+                              [
+                                if (_activePatientPhone.isNotEmpty) _activePatientPhone,
+                                if (_shortActivePatientId().isNotEmpty) 'ID: ${_shortActivePatientId()}',
+                              ].join(' · '),
+                              style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (widget.allowSwitchPatient || widget.onSwitchPatient != null)
+                      TextButton.icon(
+                        key: const Key('rx_change_patient_button'),
+                        onPressed: _isSaving ? null : _handleChangePatient,
+                        icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+                        label: const Text(
+                          'Change',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppTheme.gsNavy,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          minimumSize: const Size(0, 30),
+                        ),
+                      ),
+                  ],
+                ),
               ),
               const SizedBox(height: 14),
 

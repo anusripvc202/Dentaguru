@@ -102,6 +102,13 @@ const buildPushNotificationMessage = (deviceToken, title, body, data = {}, badge
     );
     serializedData.unreadCount = String(safeBadge);
     serializedData.badge = String(safeBadge);
+    serializedData.badgeCount = String(safeBadge);
+    if (!serializedData.click_action) {
+        serializedData.click_action = 'FLUTTER_NOTIFICATION_CLICK';
+    }
+    if (!serializedData.clickAction) {
+        serializedData.clickAction = 'FLUTTER_NOTIFICATION_CLICK';
+    }
 
     return {
         token: deviceToken,
@@ -114,6 +121,7 @@ const buildPushNotificationMessage = (deviceToken, title, body, data = {}, badge
                 color: '#0B41CD',
                 sound: 'default',
                 channelId: 'dentaguru_high_importance',
+                clickAction: 'FLUTTER_NOTIFICATION_CLICK',
                 notificationPriority: 'PRIORITY_HIGH',
                 visibility: 'PUBLIC',
                 defaultSound: true,
@@ -227,6 +235,9 @@ const sendMulticastNotification = async (tokens, title, body, data = {}, opts = 
     if (!serializedData.clickAction) {
         serializedData.clickAction = 'FLUTTER_NOTIFICATION_CLICK';
     }
+    if (!serializedData.click_action) {
+        serializedData.click_action = 'FLUTTER_NOTIFICATION_CLICK';
+    }
 
     const message = {
         tokens: cleanTokens,
@@ -239,6 +250,7 @@ const sendMulticastNotification = async (tokens, title, body, data = {}, opts = 
                 color: '#0B41CD',
                 sound: 'default',
                 channelId: 'dentaguru_high_importance',
+                clickAction: 'FLUTTER_NOTIFICATION_CLICK',
                 notificationPriority: 'PRIORITY_HIGH',
                 visibility: 'PUBLIC',
                 defaultSound: true,
@@ -562,12 +574,19 @@ const dispatchNotificationPush = async (notificationRow, rawInput = {}, opts = {
             ...(notificationRow.referral_id || rawInput.referral_id || rawInput.referralId
                 ? { referralId: String(notificationRow.referral_id || rawInput.referral_id || rawInput.referralId) }
                 : {}),
+            ...(notificationRow.appointment_id || rawInput.appointment_id || rawInput.appointmentId
+                ? { appointmentId: String(notificationRow.appointment_id || rawInput.appointment_id || rawInput.appointmentId) }
+                : {}),
+            ...(notificationRow.request_id || rawInput.request_id || rawInput.requestId
+                ? { requestId: String(notificationRow.request_id || rawInput.request_id || rawInput.requestId) }
+                : {}),
             type: notifType,
             recipientId: rec.userId,
             recipientRole: rec.roleLabel,
             badgeCount: String(badgeCount),
             unreadCount: String(badgeCount),
             clickAction: 'FLUTTER_NOTIFICATION_CLICK',
+            click_action: 'FLUTTER_NOTIFICATION_CLICK',
         };
 
         const sendRes = await sendMulticastNotification(tokens, title, body, pushData, opts);

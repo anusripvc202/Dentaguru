@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const multer = require('multer');
 const { uploadToS3, getSignedUrl } = require('../services/storageService');
 const supabaseStorageService = require('../services/supabaseStorageService');
+const { supabaseAdmin } = require('../config/supabase');
 const { MedicalRecord, User, Dentist, Clinic, SubAdminDistrict, resolveUserUuid, resolveDentistIds } = require('../models/Schemas');
 const { resolveCallerAccessContext } = require('../middleware/auth');
 
@@ -76,15 +77,29 @@ async function isCallerAuthorizedForStorageKey(req, cleanKey) {
         return true;
     }
 
-    // 4. Verify authorization against MedicalRecord owning this storageKey
-    const allRecords = await MedicalRecord.find({}).catch(() => []);
-    const matchingRec = allRecords.find((r) => {
-        const meta = parseNotesSafe(r.notes);
-        if (String(meta.storageKey || '').trim() === cleanKey) return true;
-        if (Array.isArray(r.xray_urls) && r.xray_urls.includes(cleanKey)) return true;
-        if (Array.isArray(r.lab_report_urls) && r.lab_report_urls.includes(cleanKey)) return true;
-        return false;
-    });
+    // 4. Verify authorization against MedicalRecord owning this storageKey (targeted SQL lookup — avoids 1,000-row scan)
+    let matchingRec = null;
+    try {
+        if (supabaseAdmin && typeof supabaseAdmin.from === 'function') {
+            const escapedLike = cleanKey.replace(/[%_\\]/g, '\\$&');
+            const [xrayHit, labHit, notesHit] = await Promise.all([
+                supabaseAdmin.from('medical_records').select('*').contains('xray_urls', [cleanKey]).limit(1).then(r => r?.data?.[0] || null, () => null),
+                supabaseAdmin.from('medical_records').select('*').contains('lab_report_urls', [cleanKey]).limit(1).then(r => r?.data?.[0] || null, () => null),
+                supabaseAdmin.from('medical_records').select('*').ilike('notes', `%${escapedLike}%`).limit(5).then(r => Array.isArray(r?.data) ? r.data : [], () => []),
+            ]);
+            matchingRec = xrayHit || labHit || notesHit.find((r) => String(parseNotesSafe(r.notes).storageKey || '').trim() === cleanKey) || null;
+        }
+    } catch (_) { }
+    if (!matchingRec) {
+        const allRecords = await MedicalRecord.find({}).catch(() => []);
+        matchingRec = allRecords.find((r) => {
+            const meta = parseNotesSafe(r.notes);
+            if (String(meta.storageKey || '').trim() === cleanKey) return true;
+            if (Array.isArray(r.xray_urls) && r.xray_urls.includes(cleanKey)) return true;
+            if (Array.isArray(r.lab_report_urls) && r.lab_report_urls.includes(cleanKey)) return true;
+            return false;
+        }) || null;
+    }
     if (!matchingRec) return false;
 
     const meta = parseNotesSafe(matchingRec.notes);
@@ -198,29 +213,45 @@ exports.uploadFile = [
             const filename = `${folder}/${ownerSegment}/${Date.now()}_${crypto.randomBytes(6).toString('hex')}_${safeBase}.${detected.ext}`;
 
             if (provider === 'supabase' && process.env.SUPABASE_URL && !process.env.SUPABASE_URL.includes('placeholder')) {
+                const isPrivatePhi = PRIVATE_PHI_FOLDERS.has(folder);
+                if (isPrivatePhi) {
+                    const phiBucket = supabaseStorageService.phiBucket || 'medical-records-phi';
+                    const result = await supabaseStorageService.uploadPrivateFile(
+                        req.file.buffer,
+                        filename,
+                        detected.mime,
+                        phiBucket
+                    );
+                    const signedRes = await supabaseStorageService.getSignedUrl(result.path, 900, result.bucket || phiBucket).catch(() => null);
+                    return res.status(201).json({
+                        success: true,
+                        provider: 'supabase',
+                        storageBucket: result.bucket || phiBucket,
+                        message: 'File uploaded securely to private PHI storage.',
+                        key: result.path,
+                        signedUrl: signedRes?.signedUrl || null,
+                        expiresIn: 900
+                    });
+                }
                 const result = await supabaseStorageService.uploadFile(
                     req.file.buffer,
                     filename,
-                    detected.mime
+                    detected.mime,
+                    supabaseStorageService.defaultBucket
                 );
-                const isPrivatePhi = PRIVATE_PHI_FOLDERS.has(folder);
-                let signedUrl = null;
-                if (isPrivatePhi) {
-                    const signedRes = await supabaseStorageService.getSignedUrl(result.path, 900).catch(() => null);
-                    signedUrl = signedRes?.signedUrl || null;
-                }
                 return res.status(201).json({
                     success: true,
                     provider: 'supabase',
+                    storageBucket: result.bucket || supabaseStorageService.defaultBucket,
                     message: 'File uploaded securely to Supabase Storage.',
                     key: result.path,
-                    ...(isPrivatePhi ? { signedUrl, expiresIn: 900 } : { url: result.publicUrl })
+                    url: result.publicUrl
                 });
             }
 
-            // Fallback to S3
+            // Fallback to S3 / Edge storage override
             try {
-                const { key, url } = await uploadToS3(
+                const { key, url, bucket } = await uploadToS3(
                     req.file.buffer,
                     `${safeBase}.${detected.ext}`,
                     detected.mime,
@@ -230,7 +261,8 @@ exports.uploadFile = [
                 return res.status(201).json({
                     success: true,
                     provider: 's3',
-                    message: 'File uploaded securely to AWS S3.',
+                    ...(bucket ? { storageBucket: bucket } : {}),
+                    message: 'File uploaded securely to cloud storage.',
                     key,
                     ...(isPrivatePhi ? {} : { url })
                 });
@@ -281,7 +313,14 @@ exports.getSignedFileUrl = async (req, res) => {
         }
 
         if (provider === 'supabase' || (process.env.SUPABASE_URL && !process.env.SUPABASE_URL.includes('placeholder'))) {
-            const supabaseResult = await supabaseStorageService.getSignedUrl(rawKey, 900);
+            const firstSeg = rawKey.split('/')[0]?.toLowerCase() || '';
+            const isPhiKey = PRIVATE_PHI_FOLDERS.has(firstSeg);
+            const primaryBucket = isPhiKey
+                ? (supabaseStorageService.phiBucket || 'medical-records-phi')
+                : supabaseStorageService.defaultBucket;
+            const supabaseResult = typeof supabaseStorageService.getSignedUrlWithFallback === 'function'
+                ? await supabaseStorageService.getSignedUrlWithFallback(rawKey, 900, primaryBucket, supabaseStorageService.defaultBucket)
+                : await supabaseStorageService.getSignedUrl(rawKey, 900, primaryBucket);
             return res.json({
                 success: true,
                 provider: 'supabase',
@@ -290,7 +329,8 @@ exports.getSignedFileUrl = async (req, res) => {
             });
         }
 
-        const signedUrl = await getSignedUrl(rawKey, 900); // 15 minutes
+        const signedUrlRes = await getSignedUrl(rawKey, 900); // 15 minutes
+        const signedUrl = typeof signedUrlRes === 'string' ? signedUrlRes : (signedUrlRes?.signedUrl || null);
         res.json({
             success: true,
             provider: 's3',

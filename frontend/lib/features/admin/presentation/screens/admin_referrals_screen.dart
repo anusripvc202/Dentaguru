@@ -43,7 +43,7 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
   }
 
   List<PatientReferral> _getFilteredReferrals() {
-    final list = List<PatientReferral>.from(_problemService.adminPatientReferrals)
+    final list = List<PatientReferral>.from(_problemService.getReferralsForCurrentRole())
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return list.where((r) {
       if (_selectedStatus != 'All' && r.status.toLowerCase() != _selectedStatus.toLowerCase()) {
@@ -128,7 +128,7 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final allRefs = _problemService.adminPatientReferrals;
+    final allRefs = _problemService.getReferralsForCurrentRole();
     final filtered = _getFilteredReferrals();
     final pendingCount = allRefs.where((r) => r.status.toLowerCase() == 'pending').length;
     final acceptedCount = allRefs.where((r) => r.status.toLowerCase() == 'accepted' || r.status.toLowerCase() == 'completed').length;
@@ -151,7 +151,7 @@ class _AdminReferralsScreenState extends State<AdminReferralsScreen> {
                       if (Navigator.of(context).canPop()) {
                         Navigator.of(context).pop();
                       } else {
-                        context.go('/admin');
+                        context.go(_problemService.isSubAdminMode ? '/sub-admin' : '/admin');
                       }
                     },
                     borderRadius: BorderRadius.circular(22),

@@ -28,7 +28,37 @@ class AppBadgeService {
   String _activeUserId = '';
   String _activeRole = '';
   final Set<String> _activeUserAliases = <String>{};
+  final Set<String> _seenPushNotificationIds = <String>{};
   int? _lastAppliedNativeCount;
+  bool _nativeCallbackRegistered = false;
+
+  /// Registers a callback for native Android tray notification taps (e.g. silent badge summary).
+  void registerNativeNotificationTapHandler(
+    void Function(Map<String, dynamic> data) onTap,
+  ) {
+    if (kIsWeb || _nativeCallbackRegistered) return;
+    _nativeCallbackRegistered = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onNativeNotificationTap' && call.arguments is Map) {
+        final raw = Map<String, dynamic>.from(call.arguments as Map);
+        onTap(raw);
+      }
+    });
+  }
+
+  /// Fetches and clears any pending native notification launch intent (terminated launch).
+  Future<Map<String, dynamic>?> consumePendingNativeNotificationIntent() async {
+    if (kIsWeb) return null;
+    try {
+      final raw = await _channel.invokeMethod<dynamic>(
+        'consumePendingNotificationIntent',
+      );
+      if (raw is Map && raw.isNotEmpty) {
+        return Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+    return null;
+  }
 
   /// Optional test hook to intercept native badge updates deterministically.
   @visibleForTesting
@@ -54,7 +84,12 @@ class AppBadgeService {
     final lower = (role ?? '').trim().toLowerCase();
     if (lower.isEmpty) return '';
     if (lower == 'dentist' || lower == 'doctor') return 'dentist';
-    if (lower == 'clinic' || lower == 'clinic_admin') return 'clinic';
+    if (lower == 'clinic' ||
+        lower == 'clinic_admin' ||
+        lower == 'clinic_manager' ||
+        lower == 'clinicmanager') {
+      return 'clinic';
+    }
     if (lower == 'sub-admin' ||
         lower == 'subadmin' ||
         lower == 'sub_admin' ||
@@ -233,6 +268,7 @@ class AppBadgeService {
       _activeUserId = '';
       _activeRole = '';
       _activeUserAliases.clear();
+      _seenPushNotificationIds.clear();
     }
 
     try {
@@ -268,9 +304,26 @@ class AppBadgeService {
       return _currentCount;
     }
 
+    final pushId = (data['notificationId'] ?? data['notification_id'] ?? '')
+        .toString()
+        .trim();
     final payloadCount = parseBadgeCountFromPayload(data);
-    final nextCount =
-        (payloadCount != null && payloadCount > 0) ? payloadCount : (_currentCount + 1);
+    final int nextCount;
+    if (payloadCount != null && payloadCount > 0) {
+      if (pushId.isNotEmpty) _seenPushNotificationIds.add(pushId);
+      nextCount = payloadCount;
+    } else if (pushId.isNotEmpty && _seenPushNotificationIds.contains(pushId)) {
+      // Prevent duplicate count increment if the same push notification arrives twice
+      nextCount = _currentCount;
+    } else {
+      if (pushId.isNotEmpty) {
+        if (_seenPushNotificationIds.length > 200) {
+          _seenPushNotificationIds.clear();
+        }
+        _seenPushNotificationIds.add(pushId);
+      }
+      nextCount = _currentCount + 1;
+    }
     await updateBadgeCount(nextCount, userId: effUserId, role: effRole, force: true);
     return _currentCount;
   }
@@ -418,7 +471,9 @@ class AppBadgeService {
     _activeUserId = '';
     _activeRole = '';
     _activeUserAliases.clear();
+    _seenPushNotificationIds.clear();
     _lastAppliedNativeCount = null;
+    _nativeCallbackRegistered = false;
     debugNativeUpdateOverride = null;
     debugCancelAllNotificationsOverride = null;
   }

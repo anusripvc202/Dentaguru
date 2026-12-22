@@ -244,7 +244,7 @@ async function buildClinicIdentifierSet(rawClinicId, reqUser) {
                 if (clinicRow.email) ids.add(String(clinicRow.email).trim().toLowerCase());
                 if (clinicRow.users?.email) ids.add(String(clinicRow.users.email).trim().toLowerCase());
             }
-        } catch (_) {}
+        } catch (_) { }
     }
     return ids;
 }
@@ -268,7 +268,7 @@ async function buildDoctorIdentifierSet(rawDoctorId, reqUser) {
             for (const item of (resolved.allIds || [])) {
                 if (item) ids.add(String(item).toLowerCase());
             }
-        } catch (_) {}
+        } catch (_) { }
         try {
             const d = await Dentist.findById(clean);
             if (d) {
@@ -276,7 +276,7 @@ async function buildDoctorIdentifierSet(rawDoctorId, reqUser) {
                 if (d.user_id) ids.add(String(d.user_id).toLowerCase());
                 if (d.users?.email) ids.add(String(d.users.email).toLowerCase());
             }
-        } catch (_) {}
+        } catch (_) { }
     }
     return ids;
 }
@@ -298,7 +298,7 @@ async function enrichRecordsPatientNames(formattedRecords) {
             if (nm && nm.toLowerCase() !== 'patient') {
                 pMap.set(pid, nm);
             }
-        } catch (_) {}
+        } catch (_) { }
     }));
     for (const rec of list) {
         const resolved = pMap.get(String(rec.patientId || '').trim());
@@ -605,6 +605,7 @@ exports.createRecord = async (req, res) => {
         fileSize,
         storageKey,
         storageProvider,
+        storageBucket,
         referralId,
         items
     } = req.body;
@@ -651,10 +652,19 @@ exports.createRecord = async (req, res) => {
             });
         }
 
+        const cleanReferralIdEarly = String(referralId || '').trim();
+        let preloadedRefRow = null;
+        if (cleanReferralIdEarly) {
+            try {
+                const { Referral } = require('../models/Schemas');
+                preloadedRefRow = await Referral.findById(cleanReferralIdEarly).catch(() => null);
+            } catch (_) { }
+        }
+
         const effectivePatientId = callerIsPatient
             ? (patientId || req.user.id)
-            : (callerIsClinic && String(referralId || '').trim() && !String(patientId || '').trim()
-                ? req.user.id
+            : ((callerIsClinic || callerIsDoctor) && cleanReferralIdEarly && !String(patientId || '').trim()
+                ? (preloadedRefRow?.referred_patient_id || req.user.id)
                 : patientId);
         if (!effectivePatientId) {
             return res.status(400).json({
@@ -663,7 +673,11 @@ exports.createRecord = async (req, res) => {
             });
         }
 
-        const resolvedPatientUuid = await resolveUserUuid(effectivePatientId);
+        let resolvedPatientUuid = await resolveUserUuid(effectivePatientId);
+        if (!resolvedPatientUuid && (callerIsDoctor || callerIsClinic) && cleanReferralIdEarly) {
+            const fallbackPatientRef = preloadedRefRow?.referred_patient_id || req.user.id;
+            resolvedPatientUuid = await resolveUserUuid(fallbackPatientRef);
+        }
         if (!resolvedPatientUuid) {
             return res.status(404).json({
                 success: false,
@@ -683,9 +697,36 @@ exports.createRecord = async (req, res) => {
         }
 
         // Enforce doctor-patient authorization before issuing clinical records/prescriptions
+        // Also allows doctors to attach medical files to referrals they sent or received (including unregistered referred patients).
+        let doctorAuthorizedViaReferral = false;
         if (callerIsDoctor) {
-            const docAuth = await isPatientAuthorizedForDoctor(req.user.id, { patientId: resolvedPatientUuid });
-            if (!docAuth.authorized) {
+            let doctorAllowed = false;
+            const docAuth = await isPatientAuthorizedForDoctor(req.user.id, { patientId: resolvedPatientUuid })
+                .catch(() => ({ authorized: false }));
+            if (docAuth.authorized) doctorAllowed = true;
+            if (!doctorAllowed && cleanReferralIdEarly && preloadedRefRow) {
+                try {
+                    const docIdSet = await buildDoctorIdentifierSet(req.user.id, req.user);
+                    const refDocOwners = [
+                        preloadedRefRow.referrer_patient_id,
+                        preloadedRefRow.referrer_id,
+                        preloadedRefRow.doctor_id,
+                        preloadedRefRow.assigned_doctor_id,
+                        preloadedRefRow.accepted_by_doctor_id
+                    ]
+                        .filter(Boolean)
+                        .map((v) => String(v).trim().toLowerCase());
+                    if (
+                        refDocOwners.some((o) => docIdSet.has(o)) ||
+                        String(preloadedRefRow.referrer_patient_id || '').trim() === String(req.user.id).trim() ||
+                        String(preloadedRefRow.referrer_id || '').trim() === String(req.user.id).trim()
+                    ) {
+                        doctorAllowed = true;
+                        doctorAuthorizedViaReferral = true;
+                    }
+                } catch (_) { }
+            }
+            if (!doctorAllowed) {
                 return res.status(403).json({
                     success: false,
                     message: 'Access Denied: You can only create medical records for patients assigned or associated with your practice.'
@@ -717,7 +758,7 @@ exports.createRecord = async (req, res) => {
                             clinicAllowed = true;
                         }
                     }
-                } catch (_) {}
+                } catch (_) { }
             }
             if (!clinicAllowed) {
                 return res.status(403).json({
@@ -812,21 +853,25 @@ exports.createRecord = async (req, res) => {
             if (pUser && pUser.name) resolvedPatientName = pUser.name;
         }
 
-        // Dynamically resolve doctor's dentist_id & specialization when issuing clinical prescriptions
-        const rawDocId = callerIsDoctor ? req.user.id : (dentistId || doctorId || null);
+        // Dynamically resolve doctor's dentist_id & specialization.
+        // For referral attachments uploaded by a referring doctor (who is verified as owning the referral),
+        // preserve the destination specialist ID rather than overwriting it with req.user.id.
+        const cleanReferralId = doctorAuthorizedViaReferral || !callerIsDoctor ? cleanReferralIdEarly : '';
+        const destDocCandidate = dentistId || doctorId || (cleanReferralId ? (preloadedRefRow?.doctor_id || preloadedRefRow?.assigned_doctor_id || null) : null);
+        const rawDocId = (callerIsDoctor && !doctorAuthorizedViaReferral)
+            ? req.user.id
+            : (destDocCandidate || (callerIsDoctor ? req.user.id : null));
         let resolvedDentistUuid = null;
         let resolvedSpecialty = String(specialty || speciality || '').trim();
         let resolvedDepartment = String(department || '').trim();
         let resolvedDoctorName = doctorName || '';
         let resolvedDoctorQualification = doctorQualification || '';
 
-        const cleanReferralId = String(referralId || '').trim();
         let referralDoctorUserId = '';
         let referralDoctorEmail = '';
         if (cleanReferralId) {
             try {
-                const { Referral } = require('../models/Schemas');
-                const refRow = await Referral.findById(cleanReferralId).catch(() => null);
+                const refRow = preloadedRefRow;
                 if (refRow && callerIsPatient) {
                     const refOwnerIds = new Set(
                         [refRow.referrer_patient_id, refRow.referred_patient_id]
@@ -841,7 +886,7 @@ exports.createRecord = async (req, res) => {
                         });
                     }
                 }
-            } catch (_) {}
+            } catch (_) { }
         }
 
         if (rawDocId) {
@@ -859,33 +904,79 @@ exports.createRecord = async (req, res) => {
                     if (!resolvedDoctorName) resolvedDoctorName = docRow.users?.name || docRow.name || '';
                     if (!resolvedDoctorQualification) resolvedDoctorQualification = docRow.qualifications || docRow.qualification || '';
                 }
-            } catch (_) {}
+            } catch (_) { }
         }
 
         const initialSharedWithClinics = [];
-        const cleanDestClinicId = String(clinicId || '').trim();
-        if (cleanReferralId && cleanDestClinicId) {
+        const addedSharedClinicIds = new Set();
+        const pushSharedClinic = (cId, cName) => {
+            const cleanId = String(cId || '').trim();
+            if (!cleanId || addedSharedClinicIds.has(cleanId.toLowerCase())) return;
+            addedSharedClinicIds.add(cleanId.toLowerCase());
             initialSharedWithClinics.push({
-                clinicId: cleanDestClinicId,
-                clinicName: String(clinicName || hospitalOrLabName || 'Receiving Clinic').trim(),
+                clinicId: cleanId,
+                clinicName: String(cName || 'Receiving Clinic').trim(),
                 sharedAt: new Date().toISOString(),
                 status: 'Active',
                 source: 'referral_attachment',
                 referralId: cleanReferralId
+            });
+        };
+        const cleanDestClinicId = String(clinicId || (cleanReferralId ? (preloadedRefRow?.clinic_id || '') : '')).trim();
+        if (cleanReferralId && cleanDestClinicId) {
+            pushSharedClinic(cleanDestClinicId, clinicName || hospitalOrLabName || preloadedRefRow?.clinic_name || 'Receiving Clinic');
+        }
+        if (cleanReferralId && callerIsClinic) {
+            const refOriginClinicId = String(preloadedRefRow?.referring_clinic_id || '').trim();
+            if (refOriginClinicId) {
+                pushSharedClinic(refOriginClinicId, 'Referring Clinic');
+            } else {
+                pushSharedClinic(req.user.id, 'Referring Clinic');
+            }
+        }
+
+        const initialSharedWith = [];
+        const addedSharedDoctorKeys = new Set();
+        const pushSharedDoctor = ({ dId, dUserId, dEmail, dName }) => {
+            const key = String(dId || dUserId || dEmail || '').trim().toLowerCase();
+            if (!key || addedSharedDoctorKeys.has(key)) return;
+            addedSharedDoctorKeys.add(key);
+            initialSharedWith.push({
+                doctorId: String(dId || dUserId || '').trim(),
+                doctorUserId: String(dUserId || '').trim(),
+                doctorEmail: String(dEmail || '').trim(),
+                doctorName: String(dName || 'Doctor').trim(),
+                sharedAt: new Date().toISOString(),
+                status: 'Active',
+                source: 'referral_attachment',
+                referralId: cleanReferralId
+            });
+        };
+        if (cleanReferralId && (resolvedDentistUuid || rawDocId || referralDoctorUserId)) {
+            pushSharedDoctor({
+                dId: resolvedDentistUuid || rawDocId,
+                dUserId: referralDoctorUserId,
+                dEmail: referralDoctorEmail,
+                dName: resolvedDoctorName || 'Receiving Doctor'
             });
         }
-        const initialSharedWith = [];
-        if (cleanReferralId && (resolvedDentistUuid || rawDocId || referralDoctorUserId)) {
-            initialSharedWith.push({
-                doctorId: String(resolvedDentistUuid || rawDocId || '').trim(),
-                doctorUserId: referralDoctorUserId,
-                doctorEmail: referralDoctorEmail,
-                doctorName: resolvedDoctorName || 'Receiving Doctor',
-                sharedAt: new Date().toISOString(),
-                status: 'Active',
-                source: 'referral_attachment',
-                referralId: cleanReferralId
-            });
+        if (cleanReferralId && callerIsDoctor) {
+            try {
+                const senderResolved = await resolveDentistIds(req.user.id).catch(() => ({}));
+                pushSharedDoctor({
+                    dId: senderResolved?.dentistTableId || req.user.id,
+                    dUserId: senderResolved?.userId || senderResolved?.userTableId || req.user.id,
+                    dEmail: req.user.email || '',
+                    dName: req.user.name || 'Referring Doctor'
+                });
+            } catch (_) {
+                pushSharedDoctor({
+                    dId: req.user.id,
+                    dUserId: req.user.id,
+                    dEmail: req.user.email || '',
+                    dName: req.user.name || 'Referring Doctor'
+                });
+            }
         }
 
         const cleanSections = (clinicalSections && typeof clinicalSections === 'object' && !Array.isArray(clinicalSections))
@@ -926,6 +1017,11 @@ exports.createRecord = async (req, res) => {
             fileSize: Number(fileSize || 0),
             storageKey: storageKey ? String(storageKey).trim() : '',
             storageProvider: storageProvider || 'supabase',
+            storageBucket: storageBucket
+                ? String(storageBucket).trim()
+                : ((storageKey && /^(xrays|documents)\//i.test(String(storageKey).trim()))
+                    ? (supabaseStorageService.phiBucket || 'medical-records-phi')
+                    : supabaseStorageService.defaultBucket),
             uploadedAt: nowIso,
             updatedAt: nowIso,
             sharedWith: initialSharedWith,
@@ -1049,8 +1145,16 @@ exports.deleteRecord = async (req, res) => {
             !String(storageKey).includes('..') &&
             !String(storageKey).toLowerCase().startsWith('private-verification/')) {
             try {
-                await supabaseStorageService.deleteFile(storageKey);
-            } catch (_) {}
+                const targetBucket = parsedNotes.storageBucket ||
+                    (/^(xrays|documents)\//i.test(String(storageKey).trim())
+                        ? (supabaseStorageService.phiBucket || 'medical-records-phi')
+                        : supabaseStorageService.defaultBucket);
+                if (typeof supabaseStorageService.deleteFileWithFallback === 'function') {
+                    await supabaseStorageService.deleteFileWithFallback(storageKey, targetBucket, supabaseStorageService.defaultBucket);
+                } else {
+                    await supabaseStorageService.deleteFile(storageKey, targetBucket);
+                }
+            } catch (_) { }
         }
 
         await MedicalRecord.findByIdAndDelete(id);
@@ -1192,7 +1296,7 @@ exports.shareRecordsWithDoctor = async (req, res) => {
                     message: `${resolvedPatientName || 'A patient'} shared ${updatedRecords.length} health record(s) with you.`,
                     type: 'RECORD_SHARED'
                 });
-            } catch (_) {}
+            } catch (_) { }
         }
 
         res.json({
@@ -1313,22 +1417,71 @@ exports.getRecordFileAccess = async (req, res) => {
             }
         }
 
-        // Check 2: Authorized Doctor (explicitly shared or doctor-authored)
+        // Check 2: Authorized Doctor (explicitly shared, doctor-authored, or referral sender/receiver)
         if (!isAuthorized && isDoctorRole(requesterRole)) {
             const docIdSet = await buildDoctorIdentifierSet(requesterId, req.user);
             if (isDoctorAuthorizedForRecord(formatted, docIdSet)) {
                 isAuthorized = true;
             } else if (formatted.recordSource === 'doctor_issued' && formatted.dentistId && docIdSet.has(String(formatted.dentistId).toLowerCase())) {
                 isAuthorized = true;
+            } else if (formatted.referralId) {
+                try {
+                    const { Referral } = require('../models/Schemas');
+                    const refRow = await Referral.findById(String(formatted.referralId).trim()).catch(() => null);
+                    if (refRow) {
+                        const refDocCandidates = [
+                            refRow.doctor_id,
+                            refRow.assigned_doctor_id,
+                            refRow.accepted_by_doctor_id,
+                            refRow.referrer_patient_id,
+                            refRow.referrer_id
+                        ]
+                            .filter(Boolean)
+                            .map((v) => String(v).trim().toLowerCase());
+                        if (refDocCandidates.some((c) => docIdSet.has(c))) {
+                            isAuthorized = true;
+                        }
+                    }
+                } catch (_) { }
             }
         }
 
-        // Check 2b: Authorized Clinic (explicitly shared with this clinic only; strictly separate from doctor grants)
+        // Check 2b: Authorized Clinic (explicitly shared with this clinic or referral sender/receiver clinic)
         let clinicViewerIdSet = null;
         if (!isAuthorized && isClinicRole(requesterRole)) {
             clinicViewerIdSet = await buildClinicIdentifierSet(requesterId, req.user);
             if (isClinicAuthorizedForRecord(formatted, clinicViewerIdSet)) {
                 isAuthorized = true;
+            } else if (formatted.referralId) {
+                try {
+                    const { Referral, ClinicDoctor } = require('../models/Schemas');
+                    const refRow = await Referral.findById(String(formatted.referralId).trim()).catch(() => null);
+                    if (refRow) {
+                        const refClinicCandidates = [
+                            refRow.clinic_id,
+                            refRow.referring_clinic_id,
+                            refRow.referrer_patient_id
+                        ]
+                            .filter(Boolean)
+                            .map((v) => String(v).trim().toLowerCase());
+                        if (refClinicCandidates.some((c) => clinicViewerIdSet.has(c))) {
+                            isAuthorized = true;
+                        } else {
+                            const refDocIds = [refRow.doctor_id, refRow.assigned_doctor_id, refRow.accepted_by_doctor_id]
+                                .filter(Boolean)
+                                .map((v) => String(v).trim().toLowerCase());
+                            if (refDocIds.length > 0 && ClinicDoctor && typeof ClinicDoctor.getDoctorIdsForClinic === 'function') {
+                                for (const cid of clinicViewerIdSet) {
+                                    const assocDocIds = await ClinicDoctor.getDoctorIdsForClinic(cid).catch(() => []);
+                                    if ((assocDocIds || []).some((id) => refDocIds.includes(String(id || '').trim().toLowerCase()))) {
+                                        isAuthorized = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_) { }
             }
         }
 
@@ -1360,9 +1513,16 @@ exports.getRecordFileAccess = async (req, res) => {
         let signedUrl = null;
         if (formatted.storageKey) {
             try {
-                const signedRes = await supabaseStorageService.getSignedUrl(formatted.storageKey, 900);
+                const parsedRecNotes = parseRecordNotes(existing);
+                const primaryBucket = parsedRecNotes.storageBucket ||
+                    (/^(xrays|documents)\//i.test(String(formatted.storageKey).trim())
+                        ? (supabaseStorageService.phiBucket || 'medical-records-phi')
+                        : supabaseStorageService.defaultBucket);
+                const signedRes = typeof supabaseStorageService.getSignedUrlWithFallback === 'function'
+                    ? await supabaseStorageService.getSignedUrlWithFallback(formatted.storageKey, 900, primaryBucket, supabaseStorageService.defaultBucket)
+                    : await supabaseStorageService.getSignedUrl(formatted.storageKey, 900, primaryBucket);
                 signedUrl = signedRes.signedUrl;
-            } catch (_) {}
+            } catch (_) { }
         }
 
         const responseRecord = clinicViewerIdSet
@@ -1490,7 +1650,7 @@ exports.shareRecordsWithClinics = async (req, res) => {
                 if (!clinicRow && target.clinicId) {
                     clinicRow = await Clinic.findOne({ user_id: target.clinicId }).catch(() => null);
                 }
-            } catch (_) {}
+            } catch (_) { }
 
             const effectiveClinicId = String(clinicRow?.id || target.clinicId || target.clinicUserId || '').trim();
             const effectiveClinicUserId = String(clinicRow?.user_id || target.clinicUserId || '').trim();
@@ -1602,7 +1762,7 @@ exports.shareRecordsWithClinics = async (req, res) => {
                         message: `${resolvedPatientName || 'A patient'} shared ${updatedRecords.length} health record(s) with ${targetClinic.clinicName}.`,
                         type: 'RECORD_SHARED'
                     });
-                } catch (_) {}
+                } catch (_) { }
             }
         }
 
@@ -1812,7 +1972,13 @@ exports.getReferralAttachments = async (req, res) => {
             }
         } else if (isDoctorRole(requesterRole)) {
             const docIdSet = await buildDoctorIdentifierSet(requesterId, req.user);
-            const refDocCandidates = [refRow.doctor_id, refRow.accepted_by_doctor_id]
+            const refDocCandidates = [
+                refRow.doctor_id,
+                refRow.assigned_doctor_id,
+                refRow.accepted_by_doctor_id,
+                refRow.referrer_patient_id,
+                refRow.referrer_id
+            ]
                 .filter(Boolean)
                 .map((v) => String(v).trim().toLowerCase());
             if (refDocCandidates.some((c) => docIdSet.has(c))) {
@@ -1820,11 +1986,31 @@ exports.getReferralAttachments = async (req, res) => {
             }
         } else if (isClinicRole(requesterRole)) {
             const clinicIdSet = await buildClinicIdentifierSet(requesterId, req.user);
-            const refClinicCandidates = [refRow.clinic_id, refRow.referring_clinic_id]
+            const refClinicCandidates = [
+                refRow.clinic_id,
+                refRow.referring_clinic_id,
+                refRow.referrer_patient_id
+            ]
                 .filter(Boolean)
                 .map((v) => String(v).trim().toLowerCase());
             if (refClinicCandidates.some((c) => clinicIdSet.has(c))) {
                 isAuthorized = true;
+            } else {
+                try {
+                    const { ClinicDoctor } = require('../models/Schemas');
+                    const refDocIds = [refRow.doctor_id, refRow.assigned_doctor_id, refRow.accepted_by_doctor_id]
+                        .filter(Boolean)
+                        .map((v) => String(v).trim().toLowerCase());
+                    if (refDocIds.length > 0 && ClinicDoctor && typeof ClinicDoctor.getDoctorIdsForClinic === 'function') {
+                        for (const cid of clinicIdSet) {
+                            const assocDocIds = await ClinicDoctor.getDoctorIdsForClinic(cid).catch(() => []);
+                            if ((assocDocIds || []).some((id) => refDocIds.includes(String(id || '').trim().toLowerCase()))) {
+                                isAuthorized = true;
+                                break;
+                            }
+                        }
+                    }
+                } catch (_) { }
             }
         }
 

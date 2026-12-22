@@ -21,6 +21,8 @@ const { SubAdminDistrict, District } = require('../models/Schemas');
 
 const MAIN_ADMIN_ROLES = new Set([
     'admin',
+    'mainadmin',
+    'main_admin',
     'primaryadmin',
     'primary_admin',
     'superadmin',
@@ -168,7 +170,11 @@ async function fetchAllTableRows(client, tableName, { optional = false } = {}) {
         }
         const rows = [];
         for (let from = 0; ; from += pageSize) {
-            const { data, error } = await client.from(tableName).select(cols).range(from, from + pageSize - 1);
+            let pageQuery = client.from(tableName).select(cols);
+            if (typeof pageQuery.order === 'function') {
+                pageQuery = pageQuery.order('id', { ascending: true });
+            }
+            const { data, error } = await pageQuery.range(from, from + pageSize - 1);
             if (error) return { data: null, error };
             const batch = Array.isArray(data) ? data : [];
             rows.push(...batch);
@@ -262,7 +268,44 @@ function computeAdminDashboardMetrics({
         : allPatients;
     const visiblePatientIds = new Set(visiblePatients.map((p) => String(p.id).trim()));
 
-    // 2. Doctors & Status Breakdown (canonical unique dentists table + unlinked doctor users; excludes clinic-only accounts & soft-deleted records)
+    const clinicById = new Map();
+    for (const c of (clinics || [])) {
+        if (c && c.id) clinicById.set(normalizeText(c.id), c);
+    }
+
+    const resolveEntityLocation = (row, linkedUser = null, linkedClinic = null) => {
+        const userLoc = linkedUser ? resolveUserLocation(linkedUser) : {};
+        const clinicRowLoc = linkedClinic
+            ? {
+                districtId: linkedClinic.district_id || linkedClinic.districtId || '',
+                district: linkedClinic.district || linkedClinic.district_name || '',
+                city: linkedClinic.city || '',
+                state: linkedClinic.state || '',
+                pincode: linkedClinic.pincode || '',
+            }
+            : {};
+        const rawDistrictId = row?.district_id || row?.districtId || userLoc.districtId || clinicRowLoc.districtId || '';
+        const rawDistrict = row?.district || row?.district_name || userLoc.district || clinicRowLoc.district || '';
+        const city = row?.city || userLoc.city || clinicRowLoc.city || '';
+        const state = row?.state || userLoc.state || clinicRowLoc.state || '';
+        const pincode = row?.pincode || userLoc.pincode || clinicRowLoc.pincode || '';
+        const resolved = District.resolveDistrictFromLocation({
+            districtId: rawDistrictId,
+            district: rawDistrict,
+            city,
+            state,
+            pincode,
+        });
+        return {
+            districtId: rawDistrictId || resolved?.districtId || '',
+            district: rawDistrict || resolved?.district || resolved?.districtName || '',
+            city,
+            state,
+            pincode,
+        };
+    };
+
+    // 2. Doctors & Status Breakdown (canonical unique dentists table + unlinked doctor users; excludes clinic-only accounts & soft-deleted records; district-scoped for Sub-Admins)
     const seenDentistIds = new Set();
     const seenDentistUserIds = new Set();
     const activeDentists = [];
@@ -275,17 +318,23 @@ function computeAdminDashboardMetrics({
         if (linkedUser && isClinicOnlyRole(linkedUser.role)) continue;
         if (dId && seenDentistIds.has(dId)) continue;
         if (uid && seenDentistUserIds.has(uid)) continue;
+        if (isSubAdmin) {
+            const linkedClinic = d.clinic_id ? clinicById.get(normalizeText(d.clinic_id)) : null;
+            if (!canAccessLocation(resolveEntityLocation(d, linkedUser, linkedClinic))) continue;
+        }
         if (dId) seenDentistIds.add(dId);
         if (uid) seenDentistUserIds.add(uid);
         activeDentists.push(d);
     }
     const linkedDoctorUserIds = new Set(
-        activeDentists.map((d) => normalizeText(d.user_id)).filter(Boolean)
+        (dentists || []).filter((d) => d && !isRecordDeleted(d)).map((d) => normalizeText(d.user_id)).filter(Boolean)
     );
     const unlinkedDoctorUsers = activeUsers.filter((u) => {
         const r = normalizeText(u.role).toLowerCase();
         if (r !== 'doctor' && r !== 'dentist') return false;
-        return !linkedDoctorUserIds.has(normalizeText(u.id));
+        if (linkedDoctorUserIds.has(normalizeText(u.id))) return false;
+        if (isSubAdmin && !canAccessLocation(resolveUserLocation(u))) return false;
+        return true;
     });
 
     const totalDoctors = activeDentists.length + unlinkedDoctorUsers.length;
@@ -340,11 +389,15 @@ function computeAdminDashboardMetrics({
         availableDoctors++;
     }
 
-    // 3. Clinics (all non-deleted clinics for Admin/Sub-Admin, including pending verification)
+    // 3. Clinics (all non-deleted clinics for Main Admin; district-scoped for Sub-Admin)
     const activeClinics = (clinics || []).filter((c) => {
         if (!c || isRecordDeleted(c)) return false;
         const uid = normalizeText(c.user_id);
         if (uid && deletedUserIds.has(uid)) return false;
+        if (isSubAdmin) {
+            const linkedUser = uid ? userById.get(uid) : null;
+            return canAccessLocation(resolveEntityLocation(c, linkedUser, null));
+        }
         return true;
     });
     const totalClinics = activeClinics.length;
@@ -382,10 +435,10 @@ function computeAdminDashboardMetrics({
         if (refPatientId && visiblePatientIds.has(refPatientId)) return true;
         const loc = {
             districtId: r.patient_district_id || r.district_id || '',
-            district: r.patient_district || r.district || '',
-            city: r.patient_city || r.city || '',
-            state: r.patient_state || r.state || '',
-            pincode: r.patient_pincode || r.pincode || '',
+            district: r.referred_patient_district || r.patient_district || r.district || '',
+            city: r.referred_patient_city || r.patient_city || r.city || '',
+            state: r.referred_patient_state || r.patient_state || r.state || '',
+            pincode: r.referred_patient_pincode || r.patient_pincode || r.pincode || '',
         };
         return canAccessLocation(loc);
     });
@@ -419,7 +472,17 @@ function computeAdminDashboardMetrics({
 
     // 8. Supporting governance counts
     const activeDistricts = (districts || []).filter((d) => d && !isRecordDeleted(d));
-    const activeAssignments = (assignments || []).filter((h) => h && !isRecordDeleted(h));
+    const activeAssignments = (assignments || []).filter((h) => {
+        if (!h || isRecordDeleted(h)) return false;
+        if (!isSubAdmin) return true;
+        const pid = normalizeText(h.patient_id || h.patientId);
+        if (pid && visiblePatientIds.has(pid)) return true;
+        const loc = {
+            districtId: h.district_id || h.districtId || '',
+            district: h.district_name || h.district || '',
+        };
+        return canAccessLocation(loc);
+    });
 
     return {
         patients: visiblePatients.length,

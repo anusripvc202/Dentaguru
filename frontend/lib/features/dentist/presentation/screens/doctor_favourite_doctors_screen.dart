@@ -47,10 +47,13 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
   void initState() {
     super.initState();
     _patientService.addListener(_onServiceUpdated);
-    _patientService.syncDoctorFavouriteDoctorsFromApi();
-    if (_patientService.allDoctors.isEmpty) {
-      _patientService.syncDoctorsFromApi();
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _patientService.syncDoctorFavouriteDoctorsFromApi();
+      if (_patientService.allDoctors.isEmpty) {
+        _patientService.syncDoctorsFromApi();
+      }
+    });
   }
 
   @override
@@ -188,9 +191,16 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
           doc.city.trim().toLowerCase() != _selectedCity.toLowerCase()) {
         return false;
       }
-      if (_selectedClinic != 'All' &&
-          doc.clinicName.trim().toLowerCase() != _selectedClinic.toLowerCase()) {
-        return false;
+      if (_selectedClinic != 'All') {
+        final targetClinicLower = _selectedClinic.toLowerCase();
+        final assocMatch = doc.associatedClinics.any(
+          (ac) => (ac['clinicName'] ?? '').trim().toLowerCase() == targetClinicLower,
+        );
+        final primaryMatch =
+            doc.clinicName.trim().toLowerCase() == targetClinicLower;
+        if (!assocMatch && !primaryMatch) {
+          return false;
+        }
       }
       if (_selectedConsultationMode == 'Online' && !doc.onlineConsultationEnabled) {
         return false;
@@ -218,7 +228,14 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
 
     final specialtyOptions = _uniqueSortedOptions(sourceList.map((d) => d.specialty));
     final cityOptions = _uniqueSortedOptions(sourceList.map((d) => d.city));
-    final clinicOptions = _uniqueSortedOptions(sourceList.map((d) => d.clinicName));
+    final clinicOptions = _uniqueSortedOptions(
+      sourceList.expand((d) => [
+        if (d.clinicName.trim().isNotEmpty) d.clinicName.trim(),
+        ...d.associatedClinics
+            .map((ac) => (ac['clinicName'] ?? '').trim())
+            .where((n) => n.isNotEmpty),
+      ]),
+    );
 
     // Reset stale dropdown selection if an option disappeared after switching tabs or removing a doctor
     if (!specialtyOptions.contains(_selectedSpecialty)) _selectedSpecialty = 'All';
@@ -944,6 +961,11 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
             final assocClinics = doc.resolveAssociatedClinicContacts(_patientService.allClinics);
             if (assocClinics.isEmpty) {
               return <Widget>[
+                _buildInfoRow(
+                  icon: Icons.local_hospital_outlined,
+                  text: 'Clinic information not available',
+                  color: const Color(0xFF64748B),
+                ),
                 if (locationLabel.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   _buildInfoRow(
@@ -974,8 +996,8 @@ class _DoctorFavouriteDoctorsScreenState extends State<DoctorFavouriteDoctorsScr
                 rows.add(
                   _buildInfoRow(
                     icon: Icons.local_hospital_outlined,
-                    text: cName,
-                    color: const Color(0xFF334155),
+                    text: 'Clinic: $cName',
+                    color: const Color(0xFF475569),
                     fontWeight: FontWeight.w600,
                   ),
                 );

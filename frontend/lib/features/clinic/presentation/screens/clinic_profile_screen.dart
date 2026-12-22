@@ -13,7 +13,6 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/denta_guru_logo.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
-import '../../../patient/presentation/widgets/referred_patients_sheet.dart';
 import '../../../patient/presentation/widgets/share_app_section.dart';
 import '../widgets/clinic_refer_patient_sheet.dart';
 import '../widgets/gs_health_clinic_views.dart';
@@ -334,7 +333,7 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
     _problemService.addListener(_onServiceChanged);
     _problemService.syncClinicsFromApi();
     _problemService.syncDoctorsFromApi();
-    _problemService.syncAdminReferralsFromApi();
+    _problemService.syncClinicReferralsFromApi();
   }
 
   @override
@@ -1188,7 +1187,11 @@ class _ClinicProfileScreenState extends State<ClinicProfileScreen> {
       context: context,
       clinicName: clinicName.isNotEmpty ? clinicName : 'Clinic Facility',
       referrals: referrals,
-      onOpenReferralDirectory: () => ReferredPatientsSheet.show(context),
+      onOpenReferralDirectory: () {
+        if (mounted) {
+          context.go('/clinic?tab=1');
+        }
+      },
     );
   }
 

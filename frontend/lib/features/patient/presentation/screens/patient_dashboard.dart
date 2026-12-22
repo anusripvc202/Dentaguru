@@ -21,6 +21,7 @@ import '../../../../core/services/session_service.dart';
 import '../../../../core/services/firebase_service.dart';
 import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/utils/prescription_pdf_generator.dart';
+import '../../../../core/utils/patient_registration_guard.dart';
 import '../../../../core/models/specialty_clinical_config.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 import '../widgets/referred_patients_sheet.dart';
@@ -38,7 +39,6 @@ import 'my_favourite_doctors_screen.dart';
 import 'refer_a_friend_screen.dart';
 import 'talk_to_dentist_now_screen.dart';
 import 'ai_triage_screen.dart';
-import 'patient_profile_completion_screen.dart';
 
 class PatientDashboardScreen extends StatefulWidget {
   final int initialTabIndex;
@@ -46,6 +46,8 @@ class PatientDashboardScreen extends StatefulWidget {
   final String? initialBookingDate;
   final String? initialBookingSlot;
   final String? initialBookingMode;
+  final String? initialOpenSection;
+  final String? initialNotificationId;
 
   @visibleForTesting
   static Future<Uint8List?> Function()? debugPickProfileImageOverride;
@@ -57,6 +59,8 @@ class PatientDashboardScreen extends StatefulWidget {
     this.initialBookingDate,
     this.initialBookingSlot,
     this.initialBookingMode,
+    this.initialOpenSection,
+    this.initialNotificationId,
   });
 
   @override
@@ -66,6 +70,7 @@ class PatientDashboardScreen extends StatefulWidget {
 class _PatientDashboardScreenState extends State<PatientDashboardScreen> with TickerProviderStateMixin, WidgetsBindingObserver {
   int _currentIndex = 0;
   bool _handledBookingDeepLink = false;
+  int _lastHandledNotificationTapSeq = 0;
   final PatientProblemService _patientService = PatientProblemService();
   RealtimeChannel? _realtimeChannel;
   Timer? _realtimeDebounceTimer;
@@ -85,10 +90,36 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     SessionService().remoteRevocationMessage.addListener(_onRemoteSessionRevoked);
-    _currentIndex = widget.initialTabIndex.clamp(0, 4);
+    final requestedTab = widget.initialTabIndex.clamp(0, 4);
+    final activeSess = SessionService().currentSession;
+    final activeSessUid = (activeSess?.canonicalUserId.trim().isNotEmpty == true
+        ? activeSess!.canonicalUserId.trim()
+        : (activeSess?.userId.trim() ?? ''));
+    final currentVerifiedStatus =
+        activeSessUid.isNotEmpty &&
+                _patientService.patientRegistrationUserId == activeSessUid
+            ? _patientService.patientRegistrationStatus
+            : null;
+    final canOpenRequestedTab = requestedTab == 0 ||
+        requestedTab == 4 ||
+        PatientRegistrationGuard.isRegisteredPatient(
+          patient: _patientService.currentPatient,
+          session: activeSess,
+          hasOperationalHistory: _hasOperationalPatientHistory,
+          hasFavouriteHistory: _hasFavouritePatientHistory,
+          verifiedStatus: currentVerifiedStatus,
+        );
+    _currentIndex = canOpenRequestedTab ? requestedTab : 0;
     _patientService.addListener(_onServiceUpdate);
     unawaited(_initializePatientNotificationsAndRealtime());
-    unawaited(_patientService.syncCurrentPatientProfileFromApi());
+    // Single-flight profile verification (joins any already in-flight OTP login check)
+    if (activeSess != null &&
+        activeSess.role.trim().toLowerCase() == 'patient' &&
+        (_patientService.patientRegistrationUserId != activeSessUid ||
+            _patientService.patientRegistrationStatus ==
+                PatientRegistrationStatus.loading)) {
+      unawaited(_patientService.syncCurrentPatientProfileFromApi());
+    }
 
     // Automatically restore the logged-in patient's preferred communication language
     final sess = SessionService().currentSession;
@@ -111,9 +142,27 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (!canOpenRequestedTab) {
+        final l10n = PatientLocaleService();
+        final String serviceName = requestedTab == 1
+            ? l10n.t('find_doctors')
+            : (requestedTab == 2 ? l10n.t('my_visits') : l10n.t('health_locker'));
+        _guardServiceAccess(
+          context,
+          serviceTitle: serviceName,
+          allowWithExistingHistory: true,
+          onAllowed: () {
+            if (mounted) setState(() => _currentIndex = requestedTab);
+          },
+        );
+        return;
+      }
       if (FirebaseService.consumePendingNotificationNavigation()) return;
+      _applyPatientOpenSection(widget.initialOpenSection);
       _maybeOpenDeepLinkedBooking();
     });
+
+    FirebaseService.notificationTapEvents.addListener(_onNotificationTapEvent);
 
     _entryController = AnimationController(
       vsync: this,
@@ -345,6 +394,10 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       await _subscribePatientRealtime(userIdOverride: uid);
     }
     if (mounted) {
+      if (_patientService.patientRegistrationStatus !=
+          PatientRegistrationStatus.registered) {
+        unawaited(_patientService.syncCurrentPatientProfileFromApi());
+      }
       unawaited(_patientService.syncAppointmentsFromApi());
       unawaited(_patientService.syncProblemRequestsFromApi());
     }
@@ -380,8 +433,114 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     }
     _entryController.dispose();
     _pulseController.dispose();
+    FirebaseService.notificationTapEvents.removeListener(_onNotificationTapEvent);
     _patientService.removeListener(_onServiceUpdate);
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant PatientDashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTabIndex != oldWidget.initialTabIndex) {
+      final nextTab = widget.initialTabIndex.clamp(0, 4);
+      _navigateToTabFromNotification(nextTab);
+    }
+    if (widget.openBookingDoctorId != oldWidget.openBookingDoctorId &&
+        (widget.openBookingDoctorId ?? '').trim().isNotEmpty) {
+      _handledBookingDeepLink = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _maybeOpenDeepLinkedBooking();
+      });
+    }
+    if (widget.initialOpenSection != oldWidget.initialOpenSection ||
+        widget.initialNotificationId != oldWidget.initialNotificationId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyPatientOpenSection(widget.initialOpenSection);
+      });
+    }
+  }
+
+  void _onNotificationTapEvent() {
+    final ev = FirebaseService.notificationTapEvents.value;
+    if (!mounted || ev == null) return;
+    final seq = (ev['_tapSeq'] as int?) ?? 0;
+    if (seq <= _lastHandledNotificationTapSeq) return;
+    final targetRoute = (ev['_targetRoute'] ?? '').toString();
+    if (!targetRoute.startsWith('/patient')) return;
+    _lastHandledNotificationTapSeq = seq;
+    final uri = Uri.tryParse(targetRoute);
+    if (uri == null) return;
+    final nextTab = int.tryParse(uri.queryParameters['tab'] ?? '') ?? 0;
+    final section = uri.queryParameters['openSection'];
+    _navigateToTabFromNotification(nextTab.clamp(0, 4));
+    if (section != null && section.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyPatientOpenSection(section);
+      });
+    }
+  }
+
+  void _navigateToTabFromNotification(int nextTab) {
+    if (nextTab == 0 || nextTab == 4) {
+      if (mounted && _currentIndex != nextTab) {
+        setState(() => _currentIndex = nextTab);
+      }
+      return;
+    }
+    final l10n = PatientLocaleService();
+    final String serviceName = nextTab == 1
+        ? l10n.t('find_doctors')
+        : (nextTab == 2 ? l10n.t('my_visits') : l10n.t('health_locker'));
+    _guardServiceAccess(
+      context,
+      serviceTitle: serviceName,
+      allowWithExistingHistory: true,
+      onAllowed: () {
+        if (!mounted) return;
+        setState(() => _currentIndex = nextTab);
+        if (nextTab == 2) {
+          _patientService.syncAppointmentsFromApi();
+          _patientService.syncReferralsFromApi();
+        } else if (nextTab == 3) {
+          _patientService.syncMedicalRecordsFromApi();
+        }
+      },
+    );
+  }
+
+  String? _lastAppliedOpenSection;
+  DateTime? _lastAppliedOpenSectionAt;
+
+  void _applyPatientOpenSection(String? rawSection) {
+    final section = (rawSection ?? '').trim().toLowerCase();
+    if (section.isEmpty || !mounted) return;
+    final now = DateTime.now();
+    if (_lastAppliedOpenSection == section &&
+        _lastAppliedOpenSectionAt != null &&
+        now.difference(_lastAppliedOpenSectionAt!) < const Duration(milliseconds: 1500)) {
+      return;
+    }
+    _lastAppliedOpenSection = section;
+    _lastAppliedOpenSectionAt = now;
+    if (section == 'referrals') {
+      _guardServiceAccess(
+        context,
+        serviceTitle: PatientLocaleService().t('my_referrals'),
+        allowWithExistingHistory: true,
+        onAllowed: () {
+          if (mounted) ReferredPatientsSheet.show(context);
+        },
+      );
+    } else if (section == 'notifications') {
+      _guardServiceAccess(
+        context,
+        serviceTitle: PatientLocaleService().t('notifications'),
+        allowWithExistingHistory: true,
+        onAllowed: () {
+          if (mounted) _showNotificationsModal(context, 'Patient');
+        },
+      );
+    }
   }
 
   void _onServiceUpdate() {
@@ -405,14 +564,22 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     final parsedDate = (widget.initialBookingDate != null && widget.initialBookingDate!.trim().isNotEmpty)
         ? DateTime.tryParse(widget.initialBookingDate!.trim())
         : null;
-    BookVisitFlowDialog.show(
+    _guardServiceAccess(
       context,
-      preselectedDoctor: matchedDoc,
-      initialConsultationMode: (widget.initialBookingMode ?? 'In-Person').trim().isNotEmpty
-          ? widget.initialBookingMode!.trim()
-          : 'In-Person',
-      initialDate: parsedDate,
-      initialTimeSlot: widget.initialBookingSlot,
+      serviceTitle: 'Book a Visit',
+      allowWithExistingHistory: true,
+      onAllowed: () {
+        if (!mounted) return;
+        BookVisitFlowDialog.show(
+          context,
+          preselectedDoctor: matchedDoc,
+          initialConsultationMode: (widget.initialBookingMode ?? 'In-Person').trim().isNotEmpty
+              ? widget.initialBookingMode!.trim()
+              : 'In-Person',
+          initialDate: parsedDate,
+          initialTimeSlot: widget.initialBookingSlot,
+        );
+      },
     );
   }
 
@@ -498,43 +665,37 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     return '';
   }
 
-  bool get _hasExistingPatientHistory {
-    return _getPatientRequests().isNotEmpty ||
-        _patientService.medicalRecords.isNotEmpty ||
-        _patientService.myCreatedPatientReferrals.isNotEmpty ||
-        _patientService.receivedForMePatientReferrals.isNotEmpty ||
-        _patientService.myDoctors.isNotEmpty ||
+  bool get _hasOperationalPatientHistory {
+    return _patientService.hasOwnOperationalPatientHistory();
+  }
+
+  bool get _hasFavouritePatientHistory {
+    return _patientService.myDoctors.isNotEmpty ||
         _patientService.myFavouriteClinics.isNotEmpty;
   }
 
-  /// Ensures Patients complete required profile fields (image, pincode, age, gender)
-  /// before opening any service or service-related action, then continues to the selected service.
-  /// Existing patients who already have historical records can open history tabs
-  /// (My Visits, Health Locker, Referrals) and Book Consultation immediately without
-  /// being redirected to the profile completion form.
+  /// Ensures unregistered / new OTP patients complete the Patient Registration
+  /// form before opening any protected Patient Dashboard feature, then continues
+  /// automatically to the selected feature.
+  /// Already-registered patients (including legacy accounts with operational
+  /// history or real profile details) proceed immediately without re-registering.
   Future<void> _guardServiceAccess(
     BuildContext context, {
     required String serviceTitle,
     required VoidCallback onAllowed,
     bool allowWithExistingHistory = false,
   }) async {
-    if (_patientService.currentPatient.isProfileComplete ||
-        (allowWithExistingHistory && _hasExistingPatientHistory)) {
-      onAllowed();
-      return;
-    }
-    final completed = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => PatientProfileCompletionScreen(
-          serviceTitle: serviceTitle,
-        ),
-      ),
+    await PatientRegistrationGuard.guardAction(
+      context,
+      patientService: _patientService,
+      serviceTitle: serviceTitle,
+      hasOperationalHistoryOverride: _hasOperationalPatientHistory,
+      hasFavouriteHistoryOverride: _hasFavouritePatientHistory,
+      onAfterCompleted: () {
+        if (mounted) setState(() {});
+      },
+      onAllowed: onAllowed,
     );
-    if (!mounted || completed != true) return;
-    if (_patientService.currentPatient.isProfileComplete) {
-      setState(() {});
-      onAllowed();
-    }
   }
 
   void _openBookVisitFlow(BuildContext context, {DoctorModel? preselectedDoctor}) {
@@ -1222,7 +1383,12 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                             IconButton(
                               key: const Key('patient_notifications_bell_button'),
                               icon: const Icon(Icons.notifications_none_rounded, color: AppTheme.textDark, size: 24),
-                              onPressed: () => _showNotificationsModal(context, 'Patient'),
+                              onPressed: () => _guardServiceAccess(
+                                context,
+                                serviceTitle: l10n.t('notifications'),
+                                allowWithExistingHistory: true,
+                                onAllowed: () => _showNotificationsModal(context, 'Patient'),
+                              ),
                               tooltip: l10n.t('notifications'),
                               visualDensity: VisualDensity.compact,
                             ),
@@ -1625,15 +1791,24 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   String _selectedHomeConsultationMode = 'Online';
 
   void _openConsultationModeDoctors(String mode) {
-    setState(() {
-      _selectedHomeConsultationMode = mode;
-    });
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => FindDoctorsScreen(
-          initialConsultationMode: mode,
-        ),
-      ),
+    final l10n = PatientLocaleService();
+    _guardServiceAccess(
+      context,
+      serviceTitle: l10n.t('find_doctors'),
+      allowWithExistingHistory: true,
+      onAllowed: () {
+        if (!mounted) return;
+        setState(() {
+          _selectedHomeConsultationMode = mode;
+        });
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => FindDoctorsScreen(
+              initialConsultationMode: mode,
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -2303,10 +2478,17 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       child: InkWell(
         key: const Key('home_my_favourite_clinics_option'),
         onTap: () {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => const MyFavouriteClinicsScreen(),
-            ),
+          _guardServiceAccess(
+            context,
+            serviceTitle: l10n.t('my_favourite_clinics'),
+            allowWithExistingHistory: true,
+            onAllowed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const MyFavouriteClinicsScreen(),
+                ),
+              );
+            },
           );
         },
         borderRadius: BorderRadius.circular(20),
@@ -2412,15 +2594,22 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       child: InkWell(
         key: const Key('home_my_favourite_doctors_option'),
         onTap: () {
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => MyFavouriteDoctorsScreen(
-                onBookVisit: (pageCtx, doc) =>
-                    _openBookVisitFlow(pageCtx, preselectedDoctor: doc),
-                onReferFriend: (pageCtx, doc) =>
-                    _openReferFriendForDoctor(pageCtx, doc),
-              ),
-            ),
+          _guardServiceAccess(
+            context,
+            serviceTitle: l10n.t('my_favourite_doctors'),
+            allowWithExistingHistory: true,
+            onAllowed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => MyFavouriteDoctorsScreen(
+                    onBookVisit: (pageCtx, doc) =>
+                        _openBookVisitFlow(pageCtx, preselectedDoctor: doc),
+                    onReferFriend: (pageCtx, doc) =>
+                        _openReferFriendForDoctor(pageCtx, doc),
+                  ),
+                ),
+              );
+            },
           );
         },
         borderRadius: BorderRadius.circular(20),
@@ -2946,7 +3135,12 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       InkWell(
                         key: Key('patient_delete_referral_btn_${ref.id}'),
                         borderRadius: BorderRadius.circular(8),
-                        onTap: () => _confirmDeletePatientReferral(ref),
+                        onTap: () => _guardServiceAccess(
+                          context,
+                          serviceTitle: PatientLocaleService().t('my_referrals'),
+                          allowWithExistingHistory: true,
+                          onAllowed: () => _confirmDeletePatientReferral(ref),
+                        ),
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                           decoration: BoxDecoration(
@@ -6553,12 +6747,19 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     Map<String, dynamic>? existingRecord,
     HealthLockerUploadSection initialSection = HealthLockerUploadSection.medicalReports,
   }) {
-    HealthLockerUploadSheet.show(
+    _guardServiceAccess(
       context,
-      initialSection: initialSection,
-      existingRecord: existingRecord,
-      onSuccess: () {
-        if (mounted) setState(() {});
+      serviceTitle: PatientLocaleService().t('health_locker'),
+      allowWithExistingHistory: true,
+      onAllowed: () {
+        HealthLockerUploadSheet.show(
+          context,
+          initialSection: initialSection,
+          existingRecord: existingRecord,
+          onSuccess: () {
+            if (mounted) setState(() {});
+          },
+        );
       },
     );
   }
@@ -8127,10 +8328,26 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         } else if ((accessRes['signedUrl'] ?? '').toString().isNotEmpty) {
           final uri = Uri.tryParse(accessRes['signedUrl'].toString());
           if (uri != null) {
-            await launchUrl(uri, mode: LaunchMode.externalApplication);
+            final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+            if (!context.mounted) return;
+            if (!launched) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Unable to open file download link on this device.'),
+                  backgroundColor: Color(0xFFFE3434),
+                ),
+              );
+            }
             return;
           }
         }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('No downloadable file is attached to "$title".'),
+            backgroundColor: const Color(0xFFFE3434),
+          ),
+        );
+        return;
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -8144,8 +8361,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Downloaded "$title" to device.'),
-        backgroundColor: const Color(0xFF012A58),
+        content: Text('No downloadable file attachment is available for "$title".'),
+        backgroundColor: const Color(0xFF64748B),
       ),
     );
   }
@@ -10154,11 +10371,14 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                       TextField(
                         key: const Key('edit_profile_phone_field'),
                         controller: phoneCtrl,
+                        readOnly: true,
+                        enabled: false,
                         keyboardType: TextInputType.phone,
                         decoration: InputDecoration(
                           labelText: '${l10n.t('phone_number')} *',
+                          helperText: 'Verified login mobile number',
                           filled: true,
-                          fillColor: const Color(0xFFF8FAFC),
+                          fillColor: const Color(0xFFF1F5F9),
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
@@ -10651,7 +10871,19 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     );
 
     if (confirmed != true || !mounted) return;
-    await _patientService.deleteCurrentPatientAccount();
+    final deleteRes = await _patientService.deleteCurrentPatientAccount();
+    if (!mounted || !context.mounted) return;
+    if (deleteRes['success'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            (deleteRes['message'] ?? 'Unable to delete account right now. Please try again.').toString(),
+          ),
+          backgroundColor: AppTheme.gsRed,
+        ),
+      );
+      return;
+    }
     await SessionService().clearSession();
     if (!mounted || !context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(

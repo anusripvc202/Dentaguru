@@ -164,7 +164,7 @@ class _AdminWebCoordinatorShellScreenState
     try {
       await Future.wait([
         _service.syncProblemRequestsFromApi(),
-        _service.syncNotificationsFromApi(role: 'Admin'),
+        _service.syncNotificationsFromApi(role: 'Sub-Admin'),
         _refreshOverviewAppointmentsQuietly(),
       ]);
     } finally {
@@ -189,9 +189,6 @@ class _AdminWebCoordinatorShellScreenState
 
   Future<void> _initRealtime() async {
     if (_realtimeChannel != null) return;
-    try {
-      await SessionService().bindRealtimeSession();
-    } catch (_) {}
     if (!mounted || _realtimeChannel != null) return;
     try {
       _realtimeChannel = Supabase.instance.client
@@ -210,7 +207,7 @@ class _AdminWebCoordinatorShellScreenState
             schema: 'public',
             table: 'notifications',
             callback: (_) {
-              if (mounted) _service.syncNotificationsFromApi(role: 'Admin');
+              if (mounted) _service.syncNotificationsFromApi(role: 'Sub-Admin');
             },
           )
           .subscribe((status, err) {
@@ -389,8 +386,6 @@ class _AdminWebCoordinatorShellScreenState
   bool get _canDentistView =>
       _service.hasPermission(AppPermissions.dentistView) ||
       _service.hasPermission(AppPermissions.clinicView);
-  bool get _canDentistManage =>
-      _service.hasPermission(AppPermissions.dentistManage);
   bool get _canAppointmentView =>
       _service.hasPermission(AppPermissions.appointmentView);
   bool get _canReportView =>
@@ -403,13 +398,8 @@ class _AdminWebCoordinatorShellScreenState
       _canAppointmentView ||
       _canReportView;
 
-  List<AppNotificationModel> get _coordinatorNotifications => _service
-      .appNotifications
-      .where((n) =>
-          n.recipientRole == 'Sub-Admin' ||
-          n.recipientRole == 'Admin' ||
-          n.recipientId == 'ALL_ADMINS')
-      .toList();
+  List<AppNotificationModel> get _coordinatorNotifications =>
+      _service.getNotificationsForRole('Sub-Admin');
 
   String get _districtSummary {
     final districts = _service.subAdminDistricts;
@@ -467,6 +457,9 @@ class _AdminWebCoordinatorShellScreenState
     if (section == _CoordinatorSection.reports && !_canReportView) {
       _showRestrictedMessage('reports');
       return;
+    }
+    if (section == _CoordinatorSection.notifications) {
+      _service.syncNotificationsFromApi(role: 'Sub-Admin');
     }
     setState(() => _activeSection = section);
   }
@@ -1472,6 +1465,17 @@ class _AdminWebCoordinatorShellScreenState
       onOpenDoctors: () => _selectSection(_CoordinatorSection.doctors),
       onOpenNotifications: () =>
           _selectSection(_CoordinatorSection.notifications),
+      onMarkNotificationRead: (id) async {
+        final ok = await _service.markNotificationRead(id);
+        if (!mounted || ok) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not mark notification as read. Please retry.'),
+            backgroundColor: AppTheme.gsRed,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      },
       onMarkAllNotificationsRead: () =>
           _service.markAllNotificationsRead('Sub-Admin'),
     );
@@ -2052,15 +2056,6 @@ class _AdminWebCoordinatorShellScreenState
                           ),
                         ],
                       ),
-                      if (_canDentistManage) ...[
-                        const SizedBox(width: 6),
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline_rounded,
-                              color: AppTheme.gsRed, size: 20),
-                          tooltip: 'Delete Doctor',
-                          onPressed: () => _confirmDeleteDoctor(d),
-                        ),
-                      ],
                     ],
                   ),
                 );
@@ -2146,45 +2141,6 @@ class _AdminWebCoordinatorShellScreenState
                 );
               },
             ),
-        ],
-      ),
-    );
-  }
-
-  void _confirmDeleteDoctor(DoctorModel d) {
-    showDialog<void>(
-      context: context,
-      builder: (dialogCtx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        title: Text('Delete ${d.name}?',
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-        content: Text(
-            'Are you sure you want to delete ${d.name} (${d.specialty}) from the platform?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.gsRed,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () async {
-              Navigator.of(dialogCtx).pop();
-              await _service.deleteDoctor(d.id);
-              if (mounted) {
-                setState(() {});
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('${d.name} deleted successfully.'),
-                    backgroundColor: AppTheme.gsRed,
-                  ),
-                );
-              }
-            },
-            child: const Text('Delete Doctor'),
-          ),
         ],
       ),
     );
@@ -2648,7 +2604,20 @@ class _AdminWebCoordinatorShellScreenState
                 itemBuilder: (_, i) {
                   final n = notifications[i];
                   return ListTile(
+                    key: Key('coordinator_web_notification_item_${n.id}'),
                     contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                    onTap: () async {
+                      if (n.isRead) return;
+                      final ok = await _service.markNotificationRead(n.id);
+                      if (!mounted || ok) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Could not mark notification as read. Please retry.'),
+                          backgroundColor: AppTheme.gsRed,
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
                     leading: Container(
                       width: 36,
                       height: 36,
@@ -3495,12 +3464,13 @@ class _AdminWebCoordinatorShellScreenState
       return;
     }
 
+    final scopedPatients = _service.getPatientsForCurrentRole();
     final eligibleAllDoctors =
-        _service.allDoctors.where(_isDoctorEligibleForAssignment).toList();
+        _service.getDentistsForCurrentRole().where(_isDoctorEligibleForAssignment).toList();
     DoctorModel? selectedDoctor =
         eligibleAllDoctors.isNotEmpty ? eligibleAllDoctors.first : null;
     String searchKeyword = '';
-    String pincodeFilter = req.getDisplayPincode(_service.allPatients);
+    String pincodeFilter = req.getDisplayPincode(scopedPatients);
     final pincodeCtrl = TextEditingController(text: pincodeFilter);
     final notesCtrl = TextEditingController(
         text: 'Assigned for specialized medical evaluation.');
@@ -3525,8 +3495,8 @@ class _AdminWebCoordinatorShellScreenState
                   (pincodeFilter.isEmpty || matchesPincode);
             }).toList();
 
-            final displayCity = req.getDisplayCity(_service.allPatients);
-            final displayPincode = req.getDisplayPincode(_service.allPatients);
+            final displayCity = req.getDisplayCity(scopedPatients);
+            final displayPincode = req.getDisplayPincode(scopedPatients);
             final isSelectedDocUnavailable =
                 selectedDoctor != null && !selectedDoctor!.isAvailable;
 

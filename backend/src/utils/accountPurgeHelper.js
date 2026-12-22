@@ -192,39 +192,58 @@ async function purgeAccountCompletely(supabaseAdmin, target = {}) {
         await safeDeleteWhere(supabaseAdmin, 'appointments', 'dentist_id', allIds);
         await safeDeleteWhere(supabaseAdmin, 'appointments', 'clinic_id', Array.from(clinicIds));
 
-        // 7. Delete medical records & shares
-        await safeDeleteWhere(supabaseAdmin, 'medical_record_shares', 'patient_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'medical_record_shares', 'doctor_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'medical_record_shares', 'dentist_id', allIds);
+        // 7. Delete medical records
         await safeDeleteWhere(supabaseAdmin, 'medical_records', 'patient_id', allIds);
         await safeDeleteWhere(supabaseAdmin, 'medical_records', 'dentist_id', allIds);
 
-        // 8. Delete chat messages
+        // 8. Delete chat attachments FIRST (chat_attachments.uploaded_by has ON DELETE RESTRICT FK to users(id))
+        try {
+            const cleanUserIds = Array.from(userIds).filter(Boolean);
+            if (cleanUserIds.length > 0) {
+                const { data: attRows } = await supabaseAdmin
+                    .from('chat_attachments')
+                    .select('id, storage_path')
+                    .in('uploaded_by', cleanUserIds);
+                if (Array.isArray(attRows) && attRows.length > 0) {
+                    const paths = attRows.map(r => r?.storage_path).filter(Boolean);
+                    if (paths.length > 0 && supabaseAdmin.storage?.from) {
+                        await supabaseAdmin.storage.from('chat-attachments').remove(paths).catch(() => { });
+                    }
+                }
+            }
+        } catch (_) { }
+        await safeDeleteWhere(supabaseAdmin, 'chat_attachments', 'uploaded_by', Array.from(userIds));
+
+        // 8b. Delete chat messages & notification reads
         await safeDeleteWhere(supabaseAdmin, 'chat_messages', 'sender_id', allIds);
         await safeDeleteWhere(supabaseAdmin, 'chat_messages', 'receiver_id', allIds);
+        await safeDeleteWhere(supabaseAdmin, 'notification_reads', 'user_id', Array.from(userIds));
+        await safeDeleteWhere(supabaseAdmin, 'user_device_sessions', 'user_id', Array.from(userIds));
 
-        // 9. Delete favourites & association junction rows
+        // 9. Delete favourites & association junction rows (verified actual table & column names across Migrations 01-19)
         await safeDeleteWhere(supabaseAdmin, 'patient_doctors', 'patient_id', allIds);
         await safeDeleteWhere(supabaseAdmin, 'patient_doctors', 'doctor_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'patient_doctors', 'dentist_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'patient_favourite_clinics', 'patient_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'patient_favourite_clinics', 'clinic_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'doctor_favourite_doctors', 'doctor_id', allIds);
+        await safeDeleteWhere(supabaseAdmin, 'patient_clinics', 'patient_id', allIds);
+        await safeDeleteWhere(supabaseAdmin, 'patient_clinics', 'clinic_id', Array.from(clinicIds));
+        await safeDeleteWhere(supabaseAdmin, 'doctor_favourite_doctors', 'owner_doctor_user_id', Array.from(userIds));
         await safeDeleteWhere(supabaseAdmin, 'doctor_favourite_doctors', 'favourite_doctor_id', allIds);
+        await safeDeleteWhere(supabaseAdmin, 'doctor_favourite_clinics', 'owner_doctor_user_id', Array.from(userIds));
+        await safeDeleteWhere(supabaseAdmin, 'doctor_favourite_clinics', 'favourite_clinic_id', Array.from(clinicIds));
+        await safeDeleteWhere(supabaseAdmin, 'clinic_favourite_doctors', 'owner_clinic_user_id', Array.from(userIds));
+        await safeDeleteWhere(supabaseAdmin, 'clinic_favourite_doctors', 'favourite_doctor_id', allIds);
+        await safeDeleteWhere(supabaseAdmin, 'clinic_favourite_clinics', 'owner_clinic_user_id', Array.from(userIds));
+        await safeDeleteWhere(supabaseAdmin, 'clinic_favourite_clinics', 'favourite_clinic_id', Array.from(clinicIds));
+        await safeDeleteWhere(supabaseAdmin, 'clinic_doctors', 'doctor_id', Array.from(dentistIds));
+        await safeDeleteWhere(supabaseAdmin, 'clinic_doctors', 'clinic_id', Array.from(clinicIds));
 
-        // 10. Delete doctor availability, blocked dates/slots, and slot locks
-        await safeDeleteWhere(supabaseAdmin, 'doctor_availability', 'doctor_id', allIds);
+        // 10. Delete doctor availability & slot locks
         await safeDeleteWhere(supabaseAdmin, 'doctor_availability', 'dentist_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'doctor_blocked_dates', 'doctor_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'doctor_blocked_dates', 'dentist_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'doctor_blocked_slots', 'doctor_id', allIds);
-        await safeDeleteWhere(supabaseAdmin, 'appointment_slot_locks', 'doctor_id', allIds);
         await safeDeleteWhere(supabaseAdmin, 'appointment_slot_locks', 'dentist_id', allIds);
         await safeDeleteWhere(supabaseAdmin, 'appointment_slot_locks', 'patient_id', allIds);
 
         // 11. Delete sub-admin mappings if any
         await safeDeleteWhere(supabaseAdmin, 'sub_admin_permissions', 'user_id', Array.from(userIds));
-        await safeDeleteWhere(supabaseAdmin, 'sub_admin_districts', 'sub_admin_id', Array.from(userIds));
+        await safeDeleteWhere(supabaseAdmin, 'sub_admin_districts', 'sub_admin_user_id', Array.from(userIds));
 
         // 12. If deleting a clinic, unlink clinic_id from any doctors under that clinic first
         if (clinicIds.size > 0) {
@@ -262,19 +281,26 @@ async function purgeAccountCompletely(supabaseAdmin, target = {}) {
             }
         }
 
-        // 15. Delete users rows & Supabase Auth account
+        // 15. Delete users rows & Supabase Auth account (only delete Auth user if DB hard-delete succeeded; otherwise ban)
         for (const uId of Array.from(userIds)) {
+            let dbHardDeleted = false;
             try {
                 const { error } = await supabaseAdmin.from('users').delete().eq('id', uId);
                 if (error) {
                     console.warn('⚠️ User hard-delete fallback to DELETED marker:', error.message);
                     await safeSoftDeleteFallback(supabaseAdmin, 'users', uId);
+                } else {
+                    dbHardDeleted = true;
                 }
             } catch (_) {
                 await safeSoftDeleteFallback(supabaseAdmin, 'users', uId);
             }
             try {
-                await supabaseAdmin.auth.admin.deleteUser(uId);
+                if (dbHardDeleted) {
+                    await supabaseAdmin.auth.admin.deleteUser(uId);
+                } else if (supabaseAdmin.auth?.admin?.updateUserById) {
+                    await supabaseAdmin.auth.admin.updateUserById(uId, { ban_duration: '876000h' });
+                }
             } catch (_) { }
         }
     }

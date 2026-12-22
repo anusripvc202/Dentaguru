@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/constants/permissions.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -323,7 +324,7 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
             ? widget.patient.name
             : (widget.patient.email.isNotEmpty ? widget.patient.email.split('@').first : 'Patient');
 
-        final allDocs = _problemService.allDoctors;
+        final allDocs = _problemService.getDentistsForCurrentRole();
 
         // Categorize matching doctors
         final patientCity = widget.patient.city.trim().toLowerCase();
@@ -1175,11 +1176,13 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                     ),
                   ),
                 ),
-                TextButton.icon(
-                  icon: const Icon(Icons.swap_horiz_rounded, size: 14, color: AppTheme.primaryBlue),
-                  label: const Text('Reassign', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                  onPressed: () => _handleAssignDirectly(doc, req),
-                ),
+                if (!_problemService.isSubAdminMode ||
+                    _problemService.hasPermission(AppPermissions.assignmentCreate))
+                  TextButton.icon(
+                    icon: const Icon(Icons.swap_horiz_rounded, size: 14, color: AppTheme.primaryBlue),
+                    label: const Text('Reassign', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+                    onPressed: () => _handleAssignDirectly(doc, req),
+                  ),
               ],
             ),
 
@@ -1477,7 +1480,8 @@ class _PatientDetailsScreenState extends State<PatientDetailsScreen> {
                                 ],
                               ),
                             )
-                          else
+                          else if (!_problemService.isSubAdminMode ||
+                              _problemService.hasPermission(AppPermissions.assignmentCreate))
                             ElevatedButton.icon(
                               icon: const Icon(Icons.person_add_alt_1_rounded, size: 13),
                               label: Text(assignedDoctor != null ? 'Reassign' : 'Assign', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),

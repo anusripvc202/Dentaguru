@@ -25,6 +25,48 @@ class MainActivity : FlutterActivity() {
     }
 
     private var pendingPickResult: MethodChannel.Result? = null
+    private var appBadgeChannel: MethodChannel? = null
+    private var pendingNotificationIntentData: Map<String, String>? = null
+
+    private fun extractNotificationIntentData(intent: Intent?): Map<String, String>? {
+        val extras = intent?.extras ?: return null
+        val openNotifs = extras.getBoolean("gs_health_open_notifications", false)
+        // Restrict native intent extraction strictly to our silent badge-sync notification.
+        // Standard FCM click intents (FLUTTER_NOTIFICATION_CLICK / google.message_id) are handled
+        // exclusively by FirebaseMessaging.onMessageOpenedApp / getInitialMessage to prevent
+        // duplicate tap dispatches and stacked modals.
+        if (!openNotifs) return null
+        val out = mutableMapOf<String, String>()
+        out["type"] = extras.getString("notification_type") ?: "open_notifications"
+        out["openNotifications"] = "true"
+        for (key in extras.keySet()) {
+            val value = extras.get(key) ?: continue
+            if (key.startsWith("google.") || key == "from" || key == "collapse_key") continue
+            out[key] = value.toString()
+        }
+        return if (out.isNotEmpty()) out else null
+    }
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        val extracted = extractNotificationIntentData(intent)
+        if (extracted != null) {
+            pendingNotificationIntentData = extracted
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val extracted = extractNotificationIntentData(intent)
+        if (extracted != null) {
+            if (appBadgeChannel != null) {
+                appBadgeChannel?.invokeMethod("onNativeNotificationTap", extracted)
+            } else {
+                pendingNotificationIntentData = extracted
+            }
+        }
+    }
 
     override fun onResume() {
         super.onResume()
@@ -81,8 +123,8 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_BADGE_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        appBadgeChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_BADGE_CHANNEL)
+        appBadgeChannel?.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "updateBadgeCount" -> {
                         val count = call.argument<Int>("count") ?: 0
@@ -93,6 +135,11 @@ class MainActivity : FlutterActivity() {
                     }
                     "getBadgeStatus" -> {
                         result.success(AppBadgeHelper.getBadgeStatus(applicationContext))
+                    }
+                    "consumePendingNotificationIntent" -> {
+                        val pending = pendingNotificationIntentData
+                        pendingNotificationIntentData = null
+                        result.success(pending)
                     }
                     else -> result.notImplemented()
                 }

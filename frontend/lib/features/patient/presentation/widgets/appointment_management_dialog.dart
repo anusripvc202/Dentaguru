@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
+import '../../../../core/models/doctor_availability.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
@@ -52,6 +53,10 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
   bool _isProcessing = false;
   String? _errorMessage;
   List<Map<String, dynamic>> _assignmentTimeline = const [];
+  DoctorAvailabilityModel? _rescheduleAvailability;
+  Set<String> _blockedDateStrings = const {};
+  bool _isLoadingSlots = false;
+  int _availabilityRequestSeq = 0;
 
   static const List<String> _timeSlots = [
     '09:30 AM',
@@ -74,6 +79,57 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
     }
     if (widget.initialMode == AppointmentManagementMode.details) {
       _loadAssignmentHistoryIfAvailable();
+    } else if (widget.initialMode == AppointmentManagementMode.reschedule) {
+      _loadRescheduleAvailability();
+    }
+  }
+
+  String _formatYmd(DateTime dt) =>
+      '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  Future<void> _loadRescheduleAvailability({bool loadBlockedDates = true}) async {
+    final docId = (widget.appointment.assignedDoctorId ?? '').trim();
+    if (docId.isEmpty) return;
+    final reqSeq = ++_availabilityRequestSeq;
+    final consultMode = BookingRulesConfig.normalizeConsultationMode(
+      widget.appointment.consultationMode ?? widget.appointment.problemCategory,
+    );
+    if (mounted) {
+      setState(() {
+        _isLoadingSlots = true;
+      });
+    }
+    try {
+      final availFuture = _patientService.getDoctorAvailability(
+        docId,
+        _newDate,
+        consultationType: consultMode,
+      );
+      final blockedFuture = loadBlockedDates
+          ? _patientService.getBlockedDates(docId)
+          : Future.value(const <DoctorAvailabilityModel>[]);
+      final results = await Future.wait([availFuture, blockedFuture]);
+      if (!mounted || reqSeq != _availabilityRequestSeq) return;
+      final avail = results[0] as DoctorAvailabilityModel;
+      final blockedList = results[1] as List<DoctorAvailabilityModel>;
+      final nextBlocked = loadBlockedDates
+          ? blockedList.map((b) => b.date.split('T').first.trim()).where((s) => s.isNotEmpty).toSet()
+          : _blockedDateStrings;
+      setState(() {
+        _rescheduleAvailability = avail;
+        _blockedDateStrings = nextBlocked;
+        _isLoadingSlots = false;
+        if (_newTimeSlot != null &&
+            (avail.isBlocked ||
+                !avail.availableSlots.any((s) => s.toLowerCase() == _newTimeSlot!.toLowerCase()))) {
+          _newTimeSlot = null;
+        }
+      });
+    } catch (_) {
+      if (!mounted || reqSeq != _availabilityRequestSeq) return;
+      setState(() {
+        _isLoadingSlots = false;
+      });
     }
   }
 
@@ -364,6 +420,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                                 _mode = AppointmentManagementMode.reschedule;
                                 _errorMessage = null;
                               });
+                              _loadRescheduleAvailability();
                               _handleDelayChoice('REQUEST_RESCHEDULE', popAfter: false);
                             },
                       child: Text(PatientLocaleService().t('request_reschedule'), style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
@@ -479,10 +536,13 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () => setState(() {
-                    _mode = AppointmentManagementMode.reschedule;
-                    _errorMessage = null;
-                  }),
+                  onPressed: () {
+                    setState(() {
+                      _mode = AppointmentManagementMode.reschedule;
+                      _errorMessage = null;
+                    });
+                    _loadRescheduleAvailability();
+                  },
                   icon: const Icon(Icons.edit_calendar_rounded, size: 16),
                   label: Text(PatientLocaleService().t('reschedule'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13), overflow: TextOverflow.ellipsis),
                   style: OutlinedButton.styleFrom(
@@ -597,18 +657,31 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
                   date.day == _newDate.day;
 
               return InkWell(
-                onTap: () => setState(() {
-                  _newDate = date;
-                  _newTimeSlot = null;
-                }),
+                onTap: () {
+                  setState(() {
+                    _newDate = date;
+                    _newTimeSlot = null;
+                  });
+                  _loadRescheduleAvailability(loadBlockedDates: false);
+                },
                 borderRadius: BorderRadius.circular(10),
                 child: Container(
                   width: 54,
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   decoration: BoxDecoration(
-                    color: isSelected ? AppTheme.primaryBlue : const Color(0xFFF8FAFC),
+                    color: isSelected
+                        ? AppTheme.primaryBlue
+                        : (_blockedDateStrings.contains(_formatYmd(date))
+                            ? const Color(0xFFFEE2E2)
+                            : const Color(0xFFF8FAFC)),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: isSelected ? AppTheme.primaryBlue : const Color(0xFFE2E8F0)),
+                    border: Border.all(
+                      color: isSelected
+                          ? AppTheme.primaryBlue
+                          : (_blockedDateStrings.contains(_formatYmd(date))
+                              ? const Color(0xFFFCA5A5)
+                              : const Color(0xFFE2E8F0)),
+                    ),
                   ),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -627,36 +700,90 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
         Text(l10n.t('select_time_slot'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppTheme.textDark)),
         const SizedBox(height: 8),
 
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: _timeSlots.map((slot) {
-            final isBooked = _isSlotBooked(slot);
-            final isSelected = _newTimeSlot == slot;
+        if (_isLoadingSlots)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+          )
+        else if (_rescheduleAvailability != null &&
+            (_rescheduleAvailability!.isBlocked ||
+                _blockedDateStrings.contains(_formatYmd(_newDate))))
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFFECACA)),
+            ),
+            child: Text(
+              (_rescheduleAvailability!.blockedReason ?? '').trim().isNotEmpty
+                  ? (_rescheduleAvailability!.blockedReason ?? '').trim()
+                  : 'Doctor is unavailable on this date. Please choose another date.',
+              style: const TextStyle(fontSize: 12, color: Color(0xFFB91C1C), fontWeight: FontWeight.w600),
+            ),
+          )
+        else if (_rescheduleAvailability != null &&
+            _rescheduleAvailability!.allSlots.isEmpty &&
+            _rescheduleAvailability!.availableSlots.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: const Text(
+              'No available slots on this date. Please select another day.',
+              style: TextStyle(fontSize: 12, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+            ),
+          )
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: (_rescheduleAvailability != null && _rescheduleAvailability!.allSlots.isNotEmpty
+                    ? _rescheduleAvailability!.allSlots
+                    : ((widget.appointment.assignedDoctorId ?? '').trim().isEmpty
+                        ? _timeSlots
+                        : (_rescheduleAvailability?.availableSlots ?? _timeSlots)))
+                .map((slot) {
+              final liveAvail = _rescheduleAvailability;
+              final lowerSlot = slot.toLowerCase();
+              final isBlockedByServer = liveAvail != null &&
+                  (liveAvail.isBlocked ||
+                      liveAvail.bookedSlots.any((b) => b.toLowerCase() == lowerSlot) ||
+                      liveAvail.blockedSlots.any((b) =>
+                          (b['startTime'] ?? b['slot'] ?? '').toString().toLowerCase() == lowerSlot) ||
+                      (liveAvail.availableSlots.isNotEmpty &&
+                          !liveAvail.availableSlots.any((a) => a.toLowerCase() == lowerSlot)));
+              final isBooked = isBlockedByServer || _isSlotBooked(slot);
+              final isSelected = _newTimeSlot == slot;
 
-            return InkWell(
-              onTap: isBooked ? null : () => setState(() => _newTimeSlot = slot),
-              borderRadius: BorderRadius.circular(8),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: isBooked ? const Color(0xFFF1F5F9) : isSelected ? AppTheme.primaryBlue : Colors.white,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: isBooked ? const Color(0xFFE2E8F0) : isSelected ? AppTheme.primaryBlue : const Color(0xFFCBD5E1)),
-                ),
-                child: Text(
-                  l10n.formatTimeSlot(slot),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.bold,
-                    color: isBooked ? const Color(0xFF94A3B8) : isSelected ? Colors.white : AppTheme.textDark,
-                    decoration: isBooked ? TextDecoration.lineThrough : null,
+              return InkWell(
+                onTap: isBooked ? null : () => setState(() => _newTimeSlot = slot),
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isBooked ? const Color(0xFFF1F5F9) : isSelected ? AppTheme.primaryBlue : Colors.white,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: isBooked ? const Color(0xFFE2E8F0) : isSelected ? AppTheme.primaryBlue : const Color(0xFFCBD5E1)),
+                  ),
+                  child: Text(
+                    l10n.formatTimeSlot(slot),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
+                      color: isBooked ? const Color(0xFF94A3B8) : isSelected ? Colors.white : AppTheme.textDark,
+                      decoration: isBooked ? TextDecoration.lineThrough : null,
+                    ),
                   ),
                 ),
-              ),
-            );
-          }).toList(),
-        ),
+              );
+            }).toList(),
+          ),
         const SizedBox(height: 20),
 
         Row(
@@ -773,7 +900,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
         Navigator.of(context).pop();
         widget.onUpdated?.call();
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(PatientLocaleService().t('appointment_rescheduled_msg')), backgroundColor: const Color(0xFFFE3434)),
+          SnackBar(content: Text(PatientLocaleService().t('appointment_rescheduled_msg')), backgroundColor: AppTheme.gsNavy),
         );
       } else {
         setState(() {

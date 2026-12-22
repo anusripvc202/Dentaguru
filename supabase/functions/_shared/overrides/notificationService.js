@@ -171,6 +171,7 @@ export function buildPushNotificationMessage(deviceToken, title, body, data = {}
             priority: 'HIGH',
             notification: {
                 channel_id: 'dentaguru_high_importance',
+                click_action: 'FLUTTER_NOTIFICATION_CLICK',
                 sound: 'default',
                 notification_count: safeBadge,
             },
@@ -361,41 +362,85 @@ export async function resolvePushRecipients(notificationRow = {}) {
 export async function dispatchNotificationPush(notificationRow = {}, rawInput = {}) {
     if (!isPushMessagingReady()) return { skipped: true, reason: 'FIREBASE_NOT_INITIALIZED' };
 
-    const dedupeKey = `${notificationRow.recipient_id}|${notificationRow.title}|${notificationRow.message}`;
-    const now = Date.now();
-    const prev = _recentPushDedupe.get(dedupeKey);
-    if (prev && now - prev < 10_000) return { skipped: true, reason: 'DEDUPED' };
-    _recentPushDedupe.set(dedupeKey, now);
-
     const recipientUserIds = await resolvePushRecipients(notificationRow);
-    const tokens = await collectUserFcmTokens(recipientUserIds);
-    if (tokens.length === 0) return { skipped: true, reason: 'NO_TOKENS' };
+    if (recipientUserIds.length === 0) return { skipped: true, reason: 'NO_RECIPIENTS' };
 
-    const extraData = {
-        ...(typeof notificationRow.data === 'object' && notificationRow.data ? notificationRow.data : {}),
+    const title = notificationRow.title || rawInput.title || 'GS HEALTH';
+    const body = notificationRow.message || rawInput.message || '';
+    const notifType = notificationRow.type || rawInput.type || 'GENERAL';
+    const recipientRole = notificationRow.recipient_role || rawInput.recipient_role || rawInput.recipientRole || '';
+    const baseExtraData = {
         ...(typeof rawInput.data === 'object' && rawInput.data ? rawInput.data : {}),
-        notificationId: notificationRow.id || '',
-        recipientId: notificationRow.recipient_id || '',
-        recipientRole: notificationRow.recipient_role || '',
-        type: notificationRow.type || rawInput.type || 'GENERAL',
+        ...(typeof notificationRow.data === 'object' && notificationRow.data ? notificationRow.data : {}),
+        ...(notificationRow.id ? { notificationId: String(notificationRow.id) } : {}),
+        ...(notificationRow.referral_id || rawInput.referral_id || rawInput.referralId
+            ? { referralId: String(notificationRow.referral_id || rawInput.referral_id || rawInput.referralId) }
+            : {}),
+        ...(notificationRow.appointment_id || rawInput.appointment_id || rawInput.appointmentId
+            ? { appointmentId: String(notificationRow.appointment_id || rawInput.appointment_id || rawInput.appointmentId) }
+            : {}),
+        ...(notificationRow.request_id || rawInput.request_id || rawInput.requestId
+            ? { requestId: String(notificationRow.request_id || rawInput.request_id || rawInput.requestId) }
+            : {}),
+        type: notifType,
     };
 
-    const res = await sendMulticastNotification(
-        tokens,
-        notificationRow.title || 'GS HEALTH',
-        notificationRow.message || '',
-        extraData,
-    );
+    const schemas = getLazyModule('models/Schemas');
+    const now = Date.now();
+    let totalSent = 0;
+    let totalFailed = 0;
+    const allInvalidTokens = [];
 
-    if (Array.isArray(res.invalidTokens) && res.invalidTokens.length > 0) {
-        const schemas = getLazyModule('models/Schemas');
-        for (const badToken of res.invalidTokens) {
-            for (const uid of recipientUserIds) {
+    for (const uid of recipientUserIds) {
+        const dedupeKey = `${uid}|${title}|${body}`;
+        const prev = _recentPushDedupe.get(dedupeKey);
+        if (prev && now - prev < 10_000) continue;
+        _recentPushDedupe.set(dedupeKey, now);
+
+        const tokens = await collectUserFcmTokens([uid]);
+        if (tokens.length === 0) continue;
+
+        // Resolve exact per-user unread badge count (accurately subtracting per-user broadcast reads)
+        let perUserBadge = 1;
+        try {
+            if (schemas?.Notification?.countUnreadForUser) {
+                const cnt = await schemas.Notification.countUnreadForUser({
+                    role: recipientRole,
+                    userId: uid,
+                });
+                if (Number.isFinite(cnt) && cnt > 0) perUserBadge = cnt;
+            }
+        } catch (_) { }
+
+        const perUserData = {
+            ...baseExtraData,
+            recipientId: String(uid),
+            recipientRole: String(recipientRole),
+            unreadCount: String(perUserBadge),
+            badge: String(perUserBadge),
+            badgeCount: String(perUserBadge),
+        };
+
+        const res = await sendMulticastNotification(tokens, title, body, perUserData);
+        totalSent += Number(res?.sentCount || res?.successCount || 0);
+        totalFailed += Number(res?.failureCount || 0);
+
+        if (Array.isArray(res?.invalidTokens) && res.invalidTokens.length > 0) {
+            allInvalidTokens.push(...res.invalidTokens);
+            for (const badToken of res.invalidTokens) {
                 await schemas?.User?.removeFcmToken?.(uid, badToken).catch(() => { });
             }
         }
     }
-    return res;
+
+    return {
+        ok: totalSent > 0,
+        success: totalSent > 0,
+        sentCount: totalSent,
+        successCount: totalSent,
+        failureCount: totalFailed,
+        invalidTokens: allInvalidTokens,
+    };
 }
 
 export default {

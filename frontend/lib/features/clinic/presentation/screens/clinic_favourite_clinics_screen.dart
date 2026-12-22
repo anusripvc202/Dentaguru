@@ -164,7 +164,7 @@ class _ClinicFavouriteClinicsScreenState extends State<ClinicFavouriteClinicsScr
 
   void _openClinicDetailsSheet(ClinicModel clinic) {
     final clinicKey = clinic.id.isNotEmpty ? clinic.id : clinic.userId;
-    final associatedDoctors = _service.getDoctorsForClinic(clinic);
+    bool didTriggerFetch = false;
 
     showModalBottomSheet<void>(
       context: context,
@@ -173,6 +173,13 @@ class _ClinicFavouriteClinicsScreenState extends State<ClinicFavouriteClinicsScr
       builder: (sheetCtx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
+            if (!didTriggerFetch) {
+              didTriggerFetch = true;
+              _service.fetchClinicDoctors(clinic).then((_) {
+                if (ctx.mounted) setSheetState(() {});
+              });
+            }
+            final associatedDoctors = _service.getDoctorsForClinic(clinic, onlyEligible: true);
             final isFav = _service.isClinicFavouriteClinic(clinicKey);
             final cityLine = [
               if (clinic.city.trim().isNotEmpty) clinic.city.trim(),

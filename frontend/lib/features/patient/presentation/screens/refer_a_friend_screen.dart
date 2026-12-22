@@ -10,6 +10,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/services/api_service.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
+import '../../../../core/utils/selection_toggle_helper.dart';
 import '../../../../core/utils/record_file_helper.dart';
 import '../../../../core/widgets/referral_slot_selector_panel.dart';
 import '../widgets/referred_patients_sheet.dart';
@@ -96,6 +97,8 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   // Submission State
   bool _isSubmitting = false;
   String? _errorMessage;
+  bool _isLockedToPreselectedDoctor = false;
+  bool _isLockedToPreselectedClinic = false;
 
   @override
   void initState() {
@@ -106,11 +109,20 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     _patientService.syncMyDoctorsFromApi();
     _patientService.syncMyFavouriteClinicsFromApi();
 
-    if (widget.preselectedDoctor != null && widget.preselectedDoctor!.isAvailable) {
-      _selectedDoctor = widget.preselectedDoctor;
-      _selectedClinic = null;
-      _selectedConsultationMode = _selectedDoctor!.supportsInPersonConsultation ? 'In-Person' : 'Online';
+    if (widget.preselectedDoctor != null) {
+      _isLockedToPreselectedDoctor = true;
+      if (widget.preselectedDoctor!.isAvailable &&
+          widget.preselectedDoctor!.isPubliclyEligible) {
+        _selectedDoctor = widget.preselectedDoctor;
+        _selectedClinic = null;
+        _selectedConsultationMode = _selectedDoctor!.supportsInPersonConsultation ? 'In-Person' : 'Online';
+      } else {
+        _selectedDoctor = null;
+        _selectedClinic = null;
+        _errorMessage = 'Selected doctor is currently unavailable for referrals.';
+      }
     } else if (widget.preselectedClinic != null) {
+      _isLockedToPreselectedClinic = true;
       _selectedClinic = widget.preselectedClinic;
       _selectedDoctor = null;
       _loadDoctorsForSelectedClinic(widget.preselectedClinic!);
@@ -322,8 +334,27 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   }
 
   void _selectClinic(ClinicModel clinic) {
+    final nextClinic = SelectionToggleHelper.toggleSingle<ClinicModel>(
+      current: _selectedClinic,
+      tapped: clinic,
+      idOf: _canonicalClinicKey,
+    );
+    if (nextClinic == null) {
+      setState(() {
+        _selectedClinic = null;
+        _selectedDoctor = null;
+        _selectedTimeSlot = null;
+        _slotConflictWarning = null;
+        _resetSelectedClinicDoctorsState();
+        if (_specialtyAutoSetByDoctor) {
+          _selectedSpecialty = 'All';
+          _specialtyAutoSetByDoctor = false;
+        }
+      });
+      return;
+    }
     final prevKey = _selectedClinic != null ? _canonicalClinicKey(_selectedClinic!) : '';
-    final nextKey = _canonicalClinicKey(clinic);
+    final nextKey = _canonicalClinicKey(nextClinic);
     final keepDoctor = _selectedDoctor != null &&
         _isDoctorAssociatedWithClinic(
           _selectedDoctor!,
@@ -540,14 +571,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
 
   void _onServiceChanged() {
     if (!mounted) return;
-    setState(() {
-      if (_selectedDoctor == null &&
-          _selectedClinic == null &&
-          widget.preselectedDoctor != null &&
-          widget.preselectedDoctor!.isAvailable) {
-        _selectedDoctor = widget.preselectedDoctor;
-      }
-    });
+    setState(() {});
   }
 
   @override
@@ -582,6 +606,15 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   List<DoctorModel> _getLocalFilteredDoctors() {
     final activeClinic = _selectedClinic;
     final List<DoctorModel> orderedDocs;
+
+    if (_isLockedToPreselectedDoctor && _selectedClinic == null) {
+      if (_selectedDoctor != null &&
+          _selectedDoctor!.isAvailable &&
+          _selectedDoctor!.isPubliclyEligible) {
+        return <DoctorModel>[_selectedDoctor!];
+      }
+      return const <DoctorModel>[];
+    }
 
     if (activeClinic != null) {
       // Strictly restrict to doctors associated with the selected clinic
@@ -642,6 +675,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
 
     final rawQuery = _searchController.text.trim();
     final merged = List<DoctorModel>.from(_getLocalFilteredDoctors());
+    if (_isLockedToPreselectedDoctor && _selectedClinic == null) {
+      return merged;
+    }
     if (_searchQuery.isNotEmpty && _remoteSearchDoctors.isNotEmpty) {
       for (final rDoc in _remoteSearchDoctors) {
         if (!rDoc.isAvailable || !rDoc.isPubliclyEligible) continue;
@@ -681,6 +717,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   }
 
   List<ClinicModel> _getLocalFilteredClinics() {
+    if (_isLockedToPreselectedClinic && _selectedClinic != null) {
+      return <ClinicModel>[_selectedClinic!];
+    }
     final favClinics = _patientService.myFavouriteClinics.where(_isClinicPubliclyEligible).toList();
     final allClinics = _patientService.allClinics.where(_isClinicPubliclyEligible).toList();
 
@@ -726,6 +765,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   }
 
   List<ClinicModel> _getFilteredClinics() {
+    if (_isLockedToPreselectedClinic && _selectedClinic != null) {
+      return <ClinicModel>[_selectedClinic!];
+    }
     final merged = List<ClinicModel>.from(_getLocalFilteredClinics());
     if (_searchQuery.isNotEmpty && _remoteSearchClinics.isNotEmpty) {
       for (final rClinic in _remoteSearchClinics) {
@@ -1058,8 +1100,12 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       );
 
       // 2. If attachments are present, upload them securely & link to the created referral ID
+      final failedAttachments = <String>[];
       if (_attachments.isNotEmpty && res['success'] == true) {
-        final patientId = _patientService.currentPatient.id;
+        final sessionUserId = SessionService().currentSession?.userId.trim() ?? '';
+        final patientId = _patientService.currentPatient.id.trim().isNotEmpty
+            ? _patientService.currentPatient.id.trim()
+            : sessionUserId;
         final createdRefId = (res['referral'] is Map
                 ? (res['referral']['id'] ?? '').toString()
                 : (res['referralId'] ?? '').toString())
@@ -1069,14 +1115,16 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             : '';
         for (final att in _attachments) {
           try {
-            await ApiService().uploadPatientDentalRecord(
-              patientId: patientId.isNotEmpty ? patientId : 'patient_${DateTime.now().millisecondsSinceEpoch}',
+            final uploadRes = await ApiService().uploadPatientDentalRecord(
+              patientId: patientId,
               patientName: friendName,
               title: 'Referral Document: ${att.name}',
               category: att.isPdf ? 'Medical Report' : 'X-Ray / Scan',
               description: 'Attachment for referral (${selectedDoc?.name ?? selectedClinic?.clinicName ?? resolvedSpecialty}). Note: $note',
               doctorId: targetDocId,
               doctorName: selectedDoc?.name ?? '',
+              destinationClinicId: resolvedClinicId.trim(),
+              hospitalOrLabName: (resolvedClinicName ?? '').trim(),
               referralId: createdRefId,
               fileName: att.name,
               fileType: att.extension,
@@ -1084,10 +1132,24 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
               fileBytes: att.bytes,
               mimeType: att.mimeType,
             );
+            if (uploadRes['success'] != true) {
+              failedAttachments.add(att.name);
+            }
           } catch (e) {
+            failedAttachments.add(att.name);
             debugPrint('Referral attachment upload notice: $e');
           }
         }
+      }
+      if (failedAttachments.isNotEmpty && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Referral sent, but ${failedAttachments.length} attachment(s) could not be uploaded (${failedAttachments.join(', ')}).',
+            ),
+            backgroundColor: const Color(0xFFB45309),
+          ),
+        );
       }
 
       if (!mounted) return;
@@ -1661,15 +1723,19 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                       _buildSectionLabel('REFER TO (DOCTOR OR CLINIC)'),
                       const SizedBox(height: 8),
 
+                      if (_isLockedToPreselectedDoctor && _selectedClinic == null) ...[
+                        _buildLockedPreselectedDoctorCard(),
+                      ] else ...[
                       // Auto-populated Selected Doctor or Clinic Summary Card
                       if (_selectedDoctor != null || _selectedClinic != null) ...[
                         _buildSelectedTargetSummaryCard(),
                         const SizedBox(height: 12),
                       ],
 
-                      InkWell(
-                        key: const Key('referral_no_specific_doctor_option'),
-                        onTap: () {
+                      if (!_isLockedToPreselectedClinic) ...[
+                        InkWell(
+                          key: const Key('referral_no_specific_doctor_option'),
+                          onTap: () {
                           setState(() {
                             _selectedDoctor = null;
                             _selectedClinic = null;
@@ -1679,6 +1745,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                             if (_selectedSpecialty == 'All') {
                               _selectedSpecialty = 'General Physician / MBBS';
                             }
+                            _specialtyAutoSetByDoctor = false;
                             _errorMessage = null;
                           });
                         },
@@ -1723,6 +1790,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
+                      ],
                       TextFormField(
                         key: const ValueKey('referral_doctor_search_input'),
                         controller: _searchController,
@@ -1733,7 +1801,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                           color: Color(0xFF0F172A),
                         ),
                         decoration: _inputDecoration(
-                          hintText: searchPlaceholderText,
+                          hintText: (_isLockedToPreselectedClinic && _selectedClinic != null)
+                              ? 'Search doctors at ${_selectedClinic!.clinicName} by name or speciality'
+                              : searchPlaceholderText,
                           prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFF94A3B8), size: 20),
                           suffixIcon: _searchController.text.isNotEmpty
                               ? IconButton(
@@ -1744,9 +1814,11 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      const Text(
-                        'Search by doctor name, speciality, clinic name, pincode, or address to select a doctor or clinic.',
-                        style: TextStyle(
+                      Text(
+                        (_isLockedToPreselectedClinic && _selectedClinic != null)
+                            ? 'Showing eligible doctors associated with ${_selectedClinic!.clinicName}.'
+                            : 'Search by doctor name, speciality, clinic name, pincode, or address to select a doctor or clinic.',
+                        style: const TextStyle(
                           fontSize: 12.5,
                           color: Color(0xFF64748B),
                           height: 1.35,
@@ -1929,7 +2001,7 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                             ],
                           ),
                         ),
-                        if (filteredClinics.isNotEmpty) ...[
+                        if (!_isLockedToPreselectedClinic && filteredClinics.isNotEmpty) ...[
                           const SizedBox(height: 14),
                           _buildResultGroupHeader(
                             icon: Icons.local_hospital_rounded,
@@ -1986,10 +2058,11 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                             separatorBuilder: (_, __) => const SizedBox(height: 10),
                             itemBuilder: (context, index) {
                               final doc = filteredDoctors[index];
-                              final isSelected = _selectedDoctor != null &&
-                                  (_selectedDoctor!.id == doc.id ||
-                                      (_selectedDoctor!.name == doc.name &&
-                                          _selectedDoctor!.clinicName == doc.clinicName));
+                              final isSelected = SelectionToggleHelper.isSameSelection<DoctorModel>(
+                                current: _selectedDoctor,
+                                candidate: doc,
+                                idOf: (d) => d.id.trim().isNotEmpty ? d.id : d.userId,
+                              );
                               final isFav = _isDoctorFavourite(doc);
 
                               return _buildDoctorCard(doc, isSelected, isFav);
@@ -2011,14 +2084,16 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
                             separatorBuilder: (_, __) => const SizedBox(height: 10),
                             itemBuilder: (context, index) {
                               final clinic = filteredClinics[index];
-                              final isSelected = _selectedClinic != null &&
-                                  (_selectedClinic!.id == clinic.id ||
-                                      _selectedClinic!.clinicName.toLowerCase() ==
-                                          clinic.clinicName.toLowerCase());
+                              final isSelected = SelectionToggleHelper.isSameSelection<ClinicModel>(
+                                current: _selectedClinic,
+                                candidate: clinic,
+                                idOf: _canonicalClinicKey,
+                              );
                               return _buildClinicCard(clinic, isSelected);
                             },
                           ),
                         ],
+                      ],
                       ],
 
                       // Step 3: Live Doctor Availability & Smart Time Slot Selection
@@ -2586,22 +2661,256 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
               ],
             ),
           ),
-          IconButton(
-            key: const Key('referral_clear_selected_target_btn'),
-            tooltip: PatientLocaleService().t('clear_selection'),
-            onPressed: () {
-              setState(() {
-                _selectedDoctor = null;
-                _selectedClinic = null;
-                _selectedTimeSlot = null;
-                _slotConflictWarning = null;
-                _resetSelectedClinicDoctorsState();
-              });
-            },
-            icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          if (_isLockedToPreselectedClinic && _selectedClinic != null)
+            TextButton(
+              key: const Key('patient_refer_change_clinic_btn'),
+              onPressed: () {
+                setState(() {
+                  _isLockedToPreselectedClinic = false;
+                  _selectedDoctor = null;
+                  _selectedClinic = null;
+                  _selectedTimeSlot = null;
+                  _slotConflictWarning = null;
+                  if (_specialtyAutoSetByDoctor) {
+                    _selectedSpecialty = 'All';
+                    _specialtyAutoSetByDoctor = false;
+                  }
+                  _resetSelectedClinicDoctorsState();
+                });
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: AppTheme.gsNavy,
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              ),
+              child: const Text(
+                'Change Clinic',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+            )
+          else
+            IconButton(
+              key: const Key('referral_clear_selected_target_btn'),
+              tooltip: PatientLocaleService().t('clear_selection'),
+              onPressed: () {
+                setState(() {
+                  _selectedDoctor = null;
+                  _selectedClinic = null;
+                  _selectedTimeSlot = null;
+                  _slotConflictWarning = null;
+                  if (_specialtyAutoSetByDoctor) {
+                    _selectedSpecialty = 'All';
+                    _specialtyAutoSetByDoctor = false;
+                  }
+                  _resetSelectedClinicDoctorsState();
+                });
+              },
+              icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLockedPreselectedDoctorCard() {
+    final doc = _selectedDoctor;
+    if (doc == null) {
+      return Container(
+        key: const Key('patient_refer_unavailable_doctor_banner'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFEF2F2),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: const Color(0xFFFECACA)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.error_outline_rounded, color: AppTheme.gsRed, size: 20),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Selected Doctor Unavailable',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFFB91C1C),
+                    ),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('patient_refer_change_doctor_btn'),
+                  onPressed: () {
+                    setState(() {
+                      _isLockedToPreselectedDoctor = false;
+                      _selectedDoctor = null;
+                      _selectedClinic = null;
+                      _selectedTimeSlot = null;
+                      _errorMessage = null;
+                    });
+                  },
+                  child: const Text(
+                    'Change Doctor',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Selected doctor is currently unavailable for referrals. Tap Change Doctor to select another doctor.',
+              style: TextStyle(fontSize: 12.5, color: Color(0xFF991B1B)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final resolvedClinics = doc.resolveAssociatedClinicContacts(_patientService.allClinics);
+    final seenClinicNames = <String>{};
+    final clinicLabels = <String>[];
+    for (final c in resolvedClinics) {
+      final n = (c['clinicName'] ?? '').trim();
+      if (n.isNotEmpty && seenClinicNames.add(n.toLowerCase())) {
+        clinicLabels.add(n);
+      }
+    }
+    final locationParts = <String>[
+      if (doc.clinicAddress.trim().isNotEmpty) doc.clinicAddress.trim(),
+      if (doc.city.trim().isNotEmpty) doc.city.trim(),
+      if (doc.pincode.trim().isNotEmpty) doc.pincode.trim(),
+    ];
+    final locationLine = locationParts.join(', ');
+
+    return Container(
+      key: const Key('patient_refer_selected_doctor_only_card'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppTheme.gsNavy.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.gsNavy, width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.check_circle_rounded, size: 17, color: AppTheme.gsNavy),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'SELECTED DOCTOR',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                    color: AppTheme.gsNavy,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              TextButton.icon(
+                key: const Key('patient_refer_change_doctor_btn'),
+                onPressed: () {
+                  setState(() {
+                    _isLockedToPreselectedDoctor = false;
+                    _selectedDoctor = null;
+                    _selectedClinic = null;
+                    _selectedTimeSlot = null;
+                    _slotConflictWarning = null;
+                    _errorMessage = null;
+                  });
+                },
+                icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+                label: const Text(
+                  'Change Doctor',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.gsNavy,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                ),
+              ),
+            ],
           ),
+          const SizedBox(height: 8),
+          Text(
+            doc.name,
+            style: const TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF0F172A),
+            ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            [
+              if (doc.specialty.trim().isNotEmpty) doc.specialty.trim(),
+              if (doc.qualification.trim().isNotEmpty) doc.qualification.trim(),
+            ].join(' · '),
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF475569),
+            ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 6),
+          if (clinicLabels.isNotEmpty)
+            ...clinicLabels.map(
+              (cName) => Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(top: 2),
+                      child: Icon(Icons.local_hospital_outlined, size: 13.5, color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        'Clinic: $cName',
+                        style: const TextStyle(
+                          fontSize: 12.2,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF334155),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            const Text(
+              'Clinic information not available',
+              style: TextStyle(
+                fontSize: 12,
+                fontStyle: FontStyle.italic,
+                color: Color(0xFF64748B),
+              ),
+            ),
+          if (locationLine.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(
+              locationLine,
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
         ],
       ),
     );
@@ -2796,24 +3105,38 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
       key: Key('referral_doctor_result_${doc.id}'),
       onTap: () {
         setState(() {
-          _selectedDoctor = doc;
+          final nextDoc = SelectionToggleHelper.toggleSingle<DoctorModel>(
+            current: _selectedDoctor,
+            tapped: doc,
+            idOf: (d) => d.id.trim().isNotEmpty ? d.id : d.userId,
+          );
+          _selectedDoctor = nextDoc;
+          if (nextDoc == null) {
+            _selectedTimeSlot = null;
+            _slotConflictWarning = null;
+            if (_specialtyAutoSetByDoctor) {
+              _selectedSpecialty = 'All';
+              _specialtyAutoSetByDoctor = false;
+            }
+            return;
+          }
           // Auto-keep or resolve the doctor's associated clinic so Clinic + Doctor stay paired cleanly
-          if (_selectedClinic == null && (doc.clinicId.trim().isNotEmpty || doc.clinicName.trim().isNotEmpty)) {
+          if (_selectedClinic == null && (nextDoc.clinicId.trim().isNotEmpty || nextDoc.clinicName.trim().isNotEmpty)) {
             final matchingClinic = _patientService.allClinics.cast<ClinicModel?>().firstWhere(
               (c) =>
                   c != null &&
-                  ((doc.clinicId.trim().isNotEmpty && c.id.trim() == doc.clinicId.trim()) ||
-                      (doc.clinicName.trim().isNotEmpty &&
-                          c.clinicName.trim().toLowerCase() == doc.clinicName.trim().toLowerCase())),
+                  ((nextDoc.clinicId.trim().isNotEmpty && c.id.trim() == nextDoc.clinicId.trim()) ||
+                      (nextDoc.clinicName.trim().isNotEmpty &&
+                          c.clinicName.trim().toLowerCase() == nextDoc.clinicName.trim().toLowerCase())),
               orElse: () => null,
             );
             _selectedClinic = matchingClinic;
           }
           _selectedTimeSlot = null;
           _slotConflictWarning = null;
-          _selectedConsultationMode = doc.supportsInPersonConsultation ? 'In-Person' : 'Online';
-          if (doc.specialty.trim().isNotEmpty && _selectedSpecialty == 'All') {
-            _selectedSpecialty = doc.specialty.trim();
+          _selectedConsultationMode = nextDoc.supportsInPersonConsultation ? 'In-Person' : 'Online';
+          if (nextDoc.specialty.trim().isNotEmpty && _selectedSpecialty == 'All') {
+            _selectedSpecialty = nextDoc.specialty.trim();
             _specialtyAutoSetByDoctor = true;
           }
           _errorMessage = null;

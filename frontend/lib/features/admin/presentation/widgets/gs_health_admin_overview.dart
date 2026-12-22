@@ -2303,11 +2303,16 @@ Future<void> showAdminAppointmentDetailsSheet(
 Future<void> showAdminNotificationsSheet(
   BuildContext context, {
   required List<AppNotificationModel> notifications,
-  VoidCallback? onMarkAllRead,
+  Future<void> Function()? onMarkAllRead,
+  Future<void> Function(String id)? onMarkRead,
+  Listenable? listenable,
+  List<AppNotificationModel> Function()? notificationsBuilder,
 }) {
-  return _showSheet(
-    context,
-    (ctx) => SafeArea(
+  Widget buildBody(BuildContext ctx) {
+    final currentList = notificationsBuilder != null
+        ? notificationsBuilder()
+        : notifications;
+    return SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.75),
         child: Padding(
@@ -2320,11 +2325,12 @@ Future<void> showAdminNotificationsSheet(
               Row(
                 children: [
                   Expanded(child: _sheetTitle('Notifications', icon: Icons.notifications_active_outlined)),
-                  if (onMarkAllRead != null && notifications.any((n) => !n.isRead))
+                  if (onMarkAllRead != null && currentList.any((n) => !n.isRead))
                     TextButton(
-                      onPressed: () {
-                        onMarkAllRead();
-                        Navigator.of(ctx).pop();
+                      key: const Key('sub_admin_mark_all_notifications_read'),
+                      onPressed: () async {
+                        await onMarkAllRead();
+                        if (ctx.mounted) Navigator.of(ctx).pop();
                       },
                       child: const Text('Mark all read',
                           style: TextStyle(color: AppTheme.gsNavy, fontWeight: FontWeight.w800)),
@@ -2333,25 +2339,38 @@ Future<void> showAdminNotificationsSheet(
               ),
               const SizedBox(height: 8),
               Flexible(
-                child: notifications.isEmpty
+                child: currentList.isEmpty
                     ? const Padding(
                         padding: EdgeInsets.symmetric(vertical: 24),
                         child: Center(child: Text('No notifications yet.')),
                       )
                     : ListView.separated(
                         shrinkWrap: true,
-                        itemCount: notifications.length,
+                        itemCount: currentList.length,
                         separatorBuilder: (_, __) => const Divider(height: 1, color: _kBorder),
                         itemBuilder: (_, i) {
-                          final n = notifications[i];
+                          final n = currentList[i];
                           return ListTile(
+                            key: Key('sub_admin_notification_item_${n.id}'),
                             contentPadding: EdgeInsets.zero,
                             leading: Icon(
                               n.isRead ? Icons.notifications_none_rounded : Icons.notifications_active_rounded,
                               color: n.isRead ? AppTheme.textMuted : AppTheme.gsRed,
                             ),
-                            title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w800)),
+                            title: Text(
+                              n.title,
+                              style: TextStyle(
+                                fontWeight: n.isRead ? FontWeight.w600 : FontWeight.w800,
+                              ),
+                            ),
                             subtitle: Text(n.message),
+                            onTap: onMarkRead == null
+                                ? null
+                                : () async {
+                                    if (!n.isRead) {
+                                      await onMarkRead(n.id);
+                                    }
+                                  },
                           );
                         },
                       ),
@@ -2360,6 +2379,16 @@ Future<void> showAdminNotificationsSheet(
           ),
         ),
       ),
-    ),
+    );
+  }
+
+  return _showSheet(
+    context,
+    (ctx) => listenable != null
+        ? ListenableBuilder(
+            listenable: listenable,
+            builder: (innerCtx, _) => buildBody(innerCtx),
+          )
+        : buildBody(ctx),
   );
 }

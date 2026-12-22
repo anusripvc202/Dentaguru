@@ -2769,6 +2769,13 @@ exports.getReferralsForReferredPatient = async (req, res) => {
 exports.getReferralById = async (req, res) => {
     setNoCacheHeaders(res);
     try {
+        const caller = await resolveCallerIdentity(req);
+        if (!caller || !caller.id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required to view referral details.'
+            });
+        }
         const { referralId } = req.params;
         const ref = await Referral.findById(referralId);
         if (!ref) {
@@ -2810,6 +2817,10 @@ exports.getReferralById = async (req, res) => {
  */
 exports.acceptReferral = async (req, res) => {
     try {
+        const caller = await resolveCallerIdentity(req);
+        if (!caller || !caller.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required to accept referrals.' });
+        }
         const { referralId } = req.params;
         const {
             confirmedDate,
@@ -3095,6 +3106,10 @@ exports.acceptReferral = async (req, res) => {
  */
 exports.rejectReferral = async (req, res) => {
     try {
+        const caller = await resolveCallerIdentity(req);
+        if (!caller || !caller.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required to reject referrals.' });
+        }
         const { referralId } = req.params;
         const { rejectionReason, reason } = req.body;
         const finalReason = rejectionReason || reason || 'Doctor is currently unavailable';
@@ -3212,6 +3227,10 @@ const ALLOWED_REFERRAL_TRANSITIONS = {
  */
 exports.updateReferralStatus = async (req, res) => {
     try {
+        const caller = await resolveCallerIdentity(req);
+        if (!caller || !caller.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required to update referral status.' });
+        }
         const { referralId } = req.params;
         const rawStatus = String(req.body?.status || '').trim().toLowerCase();
         const normalizedStatus = VALID_REFERRAL_STATUSES[rawStatus];
@@ -3436,8 +3455,27 @@ exports.checkPatientExists = async (req, res) => {
  * Lets the Doctor/Admin UI know whether direct WhatsApp Business API sending is available
  * without EVER exposing tokens, phone number IDs, or credentials.
  */
-exports.getWhatsAppConfigStatus = (req, res) => {
+exports.getWhatsAppConfigStatus = async (req, res) => {
     setNoCacheHeaders(res);
+    const caller = await resolveCallerIdentity(req);
+    if (!caller || !caller.id) {
+        return res.status(401).json({
+            success: false,
+            message: 'Authentication required to view WhatsApp integration status.',
+        });
+    }
+    const roleLower = String(caller.role || '').trim().toLowerCase();
+    const allowedRoles = new Set([
+        'admin', 'primaryadmin', 'primary_admin', 'mainadmin', 'main_admin', 'superadmin', 'super_admin',
+        'sub-admin', 'subadmin', 'sub_admin', 'coordinator', 'district_coordinator',
+        'doctor', 'dentist', 'clinic', 'clinic_admin', 'clinic_manager'
+    ]);
+    if (!allowedRoles.has(roleLower)) {
+        return res.status(403).json({
+            success: false,
+            message: 'Access Denied: Only authorized clinical or admin staff can view WhatsApp integration status.',
+        });
+    }
     const health = getWhatsAppConfigHealth();
     return res.status(200).json({
         success: true,
@@ -3450,6 +3488,10 @@ exports.getWhatsAppConfigStatus = (req, res) => {
  */
 exports.notifyWhatsApp = async (req, res) => {
     try {
+        const caller = await resolveCallerIdentity(req);
+        if (!caller || !caller.id) {
+            return res.status(401).json({ success: false, message: 'Authentication required to trigger WhatsApp notifications.' });
+        }
         const { referralId } = req.params;
         const ref = await Referral.findById(referralId);
         if (!ref) return res.status(404).json({ success: false, message: 'Referral not found' });

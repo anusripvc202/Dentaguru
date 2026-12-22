@@ -152,7 +152,11 @@ class ClinicDirectionsHelper {
     String pincode = '',
   }) {
     final cleanPlaceId = (placeId ?? '').trim();
-    final isGooglePlaceId = cleanPlaceId.isNotEmpty && !cleanPlaceId.toLowerCase().startsWith('osm:');
+    final lowerPlaceId = cleanPlaceId.toLowerCase();
+    final isGooglePlaceId = cleanPlaceId.isNotEmpty &&
+        !lowerPlaceId.startsWith('osm:') &&
+        !lowerPlaceId.startsWith('photon:') &&
+        !RegExp(r'^\d+$').hasMatch(cleanPlaceId);
 
     if (hasValidCoordinates(latitude, longitude)) {
       final latStr = latitude!.toStringAsFixed(6);

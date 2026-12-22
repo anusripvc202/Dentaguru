@@ -18,7 +18,13 @@ import '../widgets/gs_health_admin_overview.dart';
 import 'patient_details_screen.dart';
 
 class SubAdminDashboardScreen extends StatefulWidget {
-  const SubAdminDashboardScreen({super.key});
+  final int initialTab;
+  final String? initialOpenSection;
+  const SubAdminDashboardScreen({
+    super.key,
+    this.initialTab = 0,
+    this.initialOpenSection,
+  });
 
   @override
   State<SubAdminDashboardScreen> createState() => _SubAdminDashboardScreenState();
@@ -28,7 +34,8 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   final PatientProblemService _service = PatientProblemService();
 
-  int _selectedTabIndex = 0;
+  late int _selectedTabIndex = widget.initialTab;
+  int _lastHandledNotificationTapSeq = 0;
   bool _isOverviewLoading = false;
   String? _overviewError;
   List<AdminAppointmentItem> _overviewAppointments = const [];
@@ -78,10 +85,78 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
     _refreshOverviewData();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        FirebaseService.consumePendingNotificationNavigation();
-      }
+      if (!mounted) return;
+      if (FirebaseService.consumePendingNotificationNavigation()) return;
+      _applySubAdminOpenSection(widget.initialOpenSection);
     });
+    FirebaseService.notificationTapEvents
+        .addListener(_onSubAdminNotificationTapEvent);
+  }
+
+  @override
+  void didUpdateWidget(covariant SubAdminDashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTab != oldWidget.initialTab) {
+      setState(() => _selectedTabIndex = widget.initialTab);
+    }
+    if (widget.initialOpenSection != oldWidget.initialOpenSection) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applySubAdminOpenSection(widget.initialOpenSection);
+      });
+    }
+  }
+
+  void _onSubAdminNotificationTapEvent() {
+    final ev = FirebaseService.notificationTapEvents.value;
+    if (!mounted || ev == null) return;
+    final seq = (ev['_tapSeq'] as int?) ?? 0;
+    if (seq <= _lastHandledNotificationTapSeq) return;
+    final targetRoute = (ev['_targetRoute'] ?? '').toString();
+    if (!targetRoute.startsWith('/sub-admin')) return;
+    _lastHandledNotificationTapSeq = seq;
+    final uri = Uri.tryParse(targetRoute);
+    if (uri == null) return;
+    final nextTab = int.tryParse(uri.queryParameters['tab'] ?? '') ?? 0;
+    final section = uri.queryParameters['openSection'];
+    if (mounted) {
+      setState(() => _selectedTabIndex = nextTab);
+    }
+    if (section != null && section.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applySubAdminOpenSection(section);
+      });
+    }
+  }
+
+  String? _lastAppliedOpenSection;
+  DateTime? _lastAppliedOpenSectionAt;
+
+  void _applySubAdminOpenSection(String? rawSection) {
+    final section = (rawSection ?? '').trim().toLowerCase();
+    if (section != 'notifications' || !mounted) return;
+    final now = DateTime.now();
+    if (_lastAppliedOpenSection == section &&
+        _lastAppliedOpenSectionAt != null &&
+        now.difference(_lastAppliedOpenSectionAt!) < const Duration(milliseconds: 1500)) {
+      return;
+    }
+    _lastAppliedOpenSection = section;
+    _lastAppliedOpenSectionAt = now;
+    _service.syncNotificationsFromApi(role: 'Sub-Admin');
+    showAdminNotificationsSheet(
+      context,
+      notifications: _service.getNotificationsForRole('Sub-Admin'),
+      listenable: _service,
+      notificationsBuilder: () => _service.getNotificationsForRole('Sub-Admin'),
+      onMarkRead: (id) async {
+        await _service.markNotificationRead(id);
+        if (mounted) setState(() {});
+      },
+      onMarkAllRead: () async {
+        await _service.markAllNotificationsRead('Sub-Admin');
+        if (mounted) setState(() {});
+      },
+    );
   }
 
   Future<void> _syncOperationalFeedsQuietly() async {
@@ -90,7 +165,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
     try {
       await Future.wait([
         _service.syncProblemRequestsFromApi(),
-        _service.syncNotificationsFromApi(role: 'Admin'),
+        _service.syncNotificationsFromApi(role: 'Sub-Admin'),
         _refreshOverviewAppointmentsQuietly(),
       ]);
     } finally {
@@ -115,9 +190,6 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
 
   Future<void> _initSubAdminRealtime() async {
     if (_realtimeChannel != null) return;
-    try {
-      await SessionService().bindRealtimeSession();
-    } catch (_) {}
     if (!mounted || _realtimeChannel != null) return;
     try {
       _realtimeChannel = Supabase.instance.client
@@ -135,7 +207,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
             schema: 'public',
             table: 'notifications',
             callback: (_) {
-              if (mounted) _service.syncNotificationsFromApi(role: 'Admin');
+              if (mounted) _service.syncNotificationsFromApi(role: 'Sub-Admin');
             },
           )
           .subscribe((status, err) {
@@ -234,6 +306,8 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
 
   @override
   void dispose() {
+    FirebaseService.notificationTapEvents
+        .removeListener(_onSubAdminNotificationTapEvent);
     WidgetsBinding.instance.removeObserver(this);
     _autoSyncTimer?.cancel();
     if (_realtimeChannel != null) {
@@ -339,9 +413,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
       _selectedTabIndex = 0;
     }
 
-    final subAdminNotifs = _service.appNotifications
-        .where((n) => n.recipientRole == 'Sub-Admin' || n.recipientRole == 'Admin' || n.recipientId == 'ALL_ADMINS')
-        .toList();
+    final subAdminNotifs = _service.getNotificationsForRole('Sub-Admin');
     final unreadCount = subAdminNotifs.where((n) => !n.isRead).length;
 
     return GestureDetector(
@@ -360,11 +432,45 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                   subtitle: 'Coordinator Dashboard',
                   title: 'GS HEALTH',
                   unreadCount: unreadCount,
-                  onNotifications: () => showAdminNotificationsSheet(
-                    context,
-                    notifications: subAdminNotifs,
-                    onMarkAllRead: () => _service.markAllNotificationsRead('Sub-Admin'),
-                  ),
+                  onNotifications: () {
+                    _service.syncNotificationsFromApi(role: 'Sub-Admin');
+                    showAdminNotificationsSheet(
+                      context,
+                      notifications: subAdminNotifs,
+                      listenable: _service,
+                      notificationsBuilder: () =>
+                          _service.getNotificationsForRole('Sub-Admin'),
+                      onMarkRead: (id) async {
+                        final ok = await _service.markNotificationRead(id);
+                        if (!mounted) return;
+                        if (!ok) {
+                          ScaffoldMessenger.of(this.context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Could not mark notification as read. Please retry.'),
+                              backgroundColor: AppTheme.gsRed,
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        }
+                        setState(() {});
+                      },
+                      onMarkAllRead: () async {
+                        final ok =
+                            await _service.markAllNotificationsRead('Sub-Admin');
+                        if (!mounted) return;
+                        if (!ok) {
+                          ScaffoldMessenger.of(this.context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Could not mark all notifications as read. Please retry.'),
+                              backgroundColor: AppTheme.gsRed,
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        }
+                        setState(() {});
+                      },
+                    );
+                  },
                   onProfile: () => _showSubAdminProfileSheet(context),
                 ),
                 _buildAssignedDistrictsHeaderBar(),
@@ -718,7 +824,9 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
         AdminStatCardData(
           id: 'clinics',
           label: 'Clinics',
-          value: (canDentistView || canReportView) ? _service.allClinics.length : null,
+          value: (canDentistView || canReportView)
+              ? _service.getClinicsForCurrentRole().length
+              : null,
           restricted: !(canDentistView || canReportView),
           icon: Icons.local_hospital_outlined,
           accentRed: true,
@@ -1503,45 +1611,6 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
                           ],
                         ),
                       ),
-                      if (_service.hasPermission(AppPermissions.dentistManage))
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFFE3434), size: 20),
-                          tooltip: 'Delete Doctor',
-                          onPressed: () {
-                            showDialog(
-                              context: context,
-                              builder: (dialogCtx) => AlertDialog(
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                title: Row(
-                                  children: [
-                                    const Icon(Icons.delete_forever_rounded, color: Color(0xFFFE3434), size: 22),
-                                    const SizedBox(width: 8),
-                                    Expanded(child: Text('Delete ${d.name}?', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
-                                  ],
-                                ),
-                                content: Text('Are you sure you want to delete ${d.name} (${d.specialty}) from the platform?'),
-                                actions: [
-                                  TextButton(onPressed: () => Navigator.of(dialogCtx).pop(), child: const Text('Cancel')),
-                                  ElevatedButton.icon(
-                                    icon: const Icon(Icons.delete_forever_rounded, size: 16),
-                                    label: const Text('Delete Doctor', style: TextStyle(fontWeight: FontWeight.bold)),
-                                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
-                                    onPressed: () async {
-                                      Navigator.of(dialogCtx).pop();
-                                      await _service.deleteDoctor(d.id);
-                                      if (mounted) {
-                                        setState(() {});
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(content: Text('🗑️ ${d.name} deleted successfully.'), backgroundColor: const Color(0xFFFE3434)),
-                                        );
-                                      }
-                                    },
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
                     ],
                   ),
                 );
@@ -1571,7 +1640,7 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
         children: [
           AdminGlobalVisitsCalendarSection(
             appointments: _overviewAppointments,
-            clinics: _service.allClinics,
+            clinics: _service.getClinicsForCurrentRole(),
             doctors: _service.getDentistsForCurrentRole(),
             patients: _service.getPatientsForCurrentRole(),
             referrals: _service.getReferralsForCurrentRole(),
@@ -1778,10 +1847,11 @@ class _SubAdminDashboardScreenState extends State<SubAdminDashboardScreen>
       return;
     }
 
-    final eligibleAllDoctors = _service.allDoctors.where(_isDoctorEligibleForAssignment).toList();
+    final scopedPatients = _service.getPatientsForCurrentRole();
+    final eligibleAllDoctors = _service.getDentistsForCurrentRole().where(_isDoctorEligibleForAssignment).toList();
     DoctorModel? selectedDoctor = eligibleAllDoctors.isNotEmpty ? eligibleAllDoctors.first : null;
     String searchKeyword = '';
-    String pincodeFilter = req.getDisplayPincode(_service.allPatients);
+    String pincodeFilter = req.getDisplayPincode(scopedPatients);
     final pincodeCtrl = TextEditingController(text: pincodeFilter);
     final notesCtrl = TextEditingController(text: 'Assigned for specialized medical evaluation.');
     bool isSubmitting = false;

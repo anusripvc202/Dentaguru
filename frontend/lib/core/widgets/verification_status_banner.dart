@@ -55,7 +55,7 @@ class _VerificationStatusBannerState extends State<VerificationStatusBanner> {
 
   String _normalizeStatus(String? raw) {
     final s = (raw ?? '').trim().toUpperCase();
-    if (s == 'APPROVED') return 'APPROVED';
+    if (s == 'APPROVED' || s == 'VERIFIED') return 'APPROVED';
     if (s == 'REJECTED') return 'REJECTED';
     if (s == 'RESUBMITTED') return 'RESUBMITTED';
     return 'PENDING_VERIFICATION';

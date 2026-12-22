@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
@@ -5,19 +6,35 @@ import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/referral_details_sheet.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
+import '../../../../core/services/api_service.dart';
 import 'refer_patient_flow_dialog.dart';
 
 class ReferredPatientsSheet extends StatefulWidget {
-  const ReferredPatientsSheet({super.key});
+  final String initialDoctorTab;
+  final VoidCallback? onReferPatient;
 
-  static Future<void> show(BuildContext context) {
+  const ReferredPatientsSheet({
+    super.key,
+    this.initialDoctorTab = 'received',
+    this.onReferPatient,
+  });
+
+  static Future<void> show(
+    BuildContext context, {
+    String initialDoctorTab = 'received',
+    VoidCallback? onReferPatient,
+  }) {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => const ReferredPatientsSheet(),
+      builder: (ctx) => ReferredPatientsSheet(
+        initialDoctorTab: initialDoctorTab,
+        onReferPatient: onReferPatient,
+      ),
     );
   }
 
@@ -31,6 +48,7 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
   final Set<String> _updatingReferralIds = {};
   String _searchQuery = '';
   String _statusFilter = 'All'; // 'All', 'Pending', 'Accepted', 'Contacted', 'Completed', 'Rejected'
+  late String _doctorTab; // 'received' | 'sent'
 
   bool get _isDoctorSession {
     final role = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
@@ -67,6 +85,9 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
   @override
   void initState() {
     super.initState();
+    _doctorTab = widget.initialDoctorTab.trim().toLowerCase() == 'sent'
+        ? 'sent'
+        : 'received';
     _patientService.syncReferralsFromApi();
     if (_isDoctorSession) {
       _patientService.syncDoctorReferralsFromApi();
@@ -225,6 +246,10 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
     if (ref.id.isEmpty || _updatingReferralIds.contains(ref.id)) return;
     setState(() => _updatingReferralIds.add(ref.id));
     final ok = await _patientService.acceptPatientReferralByDoctor(ref.id);
+    if (ok) {
+      unawaited(_patientService.syncDoctorReferralsFromApi());
+      unawaited(_patientService.syncReferralsFromApi());
+    }
     if (!mounted) return;
     setState(() => _updatingReferralIds.remove(ref.id));
     ScaffoldMessenger.of(context).showSnackBar(
@@ -257,6 +282,10 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
       ref.id,
       rejectionReason: reason,
     );
+    if (ok) {
+      unawaited(_patientService.syncDoctorReferralsFromApi());
+      unawaited(_patientService.syncReferralsFromApi());
+    }
     if (!mounted) return;
     setState(() => _updatingReferralIds.remove(ref.id));
     ScaffoldMessenger.of(context).showSnackBar(
@@ -277,6 +306,10 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
     if (ref.id.isEmpty || _updatingReferralIds.contains(ref.id)) return;
     setState(() => _updatingReferralIds.add(ref.id));
     final ok = await _patientService.updatePatientReferralStatus(ref.id, status: status);
+    if (ok) {
+      unawaited(_patientService.syncDoctorReferralsFromApi());
+      unawaited(_patientService.syncReferralsFromApi());
+    }
     if (!mounted) return;
     setState(() => _updatingReferralIds.remove(ref.id));
     ScaffoldMessenger.of(context).showSnackBar(
@@ -314,15 +347,26 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
     return AnimatedBuilder(
       animation: _patientService,
       builder: (context, _) {
+        final doctorSentList = _isDoctorSession
+            ? _patientService.myCreatedPatientReferrals
+            : const <PatientReferral>[];
         final allCreated = _isDoctorSession
-            ? const <PatientReferral>[]
+            ? (_doctorTab == 'sent'
+                ? doctorSentList
+                : const <PatientReferral>[])
             : _patientService.myCreatedPatientReferrals;
         final allReceived = _isDoctorSession
             ? const <PatientReferral>[]
             : _patientService.receivedForMePatientReferrals;
-        final allDoctorReceived = _isDoctorSession
+        final doctorReceivedList = _isDoctorSession
             ? _patientService.doctorReceivedPatientReferrals
             : const <PatientReferral>[];
+        final allDoctorReceived = _isDoctorSession
+            ? (_doctorTab == 'received'
+                ? doctorReceivedList
+                : const <PatientReferral>[])
+            : const <PatientReferral>[];
+        final isDoctorSentView = _isDoctorSession && _doctorTab == 'sent';
         final seenKeys = <String>{};
         final combinedList = <PatientReferral>[];
         for (final r in [...allDoctorReceived, ...allReceived, ...allCreated]) {
@@ -330,6 +374,9 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
           if (seenKeys.add(key)) {
             combinedList.add(r);
           }
+        }
+        if (isDoctorSentView) {
+          combinedList.sort((a, b) => b.referralDate.compareTo(a.referralDate));
         }
 
         // Filter based on search query
@@ -448,7 +495,11 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'All patients referred to specialized healthcare',
+                            _isDoctorSession
+                                ? (isDoctorSentView
+                                    ? 'Referrals you sent to specialist doctors'
+                                    : 'Referrals assigned to you')
+                                : 'All patients referred to specialized healthcare',
                             style: TextStyle(
                               fontSize: 12,
                               color: isDark ? Colors.white60 : Colors.black54,
@@ -470,6 +521,90 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                   ],
                 ),
               ),
+
+              if (_isDoctorSession)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: InkWell(
+                            key: const Key('referred_sheet_tab_received'),
+                            borderRadius: BorderRadius.circular(9),
+                            onTap: () => setState(() {
+                              _doctorTab = 'received';
+                              _statusFilter = 'All';
+                            }),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              decoration: BoxDecoration(
+                                color: _doctorTab == 'received'
+                                    ? const Color(0xFF012A58)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              alignment: Alignment.center,
+                              child: Text(
+                                'Received (${doctorReceivedList.length})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: _doctorTab == 'received'
+                                      ? Colors.white
+                                      : (isDark ? Colors.white70 : const Color(0xFF334155)),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: InkWell(
+                            key: const Key('referred_sheet_tab_sent'),
+                            borderRadius: BorderRadius.circular(9),
+                            onTap: () => setState(() {
+                              _doctorTab = 'sent';
+                              _statusFilter = 'All';
+                            }),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              decoration: BoxDecoration(
+                                color: _doctorTab == 'sent'
+                                    ? const Color(0xFF012A58)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              alignment: Alignment.center,
+                              child: Text(
+                                'Sent (${doctorSentList.length})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: _doctorTab == 'sent'
+                                      ? Colors.white
+                                      : (isDark ? Colors.white70 : const Color(0xFF334155)),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
 
               // Search Box & Action Row
               Padding(
@@ -534,7 +669,10 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                       ),
                       onPressed: () {
                         Navigator.pop(context);
-                        ReferPatientFlowDialog.show(context);
+                        ReferPatientFlowDialog.show(
+                          context,
+                          isDentistMode: _isDoctorSession,
+                        );
                       },
                     ),
                   ],
@@ -617,7 +755,9 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                               Text(
                                 _searchQuery.isNotEmpty
                                     ? 'No referrals matching "$_searchQuery"'
-                                    : 'No referred patients found',
+                                    : (isDoctorSentView
+                                        ? 'No referrals sent yet.'
+                                        : 'No referred patients found'),
                                 style: TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.bold,
@@ -628,7 +768,9 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                               Text(
                                 _searchQuery.isNotEmpty
                                     ? 'Try checking for typos or clear your search query.'
-                                    : 'You haven\'t referred any patients yet. Help a friend or family member get connected to expert doctors.',
+                                    : (isDoctorSentView
+                                        ? 'Referrals you send to specialist doctors will appear here with live status updates.'
+                                        : 'You haven\'t referred any patients yet. Help a friend or family member get connected to expert doctors.'),
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 12,
@@ -649,7 +791,14 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                                 ),
                                 onPressed: () {
                                   Navigator.pop(context);
-                                  ReferPatientFlowDialog.show(context);
+                                  if (widget.onReferPatient != null) {
+                                    widget.onReferPatient!.call();
+                                  } else {
+                                    ReferPatientFlowDialog.show(
+                                      context,
+                                      isDentistMode: _isDoctorSession,
+                                    );
+                                  }
                                 },
                               ),
                             ],
@@ -667,7 +816,11 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                           itemCount: filteredList.length,
                           itemBuilder: (context, index) {
                             final ref = filteredList[index];
-                            return _buildReferralCard(ref, isDark);
+                            return _buildReferralCard(
+                              ref,
+                              isDark,
+                              isReadOnlySentView: isDoctorSentView,
+                            );
                           },
                         ),
                       ),
@@ -734,31 +887,46 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
     );
   }
 
-  Widget _buildReferralCard(PatientReferral ref, bool isDark) {
+  Widget _buildReferralCard(
+    PatientReferral ref,
+    bool isDark, {
+    bool isReadOnlySentView = false,
+  }) {
     final normalizedStatus = ref.status.trim().toLowerCase();
+    final isPending = normalizedStatus == 'pending';
     final isAccepted = normalizedStatus == 'accepted';
     final isRejected = normalizedStatus == 'rejected' || normalizedStatus == 'declined';
     final isContacted = normalizedStatus == 'contacted';
     final isCompleted = normalizedStatus == 'completed';
-    final canDoctorAct = _canDoctorActOnReferral(ref);
+    final isKnownStatus = isPending || isAccepted || isRejected || isContacted || isCompleted;
+    final canDoctorAct =
+        isReadOnlySentView ? false : _canDoctorActOnReferral(ref);
 
     final statusColor = isAccepted || isCompleted
         ? const Color(0xFF047857)
         : (isContacted
             ? const Color(0xFF0369A1)
-            : (isRejected ? const Color(0xFFFE3434) : const Color(0xFFB45309)));
+            : (isRejected
+                ? const Color(0xFFFE3434)
+                : (isPending ? const Color(0xFFB45309) : const Color(0xFF475569))));
     final statusBg = isAccepted || isCompleted
         ? const Color(0x14047857)
         : (isContacted
             ? const Color(0x140369A1)
-            : (isRejected ? const Color(0x14FE3434) : const Color(0x1AF59E0B)));
+            : (isRejected
+                ? const Color(0x14FE3434)
+                : (isPending ? const Color(0x1AF59E0B) : const Color(0x14475569))));
     final statusLabel = isAccepted
         ? 'Accepted'
         : (isContacted
             ? 'Contacted'
             : (isCompleted
                 ? 'Completed'
-                : (isRejected ? 'Rejected' : 'Pending')));
+                : (isRejected
+                    ? 'Rejected'
+                    : (isPending
+                        ? 'Pending'
+                        : (ref.status.trim().isNotEmpty ? ref.status.trim() : 'Unknown')))));
     final statusDescription = isAccepted
         ? 'Doctor accepted the referral'
         : (isContacted
@@ -767,9 +935,9 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                 ? 'Referral process completed'
                 : (isRejected
                     ? 'Doctor rejected the referral'
-                    : 'Waiting for doctor response')));
+                    : (isKnownStatus ? 'Waiting for doctor response' : 'Status update received'))));
 
-    return Container(
+    final cardWidget = Container(
       key: Key('referred_sheet_card_${ref.id}'),
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(14),
@@ -914,15 +1082,17 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Color(0xFFFE3434)),
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-                      tooltip: _tr('delete_referral', 'Delete Referral'),
-                      onPressed: () => _confirmDeleteReferral(context, ref),
-                    ),
+                    if (!isReadOnlySentView) ...[
+                      const SizedBox(width: 4),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Color(0xFFFE3434)),
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                        tooltip: _tr('delete_referral', 'Delete Referral'),
+                        onPressed: () => _confirmDeleteReferral(context, ref),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -932,9 +1102,10 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
           Divider(height: 1, thickness: 1, color: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9)),
           const SizedBox(height: 8),
 
-          // Referred By Source Block (Doctor / Clinic / Patient / Other + Phone + Call)
-          Container(
-            key: Key('referred_sheet_referrer_section_${ref.id}'),
+          if (!isReadOnlySentView)
+            // Referred By Source Block (Doctor / Clinic / Patient / Other + Phone + Call)
+            Container(
+              key: Key('referred_sheet_referrer_section_${ref.id}'),
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             margin: const EdgeInsets.only(bottom: 8),
@@ -1062,7 +1233,12 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                   children: [
                     Flexible(
                       child: Text(
-                        '${ref.doctorName} • ${ref.requiredSpecialist}',
+                        isReadOnlySentView
+                            ? 'Referred To: ${ref.doctorName} • ${ref.requiredSpecialist}'
+                            : '${ref.doctorName} • ${ref.requiredSpecialist}',
+                        key: isReadOnlySentView
+                            ? Key('referred_sheet_sent_to_${ref.id}')
+                            : null,
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
@@ -1336,29 +1512,31 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                       '${ref.referralDate.day}/${ref.referralDate.month}/${ref.referralDate.year}',
                       style: TextStyle(fontSize: 10.5, color: isDark ? Colors.white54 : Colors.black45),
                     ),
-                    const SizedBox(width: 8),
-                    InkWell(
-                      onTap: () => _confirmDeleteReferral(context, ref),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: const Color(0x14FE3434),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0x40FE3434)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.delete_outline_rounded, size: 13, color: Color(0xFFFE3434)),
-                            const SizedBox(width: 3),
-                            Text(_tr('delete', 'Delete'),
-                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFFE3434)),
-                            ),
-                          ],
+                    if (!isReadOnlySentView) ...[
+                      const SizedBox(width: 8),
+                      InkWell(
+                        onTap: () => _confirmDeleteReferral(context, ref),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: const Color(0x14FE3434),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0x40FE3434)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.delete_outline_rounded, size: 13, color: Color(0xFFFE3434)),
+                              const SizedBox(width: 3),
+                              Text(_tr('delete', 'Delete'),
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFFE3434)),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ],
@@ -1366,6 +1544,54 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
           ),
         ],
       ),
+    );
+    if (!isReadOnlySentView) return cardWidget;
+    return InkWell(
+      key: Key('referred_sheet_sent_tap_${ref.id}'),
+      borderRadius: BorderRadius.circular(16),
+      onTap: () => _openSentReferralDetails(ref),
+      child: cardWidget,
+    );
+  }
+
+  void _openSentReferralDetails(PatientReferral ref) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        PatientReferral activeRef = ref;
+        bool requested = false;
+        return StatefulBuilder(
+          builder: (innerCtx, setSheetState) {
+            if (!requested &&
+                ref.id.trim().isNotEmpty &&
+                SessionService().currentSession != null) {
+              requested = true;
+              ApiService().fetchReferralById(ref.id).then((res) {
+                if (res['success'] == true &&
+                    res['referral'] is Map &&
+                    innerCtx.mounted) {
+                  setSheetState(() {
+                    activeRef = PatientReferral.fromJson(
+                      Map<String, dynamic>.from(res['referral'] as Map),
+                    );
+                  });
+                }
+              }).catchError((_) {});
+            }
+            return ReferralDetailsContent(
+              referral: activeRef,
+              scrollKey: Key('sent_referral_details_sheet_${activeRef.id}'),
+              onClose: () => Navigator.of(sheetCtx).pop(),
+            );
+          },
+        );
+      },
     );
   }
 }

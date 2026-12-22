@@ -4,10 +4,14 @@ const { supabase, supabaseAdmin } = require('../config/supabase');
 const { getJwtSecret, isCloudEnv } = require('../config/secrets');
 const deviceSessionService = require('../services/deviceSessionService');
 
+const isSubAdminRoleName = (role) => {
+    const roleLower = (role || '').toString().trim().toLowerCase();
+    return roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator' || roleLower === 'district_coordinator';
+};
+
 const enforceActiveSubAdminStatus = (dbUser, tokenIssuedAtSec = null) => {
     if (!dbUser) return null;
-    const roleLower = (dbUser.role || '').toString().trim().toLowerCase();
-    const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator' || roleLower === 'district_coordinator';
+    const isSubAdmin = isSubAdminRoleName(dbUser.role);
     const effectiveStatus = (dbUser.status || 'ACTIVE').toString().trim().toUpperCase();
     if (isSubAdmin && (effectiveStatus === 'INACTIVE' || effectiveStatus === 'DEACTIVATED')) {
         return 'Access Denied: Your Coordinator account has been deactivated by the Main Admin. Please contact the administrator.';
@@ -58,8 +62,8 @@ const authenticateJWT = async (req, res, next) => {
                 }
 
                 let userPermissions = dbUser?.permissions || [];
-                if ((!userPermissions || userPermissions.length === 0) && (dbUser?.role === 'Sub-Admin' || dbUser?.role === 'SUB_ADMIN')) {
-                    userPermissions = await SubAdminPermission.getPermissionsForUser(user.id);
+                if ((!userPermissions || userPermissions.length === 0) && isSubAdminRoleName(dbUser?.role || user.user_metadata?.role)) {
+                    userPermissions = await SubAdminPermission.getPermissionsForUser(dbUser?.id || user.id);
                 }
 
                 const resolvedSbRole = dbUser ? (dbUser.role ?? '') : (user.user_metadata?.role ?? '');
@@ -98,7 +102,7 @@ const authenticateJWT = async (req, res, next) => {
                 const dbUser = await User.findById(directUserId);
                 if (dbUser) {
                     let userPermissions = dbUser.permissions || [];
-                    if ((!userPermissions || userPermissions.length === 0) && (dbUser.role === 'Sub-Admin' || dbUser.role === 'SUB_ADMIN')) {
+                    if ((!userPermissions || userPermissions.length === 0) && isSubAdminRoleName(dbUser.role)) {
                         userPermissions = await SubAdminPermission.getPermissionsForUser(dbUser.id);
                     }
                     req.user = {
@@ -160,8 +164,8 @@ const authenticateJWT = async (req, res, next) => {
                 });
             }
             let userPermissions = dbUser?.permissions || decoded.permissions || [];
-            if ((!userPermissions || userPermissions.length === 0) && (dbUser?.role === 'Sub-Admin' || dbUser?.role === 'SUB_ADMIN')) {
-                userPermissions = await SubAdminPermission.getPermissionsForUser(decoded.id);
+            if ((!userPermissions || userPermissions.length === 0) && isSubAdminRoleName(dbUser?.role || decoded.role)) {
+                userPermissions = await SubAdminPermission.getPermissionsForUser(dbUser?.id || decoded.id);
             }
 
             const resolvedJwtRole = dbUser ? (dbUser.role ?? '') : (decoded.role ?? '');
@@ -203,7 +207,7 @@ const optionalAuth = async (req, res, next) => {
     const enforceActiveSubAdminStatus = (dbUser, tokenIssuedAtSec = null) => {
         if (!dbUser) return null;
         const roleLower = (dbUser.role || '').toString().trim().toLowerCase();
-        const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator';
+        const isSubAdmin = roleLower === 'sub-admin' || roleLower === 'subadmin' || roleLower === 'sub_admin' || roleLower === 'coordinator' || roleLower === 'district_coordinator';
         const effectiveStatus = (dbUser.status || 'ACTIVE').toString().trim().toUpperCase();
         if (isSubAdmin && (effectiveStatus === 'INACTIVE' || effectiveStatus === 'DEACTIVATED')) {
             return 'Access Denied: Your Coordinator account has been deactivated by the Main Admin. Please contact the administrator.';
@@ -263,8 +267,8 @@ const optionalAuth = async (req, res, next) => {
                 }
 
                 let userPermissions = dbUser?.permissions || [];
-                if ((!userPermissions || userPermissions.length === 0) && (dbUser?.role === 'Sub-Admin' || dbUser?.role === 'SUB_ADMIN')) {
-                    userPermissions = await SubAdminPermission.getPermissionsForUser(user.id);
+                if ((!userPermissions || userPermissions.length === 0) && isSubAdminRoleName(dbUser?.role || user.user_metadata?.role)) {
+                    userPermissions = await SubAdminPermission.getPermissionsForUser(dbUser?.id || user.id);
                 }
 
                 req.user = {
@@ -290,7 +294,7 @@ const optionalAuth = async (req, res, next) => {
                         return res.status(403).json({ success: false, code: 'ACCOUNT_DEACTIVATED', message: blockedMsg });
                     }
                     let userPermissions = dbUser.permissions || [];
-                    if ((!userPermissions || userPermissions.length === 0) && (dbUser.role === 'Sub-Admin' || dbUser.role === 'SUB_ADMIN')) {
+                    if ((!userPermissions || userPermissions.length === 0) && isSubAdminRoleName(dbUser.role)) {
                         userPermissions = await SubAdminPermission.getPermissionsForUser(dbUser.id);
                     }
                     req.user = {
@@ -336,8 +340,8 @@ const optionalAuth = async (req, res, next) => {
                 });
             }
             let userPermissions = dbUser?.permissions || decoded.permissions || [];
-            if ((!userPermissions || userPermissions.length === 0) && (dbUser?.role === 'Sub-Admin' || dbUser?.role === 'SUB_ADMIN')) {
-                userPermissions = await SubAdminPermission.getPermissionsForUser(decoded.id);
+            if ((!userPermissions || userPermissions.length === 0) && isSubAdminRoleName(dbUser?.role || decoded.role)) {
+                userPermissions = await SubAdminPermission.getPermissionsForUser(dbUser?.id || decoded.id);
             }
 
             req.user = {
@@ -383,7 +387,7 @@ const requireMainAdmin = (req, res, next) => {
     }
 
     const role = (req.user.role || '').toString().trim().toLowerCase();
-    const isMainAdmin = role === 'admin' || role === 'primaryadmin' || role === 'primary_admin' || role === 'superadmin' || role === 'super_admin';
+    const isMainAdmin = role === 'admin' || role === 'primaryadmin' || role === 'primary_admin' || role === 'mainadmin' || role === 'main_admin' || role === 'superadmin' || role === 'super_admin';
 
     if (!isMainAdmin) {
         return res.status(403).json({
@@ -452,7 +456,7 @@ const requirePermission = (requiredPermission, alternativePermissions = []) => {
         const role = (req.user.role || '').toString().trim().toLowerCase();
 
         // 1. Primary Main Admin always has unrestricted full access
-        if (role === 'admin' || role === 'primaryadmin' || role === 'primary_admin' || role === 'superadmin' || role === 'super_admin') {
+        if (role === 'admin' || role === 'primaryadmin' || role === 'primary_admin' || role === 'mainadmin' || role === 'main_admin' || role === 'superadmin' || role === 'super_admin') {
             return next();
         }
 
@@ -473,6 +477,7 @@ const requirePermission = (requiredPermission, alternativePermissions = []) => {
             let userPerms = req.user.permissions || [];
             if ((!userPerms || userPerms.length === 0) && req.user.id) {
                 userPerms = await SubAdminPermission.getPermissionsForUser(req.user.id);
+                req.user.permissions = userPerms;
             }
 
             const permsList = (userPerms || []).map(p => (p || '').toString().trim().toUpperCase());

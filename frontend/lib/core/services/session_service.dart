@@ -293,8 +293,7 @@ class SessionService {
             previousSession.role.trim().toLowerCase() != role.trim().toLowerCase());
     if (switchingUserOrRole) {
       try {
-        PatientProblemService().clearDoctorSessionCache();
-        PatientProblemService().clearClinicSessionCache();
+        await PatientProblemService().clearAllAccountCaches();
       } catch (_) {}
     }
 
@@ -349,6 +348,20 @@ class SessionService {
   Future<bool> bindRealtimeSession([UserSession? sessionOverride]) async {
     final active = sessionOverride ?? _cachedSession;
     if (active == null || active.token.trim().isEmpty) return false;
+
+    // Sub-Admin / Coordinator accounts are intentionally disallowed from minting
+    // Supabase Realtime JWTs by auth v15 (403); return early cleanly without firing 403s.
+    final roleLower = active.role.trim().toLowerCase();
+    if (roleLower == 'sub-admin' ||
+        roleLower == 'subadmin' ||
+        roleLower == 'sub_admin' ||
+        roleLower == 'coordinator' ||
+        roleLower == 'district_coordinator') {
+      try {
+        SupabaseService().clearRealtimeAuth();
+      } catch (_) {}
+      return false;
+    }
 
     Future<({String token, DateTime? expiresAt})?> refreshCallback() async {
       final res = await ApiService().fetchRealtimeToken();
@@ -1055,7 +1068,26 @@ class SessionService {
           fallbackLanguages: metaLangs,
         );
       }
-      PatientProblemService().syncCurrentPatientProfileFromApi();
+      final bool restoredCompleted = meta['profileCompleted'] == true;
+      final bool restoredExplicitlyIncomplete =
+          meta['isNewPatient'] == true ||
+              meta['requiresProfileCompletion'] == true ||
+              meta['profileCompleted'] == false;
+      final PatientRegistrationStatus initialRestoredStatus = restoredCompleted
+          ? PatientRegistrationStatus.registered
+          : (restoredExplicitlyIncomplete
+              ? PatientRegistrationStatus.incomplete
+              : PatientProblemService()
+                  .evaluateLocalPatientRegistrationStatus(
+                    sessionOverride: session,
+                  ));
+      PatientProblemService().beginPatientRegistrationSession(
+        userId: session.canonicalUserId.trim().isNotEmpty
+            ? session.canonicalUserId.trim()
+            : session.userId.trim(),
+        initialStatus: initialRestoredStatus,
+      );
+      unawaited(PatientProblemService().syncCurrentPatientProfileFromApi());
     }
 
     // Immediately fetch notifications scoped to the restored session BEFORE slower background syncs complete
@@ -1183,10 +1215,7 @@ class SessionService {
       SupabaseService().clearRealtimeAuth();
     } catch (_) {}
     try {
-      PatientProblemService().clearSubAdminSession();
-      PatientProblemService().clearDoctorSessionCache();
-      PatientProblemService().clearClinicSessionCache();
-      await PatientProblemService().clearPatientSessionCache();
+      await PatientProblemService().clearAllAccountCaches();
     } catch (_) {}
     try {
       await AppBadgeService().clearBadge(clearActiveUser: true);

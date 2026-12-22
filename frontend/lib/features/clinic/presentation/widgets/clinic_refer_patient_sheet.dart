@@ -8,6 +8,7 @@ import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/record_file_helper.dart';
+import '../../../../core/utils/selection_toggle_helper.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
 
 /// Responsive Clinic/Hospital "Refer Patient" modal bottom sheet.
@@ -24,6 +25,9 @@ class ClinicReferPatientSheet extends StatefulWidget {
   final String clinicName;
   final String clinicPhone;
   final String clinicAddress;
+  final String initialDestinationMode;
+  final Map<String, dynamic>? initialSelectedDoctor;
+  final Map<String, dynamic>? initialSelectedClinic;
   final VoidCallback? onReferralSubmitted;
 
   const ClinicReferPatientSheet({
@@ -32,6 +36,9 @@ class ClinicReferPatientSheet extends StatefulWidget {
     required this.clinicName,
     this.clinicPhone = '',
     this.clinicAddress = '',
+    this.initialDestinationMode = 'clinic',
+    this.initialSelectedDoctor,
+    this.initialSelectedClinic,
     this.onReferralSubmitted,
   });
 
@@ -41,6 +48,9 @@ class ClinicReferPatientSheet extends StatefulWidget {
     required String clinicName,
     String clinicPhone = '',
     String clinicAddress = '',
+    String initialDestinationMode = 'clinic',
+    Map<String, dynamic>? initialSelectedDoctor,
+    Map<String, dynamic>? initialSelectedClinic,
     VoidCallback? onReferralSubmitted,
   }) {
     return showModalBottomSheet<bool>(
@@ -56,6 +66,9 @@ class ClinicReferPatientSheet extends StatefulWidget {
         clinicName: clinicName,
         clinicPhone: clinicPhone,
         clinicAddress: clinicAddress,
+        initialDestinationMode: initialDestinationMode,
+        initialSelectedDoctor: initialSelectedDoctor,
+        initialSelectedClinic: initialSelectedClinic,
         onReferralSubmitted: onReferralSubmitted,
       ),
     );
@@ -104,6 +117,17 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
   List<Map<String, dynamic>> _doctorDestResults = [];
   Map<String, dynamic>? _selectedDestination;
 
+  // Clinic-scoped doctor selection state (Option B: defaults to logged-in clinic)
+  String _selectedDoctorClinicId = '';
+  String _selectedDoctorClinicName = '';
+  String _selectedDoctorClinicLocation = '';
+  bool _hasPreselectedClinicForDoctors = false;
+  bool _isLockedToPreselectedDoctor = false;
+  List<Map<String, dynamic>> _clinicScopedDoctors = [];
+  bool _isLoadingClinicDoctors = false;
+  String? _clinicDoctorsError;
+  int _clinicDoctorsSeq = 0;
+
   bool _isSubmitting = false;
   String? _submitError;
   String? _reasonError;
@@ -125,7 +149,62 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
   @override
   void initState() {
     super.initState();
+    final preDoc = widget.initialSelectedDoctor;
+    final preClinic = widget.initialSelectedClinic;
+    if (preDoc != null) {
+      _destinationMode = 'doctor';
+      _isLockedToPreselectedDoctor = true;
+      _selectedDestination = Map<String, dynamic>.from(preDoc);
+      final activeClinics = _resolvedClinicsForDoctorMap(_selectedDestination!);
+      if (activeClinics.isNotEmpty) {
+        final first = activeClinics.first;
+        _selectedDoctorClinicId = (first['clinicId'] ?? '').trim();
+        _selectedDoctorClinicName = (first['clinicName'] ?? '').trim();
+        _selectedDoctorClinicLocation = [
+          (first['clinicAddress'] ?? '').trim(),
+          (first['city'] ?? '').trim(),
+        ].where((s) => s.isNotEmpty).join(', ');
+      } else {
+        // Never attribute the logged-in clinic when the favourite doctor has no active clinic association
+        _selectedDoctorClinicId = '';
+        _selectedDoctorClinicName = '';
+        _selectedDoctorClinicLocation = '';
+      }
+    } else if (preClinic != null) {
+      final preClinicId = (preClinic['id'] ?? preClinic['clinicId'] ?? '').toString().trim();
+      final preClinicName = (preClinic['clinicName'] ?? preClinic['clinic_name'] ?? '').toString().trim();
+      final preClinicLoc = [
+        (preClinic['clinicAddress'] ?? preClinic['location'] ?? '').toString().trim(),
+        (preClinic['city'] ?? '').toString().trim(),
+      ].where((s) => s.isNotEmpty).join(', ');
+      if (widget.initialDestinationMode == 'doctor' && preClinicId.isNotEmpty) {
+        _destinationMode = 'doctor';
+        _hasPreselectedClinicForDoctors = true;
+        _selectedDestination = null;
+        _selectedDoctorClinicId = preClinicId;
+        _selectedDoctorClinicName = preClinicName;
+        _selectedDoctorClinicLocation = preClinicLoc;
+      } else {
+        _destinationMode = 'clinic';
+        _selectedDestination = Map<String, dynamic>.from(preClinic);
+        _selectedDoctorClinicId = widget.clinicId.trim();
+        _selectedDoctorClinicName = widget.clinicName.trim();
+        _selectedDoctorClinicLocation = widget.clinicAddress.trim();
+      }
+    } else {
+      _destinationMode = widget.initialDestinationMode == 'doctor' ? 'doctor' : 'clinic';
+      _selectedDoctorClinicId = widget.clinicId.trim();
+      _selectedDoctorClinicName = widget.clinicName.trim();
+      _selectedDoctorClinicLocation = widget.clinicAddress.trim();
+    }
     _loadClinicPatients();
+    if (_destinationMode == 'doctor' && !_isLockedToPreselectedDoctor) {
+      _loadDoctorsForSelectedClinic(
+        _selectedDoctorClinicId,
+        clinicName: _selectedDoctorClinicName,
+        preservePreselected: preDoc != null,
+      );
+    }
   }
 
   @override
@@ -171,7 +250,267 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
     });
   }
 
+  List<ClinicModel> _eligibleDoctorFilterClinics() {
+    final seen = <String>{};
+    final out = <ClinicModel>[];
+    final ownId = widget.clinicId.trim();
+    if (ownId.isNotEmpty) {
+      seen.add(ownId);
+      out.add(ClinicModel(
+        id: ownId,
+        clinicName: widget.clinicName.trim().isNotEmpty ? widget.clinicName.trim() : 'Your Clinic',
+        location: widget.clinicAddress.trim(),
+        phone: widget.clinicPhone.trim(),
+        verified: true,
+        verificationStatus: 'APPROVED',
+      ));
+    }
+    for (final c in PatientProblemService().allClinics) {
+      final cid = c.id.trim();
+      if (cid.isEmpty || !seen.add(cid)) continue;
+      final v = c.verificationStatus.trim().toUpperCase();
+      final isPendingOrBad = v == 'PENDING' ||
+          v == 'PENDING_VERIFICATION' ||
+          v == 'REJECTED' ||
+          v == 'SUSPENDED' ||
+          v == 'DELETED';
+      if (isPendingOrBad) continue;
+      if (!c.verified && v != 'VERIFIED' && v != 'APPROVED') continue;
+      out.add(c);
+    }
+    final selectedCid = _selectedDoctorClinicId.trim();
+    if (selectedCid.isNotEmpty && seen.add(selectedCid)) {
+      out.add(ClinicModel(
+        id: selectedCid,
+        clinicName: _selectedDoctorClinicName.trim().isNotEmpty
+            ? _selectedDoctorClinicName.trim()
+            : 'Selected Clinic',
+        location: '',
+        verified: true,
+        verificationStatus: 'APPROVED',
+      ));
+    }
+    return out;
+  }
+
+  Map<String, dynamic> _normalizeClinicDoctorMap(Map<dynamic, dynamic> raw, String fallbackClinicId, String fallbackClinicName) {
+    final userObj = raw['users'] is Map ? Map<String, dynamic>.from(raw['users'] as Map) : const <String, dynamic>{};
+    final clinicObj = raw['clinics'] is Map ? Map<String, dynamic>.from(raw['clinics'] as Map) : const <String, dynamic>{};
+    final id = (raw['id'] ?? raw['_id'] ?? '').toString().trim();
+    final userId = (raw['userId'] ?? raw['user_id'] ?? userObj['id'] ?? '').toString().trim();
+    final name = (raw['name'] ?? userObj['name'] ?? '').toString().trim();
+    final specialty = (raw['specialty'] ?? raw['speciality'] ?? '').toString().trim();
+    final qualification = (raw['qualification'] ?? raw['qualifications'] ?? '').toString().trim();
+    final rawClinicId = (raw['clinicId'] ?? raw['clinic_id'] ?? clinicObj['id'] ?? '').toString().trim();
+    final rawClinicName = (raw['clinicName'] ?? raw['clinic_name'] ?? clinicObj['clinic_name'] ?? clinicObj['clinicName'] ?? '').toString().trim();
+    final city = (raw['city'] ?? userObj['city'] ?? '').toString().trim();
+    final pincode = (raw['pincode'] ?? userObj['pincode'] ?? '').toString().trim();
+    final address = (raw['clinicAddress'] ?? raw['clinic_address'] ?? clinicObj['location'] ?? raw['location'] ?? '').toString().trim();
+    final verification = (raw['verificationStatus'] ?? raw['verification_status'] ?? '').toString().trim().toUpperCase();
+    final accountStatus = (raw['accountStatus'] ?? raw['account_status'] ?? userObj['account_status'] ?? '').toString().trim().toUpperCase();
+    final isDeleted = raw['isDeleted'] == true ||
+        raw['is_deleted'] == true ||
+        userObj['is_deleted'] == true ||
+        accountStatus == 'DELETED' ||
+        verification == 'DELETED';
+    final isInactive = accountStatus == 'SUSPENDED' || accountStatus == 'INACTIVE' || accountStatus == 'DISABLED';
+    final isApproved = raw['isApproved'] == true ||
+        verification == 'APPROVED' ||
+        verification == 'VERIFIED' ||
+        (raw['isApproved'] != false &&
+            verification != 'PENDING' &&
+            verification != 'PENDING_VERIFICATION' &&
+            verification != 'REJECTED' &&
+            verification != 'SUSPENDED');
+    final isAvailable = raw['isAvailable'] != false &&
+        (raw['availabilityStatus'] ?? raw['availability_status'] ?? 'Available').toString().trim().toLowerCase() != 'unavailable';
+    final rawAssoc = raw['associatedClinics'] is List ? raw['associatedClinics'] as List : const [];
+    final assoc = DoctorModel.parseAssociatedClinics(rawAssoc);
+
+    return <String, dynamic>{
+      'id': id,
+      'userId': userId,
+      'name': name,
+      'specialty': specialty,
+      'qualification': qualification,
+      'clinicId': rawClinicId,
+      'clinicName': rawClinicName,
+      'city': city,
+      'pincode': pincode,
+      'clinicAddress': address,
+      'isDeleted': isDeleted,
+      'isInactive': isInactive,
+      'isApproved': isApproved,
+      'isAvailable': isAvailable,
+      'associatedClinics': assoc,
+    };
+  }
+
+  Future<void> _loadDoctorsForSelectedClinic(
+    String targetClinicId, {
+    String clinicName = '',
+    bool preservePreselected = false,
+  }) async {
+    final cleanId = targetClinicId.trim();
+    final seq = ++_clinicDoctorsSeq;
+    if (cleanId.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _clinicScopedDoctors = [];
+        _doctorDestResults = [];
+        _isLoadingClinicDoctors = false;
+        _clinicDoctorsError = null;
+        if (!preservePreselected) _selectedDestination = null;
+      });
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _selectedDoctorClinicId = cleanId;
+      _selectedDoctorClinicName = clinicName.trim();
+      _isLoadingClinicDoctors = true;
+      _clinicDoctorsError = null;
+      if (!preservePreselected) _selectedDestination = null;
+    });
+
+    try {
+      final rawList = await ApiService().fetchClinicDentists(
+        cleanId,
+        includeUnavailable: false,
+      );
+      if (!mounted || seq != _clinicDoctorsSeq) return;
+
+      final apiOk = ApiService().lastFetchClinicDentistsSucceeded;
+      if (!apiOk) {
+        setState(() {
+          _clinicScopedDoctors = [];
+          _doctorDestResults = [];
+          _isLoadingClinicDoctors = false;
+          _clinicDoctorsError = 'Unable to load doctors for this clinic.';
+          if (!preservePreselected) _selectedDestination = null;
+        });
+        return;
+      }
+
+      final seenIds = <String>{};
+      final eligible = <Map<String, dynamic>>[];
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        final normalized = _normalizeClinicDoctorMap(item, cleanId, clinicName);
+        final docId = (normalized['id'] ?? '').toString().trim();
+        final docUserId = (normalized['userId'] ?? '').toString().trim();
+        final dedupKey = docId.isNotEmpty ? docId : docUserId;
+        if (dedupKey.isEmpty || !seenIds.add(dedupKey)) continue;
+        if (normalized['isDeleted'] == true ||
+            normalized['isInactive'] == true ||
+            normalized['isApproved'] != true ||
+            normalized['isAvailable'] != true) {
+          continue;
+        }
+        eligible.add(normalized);
+      }
+
+      Map<String, dynamic>? nextSelected = _selectedDestination;
+      if (preservePreselected && nextSelected != null) {
+        final preId = (nextSelected['id'] ?? '').toString().trim();
+        final matching = eligible.where((d) => (d['id'] ?? '').toString().trim() == preId).firstOrNull;
+        nextSelected = matching ?? nextSelected;
+      } else if (nextSelected != null) {
+        final selId = (nextSelected['id'] ?? '').toString().trim();
+        final stillInClinic = eligible.any((d) => (d['id'] ?? '').toString().trim() == selId);
+        if (!stillInClinic) nextSelected = null;
+      }
+
+      setState(() {
+        _clinicScopedDoctors = eligible;
+        _isLoadingClinicDoctors = false;
+        _clinicDoctorsError = null;
+        _selectedDestination = nextSelected;
+        _doctorDestResults = _filterClinicScopedDoctors(_destSearchCtrl.text);
+      });
+    } catch (_) {
+      if (!mounted || seq != _clinicDoctorsSeq) return;
+      setState(() {
+        _clinicScopedDoctors = [];
+        _doctorDestResults = [];
+        _isLoadingClinicDoctors = false;
+        _clinicDoctorsError = 'Unable to load doctors for this clinic.';
+      });
+    }
+  }
+
+  List<Map<String, String>> _resolvedClinicsForDoctorMap(Map<String, dynamic> doc) {
+    final seen = <String>{};
+    final out = <Map<String, String>>[];
+    const genericPlaceholders = {
+      '',
+      'independent practice',
+      'gs health partner clinic',
+      'gs health medical center',
+      'gs health practice',
+      'gs health care clinic',
+    };
+    final rawAssoc = doc['associatedClinics'];
+    for (final item in DoctorModel.parseAssociatedClinics(rawAssoc)) {
+      final cname = (item['clinicName'] ?? '').trim();
+      final cid = (item['clinicId'] ?? '').trim();
+      if (genericPlaceholders.contains(cname.toLowerCase())) continue;
+      final key = cid.isNotEmpty ? cid : cname.toLowerCase();
+      if (seen.add(key)) out.add(item);
+    }
+    final primaryName = (doc['clinicName'] ?? '').toString().trim();
+    final primaryId = (doc['clinicId'] ?? '').toString().trim();
+    if (!genericPlaceholders.contains(primaryName.toLowerCase())) {
+      final key = primaryId.isNotEmpty ? primaryId : primaryName.toLowerCase();
+      if (seen.add(key)) {
+        out.add({
+          'clinicId': primaryId,
+          'clinicName': primaryName,
+          'city': (doc['city'] ?? '').toString().trim(),
+          'pincode': (doc['pincode'] ?? '').toString().trim(),
+          'clinicAddress': (doc['clinicAddress'] ?? '').toString().trim(),
+          'phone': '',
+        });
+      }
+    }
+    return out;
+  }
+
+  String _clinicNamesLabelForDoctorMap(Map<String, dynamic> doc) {
+    final clinics = _resolvedClinicsForDoctorMap(doc);
+    if (clinics.isEmpty) return 'Clinic information not available';
+    return clinics.map((c) => c['clinicName'] ?? '').where((s) => s.isNotEmpty).join(', ');
+  }
+
+  List<Map<String, dynamic>> _filterClinicScopedDoctors(String rawQuery) {
+    final q = rawQuery.trim().toLowerCase();
+    if (q.isEmpty) return List<Map<String, dynamic>>.from(_clinicScopedDoctors);
+    return _clinicScopedDoctors.where((d) {
+      final haystack = [
+        d['name'],
+        d['specialty'],
+        d['qualification'],
+        d['clinicName'],
+        d['city'],
+        d['pincode'],
+        d['clinicAddress'],
+      ].map((e) => (e ?? '').toString().toLowerCase()).join(' ');
+      return haystack.contains(q);
+    }).toList();
+  }
+
   Future<void> _runDestinationSearch(String rawQuery) async {
+    if (_destinationMode == 'doctor') {
+      if (!mounted) return;
+      setState(() {
+        _isSearchingDestinations = false;
+        _destSearchError = null;
+        _doctorDestResults = _filterClinicScopedDoctors(rawQuery);
+      });
+      return;
+    }
+
     final query = rawQuery.trim();
     if (query.isEmpty) {
       if (!mounted) return;
@@ -179,7 +518,6 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
         _isSearchingDestinations = false;
         _destSearchError = null;
         _clinicDestResults = [];
-        _doctorDestResults = [];
       });
       return;
     }
@@ -191,7 +529,7 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
     });
 
     final res = await ApiService().searchClinicReferralDestinations(
-      type: _destinationMode,
+      type: 'clinic',
       query: query,
     );
     if (!mounted) return;
@@ -199,19 +537,25 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
       _isSearchingDestinations = false;
       _destSearchError = res.error;
       _clinicDestResults = res.clinics;
-      _doctorDestResults = res.doctors;
     });
   }
 
   void _onDestSearchChanged(String val) {
     _destDebounce?.cancel();
+    if (_destinationMode == 'doctor') {
+      setState(() {
+        _isSearchingDestinations = false;
+        _destSearchError = null;
+        _doctorDestResults = _filterClinicScopedDoctors(val);
+      });
+      return;
+    }
     final trimmed = val.trim();
     if (trimmed.isEmpty) {
       setState(() {
         _isSearchingDestinations = false;
         _destSearchError = null;
         _clinicDestResults = [];
-        _doctorDestResults = [];
       });
       return;
     }
@@ -224,13 +568,29 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
     if (_destinationMode == mode) return;
     setState(() {
       _destinationMode = mode;
+      _isLockedToPreselectedDoctor = false;
+      _hasPreselectedClinicForDoctors = false;
       _selectedDestination = null;
+      if (mode == 'doctor') {
+        _selectedDoctorClinicId = widget.clinicId.trim();
+        _selectedDoctorClinicName = widget.clinicName.trim();
+        _selectedDoctorClinicLocation = widget.clinicAddress.trim();
+      }
       _destSearchCtrl.clear();
       _clinicDestResults = [];
       _doctorDestResults = [];
       _destSearchError = null;
       _submitError = null;
     });
+    if (mode == 'doctor') {
+      final targetCid = _selectedDoctorClinicId.isNotEmpty
+          ? _selectedDoctorClinicId
+          : widget.clinicId.trim();
+      final targetCname = _selectedDoctorClinicName.isNotEmpty
+          ? _selectedDoctorClinicName
+          : widget.clinicName.trim();
+      _loadDoctorsForSelectedClinic(targetCid, clinicName: targetCname);
+    }
   }
 
   String _formatTodayLabel() {
@@ -497,6 +857,16 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
       setState(() => _submitError = 'Please search and select a destination clinic or doctor.');
       return;
     }
+    if (_destinationMode == 'doctor') {
+      final sel = _selectedDestination!;
+      if (sel['isDeleted'] == true ||
+          sel['isInactive'] == true ||
+          sel['isApproved'] == false ||
+          sel['isAvailable'] == false) {
+        setState(() => _submitError = 'Selected doctor is currently unavailable for referrals. Please choose another doctor.');
+        return;
+      }
+    }
     if (reason.isEmpty) {
       return;
     }
@@ -515,7 +885,9 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
       final targetDoctorId = isClinicDest ? '' : (dest['id'] ?? '').toString().trim();
       final targetClinicId = isClinicDest
           ? (dest['id'] ?? dest['clinicId'] ?? '').toString().trim()
-          : (dest['clinicId'] ?? '').toString().trim();
+          : (_selectedDoctorClinicId.isNotEmpty
+              ? _selectedDoctorClinicId
+              : (dest['clinicId'] ?? '').toString().trim());
       final patId = isNewPatient ? '' : (pat['id'] ?? pat['patientId'] ?? '').toString().trim();
       final patName = isNewPatient ? newName : (pat['name'] ?? '').toString().trim();
       final patMobile = isNewPatient ? newMobile10 : (pat['phone'] ?? '').toString().trim();
@@ -546,7 +918,9 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
           clinicId: targetClinicId,
           referrerPatientId: referrerId,
           doctorName: isClinicDest ? null : (dest['name'] ?? '').toString().trim(),
-          doctorClinicName: (dest['clinicName'] ?? '').toString().trim(),
+          doctorClinicName: (!isClinicDest && _selectedDoctorClinicName.trim().isNotEmpty)
+              ? _selectedDoctorClinicName.trim()
+              : (dest['clinicName'] ?? '').toString().trim(),
           doctorLocation: (dest['clinicAddress'] ?? dest['location'] ?? '').toString().trim(),
           doctorCity: (dest['city'] ?? '').toString().trim(),
           doctorPincode: (dest['pincode'] ?? '').toString().trim(),
@@ -825,14 +1199,21 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                               final pname = (p['name'] ?? 'Patient').toString().trim();
                               final pphone = (p['phone'] ?? '').toString().trim();
                               final page = (p['age'] ?? '').toString().trim();
-                              final isSelected = _selectedPatient != null &&
-                                  (_selectedPatient!['id'] ?? '').toString().trim() == pid;
+                              final isSelected = SelectionToggleHelper.isSameSelection<Map<String, dynamic>>(
+                                current: _selectedPatient,
+                                candidate: p,
+                                idOf: (m) => (m['id'] ?? m['patientId'] ?? '').toString(),
+                              );
                               final shortPid = pid.length > 10 ? pid.substring(0, 10) : pid;
 
                               return InkWell(
                                 key: Key('clinic_refer_patient_item_$pid'),
                                 onTap: () => setState(() {
-                                  _selectedPatient = p;
+                                  _selectedPatient = SelectionToggleHelper.toggleSingle<Map<String, dynamic>>(
+                                    current: _selectedPatient,
+                                    tapped: p,
+                                    idOf: (m) => (m['id'] ?? m['patientId'] ?? '').toString(),
+                                  );
                                   _submitError = null;
                                 }),
                                 borderRadius: BorderRadius.circular(12),
@@ -941,6 +1322,358 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                         ],
                       ),
                       const SizedBox(height: 10),
+                      if (_destinationMode == 'doctor' &&
+                          _isLockedToPreselectedDoctor &&
+                          _selectedDestination != null) ...[
+                        () {
+                          final lockedDoc = _selectedDestination!;
+                          final docClinics = _resolvedClinicsForDoctorMap(lockedDoc);
+                          final docName = (lockedDoc['name'] ?? 'Doctor').toString().trim();
+                          final docSpec = [
+                            (lockedDoc['specialty'] ?? '').toString().trim(),
+                            (lockedDoc['qualification'] ?? '').toString().trim(),
+                          ].where((s) => s.isNotEmpty).join(' • ');
+                          final docLoc = [
+                            (lockedDoc['clinicAddress'] ?? '').toString().trim(),
+                            (lockedDoc['city'] ?? '').toString().trim(),
+                          ].where((s) => s.isNotEmpty).join(', ');
+                          final isUnavailable = lockedDoc['isDeleted'] == true ||
+                              lockedDoc['isInactive'] == true ||
+                              lockedDoc['isApproved'] == false ||
+                              lockedDoc['isAvailable'] == false;
+                          final selectedKey = docClinics.any((c) => (c['clinicId'] ?? '') == _selectedDoctorClinicId)
+                              ? _selectedDoctorClinicId
+                              : (docClinics.isNotEmpty ? (docClinics.first['clinicId'] ?? '') : '');
+
+                          return InkWell(
+                            key: const Key('clinic_refer_selected_doctor_tap_deselect'),
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () {
+                              setState(() {
+                                _isLockedToPreselectedDoctor = false;
+                                _selectedDestination = null;
+                                _submitError = null;
+                                _destSearchCtrl.clear();
+                              });
+                              final cid = _selectedDoctorClinicId.isNotEmpty
+                                  ? _selectedDoctorClinicId
+                                  : widget.clinicId.trim();
+                              final cname = _selectedDoctorClinicName.isNotEmpty
+                                  ? _selectedDoctorClinicName
+                                  : widget.clinicName.trim();
+                              _loadDoctorsForSelectedClinic(cid, clinicName: cname);
+                            },
+                            child: Container(
+                            key: const Key('clinic_refer_selected_doctor_only_card'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: isUnavailable ? AppTheme.gsRed : AppTheme.gsNavy,
+                                width: 1.5,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Expanded(
+                                      child: Text(
+                                        'Selected Doctor',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF64748B),
+                                        ),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      key: const Key('clinic_refer_change_doctor_btn'),
+                                      onPressed: () {
+                                        setState(() {
+                                          _isLockedToPreselectedDoctor = false;
+                                          _selectedDestination = null;
+                                        });
+                                        final cid = _selectedDoctorClinicId.isNotEmpty
+                                            ? _selectedDoctorClinicId
+                                            : widget.clinicId.trim();
+                                        final cname = _selectedDoctorClinicName.isNotEmpty
+                                            ? _selectedDoctorClinicName
+                                            : widget.clinicName.trim();
+                                        _loadDoctorsForSelectedClinic(cid, clinicName: cname);
+                                      },
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: AppTheme.gsNavy,
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        minimumSize: Size.zero,
+                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      child: const Text(
+                                        'Change Doctor',
+                                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  docName,
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                    color: Color(0xFF0F172A),
+                                  ),
+                                ),
+                                if (docSpec.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    docSpec,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF475569),
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 4),
+                                if (docClinics.isEmpty)
+                                  const Text(
+                                    'Clinic information not available',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontStyle: FontStyle.italic,
+                                      color: Color(0xFF64748B),
+                                    ),
+                                  )
+                                else
+                                  ...docClinics.map(
+                                    (c) => Padding(
+                                      padding: const EdgeInsets.only(bottom: 2),
+                                      child: Text(
+                                        'Clinic: ${c['clinicName'] ?? ''}',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: Color(0xFF475569),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                if (docLoc.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    docLoc,
+                                    style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                                  ),
+                                ],
+                                if (isUnavailable) ...[
+                                  const SizedBox(height: 8),
+                                  _buildInfoBanner(
+                                    'This doctor is currently unavailable for referrals. Tap Change Doctor to select another doctor.',
+                                    isError: true,
+                                  ),
+                                ],
+                                if (docClinics.length > 1) ...[
+                                  const SizedBox(height: 10),
+                                  DropdownButtonFormField<String>(
+                                    key: const Key('clinic_refer_multi_clinic_dropdown'),
+                                    initialValue: selectedKey.isNotEmpty ? selectedKey : null,
+                                    isExpanded: true,
+                                    decoration: InputDecoration(
+                                      labelText: 'Select clinic for this doctor',
+                                      prefixIcon: const Icon(Icons.local_hospital_outlined, size: 19, color: Color(0xFF64748B)),
+                                      filled: true,
+                                      fillColor: const Color(0xFFF8FAFC),
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                      ),
+                                      enabledBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                      ),
+                                    ),
+                                    items: docClinics.map((c) {
+                                      final cid = (c['clinicId'] ?? '').trim();
+                                      final cname = (c['clinicName'] ?? 'Clinic').trim();
+                                      return DropdownMenuItem<String>(
+                                        value: cid,
+                                        child: Text(
+                                          cname,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                        ),
+                                      );
+                                    }).toList(),
+                                    onChanged: (newCid) {
+                                      if (newCid == null || newCid.isEmpty) return;
+                                      final picked = docClinics.where((c) => (c['clinicId'] ?? '') == newCid).firstOrNull;
+                                      if (picked == null) return;
+                                      setState(() {
+                                        _selectedDoctorClinicId = newCid;
+                                        _selectedDoctorClinicName = (picked['clinicName'] ?? '').trim();
+                                      });
+                                    },
+                                  ),
+                                ],
+                              ],
+                            ),
+                            ),
+                          );
+                        }(),
+                      ] else ...[
+                      if (_destinationMode == 'doctor') ...[
+                        if (_hasPreselectedClinicForDoctors &&
+                            _selectedDoctorClinicId.trim().isNotEmpty) ...[
+                          Container(
+                            key: const Key('clinic_refer_selected_clinic_card'),
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: AppTheme.gsNavy.withValues(alpha: 0.04),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: AppTheme.gsNavy,
+                                width: 1.4,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 36,
+                                  height: 36,
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.gsNavy,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: const Icon(
+                                    Icons.local_hospital_rounded,
+                                    color: Colors.white,
+                                    size: 18,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Selected Clinic',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF64748B),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 1),
+                                      Text(
+                                        _selectedDoctorClinicName.trim().isNotEmpty
+                                            ? _selectedDoctorClinicName.trim()
+                                            : 'Selected Clinic',
+                                        style: const TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF0F172A),
+                                        ),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      if (_selectedDoctorClinicLocation.trim().isNotEmpty)
+                                        Text(
+                                          _selectedDoctorClinicLocation.trim(),
+                                          style: const TextStyle(
+                                            fontSize: 11.5,
+                                            color: Color(0xFF64748B),
+                                          ),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  key: const Key('clinic_refer_clear_selected_clinic_btn'),
+                                  tooltip: 'Clear selected clinic',
+                                  onPressed: () {
+                                    setState(() {
+                                      _hasPreselectedClinicForDoctors = false;
+                                      _selectedDestination = null;
+                                      _selectedDoctorClinicId = widget.clinicId.trim();
+                                      _selectedDoctorClinicName = widget.clinicName.trim();
+                                      _selectedDoctorClinicLocation = widget.clinicAddress.trim();
+                                      _destSearchCtrl.clear();
+                                    });
+                                    _loadDoctorsForSelectedClinic(
+                                      widget.clinicId.trim(),
+                                      clinicName: widget.clinicName.trim(),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF64748B)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        () {
+                          final filterClinics = _eligibleDoctorFilterClinics();
+                          final selectedValue = filterClinics.any((c) => c.id == _selectedDoctorClinicId)
+                              ? _selectedDoctorClinicId
+                              : (filterClinics.isNotEmpty ? filterClinics.first.id : null);
+                          return DropdownButtonFormField<String>(
+                            key: const Key('clinic_refer_doctor_clinic_dropdown'),
+                            initialValue: selectedValue,
+                            isExpanded: true,
+                            decoration: InputDecoration(
+                              labelText: 'Clinic',
+                              prefixIcon: const Icon(Icons.local_hospital_outlined, size: 19, color: Color(0xFF64748B)),
+                              filled: true,
+                              fillColor: const Color(0xFFF8FAFC),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                              ),
+                            ),
+                            items: filterClinics.map((c) {
+                              final isOwn = c.id.trim() == widget.clinicId.trim();
+                              final label = isOwn
+                                  ? '${c.clinicName} (Your Clinic)'
+                                  : c.clinicName;
+                              return DropdownMenuItem<String>(
+                                value: c.id,
+                                child: Text(
+                                  label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                ),
+                              );
+                            }).toList(),
+                            onChanged: (newCid) {
+                              if (newCid == null || newCid == _selectedDoctorClinicId) return;
+                              final picked = filterClinics.where((c) => c.id == newCid).firstOrNull;
+                              _hasPreselectedClinicForDoctors = false;
+                              _selectedDoctorClinicLocation = picked?.displayAddress ?? '';
+                              _destSearchCtrl.clear();
+                              _loadDoctorsForSelectedClinic(
+                                newCid,
+                                clinicName: picked?.clinicName ?? '',
+                              );
+                            },
+                          );
+                        }(),
+                        const SizedBox(height: 10),
+                      ],
                       TextField(
                         key: const Key('clinic_refer_dest_search_input'),
                         controller: _destSearchCtrl,
@@ -948,7 +1681,7 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                         decoration: InputDecoration(
                           hintText: _destinationMode == 'clinic'
                               ? 'Search clinic by name, city, pincode, or address'
-                              : 'Search doctor by name, speciality, clinic, pincode, or address',
+                              : 'Filter doctors in selected clinic by name or speciality',
                           prefixIcon: const Icon(Icons.search_rounded, size: 20, color: Color(0xFF64748B)),
                           suffixIcon: destQuery.isNotEmpty
                               ? IconButton(
@@ -973,25 +1706,32 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      if (destQuery.isEmpty && _selectedDestination == null)
-                        _buildInfoBanner(
-                          _destinationMode == 'clinic'
-                              ? 'Enter a clinic name, city, pincode, or address to find a destination clinic.'
-                              : 'Enter a doctor name, speciality, clinic name, or address to find a specialist doctor.',
-                        )
-                      else if (_isSearchingDestinations)
+                      if (_destinationMode == 'doctor' && _isLoadingClinicDoctors)
                         const Padding(
                           padding: EdgeInsets.symmetric(vertical: 14),
                           child: Center(child: CircularProgressIndicator(strokeWidth: 2.2)),
                         )
-                      else if (_destSearchError != null)
-                        _buildInfoBanner(_destSearchError!, isError: true)
-                      else if (destQuery.isNotEmpty && activeResults.isEmpty)
+                      else if (_destinationMode == 'doctor' && _clinicDoctorsError != null)
+                        _buildInfoBanner(_clinicDoctorsError!, isError: true)
+                      else if (_destinationMode == 'doctor' && activeResults.isEmpty)
                         _buildInfoBanner(
-                          _destinationMode == 'clinic'
-                              ? 'No matching active clinics found.'
-                              : 'No matching available doctors found.',
+                          destQuery.isNotEmpty
+                              ? 'No matching eligible doctors found in this clinic.'
+                              : 'No doctors available in this clinic.',
                         )
+                      else if (_destinationMode == 'clinic' && destQuery.isEmpty && _selectedDestination == null)
+                        _buildInfoBanner(
+                          'Enter a clinic name, city, pincode, or address to find a destination clinic.',
+                        )
+                      else if (_destinationMode == 'clinic' && _isSearchingDestinations)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 14),
+                          child: Center(child: CircularProgressIndicator(strokeWidth: 2.2)),
+                        )
+                      else if (_destinationMode == 'clinic' && _destSearchError != null)
+                        _buildInfoBanner(_destSearchError!, isError: true)
+                      else if (_destinationMode == 'clinic' && destQuery.isNotEmpty && activeResults.isEmpty)
+                        _buildInfoBanner('No matching active clinics found.')
                       else if (activeResults.isNotEmpty)
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxHeight: 190),
@@ -1002,8 +1742,11 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                             itemBuilder: (_, idx) {
                               final item = activeResults[idx];
                               final itemId = (item['id'] ?? '').toString().trim();
-                              final isSelected = _selectedDestination != null &&
-                                  (_selectedDestination!['id'] ?? '').toString().trim() == itemId;
+                              final isSelected = SelectionToggleHelper.isSameSelection<Map<String, dynamic>>(
+                                current: _selectedDestination,
+                                candidate: item,
+                                idOf: (m) => (m['id'] ?? m['clinicId'] ?? '').toString(),
+                              );
 
                               final isClinic = _destinationMode == 'clinic';
                               final title = isClinic
@@ -1018,7 +1761,7 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                                   : [
                                       (item['specialty'] ?? '').toString().trim(),
                                       (item['qualification'] ?? '').toString().trim(),
-                                      (item['clinicName'] ?? '').toString().trim(),
+                                      _clinicNamesLabelForDoctorMap(item),
                                       (item['city'] ?? '').toString().trim(),
                                     ].where((s) => s.isNotEmpty).join(' • ');
                               final contact = isClinic ? (item['phone'] ?? '').toString().trim() : '';
@@ -1026,7 +1769,34 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                               return InkWell(
                                 key: Key('clinic_refer_dest_item_${_destinationMode}_$itemId'),
                                 onTap: () => setState(() {
-                                  _selectedDestination = item;
+                                  final next = SelectionToggleHelper.toggleSingle<Map<String, dynamic>>(
+                                    current: _selectedDestination,
+                                    tapped: item,
+                                    idOf: (m) => (m['id'] ?? m['clinicId'] ?? '').toString(),
+                                  );
+                                  _selectedDestination = next;
+                                  if (!isClinic && next != null) {
+                                    // Keep associated clinic synced to the tapped doctor (no stale leak from previous doctor)
+                                    final docClinics = _resolvedClinicsForDoctorMap(next);
+                                    if (docClinics.isNotEmpty) {
+                                      final matchesCurrent = docClinics.any(
+                                        (c) => (c['clinicId'] ?? '').trim() == _selectedDoctorClinicId.trim(),
+                                      );
+                                      if (!matchesCurrent) {
+                                        final picked = docClinics.first;
+                                        _selectedDoctorClinicId = (picked['clinicId'] ?? '').trim();
+                                        _selectedDoctorClinicName = (picked['clinicName'] ?? '').trim();
+                                        _selectedDoctorClinicLocation = [
+                                          (picked['clinicAddress'] ?? '').trim(),
+                                          (picked['city'] ?? '').trim(),
+                                        ].where((s) => s.isNotEmpty).join(', ');
+                                      }
+                                    } else {
+                                      _selectedDoctorClinicId = '';
+                                      _selectedDoctorClinicName = '';
+                                      _selectedDoctorClinicLocation = '';
+                                    }
+                                  }
                                   _submitError = null;
                                 }),
                                 borderRadius: BorderRadius.circular(12),
@@ -1130,6 +1900,69 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                             },
                           ),
                         ),
+                      if (_destinationMode == 'doctor' && _selectedDestination != null) ...[
+                        () {
+                          final docClinics = _resolvedClinicsForDoctorMap(_selectedDestination!);
+                          if (docClinics.length <= 1) {
+                            if (docClinics.isEmpty) {
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: _buildInfoBanner('Clinic information not available'),
+                              );
+                            }
+                            return const SizedBox.shrink();
+                          }
+                          final selectedKey = docClinics.any((c) => (c['clinicId'] ?? '') == _selectedDoctorClinicId)
+                              ? _selectedDoctorClinicId
+                              : (docClinics.first['clinicId'] ?? '');
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: DropdownButtonFormField<String>(
+                              key: const Key('clinic_refer_multi_clinic_dropdown'),
+                              initialValue: selectedKey.isNotEmpty ? selectedKey : null,
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                labelText: 'Select clinic for this doctor',
+                                prefixIcon: const Icon(Icons.local_hospital_outlined, size: 19, color: Color(0xFF64748B)),
+                                filled: true,
+                                fillColor: const Color(0xFFF8FAFC),
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                                ),
+                              ),
+                              items: docClinics.map((c) {
+                                final cid = (c['clinicId'] ?? '').trim();
+                                final cname = (c['clinicName'] ?? 'Clinic').trim();
+                                return DropdownMenuItem<String>(
+                                  value: cid,
+                                  child: Text(
+                                    cname,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                  ),
+                                );
+                              }).toList(),
+                              onChanged: (newCid) {
+                                if (newCid == null || newCid.isEmpty) return;
+                                final picked = docClinics.where((c) => (c['clinicId'] ?? '') == newCid).firstOrNull;
+                                if (picked == null) return;
+                                setState(() {
+                                  _selectedDoctorClinicId = newCid;
+                                  _selectedDoctorClinicName = (picked['clinicName'] ?? '').trim();
+                                });
+                              },
+                            ),
+                          );
+                        }(),
+                      ],
+                      ],
                       const SizedBox(height: 18),
 
                       // ── STEP 3: REFERRAL FORM SUMMARY & REASON ──
@@ -1173,6 +2006,13 @@ class _ClinicReferPatientSheetState extends State<ClinicReferPatientSheet> {
                                       : '${_selectedDestination!['name']} (${_selectedDestination!['specialty'] ?? ''})')
                                   : 'Not selected yet',
                             ),
+                            if (_destinationMode == 'doctor' && _selectedDestination != null)
+                              _summaryRow(
+                                'Associated Clinic',
+                                _selectedDoctorClinicName.trim().isNotEmpty
+                                    ? _selectedDoctorClinicName.trim()
+                                    : _clinicNamesLabelForDoctorMap(_selectedDestination!),
+                              ),
                             _summaryRow('Referral Date', _formatTodayLabel()),
                           ],
                         ),

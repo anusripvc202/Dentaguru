@@ -21,6 +21,8 @@ const MAIN_ADMIN_ROLES = new Set([
     'admin',
     'primaryadmin',
     'primary_admin',
+    'mainadmin',
+    'main_admin',
     'superadmin',
     'super_admin',
 ]);
@@ -29,6 +31,8 @@ const SUB_ADMIN_ROLES = new Set([
     'sub-admin',
     'subadmin',
     'sub_admin',
+    'coordinator',
+    'district_coordinator',
 ]);
 
 const formatDoctorDisplayName = (rawName) => {
@@ -704,20 +708,30 @@ exports.getDoctorActivityCalendar = async (req, res) => {
         let assignedDistricts = [];
         let canViewPatientContact = true;
         if (isSubAdmin && caller?.id) {
-            const permsUpper = (caller.permissions || []).map((p) => String(p || '').toUpperCase());
+            let resolvedCallerPerms = Array.isArray(caller.permissions) ? caller.permissions : [];
+            if (resolvedCallerPerms.length === 0) {
+                resolvedCallerPerms = await SubAdminPermission.getPermissionsForUser(caller.id).catch(() => []);
+            }
+            const permsUpper = (resolvedCallerPerms || []).map((p) => String(p || '').trim().toUpperCase());
             const hasCalendarPerm = permsUpper.includes('*') ||
                 permsUpper.includes('ALL') ||
                 permsUpper.includes('APPOINTMENT_VIEW') ||
+                permsUpper.includes('APPOINTMENTS') ||
                 permsUpper.includes('REPORT_VIEW') ||
+                permsUpper.includes('REPORTS') ||
+                permsUpper.includes('ANALYTICS_VIEW') ||
                 permsUpper.includes('CLINIC_VIEW') ||
-                permsUpper.includes('DENTIST_VIEW');
+                permsUpper.includes('CLINICS') ||
+                permsUpper.includes('DENTIST_VIEW') ||
+                permsUpper.includes('DOCTORS') ||
+                permsUpper.includes('DENTISTS');
             if (!hasCalendarPerm) {
                 return res.status(403).json({
                     success: false,
                     message: "Access Denied: Your Coordinator account lacks 'APPOINTMENT_VIEW' or 'REPORT_VIEW' permission.",
                 });
             }
-            canViewPatientContact = permsUpper.includes('*') || permsUpper.includes('ALL') || permsUpper.includes('PATIENT_VIEW');
+            canViewPatientContact = permsUpper.includes('*') || permsUpper.includes('ALL') || permsUpper.includes('PATIENT_VIEW') || permsUpper.includes('PATIENTS');
             assignedDistricts = await SubAdminDistrict.getDistrictsForSubAdmin(caller.id).catch(() => []);
         }
 

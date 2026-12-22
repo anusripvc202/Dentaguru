@@ -6,6 +6,7 @@ import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/utils/selection_toggle_helper.dart';
 import '../screens/refer_a_friend_screen.dart';
 
 class ReferPatientFlowDialog extends StatefulWidget {
@@ -125,8 +126,23 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
   }
 
   void _selectPatient(PatientProfile patient) {
+    final next = SelectionToggleHelper.toggleSingle<PatientProfile>(
+      current: _selectedPatient,
+      tapped: patient,
+      idOf: (p) => p.id.trim().isNotEmpty ? p.id : p.phone,
+    );
+    if (next == null) {
+      setState(() {
+        _selectedPatient = null;
+        _nameController.clear();
+        _mobileController.clear();
+        _ageController.clear();
+        _isMobileRegistered = false;
+      });
+      return;
+    }
     setState(() {
-      _selectedPatient = patient;
+      _selectedPatient = next;
       _isManualPatientEntry = false;
       _nameController.text = patient.name;
       final cleanPhone = patient.phone.replaceAll(RegExp(r'[^0-9]'), '');
@@ -1290,9 +1306,14 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                             borderRadius: BorderRadius.circular(16),
                             onTap: () {
                               setState(() {
-                                _selectedDoctor = doc;
-                                if (_specialtyOptions.contains(doc.specialty)) {
-                                  _requiredSpecialist = doc.specialty;
+                                final nextDoc = SelectionToggleHelper.toggleSingle<DoctorModel>(
+                                  current: _selectedDoctor,
+                                  tapped: doc,
+                                  idOf: (d) => d.id.trim().isNotEmpty ? d.id : d.userId,
+                                );
+                                _selectedDoctor = nextDoc;
+                                if (nextDoc != null && _specialtyOptions.contains(nextDoc.specialty)) {
+                                  _requiredSpecialist = nextDoc.specialty;
                                 }
                               });
                             },

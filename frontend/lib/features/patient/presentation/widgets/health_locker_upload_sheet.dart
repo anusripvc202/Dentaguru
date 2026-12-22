@@ -834,137 +834,139 @@ class _HealthLockerUploadSheetState extends State<HealthLockerUploadSheet> {
                 ),
               ],
 
-              // TWO SEPARATE UPLOAD OPTIONS: 1. Take Photo / Use Camera | 2. Upload from Gallery / Files
-              Text(PatientLocaleService().t('choose_upload_method'),
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppTheme.textDark),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: InkWell(
-                      key: const Key('locker_option_take_photo'),
-                      onTap: (_isCapturing || _isSubmitting) ? null : () => _captureFromCamera(),
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-                        decoration: BoxDecoration(
-                          color: AppTheme.gsNavy.withValues(alpha: 0.06),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.3), width: 1.3),
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: AppTheme.gsNavy,
-                                borderRadius: BorderRadius.circular(11),
+              if (!_isEdit) ...[
+                // TWO SEPARATE UPLOAD OPTIONS: 1. Take Photo / Use Camera | 2. Upload from Gallery / Files
+                Text(PatientLocaleService().t('choose_upload_method'),
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppTheme.textDark),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        key: const Key('locker_option_take_photo'),
+                        onTap: (_isCapturing || _isSubmitting) ? null : () => _captureFromCamera(),
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: AppTheme.gsNavy.withValues(alpha: 0.06),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: AppTheme.gsNavy.withValues(alpha: 0.3), width: 1.3),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: AppTheme.gsNavy,
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                                child: _isCapturing
+                                    ? const Padding(
+                                        padding: EdgeInsets.all(10),
+                                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                      )
+                                    : const Icon(Icons.camera_alt_rounded, color: Colors.white, size: 20),
                               ),
-                              child: _isCapturing
-                                  ? const Padding(
-                                      padding: EdgeInsets.all(10),
-                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                    )
-                                  : const Icon(Icons.camera_alt_rounded, color: Colors.white, size: 20),
-                            ),
-                            const SizedBox(height: 8),
-                            const Text(
-                              'Take Photo /\nUse Camera',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppTheme.gsNavy,
-                                height: 1.25,
+                              const SizedBox(height: 8),
+                              const Text(
+                                'Take Photo /\nUse Camera',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTheme.gsNavy,
+                                  height: 1.25,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: InkWell(
-                      key: const Key('locker_option_upload_files'),
-                      onTap: (_isCapturing || _isSubmitting) ? null : _pickFromGalleryOrFiles,
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF8FAFC),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFFCBD5E1), width: 1.3),
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: AppTheme.gsNavy.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                              child: const Icon(Icons.upload_file_rounded, color: AppTheme.gsNavy, size: 20),
-                            ),
-                            const SizedBox(height: 8),
-                            const Text(
-                              'Upload from\nGallery / Files',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w800,
-                                color: AppTheme.textDark,
-                                height: 1.25,
-                              ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: InkWell(
+                        key: const Key('locker_option_upload_files'),
+                        onTap: (_isCapturing || _isSubmitting) ? null : _pickFromGalleryOrFiles,
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xFFCBD5E1), width: 1.3),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: AppTheme.gsNavy.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                                child: const Icon(Icons.upload_file_rounded, color: AppTheme.gsNavy, size: 20),
+                              ),
+                              const SizedBox(height: 8),
+                              const Text(
+                                'Upload from\nGallery / Files',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTheme.textDark,
+                                  height: 1.25,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
 
-              // Front / Rear Camera Switcher
-              Row(
-                children: [
-                  const Icon(Icons.cameraswitch_outlined, size: 15, color: Color(0xFF64748B)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(PatientLocaleService().t('preferred_camera_lens'),
-                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                // Front / Rear Camera Switcher
+                Row(
+                  children: [
+                    const Icon(Icons.cameraswitch_outlined, size: 15, color: Color(0xFF64748B)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(PatientLocaleService().t('preferred_camera_lens'),
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-                  ChoiceChip(
-                    key: const Key('camera_lens_rear_chip'),
-                    label: Text(PatientLocaleService().t('rear_camera'), style: const TextStyle(fontSize: 11.5)),
-                    selected: !_useFrontCamera,
-                    onSelected: _isSubmitting ? null : (_) => setState(() => _useFrontCamera = false),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  const SizedBox(width: 6),
-                  ChoiceChip(
-                    key: const Key('camera_lens_front_chip'),
-                    label: Text(PatientLocaleService().t('front_camera'), style: const TextStyle(fontSize: 11.5)),
-                    selected: _useFrontCamera,
-                    onSelected: _isSubmitting ? null : (_) => setState(() => _useFrontCamera = true),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
+                    ChoiceChip(
+                      key: const Key('camera_lens_rear_chip'),
+                      label: Text(PatientLocaleService().t('rear_camera'), style: const TextStyle(fontSize: 11.5)),
+                      selected: !_useFrontCamera,
+                      onSelected: _isSubmitting ? null : (_) => setState(() => _useFrontCamera = false),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    const SizedBox(width: 6),
+                    ChoiceChip(
+                      key: const Key('camera_lens_front_chip'),
+                      label: Text(PatientLocaleService().t('front_camera'), style: const TextStyle(fontSize: 11.5)),
+                      selected: _useFrontCamera,
+                      onSelected: _isSubmitting ? null : (_) => setState(() => _useFrontCamera = true),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
 
               // Captured / Selected Pages Preview Strip
               if (_pages.isNotEmpty) ...[

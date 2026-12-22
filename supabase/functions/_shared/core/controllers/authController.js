@@ -126,7 +126,8 @@ async function hasExistingPatientHistory(userId) {
         ['medical_records', 'patient_id'],
         ['patient_problem_requests', 'patient_id'],
         ['referrals', 'referred_patient_id'],
-        ['referrals', 'referrer_user_id'],
+        ['referrals', 'referrer_patient_id'],
+        ['referrals', 'referrer_id'],
         ['patient_doctors', 'patient_id'],
         ['patient_clinics', 'patient_id'],
         ['chat_participants', 'user_id'],
@@ -3915,19 +3916,27 @@ exports.deletePatientAccount = async (req, res) => {
         }
 
         const { Appointment, MedicalRecord, Referral, PatientAssignmentHistory, AuditLog } = require('../models/Schemas');
-        const [appts, prs, recs, refs, hist] = await Promise.all([
+        const [appts, prs, recs, refsReferred, refsReferredUser, refsReferrerPatient, refsReferrer, hist] = await Promise.all([
             Appointment.find({ patientId: cleanId }).catch(() => []),
             PatientProblemRequest.find({ patient_id: cleanId }).catch(() => []),
             MedicalRecord.find({ patient_id: cleanId }).catch(() => []),
             Referral.find({ referred_patient_id: cleanId }).catch(() => []),
+            Referral.find({ referred_user_id: cleanId }).catch(() => []),
+            Referral.find({ referrer_patient_id: cleanId }).catch(() => []),
+            Referral.find({ referrer_id: cleanId }).catch(() => []),
             PatientAssignmentHistory.getHistory({ patientId: cleanId }).catch(() => []),
         ]);
+        const uniqueRefIds = new Set(
+            [...(refsReferred || []), ...(refsReferredUser || []), ...(refsReferrerPatient || []), ...(refsReferrer || [])]
+                .map(r => String(r?.id || '').trim())
+                .filter(Boolean)
+        );
 
         const dependencyCounts = {
             appointments: Array.isArray(appts) ? appts.length : 0,
             problemRequests: Array.isArray(prs) ? prs.length : 0,
             medicalRecords: Array.isArray(recs) ? recs.length : 0,
-            referrals: Array.isArray(refs) ? refs.length : 0,
+            referrals: uniqueRefIds.size,
             assignmentHistory: Array.isArray(hist) ? hist.length : 0,
         };
         const totalDependencies = Object.values(dependencyCounts).reduce((a, b) => a + b, 0);
@@ -3969,6 +3978,15 @@ exports.deletePatientAccount = async (req, res) => {
             deleted_at: nowIso,
             refresh_tokens: [],
         });
+        await deviceSessionService.revokeAllSessionsForUser({
+            userId: cleanId,
+            reason: 'ACCOUNT_DEACTIVATED_BY_ADMIN',
+        }).catch(() => { });
+        try {
+            if (supabaseAdmin?.auth?.admin?.updateUserById) {
+                await supabaseAdmin.auth.admin.updateUserById(cleanId, { ban_duration: '876000h' });
+            }
+        } catch (_) { }
 
         try {
             if (AuditLog && typeof AuditLog.create === 'function') {
@@ -5028,6 +5046,7 @@ exports.updatePatientProfile = async (req, res) => {
         const existingMeta = parseUserTokenMeta(existingUser);
         const {
             name,
+            email,
             city,
             address,
             bloodGroup,
@@ -5043,11 +5062,9 @@ exports.updatePatientProfile = async (req, res) => {
             completeProfile
         } = req.body || {};
 
-        const shouldRemovePhoto = removeProfilePhoto === true ||
-            String(removeProfilePhoto || '').trim().toLowerCase() === 'true';
-
         const incomingPreferredLang = preferredLanguage !== undefined ? preferredLanguage : preferred_language;
         const requireComplete = completeProfile !== false;
+        const wantsRemovePhoto = removeProfilePhoto === true || String(removeProfilePhoto || '').trim().toLowerCase() === 'true';
 
         const nextPincode = pincode !== undefined
             ? String(pincode || '').trim()
@@ -5058,14 +5075,16 @@ exports.updatePatientProfile = async (req, res) => {
         const nextGender = gender !== undefined
             ? String(gender || '').trim()
             : String(existingUser.gender || existingMeta.gender || '').trim();
-        const existingPhotoUrl = String(existingUser.biometric_token || existingMeta.profilePhoto || '').trim();
-        const incomingPhoto = profilePhoto !== undefined && profilePhoto !== null
-            ? String(profilePhoto).trim()
-            : '';
-        let resolvedIncomingPhoto = '';
-        if (!shouldRemovePhoto && incomingPhoto.length > 0 && incomingPhoto.toLowerCase() !== 'null') {
+        const incomingPhoto = wantsRemovePhoto
+            ? ''
+            : (profilePhoto !== undefined && profilePhoto !== null
+                ? String(profilePhoto).trim()
+                : '');
+        const safePatientFolderId = String(existingUser.id || userId || 'patient').replace(/[^a-zA-Z0-9_-]/g, '');
+        let resolvedUploadedPhotoUrl = '';
+        if (!wantsRemovePhoto && incomingPhoto.length > 0 && incomingPhoto.toLowerCase() !== 'null') {
             const photoResolution = await resolveAndUploadProfilePhoto(incomingPhoto, {
-                roleFolder: 'avatars',
+                roleFolder: `patients/${safePatientFolderId}`,
                 storageService: supabaseStorageService
             });
             if (!photoResolution.ok) {
@@ -5075,11 +5094,12 @@ exports.updatePatientProfile = async (req, res) => {
                     message: photoResolution.message || 'Failed to process profile image.'
                 });
             }
-            resolvedIncomingPhoto = String(photoResolution.photoUrl || incomingPhoto).trim();
+            resolvedUploadedPhotoUrl = String(photoResolution.photoUrl || incomingPhoto).trim();
         }
-        const nextPhoto = shouldRemovePhoto
+        const existingPhotoUrl = String(existingUser.biometric_token || existingMeta.profilePhoto || '').trim();
+        const nextPhoto = wantsRemovePhoto
             ? ''
-            : (resolvedIncomingPhoto.length > 0 ? resolvedIncomingPhoto : existingPhotoUrl);
+            : (resolvedUploadedPhotoUrl.length > 0 ? resolvedUploadedPhotoUrl : existingPhotoUrl);
         const nextName = name !== undefined
             ? String(name || '').trim()
             : String(existingUser.name || existingMeta.name || '').trim();
@@ -5178,9 +5198,24 @@ exports.updatePatientProfile = async (req, res) => {
             preferredLanguage: nextPreferredLanguage,
             ...(nextPhoto ? { profilePhoto: nextPhoto } : {})
         };
-        if (shouldRemovePhoto) {
+        if (wantsRemovePhoto) {
             delete nextMeta.profilePhoto;
         }
+        const computedProfileComplete = isPatientProfileComplete(
+            {
+                ...existingUser,
+                name: nextName || existingUser.name,
+                age: nextAge,
+                gender: nextGender,
+                pincode: nextPincode,
+                address: nextAddress,
+                blood_group: nextBloodGroup,
+                languages: nextLanguages,
+                biometric_token: wantsRemovePhoto ? null : (nextPhoto || existingUser.biometric_token || null)
+            },
+            nextMeta
+        );
+        nextMeta.profileCompleted = computedProfileComplete;
 
         const updatePayload = {
             pincode: nextPincode,
@@ -5188,10 +5223,27 @@ exports.updatePatientProfile = async (req, res) => {
             gender: nextGender,
             device_token: JSON.stringify(nextMeta)
         };
-        if (shouldRemovePhoto) {
+        if (wantsRemovePhoto) {
             updatePayload.biometric_token = null;
         } else if (nextPhoto.length > 0) {
             updatePayload.biometric_token = nextPhoto;
+        }
+        if (email !== undefined && email !== null) {
+            const cleanEmail = String(email).trim().toLowerCase();
+            if (cleanEmail.length > 0) {
+                const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+                if (!emailRegex.test(cleanEmail)) {
+                    return res.status(400).json({ success: false, message: 'Please enter a valid email address.' });
+                }
+                const currentEmailLower = String(existingUser.email || '').trim().toLowerCase();
+                if (cleanEmail !== currentEmailLower) {
+                    const conflictingUser = await User.findOne({ email: cleanEmail }).catch(() => null);
+                    if (conflictingUser && String(conflictingUser.id) !== String(existingUser.id)) {
+                        return res.status(409).json({ success: false, message: 'This email address is already registered to another account.' });
+                    }
+                    updatePayload.email = cleanEmail;
+                }
+            }
         }
         if (name !== undefined && String(name).trim().length > 0) {
             updatePayload.name = String(name).trim();
@@ -5205,8 +5257,11 @@ exports.updatePatientProfile = async (req, res) => {
         if (address !== undefined && address !== null && String(address).trim().length > 0) {
             updatePayload.address = String(address).trim();
         }
-        if (bloodGroup !== undefined && bloodGroup !== null && String(bloodGroup).trim().length > 0) {
-            updatePayload.blood_group = String(bloodGroup).trim();
+        if (bloodGroup !== undefined && bloodGroup !== null) {
+            const cleanBg = String(bloodGroup).trim();
+            if (cleanBg.length > 0) {
+                updatePayload.blood_group = cleanBg;
+            }
         }
         if (emergencyContact !== undefined && emergencyContact !== null && String(emergencyContact).trim().length > 0) {
             updatePayload.emergency_contact = String(emergencyContact).trim();
@@ -5235,20 +5290,22 @@ exports.updatePatientProfile = async (req, res) => {
                 message: 'Failed to persist patient profile changes.'
             });
         }
-        // Best-effort cleanup of replaced/deleted avatar stored in dentaguru-storage for this user
-        const storageRemovedUrl = (shouldRemovePhoto || (resolvedIncomingPhoto && resolvedIncomingPhoto !== existingPhotoUrl))
-            ? existingPhotoUrl
-            : '';
-        if (storageRemovedUrl && storageRemovedUrl.includes('/dentaguru-storage/')) {
+        if (wantsRemovePhoto && existingPhotoUrl && /^https?:\/\//i.test(existingPhotoUrl)) {
             try {
-                const marker = '/dentaguru-storage/';
-                const rawPath = storageRemovedUrl.split(marker)[1]?.split('?')[0] || '';
-                const decodedPath = decodeURIComponent(rawPath).replace(/^\/+/, '');
-                const safeUserId = String(existingUser.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
-                if (decodedPath && safeUserId && (decodedPath.startsWith(`avatars/${safeUserId}/`) || decodedPath.startsWith(`patients/${safeUserId}/`))) {
-                    await supabaseStorageService.deleteFile(decodedPath, 'dentaguru-storage').catch(() => { });
+                const bucketMarker = '/storage/v1/object/public/dentaguru-storage/';
+                const markerIdx = existingPhotoUrl.indexOf(bucketMarker);
+                if (markerIdx !== -1) {
+                    const storageObjPath = decodeURIComponent(existingPhotoUrl.slice(markerIdx + bucketMarker.length).split('?')[0]);
+                    const allowedPrefixes = [
+                        `avatars/${safePatientFolderId}/`,
+                        `patients/${safePatientFolderId}/`,
+                        `profile-photos/patients/${safePatientFolderId}/`
+                    ];
+                    if (allowedPrefixes.some((p) => storageObjPath.startsWith(p))) {
+                        await supabaseStorageService.deleteFile(storageObjPath, supabaseStorageService.defaultBucket).catch(() => {});
+                    }
                 }
-            } catch (_) { }
+            } catch (_) {}
         }
         return res.json({
             success: true,
@@ -5331,10 +5388,11 @@ async function updateRestrictedSelfProfile(req, res, { allowedRoles, roleLabel, 
         const incomingPhoto = body.profilePhoto !== undefined && body.profilePhoto !== null
             ? String(body.profilePhoto).trim()
             : '';
+        const safeUserIdForAvatar = String(existingUser.id || '').replace(/[^a-zA-Z0-9_-]/g, '') || 'user';
         let resolvedIncomingPhoto = '';
         if (!shouldRemovePhoto && incomingPhoto.length > 0 && incomingPhoto.toLowerCase() !== 'null') {
             const photoResolution = await resolveAndUploadProfilePhoto(incomingPhoto, {
-                roleFolder: 'avatars',
+                roleFolder: safeUserIdForAvatar,
                 storageService: supabaseStorageService
             });
             if (!photoResolution.ok) {
@@ -5415,8 +5473,7 @@ async function updateRestrictedSelfProfile(req, res, { allowedRoles, roleLabel, 
                 const marker = '/dentaguru-storage/';
                 const rawPath = storageRemovedUrl.split(marker)[1]?.split('?')[0] || '';
                 const decodedPath = decodeURIComponent(rawPath).replace(/^\/+/, '');
-                const safeUserId = String(existingUser.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
-                if (decodedPath && safeUserId && (decodedPath.startsWith(`avatars/${safeUserId}/`) || decodedPath.startsWith(`patients/${safeUserId}/`))) {
+                if (decodedPath && safeUserIdForAvatar && (decodedPath.startsWith(`avatars/${safeUserIdForAvatar}/`) || decodedPath.startsWith(`patients/${safeUserIdForAvatar}/`))) {
                     await supabaseStorageService.deleteFile(decodedPath, 'dentaguru-storage').catch(() => { });
                 }
             } catch (_) { }
@@ -5485,9 +5542,14 @@ exports.forgotPassword = async (req, res) => {
             return;
         }
 
-        let user = await User.findOne({ email: identifier });
+        let user = identifier.includes('@')
+            ? await User.findOne({ email: identifier.toLowerCase() }).catch(() => null)
+            : null;
         if (!user) {
-            user = await User.findOne({ phone: identifier });
+            user = await User.findByMobile(identifier).catch(() => null);
+        }
+        if (!user) {
+            user = await User.findOne({ phone: identifier }).catch(() => null);
         }
 
         if (!user) {
@@ -5605,10 +5667,11 @@ exports.forgotPassword = async (req, res) => {
 
 // 5. RESET PASSWORD (Confirm OTP & Update Password in Supabase DB)
 exports.resetPassword = async (req, res) => {
-    const { email, phone, code, newPassword } = req.body;
+    const { email, phone, code, newPassword, msg91AccessToken, accessToken } = req.body;
     try {
         const cleanEmail = String(email || '').trim().toLowerCase();
         const cleanPhone = String(phone || '').trim();
+        const rawMsg91Token = String(msg91AccessToken || accessToken || '').trim();
         // Use ONE canonical target identifier for both OTP verification and user lookup
         // to prevent identifier-precedence mismatch account takeover (supplying victim email + attacker phone).
         const primaryIdentifier = cleanPhone || cleanEmail;
@@ -5620,17 +5683,26 @@ exports.resetPassword = async (req, res) => {
         }
 
         const otpTargetKey = normalizeKey(primaryIdentifier);
-        const otpVerification = await verifyStoredOtp(otpTargetKey, code);
-        if (!otpVerification.valid) {
+        let otpVerification;
+        if (rawMsg91Token) {
+            otpVerification = await verifyMsg91WidgetAccessToken(rawMsg91Token, {
+                expectedPhone: cleanPhone,
+                expectedEmail: cleanEmail
+            });
+        } else {
+            otpVerification = await verifyStoredOtp(otpTargetKey, code);
+        }
+        if (!otpVerification || !otpVerification.valid) {
             return res.status(400).json({
                 success: false,
-                message: otpVerification.message || 'Invalid or expired reset OTP code.'
+                message: otpVerification?.message || 'Invalid or expired reset OTP code.'
             });
         }
 
         let user = null;
         if (cleanPhone) {
-            user = await User.findOne({ phone: cleanPhone });
+            user = await User.findByMobile(cleanPhone).catch(() => null)
+                || await User.findOne({ phone: cleanPhone }).catch(() => null);
             // If email was also supplied, require it to belong to the SAME verified phone user
             if (user && cleanEmail && String(user.email || '').trim().toLowerCase() !== cleanEmail) {
                 return res.status(400).json({
@@ -5639,11 +5711,20 @@ exports.resetPassword = async (req, res) => {
                 });
             }
         } else {
-            user = await User.findOne({ email: cleanEmail });
+            user = await User.findOne({ email: cleanEmail }).catch(() => null);
         }
 
         if (!user) {
             return res.status(404).json({ success: false, message: 'User account not found.' });
+        }
+
+        const userStatus = String(user.status || 'ACTIVE').trim().toUpperCase();
+        if (user.is_deleted || user.deleted_at || ['INACTIVE', 'DEACTIVATED', 'SUSPENDED', 'BLOCKED', 'DELETED'].includes(userStatus)) {
+            return res.status(403).json({
+                success: false,
+                code: 'ACCOUNT_DEACTIVATED',
+                message: 'Access Denied: This account has been deactivated or deleted.'
+            });
         }
 
         // Assert that the resolved user's phone or email matches the OTP-verified key
@@ -5656,11 +5737,16 @@ exports.resetPassword = async (req, res) => {
             });
         }
 
-        // Update password in Supabase PostgreSQL and revoke all prior refresh tokens & device sessions
+        // Update password in Supabase PostgreSQL, sync Supabase Auth, and revoke all prior refresh tokens & device sessions
         await User.findByIdAndUpdate(user.id, {
             password: newPassword.trim(),
             refresh_tokens: []
         });
+        try {
+            if (supabaseAdmin?.auth?.admin?.updateUserById) {
+                await supabaseAdmin.auth.admin.updateUserById(user.id, { password: newPassword.trim() });
+            }
+        } catch (_) { }
         await deviceSessionService.revokeAllSessionsForUser({
             userId: user.id,
             reason: 'PASSWORD_RESET',
@@ -5680,11 +5766,11 @@ exports.resetPassword = async (req, res) => {
 
 // (Active exports.refreshToken with Sub-Admin revocation enforcement is defined in section 7 above.)
 
-// 5. UPDATE BIOMETRIC TOKEN
+// 5. UPDATE BIOMETRIC TOKEN (Stored in device_token JSON so it NEVER overwrites profilePhoto in biometric_token column)
 exports.saveBiometric = async (req, res) => {
     const { biometricToken } = req.body;
     try {
-        await User.findByIdAndUpdate(req.user.id, { biometric_token: biometricToken });
+        await User.findByIdAndUpdate(req.user.id, { biometricToken: biometricToken || null });
         res.json({ success: true, message: 'Biometric token configured successfully.' });
     } catch (err) {
         res.status(500).json({ success: false, message: 'Failed to configure biometrics.' });

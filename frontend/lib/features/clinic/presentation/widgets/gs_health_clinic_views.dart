@@ -5946,16 +5946,14 @@ Future<void> showClinicNotificationsSheet({
   required ValueChanged<String> onMarkRead,
   Future<void> Function()? onMarkAllRead,
   ValueChanged<AppNotificationModel>? onTapNotification,
+  Listenable? listenable,
+  List<AppNotificationModel> Function()? notificationsBuilder,
 }) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Colors.white,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-    ),
-    builder: (ctx) => SafeArea(
+  Widget buildBody(BuildContext ctx) {
+    final currentList = notificationsBuilder != null
+        ? notificationsBuilder()
+        : notifications;
+    return SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxHeight: MediaQuery.of(ctx).size.height * 0.72,
@@ -5980,7 +5978,7 @@ Future<void> showClinicNotificationsSheet({
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  if (onMarkAllRead != null && notifications.any((n) => !n.isRead))
+                  if (onMarkAllRead != null && currentList.any((n) => !n.isRead))
                     TextButton(
                       key: const Key('clinic_mark_all_notifications_read'),
                       onPressed: () async {
@@ -5999,7 +5997,7 @@ Future<void> showClinicNotificationsSheet({
                 ],
               ),
               const SizedBox(height: 12),
-              if (notifications.isEmpty)
+              if (currentList.isEmpty)
                 const _ClinicEmptyCard(
                   icon: Icons.notifications_none_rounded,
                   title: 'No new notifications',
@@ -6009,9 +6007,9 @@ Future<void> showClinicNotificationsSheet({
                 Flexible(
                   child: ListView.builder(
                     shrinkWrap: true,
-                    itemCount: notifications.length,
+                    itemCount: currentList.length,
                     itemBuilder: (_, idx) {
-                      final n = notifications[idx];
+                      final n = currentList[idx];
                       return ListTile(
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 6,
@@ -6040,7 +6038,9 @@ Future<void> showClinicNotificationsSheet({
                           style: const TextStyle(fontSize: 12),
                         ),
                         onTap: () {
-                          onMarkRead(n.id);
+                          if (!n.isRead) {
+                            onMarkRead(n.id);
+                          }
                           if (onTapNotification != null) {
                             Navigator.pop(ctx);
                             onTapNotification(n);
@@ -6054,7 +6054,23 @@ Future<void> showClinicNotificationsSheet({
           ),
         ),
       ),
+    );
+  }
+
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.white,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
+    builder: (ctx) => listenable != null
+        ? ListenableBuilder(
+            listenable: listenable,
+            builder: (innerCtx, _) => buildBody(innerCtx),
+          )
+        : buildBody(ctx),
   );
 }
 
