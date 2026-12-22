@@ -78,7 +78,7 @@ const { sendPushNotification } = require('../services/notificationService');
 const { extractFcmToken, mergeDeviceTokenPayload } = require('../utils/deviceTokenHelper');
 const { generateTimeSlots } = require('./availabilityController');
 const { resolveClinicRecordAndDoctorIds } = require('./clinicController');
-const { sendDoctorBookingAlert, sendClinicBookingAlert, isWhatsAppProviderConfigured } = require('../services/whatsappService');
+const { sendDoctorBookingAlert, sendClinicBookingAlert, sendAppointmentConfirmedWhatsApp, isWhatsAppProviderConfigured } = require('../services/whatsappService');
 const {
     resolvePublicClinicPhone,
     sanitizeAppointmentDoctorForViewer,
@@ -1173,7 +1173,50 @@ exports.getAppointments = async (req, res) => {
             uniqueRawList.push(row);
         }
 
-        const totalCount = uniqueRawList.length;
+        // Optional server-side scope filter (?scope=upcoming|past|cancelled) using IST timezone & status rules
+        // Strictly additive and backward-compatible (when omitted, returns all authorized appointments).
+        const scopeFilter = String(req.query.scope || '').trim().toLowerCase();
+        let scopedRawList = uniqueRawList;
+        if (scopeFilter === 'upcoming' || scopeFilter === 'past' || scopeFilter === 'cancelled') {
+            let rules = { timezone: 'Asia/Kolkata' };
+            try {
+                const loadedRules = getBookingRulesConfig();
+                if (loadedRules && typeof loadedRules === 'object') rules = loadedRules;
+            } catch (_) {}
+            const tz = rules?.timezone || 'Asia/Kolkata';
+            const nowParts = getNowPartsInTimezone(new Date(), tz);
+            const todayYmd = nowParts.ymd || formatLocalYmd(new Date());
+            const nowMin = Number.isFinite(nowParts.minutes) ? nowParts.minutes : 0;
+
+            const cancelledStatuses = new Set(['CANCELLED', 'CANCELED', 'REJECTED', 'DECLINED']);
+            const pastOnlyStatuses = new Set(['COMPLETED', 'NO_SHOW', 'NO SHOW', 'CLOSED', 'EXPIRED']);
+
+            const isFutureOrToday = (row) => {
+                const rawDate = row.appointment_date || row.date || '';
+                const ymd = normalizeDateToTimezoneYmd(rawDate, tz);
+                if (!ymd) return false;
+                if (ymd > todayYmd) return true;
+                if (ymd < todayYmd) return false;
+                const slot = String(row.time_slot || row.timeSlot || '').trim();
+                const startMin = slot ? parseClockSlotMinutes(slot) : null;
+                return startMin === null ? true : startMin >= nowMin;
+            };
+
+            scopedRawList = uniqueRawList.filter((row) => {
+                const st = String(row?.status || '').trim().toUpperCase();
+                if (scopeFilter === 'cancelled') return cancelledStatuses.has(st);
+                if (scopeFilter === 'upcoming') {
+                    if (cancelledStatuses.has(st) || pastOnlyStatuses.has(st)) return false;
+                    return isFutureOrToday(row);
+                }
+                // scope === 'past'
+                if (cancelledStatuses.has(st)) return false;
+                if (pastOnlyStatuses.has(st)) return true;
+                return !isFutureOrToday(row);
+            });
+        }
+
+        const totalCount = scopedRawList.length;
         const parsedLimit = req.query.limit !== undefined ? parseInt(String(req.query.limit), 10) : NaN;
         const effectiveLimitForPage = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 100) : 50;
         const parsedPage = req.query.page !== undefined ? parseInt(String(req.query.page), 10) : NaN;
@@ -1185,8 +1228,8 @@ exports.getAppointments = async (req, res) => {
             ? Math.min(parsedLimit, 100)
             : (Number.isFinite(parsedPage) ? effectiveLimitForPage : NaN);
         const pagedRawList = Number.isFinite(effectiveSliceLimit) && effectiveSliceLimit > 0
-            ? uniqueRawList.slice(safeOffset, safeOffset + effectiveSliceLimit)
-            : (safeOffset > 0 ? uniqueRawList.slice(safeOffset) : uniqueRawList);
+            ? scopedRawList.slice(safeOffset, safeOffset + effectiveSliceLimit)
+            : (safeOffset > 0 ? scopedRawList.slice(safeOffset) : scopedRawList);
 
         const allReferrals = await Referral.find().catch(() => []);
         const referralByApptId = new Map();
@@ -1390,7 +1433,42 @@ exports.acceptAppointment = async (req, res) => {
             });
         }
 
-        res.json({ success: true, message: 'Appointment confirmed successfully.', appointment: enriched });
+        let whatsappNotification = {
+            success: false,
+            providerConfigured: isWhatsAppProviderConfigured(),
+            whatsappStatus: 'NotAttempted',
+            deliveryConfirmed: false,
+        };
+        try {
+            const patientPhoneForWa = (enriched.patient_phone || appointment.patient_phone || '').toString().trim();
+            const clinicLabelForWa = String(enriched.clinic_name || '').trim();
+            whatsappNotification = await sendAppointmentConfirmedWhatsApp({
+                appointmentId: String(id),
+                patientPhone: patientPhoneForWa,
+                patientName: patName,
+                doctorName: docName,
+                clinicName: clinicLabelForWa,
+                appointmentDate: apptDateStr,
+                appointmentTime: appointment.time_slot || '',
+                consultationMode: enriched.consultation_mode || enriched.consultation_type || '',
+            });
+        } catch (waErr) {
+            console.warn('⚠️ Appointment confirmation WhatsApp notice:', waErr.message);
+            whatsappNotification = {
+                success: false,
+                providerConfigured: isWhatsAppProviderConfigured(),
+                whatsappStatus: 'Failed',
+                deliveryConfirmed: false,
+                error: waErr.message,
+            };
+        }
+
+        res.json({
+            success: true,
+            message: 'Appointment confirmed successfully.',
+            appointment: enriched,
+            whatsappNotification,
+        });
     } catch (err) {
         console.error('Accept Appointment Error:', err.message);
         res.status(500).json({ success: false, message: 'Failed to accept appointment.' });

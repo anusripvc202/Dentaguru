@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/routes/app_router.dart';
@@ -30,6 +31,42 @@ Future<void> main() async {
     await AnalyticsService.logAppOpen();
   } catch (e) {
     debugPrint('⚠️ Analytics initialization warning: $e');
+  }
+
+  // Provide a graceful, brand-consistent fallback widget in release builds
+  // instead of a raw red error screen if an unexpected widget build error occurs.
+  if (!kDebugMode) {
+    ErrorWidget.builder = (FlutterErrorDetails details) {
+      return const Material(
+        color: Color(0xFFF8FAFC),
+        child: Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.error_outline_rounded, size: 42, color: Color(0xFF012A58)),
+                SizedBox(height: 12),
+                Text(
+                  'Something went wrong',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+                SizedBox(height: 6),
+                Text(
+                  'Please go back or restart this screen to continue.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    };
   }
 
   runApp(
@@ -109,8 +146,9 @@ class _DentaGuruAppState extends State<DentaGuruApp>
       builder: (context, child) {
         final screenWidth = MediaQuery.of(context).size.width;
 
-        // If running on Chrome/Web desktop (>550px), render inside Flagship Mobile Shell
-        if (screenWidth > 550) {
+        // Only wrap inside the desktop mobile-preview frame on Web (>550px).
+        // Native Android tablets, foldables, landscape phones, and iPads use full screen.
+        if (kIsWeb && screenWidth > 550) {
           return Scaffold(
             backgroundColor: const Color(0xFF0F172A),
             body: Center(

@@ -43,6 +43,7 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
   int _selectedTabIndex = 0; // 0: Tooth chart & notes, 1: Visits, 2: Treatments
   late Set<int> _plannedTeeth;
   List<String>? _liveLanguages;
+  PatientProfile? _livePatient;
 
   @override
   void initState() {
@@ -85,9 +86,28 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
           phone: (pMap['phone'] ?? widget.patient.phone).toString(),
           languages: freshLangs,
         );
+        final refreshed = PatientProfile(
+          id: (pMap['id'] ?? pid).toString().trim(),
+          name: (pMap['name'] ?? widget.patient.name).toString().trim(),
+          email: (pMap['email'] ?? widget.patient.email).toString().trim(),
+          phone: (pMap['phone'] ?? widget.patient.phone).toString().trim(),
+          age: (pMap['age'] ?? widget.patient.age).toString().trim(),
+          gender: (pMap['gender'] ?? widget.patient.gender).toString().trim(),
+          bloodGroup: (pMap['bloodGroup'] ?? pMap['blood_group'] ?? widget.patient.bloodGroup).toString().trim(),
+          emergencyContact: (pMap['emergencyContact'] ?? pMap['emergency_contact'] ?? widget.patient.emergencyContact).toString().trim(),
+          address: (pMap['address'] ?? widget.patient.address).toString().trim(),
+          city: (pMap['city'] ?? widget.patient.city).toString().trim(),
+          state: (pMap['state'] ?? widget.patient.state).toString().trim(),
+          district: (pMap['district'] ?? widget.patient.district)?.toString().trim(),
+          pincode: (pMap['pincode'] ?? widget.patient.pincode).toString().trim(),
+          languages: freshLangs,
+          photoBytes: widget.patient.photoBytes,
+          profileImageUrl: (pMap['profileImageUrl'] ?? pMap['profile_image_url'] ?? widget.patient.profileImageUrl)?.toString(),
+        );
         if (mounted) {
           setState(() {
             _liveLanguages = freshLangs;
+            _livePatient = refreshed;
           });
         }
       }
@@ -104,6 +124,7 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
   }
 
   PatientProfile _resolveEffectivePatient() {
+    if (_livePatient != null) return _livePatient!;
     final pid = widget.patient.id.trim();
     final pDigits = widget.patient.phone.replaceAll(RegExp(r'\D'), '');
     final p10 = pDigits.length >= 10 ? pDigits.substring(pDigits.length - 10) : pDigits;
@@ -139,6 +160,133 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
       return raw.startsWith('+') ? raw : '+$raw';
     }
     return 'Not provided';
+  }
+
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+  static final RegExp _internalCodePattern = RegExp(
+    r'^(pat_|ref_pat_|assoc_|req_|rec-|rx-|doc_|clinic_|appt_)',
+    caseSensitive: false,
+  );
+
+  String _cleanReadableValue(String? raw, {String fallback = ''}) {
+    final val = (raw ?? '').trim();
+    if (val.isEmpty) return fallback;
+    final lower = val.toLowerCase();
+    if (lower == 'null' || lower == 'undefined' || lower == 'n/a' || lower == 'none') {
+      return fallback;
+    }
+    if (_uuidPattern.hasMatch(val) || _internalCodePattern.hasMatch(val)) {
+      return fallback;
+    }
+    return val;
+  }
+
+  String _humanizeStatus(String raw) {
+    final upper = raw.trim().toUpperCase().replaceAll(' ', '_');
+    switch (upper) {
+      case 'PENDING':
+      case 'PENDING_REVIEW':
+      case 'AWAITING_CONFIRMATION':
+        return 'Pending';
+      case 'CONFIRMED':
+      case 'ACCEPTED':
+        return 'Confirmed';
+      case 'IN_PROGRESS':
+        return 'In Progress';
+      case 'DELAYED':
+        return 'Delayed';
+      case 'PATIENT_DELAY_PENDING':
+        return 'Awaiting Response';
+      case 'RESCHEDULED':
+        return 'Rescheduled';
+      case 'COMPLETED':
+        return 'Completed';
+      case 'CANCELLED':
+      case 'CANCELED':
+        return 'Cancelled';
+      case 'REJECTED':
+        return 'Declined';
+      case 'NO_SHOW':
+        return 'No Show';
+      default:
+        if (upper.isEmpty) return 'Scheduled';
+        return upper
+            .split('_')
+            .where((w) => w.isNotEmpty)
+            .map((w) => '${w[0]}${w.substring(1).toLowerCase()}')
+            .join(' ');
+    }
+  }
+
+  Color _statusAccentColor(String raw) {
+    final upper = raw.trim().toUpperCase();
+    if (upper == 'COMPLETED') return const Color(0xFF047857);
+    if (upper == 'CONFIRMED' || upper == 'ACCEPTED') return const Color(0xFF012A58);
+    if (upper == 'IN_PROGRESS' || upper == 'DELAYED') return const Color(0xFFB45309);
+    if (upper == 'CANCELLED' || upper == 'CANCELED' || upper == 'REJECTED' || upper == 'NO_SHOW') {
+      return const Color(0xFFDC2626);
+    }
+    return const Color(0xFF475569);
+  }
+
+  String _humanizeRecordCategory(String raw) {
+    final clean = _cleanReadableValue(raw);
+    if (clean.isEmpty) return 'Medical Record';
+    final lower = clean.toLowerCase().replaceAll('-', '_');
+    switch (lower) {
+      case 'prescription':
+      case 'e_prescription':
+      case 'doctor_issued':
+        return 'Prescription';
+      case 'xray':
+      case 'x_ray':
+      case 'dental x-ray':
+        return 'X-Ray';
+      case 'lab_report':
+      case 'lab report':
+        return 'Lab Report';
+      case 'document':
+      case 'patient_upload':
+        return 'Medical Document';
+      case 'chart':
+      case 'dental_chart':
+        return 'Clinical Chart';
+      default:
+        if (clean.contains('_')) {
+          return clean
+              .split('_')
+              .where((w) => w.isNotEmpty)
+              .map((w) => '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
+              .join(' ');
+        }
+        return '${clean[0].toUpperCase()}${clean.substring(1)}';
+    }
+  }
+
+  String _formatReadableDate(String raw, {DateTime? fallbackDate}) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final trimmed = raw.trim();
+    DateTime? parsed = trimmed.isNotEmpty ? DateTime.tryParse(trimmed) : null;
+    if (parsed == null && trimmed.contains('/')) {
+      final parts = trimmed.split('/');
+      if (parts.length == 3) {
+        final d = int.tryParse(parts[0]);
+        final m = int.tryParse(parts[1]);
+        final y = int.tryParse(parts[2]);
+        if (d != null && m != null && y != null && m >= 1 && m <= 12) {
+          parsed = DateTime(y, m, d);
+        }
+      }
+    }
+    parsed ??= fallbackDate;
+    if (parsed == null) return _cleanReadableValue(trimmed, fallback: 'Date unavailable');
+    final local = parsed.toLocal();
+    return '${local.day} ${months[(local.month - 1).clamp(0, 11)]} ${local.year}';
   }
 
   String _getInitials(String name) {
@@ -531,15 +679,57 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
     final languagesStr = hasPreferredLanguages
         ? resolvedLangList.join(', ')
         : PatientProfile.languageNotProvidedLabel;
-    final cityStr = effectivePatient.city.trim().isNotEmpty
-        ? effectivePatient.city.trim()
-        : widget.patient.city.trim();
+    final cityStr = _cleanReadableValue(
+      effectivePatient.city.trim().isNotEmpty ? effectivePatient.city : widget.patient.city,
+    );
+    final stateStr = _cleanReadableValue(
+      effectivePatient.state.trim().isNotEmpty ? effectivePatient.state : widget.patient.state,
+    );
+    final districtStr = _cleanReadableValue(
+      effectivePatient.district?.trim().isNotEmpty == true ? effectivePatient.district : widget.patient.district,
+    );
+    final pincodeStr = _cleanReadableValue(
+      effectivePatient.pincode.trim().isNotEmpty ? effectivePatient.pincode : widget.patient.pincode,
+    );
+    final addressStr = _cleanReadableValue(
+      effectivePatient.address.trim().isNotEmpty ? effectivePatient.address : widget.patient.address,
+    );
+    final emailStr = _cleanReadableValue(
+      effectivePatient.email.trim().isNotEmpty ? effectivePatient.email : widget.patient.email,
+    );
+    final ageRaw = _cleanReadableValue(
+      effectivePatient.age.trim().isNotEmpty ? effectivePatient.age : widget.patient.age,
+    );
+    final ageStr = ageRaw.isNotEmpty
+        ? (ageRaw.toLowerCase().contains('year') || ageRaw.toLowerCase().contains('yr')
+            ? ageRaw
+            : '$ageRaw yrs')
+        : '';
+    final genderStr = _cleanReadableValue(
+      effectivePatient.gender.trim().isNotEmpty ? effectivePatient.gender : widget.patient.gender,
+    );
+    final bloodGroupStr = _cleanReadableValue(
+      effectivePatient.bloodGroup.trim().isNotEmpty ? effectivePatient.bloodGroup : widget.patient.bloodGroup,
+    );
+    final emergencyRaw = _cleanReadableValue(
+      effectivePatient.emergencyContact.trim().isNotEmpty
+          ? effectivePatient.emergencyContact
+          : widget.patient.emergencyContact,
+    );
+    final isLikelyPhone = RegExp(r'^[+\d\s\-()]{7,18}$').hasMatch(emergencyRaw);
+    final emergencyStr = isLikelyPhone ? emergencyRaw : '';
     final phoneStr = _formatPhone(
       effectivePatient.phone.trim().isNotEmpty ? effectivePatient.phone : widget.patient.phone,
     );
-    final displayPatientName = widget.patient.name.trim().isNotEmpty
-        ? widget.patient.name.trim()
-        : (effectivePatient.name.trim().isNotEmpty ? effectivePatient.name.trim() : 'Patient');
+    final displayPatientName = _cleanReadableValue(
+      widget.patient.name.trim().isNotEmpty ? widget.patient.name : effectivePatient.name,
+      fallback: 'Patient',
+    );
+    final profileSummaryParts = <String>[
+      if (ageStr.isNotEmpty) ageStr,
+      if (genderStr.isNotEmpty) genderStr,
+      if (bloodGroupStr.isNotEmpty) 'Blood $bloodGroupStr',
+    ];
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -548,334 +738,576 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
           key: const Key('doctor_patient_record_scroll_view'),
           physics: const BouncingScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // ── Header (Back button + Patient record + Patient Name) ──
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 960),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  InkWell(
-                    key: const Key('patient_record_back_button'),
-                    onTap: () => Navigator.of(context).pop(),
-                    borderRadius: BorderRadius.circular(22),
-                    child: Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                      ),
-                      child: const Center(
-                        child: Icon(
-                          Icons.chevron_left_rounded,
-                          size: 26,
-                          color: Color(0xFF0F172A),
+                  // ── Header (Back button + Patient record + Patient Name) ──
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      InkWell(
+                        key: const Key('patient_record_back_button'),
+                        onTap: () => Navigator.of(context).pop(),
+                        borderRadius: BorderRadius.circular(22),
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: const Center(
+                            child: Icon(
+                              Icons.chevron_left_rounded,
+                              size: 26,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Patient record',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
+                                color: Color(0xFF64748B),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              displayPatientName,
+                              style: const TextStyle(
+                                fontSize: 24,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF0F172A),
+                                letterSpacing: -0.4,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
+                  const SizedBox(height: 18),
+
+                  // ── Section 1: Patient Profile Card ──
+                  Container(
+                    key: const Key('patient_profile_card'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'Patient record',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                            color: Color(0xFF64748B),
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Container(
+                              width: 60,
+                              height: 60,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF0F172A),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: widget.patient.photoBytes != null && widget.patient.photoBytes!.isNotEmpty
+                                  ? Image.memory(widget.patient.photoBytes!, fit: BoxFit.cover)
+                                  : Center(
+                                      child: Text(
+                                        _getInitials(displayPatientName),
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 20,
+                                        ),
+                                      ),
+                                    ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'PATIENT PROFILE',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.7,
+                                      color: Color(0xFF64748B),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    displayPatientName,
+                                    style: const TextStyle(
+                                      fontSize: 18.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFF0F172A),
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  if (profileSummaryParts.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      profileSummaryParts.join(' · '),
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF475569),
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          displayPatientName,
-                          style: const TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF0F172A),
-                            letterSpacing: -0.4,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        const SizedBox(height: 16),
+
+                        // 4 Stat Cards in a row (Responsive width, numbers & labels never truncated)
+                        Row(
+                          children: [
+                            _buildStatCard(
+                              keyName: 'stat_visits',
+                              value: '$visitsCount',
+                              label: 'Visits',
+                            ),
+                            const SizedBox(width: 8),
+                            _buildStatCard(
+                              keyName: 'stat_completed',
+                              value: '$completedCount',
+                              label: 'Completed',
+                            ),
+                            const SizedBox(width: 8),
+                            _buildStatCard(
+                              keyName: 'stat_treatments',
+                              value: '$treatmentsCount',
+                              label: 'Treatments',
+                            ),
+                            const SizedBox(width: 8),
+                            _buildStatCard(
+                              keyName: 'stat_consults',
+                              value: '$consultsCount',
+                              label: 'Consults',
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+
+                        // Two Action Buttons side by side
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                key: const Key('patient_record_write_rx_button'),
+                                onPressed: () => _handleWriteRx(context),
+                                icon: const Icon(Icons.edit_note_rounded, size: 18),
+                                label: const Text(
+                                  'Write Rx',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF012A58),
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  elevation: 0,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                key: const Key('patient_record_refer_button'),
+                                onPressed: () => _handleRefer(context),
+                                icon: const Icon(Icons.share_outlined, size: 16, color: Color(0xFF0F172A)),
+                                label: const Text(
+                                  'Refer',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13.5,
+                                    color: Color(0xFF0F172A),
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFFF1F5F9),
+                                  foregroundColor: const Color(0xFF0F172A),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  elevation: 0,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 18),
+                  const SizedBox(height: 14),
 
-              // ── Patient Information Card ──
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Top: Avatar + Name + Contact Details
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          width: 58,
-                          height: 58,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF0F172A),
-                            borderRadius: BorderRadius.circular(16),
+                  // ── Sections 2–4: Personal, Contact & Medical Information (Responsive Grid) ──
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isWide = constraints.maxWidth >= 680;
+                      final personalCard = _buildInfoSectionCard(
+                        keyName: 'patient_personal_info_card',
+                        title: 'Personal Information',
+                        icon: Icons.person_outline_rounded,
+                        children: [
+                          _buildInfoRow(
+                            icon: Icons.cake_outlined,
+                            label: 'Age',
+                            value: ageStr.isNotEmpty ? ageStr : 'Not provided',
+                            isMuted: ageStr.isEmpty,
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: widget.patient.photoBytes != null && widget.patient.photoBytes!.isNotEmpty
-                              ? Image.memory(widget.patient.photoBytes!, fit: BoxFit.cover)
-                              : Center(
-                                  child: Text(
-                                    _getInitials(widget.patient.name),
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 20,
-                                    ),
-                                  ),
-                                ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
+                          _buildInfoRow(
+                            icon: Icons.wc_rounded,
+                            label: 'Gender',
+                            value: genderStr.isNotEmpty ? genderStr : 'Not provided',
+                            isMuted: genderStr.isEmpty,
+                          ),
+                          if (districtStr.isNotEmpty)
+                            _buildInfoRow(
+                              icon: Icons.map_outlined,
+                              label: 'District',
+                              value: districtStr,
+                            ),
+                          Row(
+                            key: const Key('patient_record_preferred_language_row'),
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                displayPatientName,
-                                style: const TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFF0F172A),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                              const Padding(
+                                padding: EdgeInsets.only(top: 2),
+                                child: Icon(Icons.translate_rounded, size: 15, color: Color(0xFF64748B)),
                               ),
-                              const SizedBox(height: 6),
-                              Row(
-                                children: [
-                                  const Icon(Icons.phone_outlined, size: 14, color: Color(0xFF64748B)),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: SingleLinePhoneText(
-                                      phoneStr,
-                                      style: const TextStyle(
-                                        fontSize: 13,
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Preferred Language',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
                                         color: Color(0xFF64748B),
                                         fontWeight: FontWeight.w500,
                                       ),
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      languagesStr,
+                                      key: const Key('patient_record_preferred_language_value'),
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        color: hasPreferredLanguages
+                                            ? const Color(0xFF0F172A)
+                                            : const Color(0xFF94A3B8),
+                                        fontWeight: hasPreferredLanguages
+                                            ? FontWeight.w600
+                                            : FontWeight.w500,
+                                      ),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
                               ),
-                              if (cityStr.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Row(
+                            ],
+                          ),
+                        ],
+                      );
+
+                      final contactCard = _buildInfoSectionCard(
+                        keyName: 'patient_contact_info_card',
+                        title: 'Contact Information',
+                        icon: Icons.contact_phone_outlined,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Padding(
+                                padding: EdgeInsets.only(top: 2),
+                                child: Icon(Icons.phone_outlined, size: 15, color: Color(0xFF64748B)),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Icon(Icons.location_on_outlined, size: 14, color: Color(0xFF64748B)),
-                                    const SizedBox(width: 6),
-                                    Flexible(
-                                      child: Text(
-                                        cityStr,
-                                        style: const TextStyle(
-                                          fontSize: 13,
-                                          color: Color(0xFF64748B),
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                        overflow: TextOverflow.ellipsis,
+                                    const Text(
+                                      'Mobile Number',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: Color(0xFF64748B),
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 1),
+                                    SingleLinePhoneText(
+                                      phoneStr,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        color: Color(0xFF0F172A),
+                                        fontWeight: FontWeight.w600,
                                       ),
                                     ),
                                   ],
                                 ),
-                              ],
-                              const SizedBox(height: 4),
-                              Row(
-                                key: const Key('patient_record_preferred_language_row'),
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Padding(
-                                    padding: EdgeInsets.only(top: 1.5),
-                                    child: Icon(Icons.translate_rounded, size: 14, color: Color(0xFF64748B)),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: Wrap(
-                                      spacing: 4,
-                                      runSpacing: 2,
-                                      crossAxisAlignment: WrapCrossAlignment.center,
-                                      children: [
-                                        const Text(
-                                          'Patient Preferred Language:',
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            color: Color(0xFF475569),
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        Text(
-                                          languagesStr,
-                                          key: const Key('patient_record_preferred_language_value'),
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            color: hasPreferredLanguages
-                                                ? const Color(0xFF0F172A)
-                                                : const Color(0xFF94A3B8),
-                                            fontWeight: hasPreferredLanguages
-                                                ? FontWeight.w600
-                                                : FontWeight.w500,
-                                          ),
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
                               ),
                             ],
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-
-                    // 4 Stat Cards in a row (Responsive width, numbers & labels never truncated)
-                    Row(
-                      children: [
-                        _buildStatCard(
-                          keyName: 'stat_visits',
-                          value: '$visitsCount',
-                          label: 'Visits',
-                        ),
-                        const SizedBox(width: 8),
-                        _buildStatCard(
-                          keyName: 'stat_completed',
-                          value: '$completedCount',
-                          label: 'Completed',
-                        ),
-                        const SizedBox(width: 8),
-                        _buildStatCard(
-                          keyName: 'stat_treatments',
-                          value: '$treatmentsCount',
-                          label: 'Treatments',
-                        ),
-                        const SizedBox(width: 8),
-                        _buildStatCard(
-                          keyName: 'stat_consults',
-                          value: '$consultsCount',
-                          label: 'Consults',
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-
-                    // Two Action Buttons side by side
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            key: const Key('patient_record_write_rx_button'),
-                            onPressed: () => _handleWriteRx(context),
-                            icon: const Icon(Icons.edit_note_rounded, size: 18),
-                            label: const Text(
-                              'Write Rx',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
-                              ),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF012A58),
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              elevation: 0,
-                            ),
+                          _buildInfoRow(
+                            icon: Icons.email_outlined,
+                            label: 'Email',
+                            value: emailStr.isNotEmpty ? emailStr : 'Not provided',
+                            isMuted: emailStr.isEmpty,
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            key: const Key('patient_record_refer_button'),
-                            onPressed: () => _handleRefer(context),
-                            icon: const Icon(Icons.share_outlined, size: 16, color: Color(0xFF0F172A)),
-                            label: const Text(
-                              'Refer',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
-                                color: Color(0xFF0F172A),
-                              ),
+                          if (cityStr.isNotEmpty)
+                            _buildInfoRow(
+                              icon: Icons.location_city_outlined,
+                              label: 'City',
+                              value: cityStr,
                             ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFF1F5F9),
-                              foregroundColor: const Color(0xFF0F172A),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              elevation: 0,
+                          if (stateStr.isNotEmpty || pincodeStr.isNotEmpty)
+                            _buildInfoRow(
+                              icon: Icons.location_on_outlined,
+                              label: stateStr.isNotEmpty && pincodeStr.isNotEmpty
+                                  ? 'State & Pincode'
+                                  : (stateStr.isNotEmpty ? 'State' : 'Pincode'),
+                              value: [
+                                if (stateStr.isNotEmpty) stateStr,
+                                if (pincodeStr.isNotEmpty) pincodeStr,
+                              ].join(' - '),
                             ),
+                          if (addressStr.isNotEmpty)
+                            _buildInfoRow(
+                              icon: Icons.home_outlined,
+                              label: 'Address',
+                              value: addressStr,
+                              maxLines: 3,
+                            ),
+                        ],
+                      );
+
+                      final medicalCard = _buildInfoSectionCard(
+                        keyName: 'patient_medical_info_card',
+                        title: 'Medical Information',
+                        icon: Icons.medical_information_outlined,
+                        children: [
+                          _buildInfoRow(
+                            icon: Icons.bloodtype_outlined,
+                            label: 'Blood Group',
+                            value: bloodGroupStr.isNotEmpty ? bloodGroupStr : 'Not provided',
+                            isMuted: bloodGroupStr.isEmpty,
                           ),
+                          _buildInfoRow(
+                            icon: Icons.emergency_outlined,
+                            label: 'Emergency Contact',
+                            value: emergencyStr.isNotEmpty ? emergencyStr : 'Not provided',
+                            isMuted: emergencyStr.isEmpty,
+                          ),
+                        ],
+                      );
+
+                      if (isWide) {
+                        return Column(
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(child: personalCard),
+                                const SizedBox(width: 12),
+                                Expanded(child: contactCard),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            medicalCard,
+                          ],
+                        );
+                      }
+                      return Column(
+                        children: [
+                          personalCard,
+                          const SizedBox(height: 12),
+                          contactCard,
+                          const SizedBox(height: 12),
+                          medicalCard,
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 18),
+
+                  // ── Horizontal Tabs (Visits, Treatments, and optional Tooth chart & notes) ──
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    child: Row(
+                      children: [
+                        if (widget.showToothChart) ...[
+                          _buildTabPill(
+                            keyName: 'tab_tooth_chart',
+                            index: 0,
+                            title: 'Tooth chart & notes',
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        _buildTabPill(
+                          keyName: 'tab_visits',
+                          index: widget.showToothChart ? 1 : 0,
+                          title: 'Visits ($visitsCount)',
+                        ),
+                        const SizedBox(width: 8),
+                        _buildTabPill(
+                          keyName: 'tab_treatments',
+                          index: widget.showToothChart ? 2 : 1,
+                          title: 'Treatments ($treatmentsCount)',
                         ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 18),
+                  ),
+                  const SizedBox(height: 16),
 
-              // ── Horizontal Tabs (Visits, Treatments, and optional Tooth chart & notes) ──
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                physics: const BouncingScrollPhysics(),
-                child: Row(
-                  children: [
-                    if (widget.showToothChart) ...[
-                      _buildTabPill(
-                        keyName: 'tab_tooth_chart',
-                        index: 0,
-                        title: 'Tooth chart & notes',
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    _buildTabPill(
-                      keyName: 'tab_visits',
-                      index: widget.showToothChart ? 1 : 0,
-                      title: 'Visits ($visitsCount)',
-                    ),
-                    const SizedBox(width: 8),
-                    _buildTabPill(
-                      keyName: 'tab_treatments',
-                      index: widget.showToothChart ? 2 : 1,
-                      title: 'Treatments ($treatmentsCount)',
-                    ),
+                  // ── Tab Content ──
+                  if (widget.showToothChart && _selectedTabIndex == 0) ...[
+                    _buildToothChartTab(),
+                  ] else if (_selectedTabIndex == (widget.showToothChart ? 1 : 0)) ...[
+                    _buildVisitsTab(patientRequests),
+                  ] else ...[
+                    _buildTreatmentsTab(patientRecords),
                   ],
-                ),
+                ],
               ),
-              const SizedBox(height: 16),
-
-              // ── Tab Content ──
-              if (widget.showToothChart && _selectedTabIndex == 0) ...[
-                _buildToothChartTab(),
-              ] else if (_selectedTabIndex == (widget.showToothChart ? 1 : 0)) ...[
-                _buildVisitsTab(patientRequests),
-              ] else ...[
-                _buildTreatmentsTab(patientRecords),
-              ],
-            ],
+            ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildInfoSectionCard({
+    required String keyName,
+    required String title,
+    required IconData icon,
+    required List<Widget> children,
+  }) {
+    final spacedChildren = <Widget>[];
+    for (int i = 0; i < children.length; i++) {
+      if (i > 0) spacedChildren.add(const SizedBox(height: 12));
+      spacedChildren.add(children[i]);
+    }
+    return Container(
+      key: Key(keyName),
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF012A58).withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 17, color: const Color(0xFF012A58)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF0F172A),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const Divider(height: 1, color: Color(0xFFF1F5F9)),
+          const SizedBox(height: 12),
+          ...spacedChildren,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInfoRow({
+    required IconData icon,
+    required String label,
+    required String value,
+    bool isMuted = false,
+    int maxLines = 2,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(icon, size: 15, color: const Color(0xFF64748B)),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: Color(0xFF64748B),
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                value,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: isMuted ? const Color(0xFF94A3B8) : const Color(0xFF0F172A),
+                  fontWeight: isMuted ? FontWeight.w500 : FontWeight.w600,
+                ),
+                maxLines: maxLines,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -1171,99 +1603,163 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
 
     return Column(
       key: const Key('patient_visits_list'),
-      children: requests.map((req) {
-        final dateStr = req.confirmedDate?.isNotEmpty == true
-            ? req.confirmedDate!
-            : '${req.submittedAt.day}/${req.submittedAt.month}/${req.submittedAt.year}';
-        final isCompleted = req.status == 'COMPLETED' || req.status == 'CONFIRMED';
-        final statusColor = isCompleted ? const Color(0xFF012A58) : const Color(0xFFFE3434);
-
-        return Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(bottom: 10, left: 2),
+          child: Text(
+            'Appointment History',
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF0F172A),
+            ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF012A58).withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: const Icon(
-                            Icons.event_available_rounded,
-                            color: Color(0xFF012A58),
-                            size: 18,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Flexible(
-                          child: Text(
-                            dateStr,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF0F172A),
+        ),
+        ...requests.map((req) {
+          final dateStr = _formatReadableDate(
+            req.confirmedDate ?? '',
+            fallbackDate: req.submittedAt,
+          );
+          final timeStr = _cleanReadableValue(req.confirmedTimeSlot);
+          final modeStr = req.displayConsultationMode.trim();
+          final statusLabel = _humanizeStatus(req.status);
+          final statusColor = _statusAccentColor(req.status);
+          final doctorName = _cleanReadableValue(
+            req.assignedDoctorName?.trim().isNotEmpty == true
+                ? req.assignedDoctorName
+                : req.displayDoctorName,
+          );
+          final clinicName = _cleanReadableValue(
+            req.assignedDoctorClinic?.trim().isNotEmpty == true
+                ? req.assignedDoctorClinic
+                : req.preferredDoctorClinic,
+          );
+          final categoryText = _cleanReadableValue(
+            req.problemCategory,
+            fallback: 'Medical Consultation',
+          );
+          final descriptionText = _cleanReadableValue(req.problemDescription);
+
+          return Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF012A58).withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(10),
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                            child: const Icon(
+                              Icons.event_available_rounded,
+                              color: Color(0xFF012A58),
+                              size: 18,
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: statusColor.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      req.status,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: statusColor,
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  timeStr.isNotEmpty ? '$dateStr · $timeStr' : dateStr,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF0F172A),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (modeStr.isNotEmpty)
+                                  Text(
+                                    modeStr,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: Color(0xFF64748B),
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        statusLabel,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: statusColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  categoryText,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+                if (doctorName.isNotEmpty || clinicName.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    [
+                      if (doctorName.isNotEmpty) doctorName,
+                      if (clinicName.isNotEmpty) clinicName,
+                    ].join(' · '),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: Color(0xFF475569),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+                if (descriptionText.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    descriptionText,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Color(0xFF64748B),
                     ),
                   ),
                 ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                req.problemCategory.isNotEmpty ? req.problemCategory : 'Medical Consultation',
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFF0F172A),
-                ),
-              ),
-              if (req.problemDescription.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  req.problemDescription,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    color: Color(0xFF64748B),
-                  ),
-                ),
               ],
-            ],
-          ),
-        );
-      }).toList(),
+            ),
+          );
+        }),
+      ],
     );
   }
 
@@ -1319,73 +1815,103 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
 
     return Column(
       key: const Key('patient_treatments_list'),
-      children: records.map((rec) {
-        final title = (rec['title'] ?? 'Treatment Procedure').toString();
-        final category = (rec['category'] ?? rec['type'] ?? 'Medical Care').toString();
-        final date = (rec['date'] ?? '').toString();
-        final description = (rec['subtitle'] ?? rec['instructions'] ?? rec['description'] ?? '').toString();
-
-        return Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(bottom: 10, left: 2),
+          child: Text(
+            'Medical Records',
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF0F172A),
+            ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF0F172A),
+        ),
+        ...records.map((rec) {
+          final title = _cleanReadableValue(
+            rec['title']?.toString(),
+            fallback: 'Medical Record',
+          );
+          final category = _humanizeRecordCategory(
+            (rec['category'] ?? rec['type'] ?? '').toString(),
+          );
+          final rawDate = (rec['date'] ?? rec['uploadedAt'] ?? '').toString();
+          final date = rawDate.trim().isNotEmpty ? _formatReadableDate(rawDate) : '';
+          final doctorName = _cleanReadableValue(
+            (rec['doctorName'] ?? rec['doctor_name'] ?? '').toString(),
+          );
+          final description = _cleanReadableValue(
+            (rec['subtitle'] ?? rec['instructions'] ?? rec['description'] ?? '').toString(),
+          );
+
+          return Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF0F172A),
+                        ),
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF012A58).withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      category,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF012A58),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF012A58).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        category,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF012A58),
+                        ),
                       ),
                     ),
+                  ],
+                ),
+                if (date.isNotEmpty || doctorName.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    [
+                      if (date.isNotEmpty) date,
+                      if (doctorName.isNotEmpty) doctorName,
+                    ].join(' · '),
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
-              ),
-              if (date.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  date,
-                  style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                ),
+                if (description.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    description,
+                    style: const TextStyle(fontSize: 12.5, color: Color(0xFF334155)),
+                  ),
+                ],
               ],
-              if (description.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  description,
-                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF334155)),
-                ),
-              ],
-            ],
-          ),
-        );
-      }).toList(),
+            ),
+          );
+        }),
+      ],
     );
   }
 }

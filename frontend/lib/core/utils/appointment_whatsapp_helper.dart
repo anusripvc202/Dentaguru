@@ -60,6 +60,8 @@ class AppointmentWhatsAppHelper {
     required String doctorName,
     required String clinicName,
     String clinicContactNumber = '',
+    String clinicLocation = '',
+    String locationMapUrl = '',
     required String appointmentDate,
     required String appointmentTime,
     required String consultationMode,
@@ -76,6 +78,8 @@ class AppointmentWhatsAppHelper {
             : 'Dr. $rawDoc');
     final cleanClinic = clinicName.trim().isNotEmpty ? clinicName.trim() : 'GS Health Clinic';
     final cleanClinicPhone = clinicContactNumber.trim();
+    final cleanLocation = clinicLocation.trim();
+    final cleanMapUrl = locationMapUrl.trim();
     final cleanDate = appointmentDate.trim().isNotEmpty ? appointmentDate.trim() : 'Scheduled';
     final cleanTime = appointmentTime.trim().isNotEmpty ? appointmentTime.trim() : 'Scheduled';
     final cleanMode = consultationMode.trim().isNotEmpty ? consultationMode.trim() : 'In-Person';
@@ -96,6 +100,8 @@ class AppointmentWhatsAppHelper {
       '',
       'Clinic: $cleanClinic',
       if (cleanClinicPhone.isNotEmpty) 'Clinic Contact: $cleanClinicPhone',
+      if (cleanLocation.isNotEmpty) 'Location: $cleanLocation',
+      if (cleanMapUrl.isNotEmpty) 'Google Maps: $cleanMapUrl',
       'Date: $cleanDate',
       'Time: $cleanTime',
       'Consultation: $cleanMode',

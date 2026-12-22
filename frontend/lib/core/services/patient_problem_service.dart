@@ -10137,13 +10137,41 @@ class PatientProblemService extends ChangeNotifier {
     final idx = _requests.indexWhere((r) => r.id == appointmentId);
     if (idx != -1) {
       _requests[idx].status = 'CANCELLED';
-      await _saveToStorage();
     }
+    final assignedIdx = _dentistAssignedRequests.indexWhere((r) => r.id == appointmentId);
+    if (assignedIdx != -1) {
+      _dentistAssignedRequests[assignedIdx].status = 'CANCELLED';
+    }
+    await _saveToStorage();
     await syncAppointmentsFromApi();
     notifyListeners();
     return {
       'success': true,
       'message': res['message'] ?? 'Appointment cancelled successfully.',
+    };
+  }
+
+  /// Doctor / Clinic / Admin: Delete (soft-delete / status-based cancellation) an appointment
+  /// using `DELETE /appointments/:id`, preserving consultation history and releasing the slot.
+  Future<Map<String, dynamic>> deleteAppointment(String appointmentId) async {
+    final res = await _api.deleteAppointment(appointmentId);
+    if (res['success'] != true) {
+      return res;
+    }
+    final idx = _requests.indexWhere((r) => r.id == appointmentId);
+    if (idx != -1) {
+      _requests[idx].status = 'CANCELLED';
+    }
+    final assignedIdx = _dentistAssignedRequests.indexWhere((r) => r.id == appointmentId);
+    if (assignedIdx != -1) {
+      _dentistAssignedRequests[assignedIdx].status = 'CANCELLED';
+    }
+    await _saveToStorage();
+    await syncAppointmentsFromApi();
+    notifyListeners();
+    return {
+      'success': true,
+      'message': 'Appointment deleted successfully.',
     };
   }
 
@@ -12159,6 +12187,9 @@ class PatientProblemService extends ChangeNotifier {
       'success': true,
       'message': res['message']?.toString() ??
           'Appointment confirmed for $patientName!',
+      if (res['whatsappNotification'] is Map)
+        'whatsappNotification':
+            Map<String, dynamic>.from(res['whatsappNotification'] as Map),
     };
   }
 
@@ -18011,7 +18042,8 @@ class PatientProblemService extends ChangeNotifier {
     required String clinicName,
   }) {
     final cleanClinic = clinicName.trim().toLowerCase();
-    if (cleanClinic.isEmpty) return const [];
+    final cleanClinicId = (clinicId ?? '').trim();
+    if (cleanClinic.isEmpty && cleanClinicId.isEmpty) return const [];
 
     final attachedDocs = clinicDoctorsFor(clinicName);
     final docIds = <String>{
@@ -18037,7 +18069,6 @@ class PatientProblemService extends ChangeNotifier {
     return merged.values.where((req) {
       final reqClinic = req.displayDoctorClinic.trim().toLowerCase();
       final prefClinic = (req.preferredDoctorClinic ?? '').trim().toLowerCase();
-      final reqLoc = req.preferredLocation.trim().toLowerCase();
       final reqDocId =
           (req.assignedDoctorId ?? req.preferredDoctorId ?? '').trim();
       final reqDocName =
@@ -18046,19 +18077,13 @@ class PatientProblemService extends ChangeNotifier {
               .trim()
               .toLowerCase();
 
-      if (reqClinic == cleanClinic || prefClinic == cleanClinic) return true;
-      if (cleanClinic.length > 3 &&
-          (reqClinic.contains(cleanClinic) ||
-              prefClinic.contains(cleanClinic) ||
-              reqLoc.contains(cleanClinic))) {
+      if (cleanClinic.isNotEmpty &&
+          (reqClinic == cleanClinic || prefClinic == cleanClinic)) {
         return true;
       }
       if (reqDocId.isNotEmpty && docIds.contains(reqDocId)) return true;
       if (reqDocName.isNotEmpty &&
-          docNames.any((n) =>
-              reqDocName == n ||
-              reqDocName.contains(n) ||
-              n.contains(reqDocName))) {
+          docNames.any((n) => reqDocName == n)) {
         return true;
       }
       return false;
@@ -18481,7 +18506,10 @@ class PatientProblemService extends ChangeNotifier {
     notifyListeners();
     return {
       'success': true,
-      'message': apiRes['message']?.toString() ?? 'Booking confirmed.'
+      'message': apiRes['message']?.toString() ?? 'Booking confirmed.',
+      if (apiRes['whatsappNotification'] is Map)
+        'whatsappNotification':
+            Map<String, dynamic>.from(apiRes['whatsappNotification'] as Map),
     };
   }
 

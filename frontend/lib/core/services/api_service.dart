@@ -3778,6 +3778,7 @@ class ApiService {
     String? receiverId,
     String? type,
     String? senderRole,
+    String? clientMessageId,
   }) async {
     if (debugSendMessageOverride != null) {
       return debugSendMessageOverride!(
@@ -3796,22 +3797,28 @@ class ApiService {
     }
 
     final normRoom = normalizeRoomId(roomId);
+    final effectiveClientMessageId =
+        (clientMessageId != null && clientMessageId.trim().isNotEmpty)
+            ? clientMessageId.trim()
+            : 'cli_${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(999999)}';
     final uuidRegex = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
     final cleanSenderId = senderId.trim();
     final validSenderUuid = uuidRegex.hasMatch(cleanSenderId) ? cleanSenderId : null;
     final cleanReceiverId = receiverId?.trim() ?? '';
     final validReceiverUuid = uuidRegex.hasMatch(cleanReceiverId) ? cleanReceiverId : null;
 
-    // 1. Authoritative Express Backend API (handles UUID resolution, RBAC, dedup, and Supabase persistence)
+    // 1. Authoritative Express / Edge Functions Backend API (handles UUID resolution, RBAC, idempotency, and Supabase persistence)
+    bool serverMayHaveCommitted = false;
     try {
-      final url = Uri.parse(ApiConstants.chatSend);
-      final response = await http.post(
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse(ApiConstants.chatSend));
+      final response = await _httpPost(
         url,
         headers: _headersWithUser(),
         body: jsonEncode({
           'senderId': cleanSenderId,
           'message': trimmed,
           'roomId': normRoom,
+          'clientMessageId': effectiveClientMessageId,
           if (type != null) 'type': type,
           if (cleanReceiverId.isNotEmpty) 'receiverId': cleanReceiverId,
           if (senderRole != null) 'senderRole': senderRole,
@@ -3837,12 +3844,28 @@ class ApiService {
           'message': resBody['message'] ?? 'Not authorized to send message.',
         };
       }
+      // Server responded with 5xx — message might already have been committed; do NOT blind-insert a duplicate.
+      serverMayHaveCommitted = response.statusCode >= 500;
+      if (serverMayHaveCommitted) {
+        return {
+          'success': false,
+          'status': response.statusCode,
+          'message': resBody['message'] ?? 'Server error while sending message. Please refresh before retrying.',
+        };
+      }
       throw Exception(resBody['message'] ?? 'Server error ${response.statusCode}');
+    } on TimeoutException {
+      // Request may have committed on the server during cold start — never duplicate via fallback insert!
+      return {
+        'success': false,
+        'message': 'Request timed out. Please refresh chat to confirm delivery before resending.',
+      };
     } catch (e) {
-      debugPrint('Express chat send notice ($e), attempting 24/7 Supabase fallback...');
+      debugPrint('Express chat send notice ($e), checking Supabase fallback...');
     }
 
-    // 2. Single Direct Supabase fallback ONLY if Express is unreachable
+    // 2. Single Direct Supabase fallback ONLY if the HTTP endpoint was genuinely unreachable.
+    // Checks for a recent identical row first and NEVER chains multiple insert retries.
     try {
       final client = Supabase.instance.client;
       String? authUserId;
@@ -3854,7 +3877,6 @@ class ApiService {
           (uuidRegex.hasMatch(sessionUserId) ? sessionUserId : null) ??
           (authUserId != null && uuidRegex.hasMatch(authUserId) ? authUserId : null);
 
-      // Resolve dentist.id -> users.id for sender and receiver so FK constraints on chat_messages never fail
       if (effectiveSenderUuid != null) {
         try {
           final dRow = await client
@@ -3882,50 +3904,42 @@ class ApiService {
         } catch (_) {}
       }
 
+      // Guard against duplicate DB record if a prior attempt already committed
+      try {
+        final sinceIso = DateTime.now().toUtc().subtract(const Duration(seconds: 10)).toIso8601String();
+        var dupQuery = client
+            .from('chat_messages')
+            .select()
+            .eq('room_id', normRoom)
+            .eq('message', trimmed)
+            .gte('created_at', sinceIso);
+        if (effectiveSenderUuid != null) {
+          dupQuery = dupQuery.eq('sender_id', effectiveSenderUuid);
+        }
+        final existing = await dupQuery.limit(1);
+        if (existing.isNotEmpty) {
+          return {
+            'success': true,
+            'message': 'Chat message sent successfully.',
+            'chat': existing.first,
+          };
+        }
+      } catch (_) {}
+
       final payload = <String, dynamic>{
         'room_id': normRoom,
-        'sender_id': effectiveSenderUuid,
+        if (effectiveSenderUuid != null) 'sender_id': effectiveSenderUuid,
         if (effectiveReceiverUuid != null) 'receiver_id': effectiveReceiverUuid,
         'message': trimmed,
         'type': type ?? 'text',
         'read': false,
       };
 
-      Map<String, dynamic>? inserted;
-      try {
-        inserted = await client
-            .from('chat_messages')
-            .insert(payload)
-            .select('*, sender:users!sender_id(id, name, email, role)')
-            .maybeSingle();
-      } catch (_) {
-        // Retry without foreign-key receiver_id/sender_id join if a reference isn't in public.users
-        final safePayload = <String, dynamic>{
-          'room_id': normRoom,
-          if (effectiveSenderUuid != null) 'sender_id': effectiveSenderUuid,
-          'message': trimmed,
-          'type': type ?? 'text',
-          'read': false,
-        };
-        try {
-          inserted = await client
-              .from('chat_messages')
-              .insert(safePayload)
-              .select()
-              .maybeSingle();
-        } catch (_) {
-          inserted = await client
-              .from('chat_messages')
-              .insert({
-                'room_id': normRoom,
-                'message': trimmed,
-                'type': type ?? 'text',
-                'read': false,
-              })
-              .select()
-              .maybeSingle();
-        }
-      }
+      final inserted = await client
+          .from('chat_messages')
+          .insert(payload)
+          .select()
+          .maybeSingle();
       return {
         'success': true,
         'message': 'Chat message sent successfully.',
@@ -3940,39 +3954,67 @@ class ApiService {
     }
   }
 
-  /// Fetch chat messages thread from Backend API (RBAC-enforced) with Supabase fallback
-  Future<List<dynamic>> fetchChatMessages({required String roomId, bool markRead = false}) async {
+  /// Fetch chat messages with explicit success/error status so UI can show proper
+  /// error & retry states instead of confusing failures with an empty conversation.
+  Future<Map<String, dynamic>> fetchChatMessagesWithStatus({
+    required String roomId,
+    bool markRead = false,
+  }) async {
     if (debugFetchChatMessagesOverride != null) {
-      return debugFetchChatMessagesOverride!(roomId: roomId);
+      final msgs = await debugFetchChatMessagesOverride!(roomId: roomId);
+      return {'success': true, 'statusCode': 200, 'messages': msgs};
     }
 
     final norm = normalizeRoomId(roomId);
     final candidates = getCandidateRoomIds(roomId);
     final orFilter = candidates.map((r) => 'room_id.eq.$r').join(',');
 
-    // 1. Express Backend primary (handles RBAC + Sub-Admin 403 + Audit logging)
+    // 1. Express / Edge Functions Backend primary (handles RBAC + Sub-Admin 403 + Audit logging)
     try {
-      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/chat/messages')).replace(
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(
+        Uri.parse('${ApiConstants.baseUrl}/chat/messages'),
+      ).replace(
         queryParameters: {
           'roomId': norm,
           if (markRead) 'markRead': 'true',
         },
       );
-      final response = await _httpGet(uri, headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'})
-          .timeout(const Duration(seconds: 35));
+      final response = await _httpGet(
+        uri,
+        headers: {..._headersWithUser(), 'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        return data['messages'] ?? [];
+        final list = data is Map && data['messages'] is List
+            ? List<dynamic>.from(data['messages'] as List)
+            : <dynamic>[];
+        return {
+          'success': true,
+          'statusCode': 200,
+          'messages': list,
+        };
       }
       if (response.statusCode == 401 || response.statusCode == 403) {
+        String msg = 'You are not authorized to access this conversation.';
+        try {
+          final parsed = jsonDecode(response.body);
+          if (parsed is Map && parsed['message']?.toString().trim().isNotEmpty == true) {
+            msg = parsed['message'].toString().trim();
+          }
+        } catch (_) {}
         debugPrint('🔒 Chat messages access denied (${response.statusCode}).');
-        return [];
+        return {
+          'success': false,
+          'statusCode': response.statusCode,
+          'message': msg,
+          'messages': <dynamic>[],
+        };
       }
     } catch (e) {
       debugPrint('Express backend fetch chat messages notice: $e');
     }
 
-    // 2. Direct Supabase query fallback when Express is unreachable
+    // 2. Direct Supabase query fallback when Edge Functions / Express is unreachable
     try {
       final client = Supabase.instance.client;
       final res = await client
@@ -3980,7 +4022,7 @@ class ApiService {
           .select('*, sender:users!sender_id(id, name, email, role), receiver:users!receiver_id(id, name, email, role)')
           .or(orFilter)
           .order('created_at', ascending: true);
-      return List<dynamic>.from(res);
+      return {'success': true, 'statusCode': 200, 'messages': List<dynamic>.from(res)};
     } catch (e) {
       try {
         final client = Supabase.instance.client;
@@ -3989,7 +4031,7 @@ class ApiService {
             .select('*, sender:users!sender_id(id, name, email, role)')
             .or(orFilter)
             .order('created_at', ascending: true);
-        return List<dynamic>.from(res);
+        return {'success': true, 'statusCode': 200, 'messages': List<dynamic>.from(res)};
       } catch (err) {
         try {
           final client = Supabase.instance.client;
@@ -3998,13 +4040,25 @@ class ApiService {
               .select('*')
               .or(orFilter)
               .order('created_at', ascending: true);
-          return List<dynamic>.from(res);
+          return {'success': true, 'statusCode': 200, 'messages': List<dynamic>.from(res)};
         } catch (err2) {
           debugPrint('Supabase direct fetch chat messages notice: $err2');
         }
       }
     }
-    return [];
+    return {
+      'success': false,
+      'statusCode': 0,
+      'message': 'Unable to load conversation history. Please check your connection and try again.',
+      'messages': <dynamic>[],
+    };
+  }
+
+  /// Fetch chat messages thread from Backend API (RBAC-enforced) with Supabase fallback
+  Future<List<dynamic>> fetchChatMessages({required String roomId, bool markRead = false}) async {
+    final res = await fetchChatMessagesWithStatus(roomId: roomId, markRead: markRead);
+    final list = res['messages'];
+    return list is List ? List<dynamic>.from(list) : <dynamic>[];
   }
 
   /// Mark all unread messages in a chat room as read for the current user
@@ -4012,7 +4066,7 @@ class ApiService {
     final norm = normalizeRoomId(roomId);
     try {
       final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/chat/read'));
-      final response = await http.post(
+      final response = await _httpPost(
         uri,
         headers: _headersWithUser(),
         body: jsonEncode({'roomId': norm}),
@@ -4041,7 +4095,7 @@ class ApiService {
 
     try {
       final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/chat/clear'));
-      final response = await http.post(
+      final response = await _httpPost(
         url,
         headers: _headersWithUser(),
         body: jsonEncode({
@@ -4130,7 +4184,7 @@ class ApiService {
     // 1. Express backend call (handles RBAC and Admin audit logs)
     try {
       final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(Uri.parse('${ApiConstants.baseUrl}/chat/conversations'));
-      final response = await http.get(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
+      final response = await _httpGet(url, headers: _headersWithUser()).timeout(const Duration(seconds: 35));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         return data['conversations'] ?? [];
@@ -4847,56 +4901,106 @@ class ApiService {
     String storageKey = '$folder/${DateTime.now().millisecondsSinceEpoch}_$safeFileName';
     String? storageBucket;
 
-    // 1. Upload PHI binary via authoritative Edge Function POST /upload FIRST (stores in private `medical-records-phi` bucket).
+    // 1. Pre-flight check: refresh expiring access tokens before uploading PHI binary.
+    final activeSession = SessionService().currentSession;
+    if (activeSession != null &&
+        (activeSession.isAccessTokenExpiringSoon(minRemaining: const Duration(seconds: 60)) ||
+            (currentToken ?? '').trim().isEmpty)) {
+      await SessionService().ensureAuthenticatedSession();
+    } else if ((currentToken ?? '').trim().isEmpty) {
+      await SessionService().ensureAuthenticatedSession();
+    }
+
+    // 2. Upload PHI binary via authoritative Edge Function POST /upload FIRST.
     bool uploadedToBucket = false;
+    String? uploadFailureMessage;
+    int? uploadStatusCode;
+    final resolvedUploadMime = ext == 'pdf'
+        ? 'application/pdf'
+        : (ext == 'png' ? 'image/png' : 'image/jpeg');
+    http.MediaType safeContentType;
     try {
-      final token = currentToken;
-      if (token != null && token.isNotEmpty && !token.startsWith('sb_direct_')) {
-        final uploadUri = _prepareEdgeUri(Uri.parse(ApiConstants.upload));
-        final request = http.MultipartRequest('POST', uploadUri);
-        final edgeHeaders = _prepareEdgeHeaders(uploadUri, {'Authorization': 'Bearer $token'});
-        if (edgeHeaders != null) {
-          request.headers.addAll(edgeHeaders);
+      safeContentType = http.MediaType.parse(
+        (mimeType.isNotEmpty && mimeType.contains('/')) ? mimeType : resolvedUploadMime,
+      );
+    } catch (_) {
+      safeContentType = http.MediaType.parse(resolvedUploadMime);
+    }
+
+    Future<http.Response> sendMultipart(String token) async {
+      final uploadUri = _prepareEdgeUri(Uri.parse(ApiConstants.upload));
+      final request = http.MultipartRequest('POST', uploadUri);
+      final edgeHeaders = _prepareEdgeHeaders(uploadUri, {'Authorization': 'Bearer $token'});
+      if (edgeHeaders != null) {
+        request.headers.addAll(edgeHeaders);
+      }
+      request.fields['folder'] = folder;
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          fileBytes,
+          filename: safeFileName,
+          contentType: safeContentType,
+        ),
+      );
+      final streamedResponse = await request.send().timeout(const Duration(seconds: 35));
+      return http.Response.fromStream(streamedResponse);
+    }
+
+    try {
+      final sentToken = (currentToken ?? '').trim();
+      if (sentToken.isEmpty || sentToken.startsWith('sb_direct_')) {
+        uploadFailureMessage = 'Please log in again to upload prescriptions and medical records.';
+      } else {
+        var response = await sendMultipart(sentToken);
+        if (_isRetryableTokenAuthFailure(response.statusCode, response.body)) {
+          final refreshed = await SessionService().refreshAccessTokenIfNeeded(force: true);
+          if (refreshed != null &&
+              refreshed.token.trim().isNotEmpty &&
+              SessionService().lastRefreshOutcome == AuthRefreshOutcome.succeeded) {
+            setAuthToken(refreshed.token.trim());
+            response = await sendMultipart(refreshed.token.trim());
+          }
         }
-        request.fields['folder'] = folder;
-        request.files.add(
-          http.MultipartFile.fromBytes(
-            'file',
-            fileBytes,
-            filename: safeFileName,
-            contentType: http.MediaType.parse(
-              mimeType.isNotEmpty
-                  ? mimeType
-                  : (ext == 'pdf' ? 'application/pdf' : 'image/${ext == 'jpg' ? 'jpeg' : ext}'),
-            ),
-          ),
-        );
-        final streamedResponse = await request.send().timeout(const Duration(seconds: 35));
-        final response = await http.Response.fromStream(streamedResponse);
+        uploadStatusCode = response.statusCode;
         if (response.statusCode == 200 || response.statusCode == 201) {
           final uploadData = jsonDecode(response.body);
-          if (uploadData['key'] != null && uploadData['key'].toString().isNotEmpty) {
-            storageKey = uploadData['key'].toString();
-          }
-          if (uploadData['storageBucket'] != null && uploadData['storageBucket'].toString().isNotEmpty) {
-            storageBucket = uploadData['storageBucket'].toString();
-          } else {
-            final returnedUrl = (uploadData['url'] ?? '').toString().toLowerCase();
-            if (returnedUrl.contains('/dentaguru-storage/')) {
-              storageBucket = 'dentaguru-storage';
+          if (uploadData is Map) {
+            if (uploadData['key'] != null && uploadData['key'].toString().isNotEmpty) {
+              storageKey = uploadData['key'].toString();
+            }
+            if (uploadData['storageBucket'] != null && uploadData['storageBucket'].toString().isNotEmpty) {
+              storageBucket = uploadData['storageBucket'].toString();
+            } else {
+              final returnedUrl = (uploadData['url'] ?? '').toString().toLowerCase();
+              if (returnedUrl.contains('/dentaguru-storage/')) {
+                storageBucket = 'dentaguru-storage';
+              }
             }
           }
           uploadedToBucket = true;
+        } else {
+          try {
+            final errData = jsonDecode(response.body);
+            if (errData is Map && errData['message'] != null && errData['message'].toString().trim().isNotEmpty) {
+              uploadFailureMessage = errData['message'].toString().trim();
+            }
+          } catch (_) {}
+          uploadFailureMessage ??= 'Unable to upload file to secure storage (HTTP ${response.statusCode}).';
+          debugPrint('Private PHI storage upload failed (${response.statusCode}): $uploadFailureMessage');
         }
       }
     } catch (e) {
       debugPrint('Private PHI storage upload notice: $e');
+      uploadFailureMessage ??= 'Unable to upload file to secure storage. Please check your connection and try again.';
     }
 
     if (!uploadedToBucket) {
       return {
         'success': false,
-        'message': 'Unable to upload file to secure storage. Please check your connection and try again.',
+        if (uploadStatusCode != null) 'statusCode': uploadStatusCode,
+        'message': uploadFailureMessage ??
+            'Unable to upload file to secure storage. Please check your connection and try again.',
       };
     }
 
@@ -8539,6 +8643,33 @@ class ApiService {
       debugPrint('Cancel appointment API notice: $e');
       // Direct Supabase appointments UPDATE fallback removed (revoked under Migration 09).
       return {'success': false, 'message': 'Unable to cancel appointment right now. Server unreachable.'};
+    }
+  }
+
+  /// Doctor / Clinic / Admin: Delete (soft-delete / cancel & release slot) Appointment [DELETE /appointments/:id]
+  Future<Map<String, dynamic>> deleteAppointment(String appointmentId) async {
+    try {
+      final url = EdgeFunctionRouter.rewriteUriForEdgeFunctions(
+        Uri.parse('${ApiConstants.baseUrl}/appointments/$appointmentId'),
+      );
+      final response = await _httpDelete(url, headers: _headers)
+          .timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : <String, dynamic>{};
+      final resData = decoded is Map<String, dynamic>
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{};
+      if ((response.statusCode == 200 || response.statusCode == 201) && resData['success'] == true) {
+        return resData;
+      }
+      return {
+        ...resData,
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': resData['message']?.toString() ?? 'Failed to delete appointment.',
+      };
+    } catch (e) {
+      debugPrint('Delete appointment API notice: $e');
+      return {'success': false, 'message': 'Unable to delete appointment right now. Server unreachable.'};
     }
   }
 

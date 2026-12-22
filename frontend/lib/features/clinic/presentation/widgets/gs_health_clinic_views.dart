@@ -18,6 +18,8 @@ import '../../../../core/widgets/map_location_picker_dialog.dart';
 import '../../../../core/widgets/recent_updates_preview_section.dart';
 import '../../../../core/widgets/responsive_modal_sheet.dart';
 import '../../../../core/widgets/single_line_phone_text.dart';
+import '../../../../core/utils/appointment_whatsapp_helper.dart';
+import '../../../../core/widgets/doctor_appointment_whatsapp_dialog.dart';
 import '../../../../core/widgets/whatsapp_chat_modal.dart';
 
 const Color _kSurfaceBg = Color(0xFFF8FAFC);
@@ -866,7 +868,7 @@ class _ClinicCoverPlaceholder extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [AppTheme.gsNavy, Color(0xFF012A58), Color(0xFF012A58)],
+          colors: [AppTheme.gsNavy, Color(0xFF113B70), Color(0xFF1E4E8C)],
         ),
       ),
       padding: const EdgeInsets.all(20),
@@ -878,7 +880,7 @@ class _ClinicCoverPlaceholder extends StatelessWidget {
             child: Icon(
               Icons.local_hospital_rounded,
               size: 130,
-              color: Colors.white.withValues(alpha: 0.08),
+              color: Colors.white.withValues(alpha: 0.12),
             ),
           ),
           Column(
@@ -918,7 +920,7 @@ class _ClinicCoverPlaceholder extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.82),
+                  color: Colors.white.withValues(alpha: 0.88),
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                 ),
@@ -1743,8 +1745,13 @@ class GsHealthClinicBookingsView extends StatelessWidget {
     'All',
     'Pending',
     'Confirmed',
+    'In Progress',
+    'Delayed',
+    'Rescheduled',
     'Completed',
     'Cancelled',
+    'Rejected',
+    'No Show',
   ];
 
   final List<PatientConsultationRequest> allBookings;
@@ -1755,6 +1762,7 @@ class GsHealthClinicBookingsView extends StatelessWidget {
   final ValueChanged<PatientConsultationRequest> onConfirmBooking;
   final ValueChanged<PatientConsultationRequest> onCancelBooking;
   final Future<void> Function() onRefresh;
+  final String? clinicName;
 
   const GsHealthClinicBookingsView({
     super.key,
@@ -1766,24 +1774,56 @@ class GsHealthClinicBookingsView extends StatelessWidget {
     required this.onConfirmBooking,
     required this.onCancelBooking,
     required this.onRefresh,
+    this.clinicName,
   });
 
   static String normalizeCategory(String rawStatus) {
-    final s = rawStatus.trim().toLowerCase();
-    if (s.contains('cancel') || s.contains('reject') || s.contains('declin')) {
+    final s = rawStatus.trim().toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
+    if (s.contains('reject') || s.contains('declin')) {
+      return 'Rejected';
+    }
+    if (s.contains('cancel')) {
       return 'Cancelled';
+    }
+    if (s.contains('no_show') || s == 'noshow') {
+      return 'No Show';
     }
     if (s.contains('complet')) {
       return 'Completed';
     }
-    if (s.contains('confirm') || s.contains('accept')) {
+    if (s == 'in_progress' || s.contains('started')) {
+      return 'In Progress';
+    }
+    if (s.contains('delay')) {
+      return 'Delayed';
+    }
+    if (s.contains('resched')) {
+      return 'Rescheduled';
+    }
+    if (s.contains('confirm') || s.contains('accept') || s == 'approved' || s == 'scheduled') {
       return 'Confirmed';
     }
     return 'Pending';
   }
 
+  /// Computes exact live counts for every supported appointment status from backend data.
+  static Map<String, int> computeStatusCounts(
+    List<PatientConsultationRequest> bookings,
+  ) {
+    final counts = <String, int>{
+      for (final f in filters) f: 0,
+    };
+    counts['All'] = bookings.length;
+    for (final b in bookings) {
+      final cat = normalizeCategory(b.status);
+      counts[cat] = (counts[cat] ?? 0) + 1;
+    }
+    return counts;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final statusCounts = computeStatusCounts(allBookings);
     final filtered = selectedFilter == 'All'
         ? allBookings
         : allBookings
@@ -1828,6 +1868,7 @@ class GsHealthClinicBookingsView extends StatelessWidget {
                   child: Row(
                     children: filters.map((filter) {
                       final selected = filter == selectedFilter;
+                      final count = statusCounts[filter] ?? 0;
                       return Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: InkWell(
@@ -1836,7 +1877,7 @@ class GsHealthClinicBookingsView extends StatelessWidget {
                           borderRadius: BorderRadius.circular(999),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
+                              horizontal: 14,
                               vertical: 9,
                             ),
                             decoration: BoxDecoration(
@@ -1847,14 +1888,44 @@ class GsHealthClinicBookingsView extends StatelessWidget {
                                 width: 1.2,
                               ),
                             ),
-                            child: Text(
-                              filter,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                                color:
-                                    selected ? Colors.white : AppTheme.gsNavy,
-                              ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  filter,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: selected
+                                        ? Colors.white
+                                        : AppTheme.gsNavy,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  key: Key('clinic_bookings_filter_count_$filter'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6.5,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: selected
+                                        ? Colors.white.withValues(alpha: 0.22)
+                                        : _kSoftNavy,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    '$count',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: selected
+                                          ? Colors.white
+                                          : AppTheme.gsNavy,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -1937,6 +2008,7 @@ class GsHealthClinicBookingsView extends StatelessWidget {
                         final booking = filtered[idx];
                         return _ClinicBookingCard(
                           booking: booking,
+                          clinicNameOverride: clinicName,
                           isProcessing:
                               processingBookingIds.contains(booking.id),
                           hasOverlap:
@@ -1956,6 +2028,7 @@ class GsHealthClinicBookingsView extends StatelessWidget {
 
 class _ClinicBookingCard extends StatelessWidget {
   final PatientConsultationRequest booking;
+  final String? clinicNameOverride;
   final bool isProcessing;
   final bool hasOverlap;
   final VoidCallback onConfirm;
@@ -1963,6 +2036,7 @@ class _ClinicBookingCard extends StatelessWidget {
 
   const _ClinicBookingCard({
     required this.booking,
+    this.clinicNameOverride,
     required this.isProcessing,
     required this.hasOverlap,
     required this.onConfirm,
@@ -2071,9 +2145,23 @@ class _ClinicBookingCard extends StatelessWidget {
         statusBg = _kSoftNavy;
         statusFg = AppTheme.gsNavy;
         break;
+      case 'In Progress':
+      case 'Delayed':
+        statusBg = const Color(0xFFFEF3C7);
+        statusFg = const Color(0xFF92400E);
+        break;
+      case 'Rescheduled':
+        statusBg = const Color(0xFFE0F2FE);
+        statusFg = const Color(0xFF0369A1);
+        break;
       case 'Completed':
-        statusBg = const Color(0x14012A58);
-        statusFg = AppTheme.gsNavy;
+        statusBg = const Color(0xFFDCFCE7);
+        statusFg = const Color(0xFF047857);
+        break;
+      case 'Rejected':
+      case 'No Show':
+        statusBg = _kSoftRedBg;
+        statusFg = const Color(0xFFDC2626);
         break;
       case 'Cancelled':
       default:
@@ -2415,6 +2503,9 @@ class _ClinicBookingCard extends StatelessWidget {
                       currentUserRole: 'Clinic',
                       patientId: rawPatientId.isNotEmpty ? rawPatientId : null,
                       doctorId: booking.assignedDoctorId ?? booking.preferredDoctorId,
+                      clinicName: (clinicNameOverride?.trim().isNotEmpty == true)
+                          ? clinicNameOverride!.trim()
+                          : booking.displayDoctorClinic,
                     );
                   },
                   icon: const Icon(Icons.chat_bubble_outline_rounded, size: 15),
@@ -2429,7 +2520,65 @@ class _ClinicBookingCard extends StatelessWidget {
                     foregroundColor: AppTheme.gsNavy,
                     side: const BorderSide(color: AppTheme.gsNavy),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+                ElevatedButton.icon(
+                  key: Key('clinic_booking_whatsapp_${booking.id}'),
+                  onPressed: () {
+                    final digits =
+                        AppointmentWhatsAppHelper.formatWhatsAppDigits(phone);
+                    if (digits.isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Patient mobile number is missing or invalid for WhatsApp.',
+                          ),
+                          backgroundColor: Color(0xFFFE3434),
+                        ),
+                      );
+                      return;
+                    }
+                    final effectiveClinicName =
+                        (clinicNameOverride?.trim().isNotEmpty == true)
+                            ? clinicNameOverride!.trim()
+                            : (booking.displayDoctorClinic.trim().isNotEmpty
+                                ? booking.displayDoctorClinic.trim()
+                                : 'GS Health Clinic');
+                    DoctorAppointmentWhatsAppDialog.show(
+                      context,
+                      appointmentId: booking.id,
+                      patientName: rawPatient,
+                      patientPhone: phone,
+                      doctorName: doctorName.isNotEmpty ? doctorName : '',
+                      clinicName: effectiveClinicName,
+                      clinicContactNumber: clinicContactNumber,
+                      appointmentDate: dateDisplay,
+                      appointmentTime: timeText,
+                      consultationMode: modeLabel,
+                      problemCategory: rawCategory,
+                      statusLabel: category,
+                    );
+                  },
+                  icon: const Icon(Icons.chat_rounded, size: 15),
+                  label: const Text(
+                    'WhatsApp',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF047857),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
                       vertical: 11,
                     ),
                     shape: RoundedRectangleBorder(

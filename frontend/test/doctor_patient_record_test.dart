@@ -290,7 +290,11 @@ void main() {
     expect(find.text('Visits'), findsOneWidget);
 
     expect(find.byKey(const Key('stat_completed')), findsOneWidget);
-    expect(find.text('Completed'), findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byKey(const Key('stat_completed')),
+            matching: find.text('Completed')),
+        findsOneWidget);
 
     expect(find.byKey(const Key('stat_treatments')), findsOneWidget);
     expect(find.text('Treatments'), findsOneWidget);
@@ -526,7 +530,11 @@ void main() {
           reason: 'Failed on viewport ${size.width}x${size.height}');
       expect(find.text('Riya Sharma'), findsWidgets);
       expect(find.text('Visits'), findsOneWidget);
-      expect(find.text('Completed'), findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byKey(const Key('stat_completed')),
+              matching: find.text('Completed')),
+          findsOneWidget);
       expect(find.text('Treatments'), findsOneWidget);
       expect(find.text('Consults'), findsOneWidget);
     }

@@ -4241,9 +4241,11 @@ async function authorizeChatParticipantAndReceiver({
             if (!participantIds.has(String(r.id))) return deny(403, 'Access Denied: Receiver is not a participant of this conversation.');
             receiverUser = r;
         } else {
-            const inferredId = chatRole === 'PATIENT' || chatRole === 'CLINIC'
-                ? scope.doctorUserId
-                : (chatRole === 'DOCTOR' ? scope.patientUserId : null);
+            const inferredId = chatRole === 'PATIENT'
+                ? (scope.doctorUserId || scope.clinicUserId)
+                : (chatRole === 'CLINIC'
+                    ? scope.doctorUserId
+                    : (chatRole === 'DOCTOR' ? scope.patientUserId : null));
             if (inferredId && String(inferredId) !== String(dbCaller.id)) {
                 let r = null;
                 try { r = await User.findById(String(inferredId)); } catch (_) { r = null; }
@@ -4331,6 +4333,19 @@ function _chatRoomOrExpression(roomIds) {
     return Array.from(variants).map(v => `room_id.eq.${v}`).join(',');
 }
 
+const _chatIdempotencyCache = new Map();
+const CHAT_IDEMPOTENCY_TTL_MS = 5 * 60 * 1000;
+
+function _pruneChatIdempotencyCache() {
+    const now = Date.now();
+    if (_chatIdempotencyCache.size < 200) return;
+    for (const [k, entry] of _chatIdempotencyCache.entries()) {
+        if (!entry || (now - entry.ts) > CHAT_IDEMPOTENCY_TTL_MS) {
+            _chatIdempotencyCache.delete(k);
+        }
+    }
+}
+
 const ChatMessage = {
     async create(messageData, options = {}) {
         const cleanMessage = (messageData.message || '').toString().trim();
@@ -4394,13 +4409,24 @@ const ChatMessage = {
 
         const normalizedRoom = normalizeChatRoomId(messageData.room_id || messageData.roomId);
         const conversationId = messageData.conversation_id || messageData.conversationId || null;
+        const clientMessageId = String(messageData.clientMessageId || messageData.client_message_id || '').trim();
+        const idempotencyKey = clientMessageId ? `${senderId}|${normalizedRoom}|${clientMessageId}` : '';
 
-        // Deduplicate rapid double-submits (same room, sender, and message within 3 seconds)
+        // 1. Idempotency key check: prevents retries of the SAME send action from creating duplicate DB rows
+        if (idempotencyKey) {
+            _pruneChatIdempotencyCache();
+            const cached = _chatIdempotencyCache.get(idempotencyKey);
+            if (cached && (Date.now() - cached.ts) < CHAT_IDEMPOTENCY_TTL_MS) {
+                return cached.row;
+            }
+        }
+
+        // 2. Deduplicate rapid double-submits (same room, sender, and message within 5 seconds)
         try {
-            const sinceIso = new Date(Date.now() - 3000).toISOString();
+            const sinceIso = new Date(Date.now() - 5000).toISOString();
             let dupReq = supabaseAdmin
                 .from('chat_messages')
-                .select('*, sender:users!sender_id(id, name, email, role), receiver:users!receiver_id(id, name, email, role)')
+                .select(CHAT_MESSAGE_SELECT)
                 .eq('room_id', normalizedRoom)
                 .eq('message', cleanMessage)
                 .gte('created_at', sinceIso)
@@ -4410,6 +4436,9 @@ const ChatMessage = {
             }
             const { data: dupRows } = await dupReq;
             if (dupRows && dupRows.length > 0) {
+                if (idempotencyKey) {
+                    _chatIdempotencyCache.set(idempotencyKey, { ts: Date.now(), row: dupRows[0] });
+                }
                 return dupRows[0];
             }
         } catch (_) { }
@@ -4429,27 +4458,42 @@ const ChatMessage = {
             .from('chat_messages')
             .insert(payload)
             .select(CHAT_MESSAGE_SELECT);
+        // Only retry with legacy schema columns when Postgres rejected the unknown column itself
+        // (PGRST204 / 42703) — NEVER double-insert after a transient or post-insert error.
         if (error && (payload.conversation_id || payload.message_type)) {
-            const legacyPayload = {
-                room_id: normalizedRoom,
-                sender_id: senderId || null,
-                receiver_id: receiverId || null,
-                message: cleanMessage,
-                type: messageData.type || 'text',
-                read: messageData.read ?? false
-            };
-            const retry = await supabaseAdmin
-                .from('chat_messages')
-                .insert(legacyPayload)
-                .select(CHAT_MESSAGE_SELECT);
-            data = retry.data;
-            error = retry.error;
+            const errCode = String(error.code || '');
+            const errMsg = String(error.message || '').toLowerCase();
+            const isMissingCol =
+                errCode === '42703' ||
+                errCode === 'PGRST204' ||
+                errMsg.includes('does not exist') ||
+                errMsg.includes('could not find');
+            if (isMissingCol) {
+                const legacyPayload = {
+                    room_id: normalizedRoom,
+                    sender_id: senderId || null,
+                    receiver_id: receiverId || null,
+                    message: cleanMessage,
+                    type: messageData.type || 'text',
+                    read: messageData.read ?? false
+                };
+                const retry = await supabaseAdmin
+                    .from('chat_messages')
+                    .insert(legacyPayload)
+                    .select(CHAT_MESSAGE_SELECT);
+                data = retry.data;
+                error = retry.error;
+            }
         }
         if (error) {
             console.error('❌ Supabase ChatMessage Insert Error:', error.message);
             throw error;
         }
-        return (data && data.length > 0) ? data[0] : payload;
+        const saved = (data && data.length > 0) ? data[0] : payload;
+        if (idempotencyKey && saved) {
+            _chatIdempotencyCache.set(idempotencyKey, { ts: Date.now(), row: saved });
+        }
+        return saved;
     },
 
     async find(query = {}, options = {}) {

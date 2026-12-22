@@ -143,33 +143,136 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
     return '';
   }
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
+  String? _latestCounterpartParticipantUuid({String? excludeId}) {
+    final selfId = _currentUserId.trim().toLowerCase();
+    final patId = (widget.patientId ?? '').trim().toLowerCase();
+    final excluded = (excludeId ?? '').trim().toLowerCase();
+    for (int i = _messages.length - 1; i >= 0; i--) {
+      final raw = _messages[i];
+      if (raw is! Map) continue;
+      final idStr = (raw['id'] ?? '').toString().trim();
+      if (idStr.startsWith('temp_')) continue;
+      final senderId = (raw['sender_id'] ?? (raw['sender'] is Map ? raw['sender']['id'] : null) ?? '')
+          .toString()
+          .trim();
+      if (!_uuidPattern.hasMatch(senderId)) continue;
+      final lower = senderId.toLowerCase();
+      if (lower == selfId || (patId.isNotEmpty && lower == patId)) continue;
+      if (excluded.isNotEmpty && lower == excluded) continue;
+      final mType = (raw['type'] ?? '').toString().trim().toLowerCase();
+      final role = (raw['sender'] is Map ? raw['sender']['role'] : null)?.toString().trim().toLowerCase() ?? '';
+      if (mType == 'clinic' ||
+          mType == 'doctor' ||
+          role == 'clinic' ||
+          role == 'dentist' ||
+          role == 'doctor') {
+        return senderId;
+      }
+    }
+    return null;
+  }
+
+  String? _resolvePatientReceiverId() {
+    final explicitDoctorId = (widget.doctorId ?? '').trim();
+    if (explicitDoctorId.isEmpty) {
+      return _latestCounterpartParticipantUuid();
+    }
+    // If every persisted counterpart message in this room came from a clinic/other
+    // authorized participant (e.g., Devis Clinic) and none came from widget.doctorId,
+    // reply directly to that active counterpart instead of triggering a 403 mismatch.
+    bool sawExplicitDoctor = false;
+    String? activeClinicSenderId;
+    final explicitLower = explicitDoctorId.toLowerCase();
+    final selfId = _currentUserId.trim().toLowerCase();
+    final patId = (widget.patientId ?? '').trim().toLowerCase();
+    for (final raw in _messages) {
+      if (raw is! Map) continue;
+      final idStr = (raw['id'] ?? '').toString().trim();
+      if (idStr.startsWith('temp_')) continue;
+      final senderId = (raw['sender_id'] ?? (raw['sender'] is Map ? raw['sender']['id'] : null) ?? '')
+          .toString()
+          .trim();
+      final lower = senderId.toLowerCase();
+      if (lower == selfId || (patId.isNotEmpty && lower == patId)) continue;
+      if (lower == explicitLower) {
+        sawExplicitDoctor = true;
+        break;
+      }
+      final mType = (raw['type'] ?? '').toString().trim().toLowerCase();
+      final role = (raw['sender'] is Map ? raw['sender']['role'] : null)?.toString().trim().toLowerCase() ?? '';
+      if (_uuidPattern.hasMatch(senderId) && (mType == 'clinic' || role == 'clinic')) {
+        activeClinicSenderId = senderId;
+      }
+    }
+    if (!sawExplicitDoctor && activeClinicSenderId != null && activeClinicSenderId.isNotEmpty) {
+      return activeClinicSenderId;
+    }
+    return explicitDoctorId;
+  }
+
+  String _computeEffectiveRoomId() {
     final cleanPatientId = (widget.patientId ?? '').trim();
     final cleanDoctorId = (widget.doctorId ?? '').trim();
     if (widget.roomIdOverride != null && widget.roomIdOverride!.trim().isNotEmpty) {
-      _roomId = ApiService.normalizeRoomId(widget.roomIdOverride!);
+      return ApiService.normalizeRoomId(widget.roomIdOverride!);
     } else if (_uuidPattern.hasMatch(cleanPatientId) && _uuidPattern.hasMatch(cleanDoctorId)) {
-      _roomId = ApiService.getChatRoomId(
+      return ApiService.getChatRoomId(
         patientIdOrName: cleanPatientId,
         dentistIdOrName: cleanDoctorId,
       );
     } else {
-      _roomId = ApiService.getChatRoomId(
-        patientIdOrName: widget.patientName.isNotEmpty ? widget.patientName : (cleanPatientId.isNotEmpty ? cleanPatientId : 'PATIENT'),
-        dentistIdOrName: widget.doctorName.isNotEmpty ? widget.doctorName : (cleanDoctorId.isNotEmpty ? cleanDoctorId : 'DOCTOR'),
+      return ApiService.getChatRoomId(
+        patientIdOrName: widget.patientName.isNotEmpty
+            ? widget.patientName
+            : (cleanPatientId.isNotEmpty ? cleanPatientId : 'PATIENT'),
+        dentistIdOrName: widget.doctorName.isNotEmpty
+            ? widget.doctorName
+            : (cleanDoctorId.isNotEmpty ? cleanDoctorId : 'DOCTOR'),
       );
     }
+  }
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _roomId = _computeEffectiveRoomId();
     _loadMessages();
     _subscribeRealtime();
+  }
+
+  @override
+  void didUpdateWidget(covariant WhatsAppChatModal oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextRoom = _computeEffectiveRoomId();
+    if (nextRoom != _roomId) {
+      _stopFallbackChatPolling();
+      _teardownRealtimeChannel();
+      _roomId = nextRoom;
+      _messages = [];
+      _isLoading = true;
+      _errorBanner = null;
+      _loadMessages();
+      _subscribeRealtime();
+    }
+  }
+
+  void _teardownRealtimeChannel() {
+    final existing = _realtimeChannel;
+    _realtimeChannel = null;
+    if (existing != null) {
+      try {
+        SupabaseService.safeClient?.removeChannel(existing);
+      } catch (_) {}
+    }
+    _chatRealtimeConnected = false;
   }
 
   bool _isAppActive = true;
   bool _chatRealtimeConnected = false;
   bool _chatRealtimeDisconnected = false;
+  bool _isSubscribing = false;
+  int _chatSendSeq = 0;
 
   void _startFallbackChatPolling() {
     if (_chatRealtimeConnected || !_isAppActive) return;
@@ -187,7 +290,8 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
   }
 
   void _subscribeRealtime() {
-    if (_realtimeChannel != null) return;
+    if (_realtimeChannel != null || _isSubscribing) return;
+    _isSubscribing = true;
     try {
       final client = SupabaseService.safeClient;
       if (client == null) {
@@ -207,17 +311,12 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
             event: PostgresChangeEvent.all,
             schema: 'public',
             table: 'chat_messages',
-            filter: _roomId.trim().isNotEmpty
-                ? PostgresChangeFilter(
-                    type: PostgresChangeFilterType.eq,
-                    column: 'room_id',
-                    value: _roomId.trim(),
-                  )
-                : null,
             callback: (payload) {
               final rec = payload.newRecord.isNotEmpty ? payload.newRecord : payload.oldRecord;
-              final evtRoom = ApiService.normalizeRoomId((rec['room_id'] ?? '').toString());
-              if (rec.isEmpty || candidateRooms.contains(evtRoom) || evtRoom == _roomId) {
+              final evtRoom = ApiService.normalizeRoomId((rec['room_id'] ?? '').toString()).toUpperCase();
+              if (rec.isEmpty ||
+                  candidateRooms.contains(evtRoom) ||
+                  evtRoom == _roomId.toUpperCase()) {
                 _pollMessages();
               }
             },
@@ -243,6 +342,8 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
     } catch (_) {
       _chatRealtimeConnected = false;
       _startFallbackChatPolling();
+    } finally {
+      _isSubscribing = false;
     }
   }
 
@@ -304,16 +405,30 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
 
   Future<void> _loadMessages() async {
     try {
-      final msgs = await _apiService.fetchChatMessages(roomId: _roomId, markRead: true);
-      if (mounted) {
-        _reconcileMessages(msgs);
+      final res = await _apiService.fetchChatMessagesWithStatus(
+        roomId: _roomId,
+        markRead: true,
+      );
+      final msgs = res['messages'] is List
+          ? List<dynamic>.from(res['messages'] as List)
+          : <dynamic>[];
+      if (!mounted) return;
+      if (res['success'] != true) {
         setState(() {
           _isLoading = false;
-          _errorBanner = null;
+          _errorBanner = res['message']?.toString() ??
+              'Unable to load conversation history.';
         });
+        return;
       }
+      _syncRoomIdFromMessages(msgs);
+      _reconcileMessages(msgs);
+      setState(() {
+        _isLoading = false;
+        _errorBanner = null;
+      });
       final uid = _currentUserId;
-      if (msgs.any((m) => m['read'] != true && m['sender_id']?.toString() != uid)) {
+      if (msgs.any((m) => m is Map && m['read'] != true && m['sender_id']?.toString() != uid)) {
         _apiService.markChatRoomRead(roomId: _roomId, currentUserId: uid);
       }
     } catch (e) {
@@ -326,15 +441,30 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
     }
   }
 
+  void _syncRoomIdFromMessages(List<dynamic> serverMsgs) {
+    if (serverMsgs.isEmpty) return;
+    final first = serverMsgs.first;
+    if (first is! Map) return;
+    final serverRoom = (first['room_id'] ?? '').toString().trim();
+    if (serverRoom.isEmpty) return;
+    final normServerRoom = ApiService.normalizeRoomId(serverRoom);
+    if (normServerRoom != _roomId) {
+      _roomId = normServerRoom;
+    }
+  }
+
   Future<void> _pollMessages() async {
     try {
-      final msgs = await _apiService.fetchChatMessages(roomId: _roomId);
-      if (mounted) {
-        _reconcileMessages(msgs);
-        final uid = _currentUserId;
-        if (msgs.any((m) => m['read'] != true && m['sender_id']?.toString() != uid)) {
-          _apiService.markChatRoomRead(roomId: _roomId, currentUserId: uid);
-        }
+      final res = await _apiService.fetchChatMessagesWithStatus(roomId: _roomId);
+      if (res['success'] != true || !mounted) return;
+      final msgs = res['messages'] is List
+          ? List<dynamic>.from(res['messages'] as List)
+          : <dynamic>[];
+      _syncRoomIdFromMessages(msgs);
+      _reconcileMessages(msgs);
+      final uid = _currentUserId;
+      if (msgs.any((m) => m is Map && m['read'] != true && m['sender_id']?.toString() != uid)) {
+        _apiService.markChatRoomRead(roomId: _roomId, currentUserId: uid);
       }
     } catch (_) {}
   }
@@ -342,21 +472,37 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
   void _reconcileMessages(List<dynamic> serverMsgs) {
     if (!mounted) return;
 
+    // Deduplicate server messages strictly by message ID
+    final dedupedServer = <dynamic>[];
+    final seenIds = <String>{};
+    for (final sm in serverMsgs) {
+      if (sm is Map) {
+        final id = (sm['id'] ?? sm['_id'] ?? '').toString().trim();
+        if (id.isNotEmpty && !seenIds.add(id)) continue;
+      }
+      dedupedServer.add(sm);
+    }
+
     // Retain any pending optimistic messages not yet reflected in serverMsgs
     final unconfirmed = _messages.where((m) {
+      if (m is! Map) return false;
       final id = (m['id'] ?? '').toString();
       if (!id.startsWith('temp_')) return false;
       final text = (m['message'] ?? '').toString().trim();
-      final type = (m['type'] ?? '').toString();
-      return !serverMsgs.any((sm) =>
-          (sm['message'] ?? '').toString().trim() == text &&
-          (sm['type'] ?? '').toString() == type);
+      final mType = (m['type'] ?? '').toString().trim().toLowerCase();
+      return !dedupedServer.any((sm) {
+        if (sm is! Map) return false;
+        final sText = (sm['message'] ?? '').toString().trim();
+        if (sText != text) return false;
+        final sType = (sm['type'] ?? '').toString().trim().toLowerCase();
+        return sType == mType || sType == 'text' || sType.isEmpty;
+      });
     }).toList();
 
-    final merged = [...serverMsgs, ...unconfirmed];
+    final merged = [...dedupedServer, ...unconfirmed];
     final prevLastId = _messages.isNotEmpty ? (_messages.last['id'] ?? '').toString() : '';
     final nextLastId = merged.isNotEmpty ? (merged.last['id'] ?? '').toString() : '';
-    if (merged.length != _messages.length || prevLastId != nextLastId || (serverMsgs.isNotEmpty && _messages.isEmpty)) {
+    if (merged.length != _messages.length || prevLastId != nextLastId || (dedupedServer.isNotEmpty && _messages.isEmpty)) {
       setState(() {
         _messages = merged;
       });
@@ -395,10 +541,13 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
 
     final msgType = _isAdmin ? 'admin' : (_isClinic ? 'clinic' : (_isDentist ? 'doctor' : 'patient'));
     final senderRoleStr = _isAdmin ? 'Admin' : (_isClinic ? 'Clinic' : (_isDentist ? 'Dentist' : 'Patient'));
-    final tempId = 'temp_${DateTime.now().millisecondsSinceEpoch}';
+    final sendNonce = ++_chatSendSeq;
+    final clientMessageId = 'cli_${DateTime.now().microsecondsSinceEpoch}_$sendNonce';
+    final tempId = 'temp_$clientMessageId';
 
     final optimisticMsg = {
       'id': tempId,
+      'clientMessageId': clientMessageId,
       'room_id': _roomId,
       'sender_id': effectiveSenderId,
       'message': text,
@@ -419,20 +568,46 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
     });
     _scrollToBottom();
 
+    final preferredReceiverId = (_isDentist || _isClinic)
+        ? widget.patientId
+        : _resolvePatientReceiverId();
+
     try {
-      final sendRes = await _apiService.sendMessage(
+      var sendRes = await _apiService.sendMessage(
         senderId: effectiveSenderId,
         message: text,
         roomId: _roomId,
         type: msgType,
         senderRole: senderRoleStr,
-        receiverId: (_isDentist || _isClinic) ? widget.patientId : widget.doctorId,
+        receiverId: preferredReceiverId,
+        clientMessageId: clientMessageId,
       );
+
+      // If this room belongs to an associated clinic/different participant than widget.doctorId
+      // (e.g., Devis Clinic messaging the patient inside an appointment room), retry once without
+      // the mismatched explicit receiverId so the backend resolves the authorized participant.
+      final firstMsg = (sendRes['message'] ?? '').toString().toLowerCase();
+      if (_isPatient &&
+          sendRes['success'] != true &&
+          preferredReceiverId != null &&
+          preferredReceiverId.trim().isNotEmpty &&
+          firstMsg.contains('receiver is not a participant')) {
+        final fallbackReceiverId = _latestCounterpartParticipantUuid(excludeId: preferredReceiverId);
+        sendRes = await _apiService.sendMessage(
+          senderId: effectiveSenderId,
+          message: text,
+          roomId: _roomId,
+          type: msgType,
+          senderRole: senderRoleStr,
+          receiverId: fallbackReceiverId,
+          clientMessageId: clientMessageId,
+        );
+      }
 
       if (sendRes['success'] != true) {
         if (mounted) {
           setState(() {
-            _messages.removeWhere((m) => m['id'] == tempId);
+            _messages.removeWhere((m) => m is Map && m['id'] == tempId);
             _errorBanner = sendRes['message']?.toString() ?? 'Failed to send message.';
             if (_msgController.text.trim().isEmpty) {
               _msgController.text = text;
@@ -448,6 +623,33 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
         return;
       }
 
+      // Replace optimistic temp entry immediately with persisted server record to prevent flicker/duplicates
+      final hadServerChat = sendRes['chat'] is Map;
+      if (hadServerChat && mounted) {
+        final serverChat = Map<String, dynamic>.from(sendRes['chat'] as Map);
+        final serverRoom = (serverChat['room_id'] ?? '').toString().trim();
+        if (serverRoom.isNotEmpty) {
+          _roomId = ApiService.normalizeRoomId(serverRoom);
+        }
+        final serverId = (serverChat['id'] ?? '').toString().trim();
+        setState(() {
+          // Remove any duplicate copy of the server ID that Realtime may have already inserted
+          if (serverId.isNotEmpty) {
+            _messages.removeWhere((m) =>
+                m is Map &&
+                m['id']?.toString().trim() == serverId &&
+                m['id'] != tempId);
+          }
+          final tempIdx = _messages.indexWhere((m) => m is Map && m['id'] == tempId);
+          if (tempIdx != -1) {
+            _messages[tempIdx] = serverChat;
+          } else if (serverId.isEmpty ||
+              !_messages.any((m) => m is Map && m['id']?.toString().trim() == serverId)) {
+            _messages.add(serverChat);
+          }
+        });
+      }
+
       // Notify recipient
       final targetRecipientId = (_isDentist || _isClinic)
           ? ((widget.patientId != null && widget.patientId!.isNotEmpty) ? widget.patientId! : _counterpartName)
@@ -459,9 +661,12 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
         message: '${_isClinic ? (widget.clinicName ?? 'Clinic') : (_isDentist ? widget.doctorName : widget.patientName)}: "$text"',
       );
 
-      final updated = await _apiService.fetchChatMessages(roomId: _roomId);
-      if (mounted) {
-        _reconcileMessages(updated);
+      // Only re-fetch immediately when the send response did not return the persisted message row
+      if (!hadServerChat) {
+        final updated = await _apiService.fetchChatMessagesWithStatus(roomId: _roomId);
+        if (mounted && updated['success'] == true && updated['messages'] is List) {
+          _reconcileMessages(List<dynamic>.from(updated['messages'] as List));
+        }
       }
     } catch (e) {
       debugPrint('Error sending message: $e');
@@ -650,6 +855,7 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
 
           if (_errorBanner != null)
             Container(
+              key: const Key('whatsapp_chat_error_banner'),
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               color: const Color(0xFFFEE2E2),
@@ -663,6 +869,24 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                       style: const TextStyle(fontSize: 12, color: Color(0xFFB91C1C), fontWeight: FontWeight.w600),
                       overflow: TextOverflow.ellipsis,
                       maxLines: 2,
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('whatsapp_chat_retry_btn'),
+                    onPressed: _isLoading
+                        ? null
+                        : () {
+                            setState(() => _isLoading = true);
+                            _loadMessages();
+                          },
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFFB91C1C),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      minimumSize: const Size(0, 28),
+                    ),
+                    child: const Text(
+                      'Retry',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                     ),
                   ),
                 ],
@@ -875,8 +1099,18 @@ class _WhatsAppChatModalState extends State<WhatsAppChatModal>
                     radius: 20,
                     backgroundColor: const Color(0xFF012A58),
                     child: IconButton(
-                      icon: const Icon(Icons.send_rounded, color: Colors.white, size: 18),
-                      onPressed: _handleSend,
+                      key: const Key('whatsapp_chat_send_btn'),
+                      icon: _isSending
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.send_rounded, color: Colors.white, size: 18),
+                      onPressed: _isSending ? null : _handleSend,
                     ),
                   ),
                 ],

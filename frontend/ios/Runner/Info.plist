@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Dentaguru</string>
+	<string>GS HEALTH</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -53,6 +53,20 @@
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>
 	<string>Main</string>
+	<key>NSCameraUsageDescription</key>
+	<string>GS HEALTH uses your camera to capture medical records, prescriptions, and profile photos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>GS HEALTH accesses your photo library so you can upload medical reports, certificates, and profile photos.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>GS HEALTH uses Face ID to securely unlock your account.</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>whatsapp</string>
+		<string>tel</string>
+		<string>mailto</string>
+		<string>https</string>
+		<string>geo</string>
+	</array>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

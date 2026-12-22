@@ -46,6 +46,7 @@ function clearDispatchCacheForTesting() {
     _recentDispatches.clear();
     _deliveryAuditByReferral.clear();
     _recipientAuditByReferral.clear();
+    _appointmentConfirmedAudit.clear();
 }
 
 /**
@@ -1276,6 +1277,194 @@ const sendClinicBookingAlert = async ({
     });
 };
 
+const _appointmentConfirmedAudit = new Map();
+
+/**
+ * Builds a clean GS Health Appointment Confirmation WhatsApp message for the patient.
+ * Includes patient name, doctor name, clinic name (if applicable), date, time, and Confirmed status.
+ */
+const buildAppointmentConfirmedWhatsAppMessage = ({
+    patientName,
+    doctorName,
+    clinicName,
+    appointmentDate,
+    appointmentTime,
+    consultationMode,
+}) => {
+    const patLabel = String(patientName || 'Patient').trim() || 'Patient';
+    const docLabel = normalizeDoctorDisplayName(doctorName);
+    const clinicLabel = String(clinicName || '').trim();
+    const dateLabel = String(appointmentDate || 'Scheduled').trim() || 'Scheduled';
+    const timeLabel = String(appointmentTime || 'Scheduled').trim() || 'Scheduled';
+    const modeLabel = String(consultationMode || '').trim();
+
+    const lines = [
+        `Hello ${patLabel},`,
+        '',
+        'Your appointment with GS Health has been confirmed.',
+        '',
+        'Appointment Details:',
+        `Patient Name: ${patLabel}`,
+        `Doctor Name: ${docLabel}`,
+        ...(clinicLabel ? [`Clinic Name: ${clinicLabel}`] : []),
+        `Appointment Date: ${dateLabel}`,
+        `Appointment Time: ${timeLabel}`,
+        ...(modeLabel ? [`Consultation Mode: ${modeLabel}`] : []),
+        'Appointment Status: Confirmed',
+        '',
+        'Please arrive 10 minutes early for in-person visits or keep your phone ready for online consultations.',
+        '',
+        'Thank you,',
+        'GS Health Team',
+    ];
+    return lines.join('\n');
+};
+
+/**
+ * Checks whether an appointment-confirmed WhatsApp notification was already successfully
+ * dispatched (in-memory + existing `notifications` table) to prevent duplicates.
+ */
+const hasAppointmentConfirmedWhatsAppAlreadyBeenDispatched = async (appointmentId) => {
+    const cleanId = String(appointmentId || '').trim();
+    if (!cleanId) return false;
+    const cached = _appointmentConfirmedAudit.get(cleanId);
+    if (cached && (cached.whatsappStatus === 'Sent' || cached.whatsappStatus === 'Delivered')) {
+        return true;
+    }
+    try {
+        const { supabaseAdmin } = require('../config/supabase');
+        const { data, error } = await supabaseAdmin
+            .from('notifications')
+            .select('message')
+            .eq('recipient_role', 'SystemAudit')
+            .eq('recipient_id', cleanId)
+            .eq('type', 'WHATSAPP_APPT_CONFIRMED_LOG')
+            .order('created_at', { ascending: false })
+            .limit(5);
+        if (!error && Array.isArray(data)) {
+            for (const row of data) {
+                if (!row?.message) continue;
+                try {
+                    const parsed = JSON.parse(row.message);
+                    const st = String(parsed?.whatsappStatus || '').toLowerCase();
+                    if (st === 'sent' || st === 'delivered') {
+                        _appointmentConfirmedAudit.set(cleanId, parsed);
+                        return true;
+                    }
+                } catch (_) { }
+            }
+        }
+    } catch (_) { }
+    return false;
+};
+
+/**
+ * Persists appointment WhatsApp confirmation delivery metadata in the existing `notifications`
+ * table (zero schema changes needed).
+ */
+const recordAppointmentWhatsAppLog = async (appointmentId, auditEntry) => {
+    const cleanId = String(appointmentId || '').trim();
+    if (!cleanId || !auditEntry) return;
+    const record = {
+        appointmentId: cleanId,
+        recipient: String(auditEntry.recipient || '').trim(),
+        whatsappStatus: String(auditEntry.whatsappStatus || 'NotConfigured').trim(),
+        providerConfigured: Boolean(auditEntry.providerConfigured),
+        provider: String(auditEntry.provider || 'none').trim(),
+        messageId: String(auditEntry.messageId || '').trim(),
+        deliveryConfirmed: auditEntry.whatsappStatus === 'Delivered',
+        timestamp: auditEntry.timestamp || new Date().toISOString(),
+        error: auditEntry.error ? String(auditEntry.error) : null,
+        failureReason: auditEntry.failureReason ? String(auditEntry.failureReason) : null,
+    };
+    _appointmentConfirmedAudit.set(cleanId, record);
+    try {
+        const { Notification } = require('../models/Schemas');
+        await Notification.create({
+            recipient_role: 'SystemAudit',
+            recipient_id: cleanId,
+            type: 'WHATSAPP_APPT_CONFIRMED_LOG',
+            title: `Appointment WhatsApp ${record.whatsappStatus}`,
+            message: JSON.stringify(record),
+        });
+    } catch (_) { }
+};
+
+/**
+ * Dispatches an Appointment Confirmed WhatsApp message to the patient's registered mobile number.
+ * - Uses the existing Meta Cloud API / Twilio WhatsApp provider via `dispatchWhatsApp`.
+ * - Strictly deduplicates per appointmentId (never sends twice on repeated accept).
+ * - Never simulates success when unconfigured; returns missing env var names (no secrets).
+ */
+const sendAppointmentConfirmedWhatsApp = async ({
+    appointmentId,
+    patientPhone,
+    patientName,
+    doctorName,
+    clinicName,
+    appointmentDate,
+    appointmentTime,
+    consultationMode,
+}) => {
+    const cleanId = String(appointmentId || '').trim();
+    const message = buildAppointmentConfirmedWhatsAppMessage({
+        patientName,
+        doctorName,
+        clinicName,
+        appointmentDate,
+        appointmentTime,
+        consultationMode,
+    });
+    const configHealth = getWhatsAppConfigHealth();
+
+    if (cleanId && await hasAppointmentConfirmedWhatsAppAlreadyBeenDispatched(cleanId)) {
+        const prev = _appointmentConfirmedAudit.get(cleanId) || {};
+        return {
+            success: true,
+            duplicateSkipped: true,
+            providerConfigured: configHealth.configured,
+            provider: prev.provider || configHealth.provider,
+            whatsappStatus: 'AlreadySent',
+            deliveryConfirmed: prev.whatsappStatus === 'Delivered',
+            recipient: prev.recipient || '',
+            messageId: prev.messageId || '',
+            messagePreview: message,
+            waMeUrl: buildWhatsAppManualShareUrl(patientPhone, message),
+            note: 'WhatsApp confirmation was already sent for this appointment.',
+        };
+    }
+
+    const result = await dispatchWhatsApp({
+        to: patientPhone,
+        message,
+        templateName: 'APPOINTMENT_CONFIRMED_PATIENT',
+        approvedTemplateName: String(process.env.WHATSAPP_APPOINTMENT_CONFIRMED_TEMPLATE_NAME || '').trim() || undefined,
+        templateParameters: String(process.env.WHATSAPP_APPOINTMENT_CONFIRMED_TEMPLATE_NAME || '').trim()
+            ? [
+                String(patientName || 'Patient').trim(),
+                normalizeDoctorDisplayName(doctorName),
+                String(clinicName || 'GS Health Clinic').trim(),
+                String(appointmentDate || 'Scheduled').trim(),
+                String(appointmentTime || 'Scheduled').trim(),
+                'Confirmed',
+            ]
+            : undefined,
+        dedupKey: cleanId ? `${cleanId}|confirmed` : `${appointmentDate}|${appointmentTime}|confirmed`,
+    });
+
+    const enrichedResult = {
+        ...result,
+        missingEnvVars: configHealth.configured ? [] : configHealth.missingEnvVars,
+        waMeUrl: result.waMeUrl || buildWhatsAppManualShareUrl(patientPhone, message),
+        messagePreview: message,
+    };
+
+    if (cleanId) {
+        await recordAppointmentWhatsAppLog(cleanId, enrichedResult);
+    }
+    return enrichedResult;
+};
+
 const sendDoctorReferralAlert = async ({
     referralDbId,
     doctorPhone,
@@ -1576,6 +1765,9 @@ module.exports = {
     sendReferralRejectedWhatsApp,
     sendDoctorBookingAlert,
     sendClinicBookingAlert,
+    buildAppointmentConfirmedWhatsAppMessage,
+    hasAppointmentConfirmedWhatsAppAlreadyBeenDispatched,
+    sendAppointmentConfirmedWhatsApp,
     sendDoctorReferralAlert,
     sendClinicReferralAlert,
     sendAdminReferralAlert,

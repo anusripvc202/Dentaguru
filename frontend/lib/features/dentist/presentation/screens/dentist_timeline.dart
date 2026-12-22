@@ -91,6 +91,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   // ── Assigned Requests / Incoming Referrals Tab State ──
   final Set<String> _acceptingRequestIds = {};
   final Set<String> _completingAppointmentIds = {};
+  final Set<String> _deletingAppointmentIds = {};
   final TextEditingController _referralSearchCtrl = TextEditingController();
   String _referralSearchQuery = '';
   String _referralStatusFilter = 'All';
@@ -3584,25 +3585,202 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   }
 
   Future<void> _handleAcceptTimelineAppointment(
-      PatientConsultationRequest req, String patientName) async {
+    PatientConsultationRequest req,
+    String patientName, {
+    String patientPhone = '',
+    String doctorName = '',
+    String clinicName = '',
+    String clinicContactNumber = '',
+    String appointmentDate = '',
+    String appointmentTime = '',
+    String consultationMode = '',
+  }) async {
     if (_acceptingRequestIds.contains(req.id)) return;
     setState(() => _acceptingRequestIds.add(req.id));
     try {
       final res = await _patientService.acceptAppointmentByDoctor(req.id);
       if (!mounted) return;
+      final isOk = res['success'] == true;
+      if (!isOk) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              res['message']?.toString() ??
+                  'Could not confirm appointment for $patientName.',
+            ),
+            backgroundColor: const Color(0xFFFE3434),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+        return;
+      }
+
+      final wa = res['whatsappNotification'] is Map
+          ? Map<String, dynamic>.from(res['whatsappNotification'] as Map)
+          : const <String, dynamic>{};
+      final waStatus = (wa['whatsappStatus'] ?? '').toString().trim();
+      final waStatusLower = waStatus.toLowerCase();
+      final waConfigured = wa['providerConfigured'] == true;
+      final hasPatientPhone =
+          AppointmentWhatsAppHelper.formatWhatsAppDigits(patientPhone).isNotEmpty;
+
+      String snackText;
+      Color snackColor = const Color(0xFF012A58);
+      bool showManualWaAction = false;
+
+      if (waStatusLower == 'sent' || waStatusLower == 'delivered') {
+        snackText =
+            'Appointment confirmed for $patientName. WhatsApp confirmation $waStatus.';
+        snackColor = const Color(0xFF047857);
+      } else if (waStatusLower == 'alreadysent') {
+        snackText =
+            'Appointment confirmed for $patientName. WhatsApp confirmation was already sent.';
+      } else if (waStatusLower == 'invalidphone') {
+        snackText =
+            'Appointment confirmed for $patientName. WhatsApp not sent: patient mobile number is missing or invalid.';
+        snackColor = const Color(0xFFB45309);
+      } else if (waStatusLower == 'failed') {
+        final reason = (wa['failureReason'] ?? wa['error'] ?? '').toString().trim();
+        snackText =
+            'Appointment confirmed for $patientName. WhatsApp notification failed${reason.isNotEmpty ? ": $reason" : "."}';
+        snackColor = const Color(0xFFB45309);
+        showManualWaAction = hasPatientPhone;
+      } else if (!waConfigured) {
+        snackText =
+            'Appointment confirmed for $patientName. WhatsApp auto-send is not configured — tap WhatsApp to send manually.';
+        showManualWaAction = hasPatientPhone;
+      } else {
+        snackText =
+            res['message']?.toString() ?? 'Appointment confirmed for $patientName!';
+        showManualWaAction = hasPatientPhone;
+      }
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            res['message']?.toString() ??
-                '✅ Appointment confirmed for $patientName!',
-          ),
-          backgroundColor: const Color(0xFF012A58),
-          duration: const Duration(seconds: 3),
+          content: Text(snackText),
+          backgroundColor: snackColor,
+          duration: const Duration(seconds: 5),
+          action: showManualWaAction
+              ? SnackBarAction(
+                  label: 'WhatsApp',
+                  textColor: Colors.white,
+                  onPressed: () {
+                    if (!mounted) return;
+                    _handleSendDirectWhatsAppToPatient(
+                      appointmentId: req.id,
+                      patientName: patientName,
+                      patientPhone: patientPhone,
+                      doctorName: doctorName,
+                      clinicName: clinicName,
+                      clinicContactNumber: clinicContactNumber,
+                      appointmentDate: appointmentDate,
+                      appointmentTime: appointmentTime,
+                      consultationMode: consultationMode,
+                      problemCategory: req.problemCategory,
+                      statusLabel: 'Confirmed',
+                    );
+                  },
+                )
+              : null,
         ),
       );
     } finally {
       if (mounted) {
         setState(() => _acceptingRequestIds.remove(req.id));
+      }
+    }
+  }
+
+  Future<void> _handleDeleteTimelineAppointment(
+    PatientConsultationRequest req,
+    String patientName,
+  ) async {
+    if (_deletingAppointmentIds.contains(req.id)) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        key: Key('doctor_delete_appointment_dialog_${req.id}'),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          'Delete Appointment',
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w800,
+            color: AppTheme.gsNavy,
+          ),
+        ),
+        content: const Text(
+          'Are you sure you want to delete this appointment?',
+          style: TextStyle(
+            fontSize: 13.5,
+            color: Color(0xFF475569),
+            height: 1.4,
+          ),
+        ),
+        actions: [
+          TextButton(
+            key: Key('doctor_delete_appt_cancel_${req.id}'),
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF64748B),
+              ),
+            ),
+          ),
+          ElevatedButton(
+            key: Key('doctor_delete_appt_confirm_${req.id}'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: const Text(
+              'Confirm Delete',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _deletingAppointmentIds.add(req.id));
+    try {
+      final res = await _patientService.deleteAppointment(req.id);
+      if (!mounted) return;
+      final ok = res['success'] == true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res['message']?.toString() ??
+                (ok
+                    ? 'Appointment deleted for $patientName.'
+                    : 'Failed to delete appointment.'),
+          ),
+          backgroundColor:
+              ok ? const Color(0xFF012A58) : const Color(0xFFFE3434),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not delete appointment: $e'),
+          backgroundColor: const Color(0xFFFE3434),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _deletingAppointmentIds.remove(req.id));
       }
     }
   }
@@ -4455,8 +4633,45 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                       ),
                       onPressed: isAccepting
                           ? null
-                          : () => _handleAcceptTimelineAppointment(
-                              req, patientName),
+                          : () {
+                              final resolvedDoc = _resolveCurrentDoctor() ??
+                                  _patientService.currentDoctor;
+                              final docName = (resolvedDoc?.name
+                                          .trim()
+                                          .isNotEmpty ==
+                                      true)
+                                  ? resolvedDoc!.name.trim()
+                                  : ((req.assignedDoctorName
+                                              ?.trim()
+                                              .isNotEmpty ==
+                                          true)
+                                      ? req.assignedDoctorName!.trim()
+                                      : (req.displayDoctorName
+                                              .trim()
+                                              .isNotEmpty
+                                          ? req.displayDoctorName.trim()
+                                          : 'Doctor'));
+                              final rawPatientPhone =
+                                  req.patientPhone.trim().isNotEmpty
+                                      ? req.patientPhone.trim()
+                                      : (matchedPatient?.phone
+                                                  .trim()
+                                                  .isNotEmpty ==
+                                              true
+                                          ? matchedPatient!.phone.trim()
+                                          : formattedContact);
+                              _handleAcceptTimelineAppointment(
+                                req,
+                                patientName,
+                                patientPhone: rawPatientPhone,
+                                doctorName: docName,
+                                clinicName: clinicName,
+                                clinicContactNumber: clinicContactNumber,
+                                appointmentDate: formattedApptDate,
+                                appointmentTime: time,
+                                consultationMode: consultModeLabel,
+                              );
+                            },
                     ),
                   ),
                 ),
@@ -4742,6 +4957,46 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
               },
             ),
           ),
+          if (!isCompleted && !isCancelledOrRejected) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              height: 36,
+              child: OutlinedButton.icon(
+                key: Key('doctor_delete_appointment_btn_${req.id}'),
+                icon: _deletingAppointmentIds.contains(req.id)
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Color(0xFFDC2626),
+                        ),
+                      )
+                    : const Icon(Icons.delete_outline_rounded, size: 15),
+                label: Text(
+                  _deletingAppointmentIds.contains(req.id)
+                      ? 'Deleting...'
+                      : 'Delete Appointment',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 11.5,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFFDC2626),
+                  side: const BorderSide(color: Color(0x40DC2626)),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                onPressed: _deletingAppointmentIds.contains(req.id)
+                    ? null
+                    : () => _handleDeleteTimelineAppointment(req, patientName),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -5236,7 +5491,9 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               age: (p['age'] ?? '')
                                   .toString()
                                   .replaceAll(RegExp(r'\D'), ''),
-                              gender: '',
+                              gender: (profile?.gender ?? p['gender'] ?? '')
+                                  .toString()
+                                  .trim(),
                               bloodGroup: p['blood'] ?? '',
                               languages: resolvedLangs,
                             );

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../../../../core/utils/appointment_whatsapp_helper.dart';
+import '../../../../core/widgets/doctor_appointment_whatsapp_dialog.dart';
 import '../../../../core/widgets/gs_cached_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -613,24 +615,36 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     final overlappingIds = _computeOverlappingBookingIds(bookings);
     final now = DateTime.now();
 
+    final statusCounts = GsHealthClinicBookingsView.computeStatusCounts(bookings);
     int visitsTodayCount = 0;
-    int awaitingCount = 0;
-    int completedCount = 0;
+    final int awaitingCount = statusCounts['Pending'] ?? 0;
+    final int completedCount = statusCounts['Completed'] ?? 0;
     for (final b in bookings) {
       final cat = GsHealthClinicBookingsView.normalizeCategory(b.status);
-      if (cat == 'Pending') awaitingCount++;
-      if (cat == 'Completed') completedCount++;
-      if (cat != 'Cancelled') {
-        final rawDate = (b.confirmedDate ?? '').trim();
-        if (rawDate.isNotEmpty) {
-          final parsed = DateTime.tryParse(rawDate);
-          if (parsed != null &&
-              parsed.year == now.year &&
-              parsed.month == now.month &&
-              parsed.day == now.day) {
-            visitsTodayCount++;
+      if (cat == 'Cancelled' || cat == 'Rejected' || cat == 'No Show') continue;
+      final rawDate = (b.confirmedDate ?? '').trim();
+      DateTime? parsed;
+      if (rawDate.isNotEmpty) {
+        final tryIso = DateTime.tryParse(rawDate);
+        if (tryIso != null) {
+          parsed = tryIso.isUtc ? tryIso.toLocal() : tryIso;
+        } else {
+          final dmy = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$').firstMatch(rawDate);
+          if (dmy != null) {
+            final d = int.tryParse(dmy.group(1) ?? '');
+            final m = int.tryParse(dmy.group(2) ?? '');
+            final y = int.tryParse(dmy.group(3) ?? '');
+            if (d != null && m != null && y != null) {
+              parsed = DateTime(y, m, d);
+            }
           }
         }
+      }
+      if (parsed != null &&
+          parsed.year == now.year &&
+          parsed.month == now.month &&
+          parsed.day == now.day) {
+        visitsTodayCount++;
       }
     }
 
@@ -1227,6 +1241,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
             ),
             GsHealthClinicBookingsView(
               allBookings: bookings,
+              clinicName: clinicName,
               selectedFilter: _selectedBookingStatusFilter,
               processingBookingIds: _processingBookingIds,
               overlappingBookingIds: overlappingIds,
@@ -1248,6 +1263,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
               totalAppointmentsCount: bookings.length,
               pendingAppointmentsCount: awaitingCount,
               completedAppointmentsCount: completedCount,
+              statusCounts: statusCounts,
               onEditDetails: openEditDetails,
               onOpenFullProfile: openProfile,
               onReferPatient: openReferPatientSheet,
@@ -1605,6 +1621,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     required int totalAppointmentsCount,
     required int pendingAppointmentsCount,
     required int completedAppointmentsCount,
+    Map<String, int> statusCounts = const {},
     required VoidCallback onEditDetails,
     required VoidCallback onOpenFullProfile,
     VoidCallback? onReferPatient,
@@ -1693,7 +1710,18 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                     Chip(label: Text('Doctors: $attachedDoctorsCount')),
                     Chip(label: Text('Appointments: $totalAppointmentsCount')),
                     Chip(label: Text('Pending: $pendingAppointmentsCount')),
+                    Chip(label: Text('Confirmed: ${statusCounts['Confirmed'] ?? 0}')),
                     Chip(label: Text('Completed: $completedAppointmentsCount')),
+                    Chip(label: Text('Cancelled: ${statusCounts['Cancelled'] ?? 0}')),
+                    Chip(label: Text('Rejected: ${statusCounts['Rejected'] ?? 0}')),
+                    if ((statusCounts['In Progress'] ?? 0) > 0)
+                      Chip(label: Text('In Progress: ${statusCounts['In Progress']}')),
+                    if ((statusCounts['Delayed'] ?? 0) > 0)
+                      Chip(label: Text('Delayed: ${statusCounts['Delayed']}')),
+                    if ((statusCounts['Rescheduled'] ?? 0) > 0)
+                      Chip(label: Text('Rescheduled: ${statusCounts['Rescheduled']}')),
+                    if ((statusCounts['No Show'] ?? 0) > 0)
+                      Chip(label: Text('No Show: ${statusCounts['No Show']}')),
                   ],
                 ),
                 if ((clinic?.services.isNotEmpty == true) ||
@@ -1983,15 +2011,94 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     if (_processingBookingIds.contains(booking.id)) return;
     setState(() => _processingBookingIds.add(booking.id));
     try {
-      await _problemService.confirmBookingByClinic(booking.id);
-      if (mounted) {
+      final res = await _problemService.confirmBookingByClinic(booking.id);
+      if (!mounted) return;
+      final ok = res['success'] == true;
+      if (!ok) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Booking confirmed for ${booking.patientName}.'),
-            backgroundColor: AppTheme.gsNavy,
+            content: Text(
+              res['message']?.toString() ??
+                  'Could not confirm booking for ${booking.patientName}.',
+            ),
+            backgroundColor: AppTheme.gsRed,
           ),
         );
+        return;
       }
+
+      final wa = res['whatsappNotification'] is Map
+          ? Map<String, dynamic>.from(res['whatsappNotification'] as Map)
+          : const <String, dynamic>{};
+      final waStatus = (wa['whatsappStatus'] ?? '').toString().trim();
+      final waStatusLower = waStatus.toLowerCase();
+      final waConfigured = wa['providerConfigured'] == true;
+      final hasPatientPhone =
+          AppointmentWhatsAppHelper.formatWhatsAppDigits(booking.patientPhone)
+              .isNotEmpty;
+
+      String snackText;
+      Color snackColor = AppTheme.gsNavy;
+      bool showManualWaAction = false;
+
+      if (waStatusLower == 'sent' || waStatusLower == 'delivered') {
+        snackText =
+            'Booking confirmed for ${booking.patientName}. WhatsApp confirmation $waStatus.';
+        snackColor = const Color(0xFF047857);
+      } else if (waStatusLower == 'alreadysent') {
+        snackText =
+            'Booking confirmed for ${booking.patientName}. WhatsApp confirmation already sent.';
+      } else if (waStatusLower == 'failed') {
+        final reason = (wa['failureReason'] ?? wa['error'] ?? '').toString().trim();
+        snackText =
+            'Booking confirmed for ${booking.patientName}. WhatsApp notification failed${reason.isNotEmpty ? ": $reason" : "."}';
+        snackColor = const Color(0xFFB45309);
+        showManualWaAction = hasPatientPhone;
+      } else if (!waConfigured) {
+        snackText =
+            'Booking confirmed for ${booking.patientName}. WhatsApp auto-send is not configured — tap WhatsApp to send manually.';
+        showManualWaAction = hasPatientPhone;
+      } else {
+        snackText = 'Booking confirmed for ${booking.patientName}.';
+        showManualWaAction = hasPatientPhone;
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(snackText),
+          backgroundColor: snackColor,
+          duration: const Duration(seconds: 5),
+          action: showManualWaAction
+              ? SnackBarAction(
+                  label: 'WhatsApp',
+                  textColor: Colors.white,
+                  onPressed: () {
+                    if (!mounted) return;
+                    final effectiveClinicName =
+                        _displayClinicName.isNotEmpty
+                            ? _displayClinicName
+                            : (booking.displayDoctorClinic.isNotEmpty
+                                ? booking.displayDoctorClinic
+                                : 'GS Health Clinic');
+                    DoctorAppointmentWhatsAppDialog.show(
+                      context,
+                      appointmentId: booking.id,
+                      patientName: booking.patientName,
+                      patientPhone: booking.patientPhone,
+                      doctorName: booking.displayDoctorName,
+                      clinicName: effectiveClinicName,
+                      clinicContactNumber: booking.displayClinicPhone,
+                      appointmentDate: (booking.confirmedDate ?? '').split('T').first,
+                      appointmentTime: booking.confirmedTimeSlot ?? 'Scheduled',
+                      consultationMode: booking.displayConsultationMode,
+                      problemCategory: booking.problemCategory,
+                      statusLabel: 'Confirmed',
+                    );
+                  },
+                )
+              : null,
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() => _processingBookingIds.remove(booking.id));

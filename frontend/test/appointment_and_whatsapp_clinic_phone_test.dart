@@ -303,5 +303,63 @@ void main() {
       expect(capturedUri!.queryParameters['text'], contains('Clinic Contact: +91 8985732912'));
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('DoctorAppointmentWhatsAppDialog auto-includes clinic location and Google Maps link', (tester) async {
+      final service = PatientProblemService();
+      service.setClinicsForTesting([
+        ClinicModel(
+          id: 'clinic-srinus-1',
+          clinicName: 'srinus clinic',
+          location: 'Kakaji Colony, Hanumakonda',
+          clinicAddress: '6-2-65, Kakaji Colony',
+          city: 'Hanumakonda',
+          state: 'Telangana',
+          pincode: '506001',
+          latitude: 18.0056,
+          longitude: 79.5612,
+          phone: '+91 9063296182',
+        ),
+      ]);
+      addTearDown(() => service.setClinicsForTesting([]));
+
+      Uri? capturedUri;
+      AppointmentWhatsAppHelper.debugLaunchOverride = (uri) async {
+        capturedUri = uri;
+        return true;
+      };
+      addTearDown(() => AppointmentWhatsAppHelper.debugLaunchOverride = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: DoctorAppointmentWhatsAppDialog(
+              appointmentId: 'appt-wa-loc-1',
+              patientName: 'Anusha',
+              patientPhone: '9063663180',
+              doctorName: 'Dr. raghava',
+              clinicName: 'srinus clinic',
+              clinicContactNumber: '+91 9063296182',
+              appointmentDate: 'Thu, 24 Dec',
+              appointmentTime: '10:00 AM',
+              consultationMode: 'IN-CLINIC',
+              problemCategory: 'In-Person - Rashes',
+              statusLabel: 'Confirmed',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Location: 6-2-65, Kakaji Colony, Hanumakonda, Telangana, 506001'), findsOneWidget);
+      expect(find.textContaining('Google Maps: https://www.google.com/maps/'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('doctor_appt_wa_send_btn_appt-wa-loc-1')));
+      await tester.pumpAndSettle();
+
+      final sentText = capturedUri!.queryParameters['text']!;
+      expect(sentText, contains('Location: 6-2-65, Kakaji Colony, Hanumakonda, Telangana, 506001'));
+      expect(sentText, contains('Google Maps: https://www.google.com/maps/'));
+      expect(tester.takeException(), isNull);
+    });
   });
 }

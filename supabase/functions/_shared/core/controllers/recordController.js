@@ -269,7 +269,7 @@ async function buildClinicIdentifierSet(rawClinicId, reqUser) {
                 if (clinicRow.email) ids.add(String(clinicRow.email).trim().toLowerCase());
                 if (clinicRow.users?.email) ids.add(String(clinicRow.users.email).trim().toLowerCase());
             }
-        } catch (_) {}
+        } catch (_) { }
     }
     return ids;
 }
@@ -293,7 +293,7 @@ async function buildDoctorIdentifierSet(rawDoctorId, reqUser) {
             for (const item of (resolved.allIds || [])) {
                 if (item) ids.add(String(item).toLowerCase());
             }
-        } catch (_) {}
+        } catch (_) { }
         try {
             const d = await Dentist.findById(clean);
             if (d) {
@@ -301,7 +301,7 @@ async function buildDoctorIdentifierSet(rawDoctorId, reqUser) {
                 if (d.user_id) ids.add(String(d.user_id).toLowerCase());
                 if (d.users?.email) ids.add(String(d.users.email).toLowerCase());
             }
-        } catch (_) {}
+        } catch (_) { }
     }
     return ids;
 }
@@ -323,7 +323,7 @@ async function enrichRecordsPatientNames(formattedRecords) {
             if (nm && nm.toLowerCase() !== 'patient') {
                 pMap.set(pid, nm);
             }
-        } catch (_) {}
+        } catch (_) { }
     }));
     for (const rec of list) {
         const resolved = pMap.get(String(rec.patientId || '').trim());
@@ -683,7 +683,7 @@ exports.createRecord = async (req, res) => {
             try {
                 const { Referral } = require('../models/Schemas');
                 preloadedRefRow = await Referral.findById(cleanReferralIdEarly).catch(() => null);
-            } catch (_) {}
+            } catch (_) { }
         }
 
         const effectivePatientId = callerIsPatient
@@ -726,7 +726,10 @@ exports.createRecord = async (req, res) => {
         let doctorAuthorizedViaReferral = false;
         if (callerIsDoctor) {
             let doctorAllowed = false;
-            if (cleanReferralIdEarly && preloadedRefRow) {
+            const docAuth = await isPatientAuthorizedForDoctor(req.user.id, { patientId: resolvedPatientUuid })
+                .catch(() => ({ authorized: false }));
+            if (docAuth.authorized) doctorAllowed = true;
+            if (!doctorAllowed && cleanReferralIdEarly && preloadedRefRow) {
                 try {
                     const docIdSet = await buildDoctorIdentifierSet(req.user.id, req.user);
                     const refDocOwners = [
@@ -746,12 +749,7 @@ exports.createRecord = async (req, res) => {
                         doctorAllowed = true;
                         doctorAuthorizedViaReferral = true;
                     }
-                } catch (_) {}
-            }
-            if (!doctorAllowed) {
-                const docAuth = await isPatientAuthorizedForDoctor(req.user.id, { patientId: resolvedPatientUuid })
-                    .catch(() => ({ authorized: false }));
-                if (docAuth.authorized) doctorAllowed = true;
+                } catch (_) { }
             }
             if (!doctorAllowed) {
                 return res.status(403).json({
@@ -785,7 +783,7 @@ exports.createRecord = async (req, res) => {
                             clinicAllowed = true;
                         }
                     }
-                } catch (_) {}
+                } catch (_) { }
             }
             if (!clinicAllowed) {
                 return res.status(403).json({
@@ -913,7 +911,7 @@ exports.createRecord = async (req, res) => {
                         });
                     }
                 }
-            } catch (_) {}
+            } catch (_) { }
         }
 
         if (rawDocId) {
@@ -931,7 +929,7 @@ exports.createRecord = async (req, res) => {
                     if (!resolvedDoctorName) resolvedDoctorName = docRow.users?.name || docRow.name || '';
                     if (!resolvedDoctorQualification) resolvedDoctorQualification = docRow.qualifications || docRow.qualification || '';
                 }
-            } catch (_) {}
+            } catch (_) { }
         }
 
         const initialSharedWithClinics = [];
@@ -1181,7 +1179,7 @@ exports.deleteRecord = async (req, res) => {
                 } else {
                     await supabaseStorageService.deleteFile(storageKey, targetBucket);
                 }
-            } catch (_) {}
+            } catch (_) { }
         }
 
         await MedicalRecord.findByIdAndDelete(id);
@@ -1323,7 +1321,7 @@ exports.shareRecordsWithDoctor = async (req, res) => {
                     message: `${resolvedPatientName || 'A patient'} shared ${updatedRecords.length} health record(s) with you.`,
                     type: 'RECORD_SHARED'
                 });
-            } catch (_) {}
+            } catch (_) { }
         }
 
         res.json({
@@ -1469,7 +1467,7 @@ exports.getRecordFileAccess = async (req, res) => {
                             isAuthorized = true;
                         }
                     }
-                } catch (_) {}
+                } catch (_) { }
             }
         }
 
@@ -1508,7 +1506,7 @@ exports.getRecordFileAccess = async (req, res) => {
                             }
                         }
                     }
-                } catch (_) {}
+                } catch (_) { }
             }
         }
 
@@ -1549,7 +1547,7 @@ exports.getRecordFileAccess = async (req, res) => {
                     ? await supabaseStorageService.getSignedUrlWithFallback(formatted.storageKey, 900, primaryBucket, supabaseStorageService.defaultBucket)
                     : await supabaseStorageService.getSignedUrl(formatted.storageKey, 900, primaryBucket);
                 signedUrl = signedRes.signedUrl;
-            } catch (_) {}
+            } catch (_) { }
         }
 
         const responseRecord = clinicViewerIdSet
@@ -1677,7 +1675,7 @@ exports.shareRecordsWithClinics = async (req, res) => {
                 if (!clinicRow && target.clinicId) {
                     clinicRow = await Clinic.findOne({ user_id: target.clinicId }).catch(() => null);
                 }
-            } catch (_) {}
+            } catch (_) { }
 
             const effectiveClinicId = String(clinicRow?.id || target.clinicId || target.clinicUserId || '').trim();
             const effectiveClinicUserId = String(clinicRow?.user_id || target.clinicUserId || '').trim();
@@ -1789,7 +1787,7 @@ exports.shareRecordsWithClinics = async (req, res) => {
                         message: `${resolvedPatientName || 'A patient'} shared ${updatedRecords.length} health record(s) with ${targetClinic.clinicName}.`,
                         type: 'RECORD_SHARED'
                     });
-                } catch (_) {}
+                } catch (_) { }
             }
         }
 
@@ -2037,7 +2035,7 @@ exports.getReferralAttachments = async (req, res) => {
                             }
                         }
                     }
-                } catch (_) {}
+                } catch (_) { }
             }
         }
 

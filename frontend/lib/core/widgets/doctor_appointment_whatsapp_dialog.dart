@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/patient_problem_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/appointment_whatsapp_helper.dart';
+import '../utils/clinic_directions_helper.dart';
 import '../utils/record_file_helper.dart';
 
 /// Branded GS Health WhatsApp preview & direct-send dialog for Doctor Dashboard appointments.
@@ -17,6 +19,8 @@ class DoctorAppointmentWhatsAppDialog extends StatefulWidget {
   final String doctorName;
   final String clinicName;
   final String clinicContactNumber;
+  final String clinicLocation;
+  final String locationMapUrl;
   final String appointmentDate;
   final String appointmentTime;
   final String consultationMode;
@@ -31,6 +35,8 @@ class DoctorAppointmentWhatsAppDialog extends StatefulWidget {
     required this.doctorName,
     required this.clinicName,
     required this.clinicContactNumber,
+    this.clinicLocation = '',
+    this.locationMapUrl = '',
     required this.appointmentDate,
     required this.appointmentTime,
     required this.consultationMode,
@@ -46,6 +52,8 @@ class DoctorAppointmentWhatsAppDialog extends StatefulWidget {
     required String doctorName,
     required String clinicName,
     required String clinicContactNumber,
+    String clinicLocation = '',
+    String locationMapUrl = '',
     required String appointmentDate,
     required String appointmentTime,
     required String consultationMode,
@@ -61,6 +69,8 @@ class DoctorAppointmentWhatsAppDialog extends StatefulWidget {
         doctorName: doctorName,
         clinicName: clinicName,
         clinicContactNumber: clinicContactNumber,
+        clinicLocation: clinicLocation,
+        locationMapUrl: locationMapUrl,
         appointmentDate: appointmentDate,
         appointmentTime: appointmentTime,
         consultationMode: consultationMode,
@@ -83,15 +93,123 @@ class _DoctorAppointmentWhatsAppDialogState
   String? _feedbackBanner;
   bool _isErrorBanner = false;
 
+  ({String location, String mapUrl}) _resolveClinicOrDoctorLocation() {
+    String location = widget.clinicLocation.trim();
+    String mapUrl = widget.locationMapUrl.trim();
+    if (location.isNotEmpty && mapUrl.isNotEmpty) {
+      return (location: location, mapUrl: mapUrl);
+    }
+
+    final service = PatientProblemService();
+    final normClinic = widget.clinicName.trim().toLowerCase();
+    final normDoc = widget.doctorName
+        .replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '')
+        .trim()
+        .toLowerCase();
+
+    // 1. Prefer matching ClinicModel (exact clinic address & coordinates)
+    ClinicModel? matchedClinic;
+    if (normClinic.isNotEmpty && normClinic != 'gs health clinic') {
+      for (final c in service.allClinics) {
+        final cn = c.clinicName.trim().toLowerCase();
+        if (cn.isNotEmpty && cn == normClinic) {
+          matchedClinic = c;
+          break;
+        }
+      }
+      if (matchedClinic == null) {
+        for (final c in service.allClinics) {
+          final cn = c.clinicName.trim().toLowerCase();
+          if (cn.isNotEmpty && (cn.contains(normClinic) || normClinic.contains(cn))) {
+            matchedClinic = c;
+            break;
+          }
+        }
+      }
+    }
+
+    // 2. Fallback to matching DoctorModel (doctor's saved clinic/location details)
+    DoctorModel? matchedDoc;
+    if (matchedClinic == null && normDoc.isNotEmpty) {
+      for (final d in service.allDoctors) {
+        final dn = d.name
+            .replaceAll(RegExp(r'^Dr\.?\s*', caseSensitive: false), '')
+            .trim()
+            .toLowerCase();
+        if (dn.isNotEmpty && (dn == normDoc || dn.contains(normDoc) || normDoc.contains(dn))) {
+          matchedDoc = d;
+          break;
+        }
+      }
+    }
+
+    if (matchedClinic != null) {
+      final addr = matchedClinic.clinicAddress.trim().isNotEmpty
+          ? matchedClinic.clinicAddress.trim()
+          : matchedClinic.location.trim();
+      final composed = ClinicDirectionsHelper.composeAddressQuery(
+        clinicAddress: addr,
+        city: matchedClinic.city,
+        state: matchedClinic.state,
+        pincode: matchedClinic.pincode,
+      );
+      if (location.isEmpty && composed.isNotEmpty) {
+        location = composed;
+      }
+      if (mapUrl.isEmpty) {
+        final uri = ClinicDirectionsHelper.buildGoogleMapsPlaceUri(
+          latitude: matchedClinic.latitude,
+          longitude: matchedClinic.longitude,
+          placeId: matchedClinic.placeId,
+          clinicName: matchedClinic.clinicName,
+          clinicAddress: addr,
+          city: matchedClinic.city,
+          district: matchedClinic.district,
+          state: matchedClinic.state,
+          pincode: matchedClinic.pincode,
+        );
+        if (uri != null) mapUrl = uri.toString();
+      }
+    } else if (matchedDoc != null) {
+      final composed = ClinicDirectionsHelper.composeAddressQuery(
+        clinicAddress: matchedDoc.clinicAddress,
+        city: matchedDoc.city,
+        state: matchedDoc.state,
+        pincode: matchedDoc.pincode,
+      );
+      if (location.isEmpty && composed.isNotEmpty) {
+        location = composed;
+      }
+      if (mapUrl.isEmpty) {
+        final uri = ClinicDirectionsHelper.buildGoogleMapsPlaceUri(
+          latitude: matchedDoc.latitude,
+          longitude: matchedDoc.longitude,
+          clinicName: widget.clinicName.trim().isNotEmpty ? widget.clinicName : matchedDoc.clinicName,
+          clinicAddress: matchedDoc.clinicAddress,
+          city: matchedDoc.city,
+          district: matchedDoc.district,
+          state: matchedDoc.state,
+          pincode: matchedDoc.pincode,
+        );
+        if (uri != null) mapUrl = uri.toString();
+      }
+    }
+
+    return (location: location, mapUrl: mapUrl);
+  }
+
   @override
   void initState() {
     super.initState();
     _digits = AppointmentWhatsAppHelper.formatWhatsAppDigits(widget.patientPhone);
+    final resolvedLoc = _resolveClinicOrDoctorLocation();
     _message = AppointmentWhatsAppHelper.buildDoctorAppointmentMessage(
       patientName: widget.patientName,
       doctorName: widget.doctorName,
       clinicName: widget.clinicName,
       clinicContactNumber: widget.clinicContactNumber,
+      clinicLocation: resolvedLoc.location,
+      locationMapUrl: resolvedLoc.mapUrl,
       appointmentDate: widget.appointmentDate,
       appointmentTime: widget.appointmentTime,
       consultationMode: widget.consultationMode,

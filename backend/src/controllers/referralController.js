@@ -1484,6 +1484,7 @@ exports.createReferral = async (req, res) => {
         const effectiveIncomingLocation = (incomingLocation || incomingExplicitClinicAddress || '').toString().trim();
 
         const explicitReferredPatientId = String(rawReferredPatientId || rawReferredPatientIdSnake || rawPatientId || '').trim();
+        const explicitNewPatientRequested = req.body?.isNewPatient === true || req.body?.is_new_patient === true;
         let referredPatientName = (rawName || friendName || '').toString().trim();
         let referredPatientMobile = (rawMobile || friendMobile || '').toString().trim();
         let referredPatientEmail = (rawEmail || friendEmail || '').toString().trim();
@@ -1727,7 +1728,6 @@ exports.createReferral = async (req, res) => {
             }
         }
 
-        const explicitNewPatientRequested = req.body?.isNewPatient === true || req.body?.is_new_patient === true;
         // DOCTOR-TO-SPECIALIST REFERRAL VALIDATION:
         // - A logged-in doctor cannot refer to themselves.
         // - When an explicit referredPatientId is supplied, it must belong to a verified patient of this doctor

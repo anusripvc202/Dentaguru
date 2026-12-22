@@ -1076,11 +1076,32 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         : (assignedReq.patientName.trim().isNotEmpty
             ? assignedReq.patientName
             : _resolveProfileDisplayName(patient));
-    final resolvedPatientId = patient.id.trim().isNotEmpty
+    final resolvedPatientId = (patient.id.trim().isNotEmpty &&
+            !PatientProblemService.isSyntheticPatientId(patient.id))
         ? patient.id.trim()
-        : ((assignedReq.patientId != null && assignedReq.patientId!.trim().isNotEmpty)
+        : ((assignedReq.patientId != null &&
+                assignedReq.patientId!.trim().isNotEmpty &&
+                !PatientProblemService.isSyntheticPatientId(assignedReq.patientId))
             ? assignedReq.patientId!.trim()
             : SessionService().currentSession?.canonicalUserId);
+
+    final clinicLabel = assignedReq.assignedDoctorClinic?.trim().isNotEmpty == true
+        ? assignedReq.assignedDoctorClinic!.trim()
+        : (doctor?.clinicName.trim().isNotEmpty == true
+            ? doctor!.clinicName.trim()
+            : null);
+
+    if ((docId == null || docId.trim().isEmpty) &&
+        (docName.trim().isEmpty || docName.trim().toLowerCase() == 'doctor')) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No doctor is assigned yet for this conversation.'),
+          backgroundColor: AppTheme.gsRed,
+        ),
+      );
+      return;
+    }
 
     String? existingRoomId;
     try {
@@ -1101,6 +1122,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       currentUserRole: 'Patient',
       patientId: (resolvedPatientId != null && resolvedPatientId.isNotEmpty) ? resolvedPatientId : null,
       doctorId: docId,
+      clinicName: clinicLabel,
       roomIdOverride: existingRoomId,
     );
   }
@@ -1618,50 +1640,34 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     return baseDate;
   }
 
+  bool _isVisitInFutureOrToday(PatientConsultationRequest req, DateTime now) {
+    final startDt = _resolveAppointmentStartDateTime(req);
+    final hasSlot = (req.confirmedTimeSlot ?? '').trim().isNotEmpty;
+    if (hasSlot) {
+      return !startDt.isBefore(now);
+    }
+    final todayStart = DateTime(now.year, now.month, now.day);
+    return !DateTime(startDt.year, startDt.month, startDt.day).isBefore(todayStart);
+  }
+
   PatientConsultationRequest? _selectNextUpcomingVisit(
     List<PatientConsultationRequest> patientRequests,
   ) {
-    final activeRequests = patientRequests
-        .where((r) => _isUpcomingAppointmentStatus(r.status))
-        .toList();
-    if (activeRequests.isEmpty) return null;
-
     final now = DateTime.now();
-    final todayStart = DateTime(now.year, now.month, now.day);
+    final futureUpcoming = patientRequests
+        .where((r) =>
+            _isUpcomingAppointmentStatus(r.status) &&
+            _isVisitInFutureOrToday(r, now))
+        .toList();
+    if (futureUpcoming.isEmpty) return null;
 
-    final futureUpcoming = <PatientConsultationRequest>[];
-    final earlierActive = <PatientConsultationRequest>[];
-
-    for (final req in activeRequests) {
-      final startDt = _resolveAppointmentStartDateTime(req);
-      final hasSlot = (req.confirmedTimeSlot ?? '').trim().isNotEmpty;
-      final isUpcoming = hasSlot
-          ? !startDt.isBefore(now)
-          : !DateTime(startDt.year, startDt.month, startDt.day).isBefore(todayStart);
-      if (isUpcoming) {
-        futureUpcoming.add(req);
-      } else {
-        earlierActive.add(req);
-      }
-    }
-
-    if (futureUpcoming.isNotEmpty) {
-      futureUpcoming.sort((a, b) {
-        final cmp = _resolveAppointmentStartDateTime(a)
-            .compareTo(_resolveAppointmentStartDateTime(b));
-        if (cmp != 0) return cmp;
-        return a.submittedAt.compareTo(b.submittedAt);
-      });
-      return futureUpcoming.first;
-    }
-
-    earlierActive.sort((a, b) {
-      final cmp = _resolveAppointmentStartDateTime(b)
-          .compareTo(_resolveAppointmentStartDateTime(a));
+    futureUpcoming.sort((a, b) {
+      final cmp = _resolveAppointmentStartDateTime(a)
+          .compareTo(_resolveAppointmentStartDateTime(b));
       if (cmp != 0) return cmp;
-      return b.submittedAt.compareTo(a.submittedAt);
+      return a.submittedAt.compareTo(b.submittedAt);
     });
-    return earlierActive.first;
+    return futureUpcoming.first;
   }
 
   String _resolveHeroDoctorName(PatientConsultationRequest visit) {
@@ -3606,19 +3612,32 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
   Widget _buildAppointmentsTab() {
     final myRequests = _getPatientRequests();
 
+    final now = DateTime.now();
+
     final upcomingVisits = myRequests.where((r) {
-      final s = r.status.trim().toUpperCase();
-      return s != 'COMPLETED' && s != 'CANCELLED' && s != 'REJECTED';
+      return _isUpcomingAppointmentStatus(r.status) &&
+          _isVisitInFutureOrToday(r, now);
     }).toList();
 
     final previousVisits = myRequests.where((r) {
       final s = r.status.trim().toUpperCase();
-      return s == 'COMPLETED';
+      if (s == 'COMPLETED' ||
+          s == 'NO_SHOW' ||
+          s == 'NO SHOW' ||
+          s == 'CLOSED' ||
+          s == 'EXPIRED') {
+        return true;
+      }
+      return _isUpcomingAppointmentStatus(r.status) &&
+          !_isVisitInFutureOrToday(r, now);
     }).toList();
 
     final cancelledVisits = myRequests.where((r) {
       final s = r.status.trim().toUpperCase();
-      return s == 'CANCELLED' || s == 'REJECTED';
+      return s == 'CANCELLED' ||
+          s == 'CANCELED' ||
+          s == 'REJECTED' ||
+          s == 'DECLINED';
     }).toList();
 
     final rawSelectedVisits = _visitsSubTabIndex == 0
@@ -4170,9 +4189,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     final visitTypeLabel = isOnline ? 'ONLINE' : 'IN-CLINIC';
 
     final statusUpper = req.status.trim().toUpperCase();
-    final canCancel = statusUpper != 'COMPLETED' &&
-        statusUpper != 'CANCELLED' &&
-        statusUpper != 'REJECTED';
+    final canCancel = _isUpcomingAppointmentStatus(req.status) &&
+        _isVisitInFutureOrToday(req, DateTime.now());
 
     String statusDisplay;
     Color statusBgColor;
@@ -4711,6 +4729,18 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     PatientConsultationRequest req,
     String doctorName,
   ) async {
+    if (_cancellingVisitIds.contains(req.id)) return;
+    if (!_isUpcomingAppointmentStatus(req.status) ||
+        !_isVisitInFutureOrToday(req, DateTime.now())) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Only eligible upcoming visits can be cancelled.'),
+          backgroundColor: AppTheme.gsRed,
+        ),
+      );
+      return;
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogCtx) {
@@ -4719,7 +4749,8 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(20),
             ),
-            title: Text(PatientLocaleService().t('cancel_visit_q'),
+            title: Text(
+              PatientLocaleService().t('cancel_visit_q'),
               style: const TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.w800,
@@ -4727,39 +4758,41 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               ),
             ),
             content: Text(
-              '${PatientLocaleService().t('cancel_visit_confirm_msg')} ($doctorName)',
+              'Are you sure you want to cancel this visit? ($doctorName)',
               style: const TextStyle(
                 fontSize: 14,
                 color: Color(0xFF475569),
                 height: 1.4,
               ),
             ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(false),
-              child: Text(PatientLocaleService().t('keep_visit'),
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.gsNavy,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(false),
+                child: const Text(
+                  'Cancel',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.gsNavy,
+                  ),
                 ),
               ),
-            ),
-            ElevatedButton(
-              key: const Key('confirm_cancel_visit_button'),
-              onPressed: () => Navigator.of(dialogCtx).pop(true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.gsRed,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+              ElevatedButton(
+                key: const Key('confirm_cancel_visit_button'),
+                onPressed: () => Navigator.of(dialogCtx).pop(true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.gsRed,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: const Text(
+                  'Confirm',
+                  style: TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
-              child: Text(PatientLocaleService().t('confirm_cancel_visit'),
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-            ),
-          ],
+            ],
           ),
         );
       },
@@ -4774,9 +4807,6 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     try {
       final res = await _patientService.cancelAppointment(req.id);
       if (!mounted || !context.mounted) return;
-      setState(() {
-        _cancellingVisitIds.remove(req.id);
-      });
 
       if (res['success'] == true) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -4798,15 +4828,18 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
       }
     } catch (e) {
       if (!mounted || !context.mounted) return;
-      setState(() {
-        _cancellingVisitIds.remove(req.id);
-      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Error cancelling visit: $e'),
           backgroundColor: AppTheme.gsRed,
         ),
       );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _cancellingVisitIds.remove(req.id);
+        });
+      }
     }
   }
 
@@ -5097,13 +5130,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         ),
         ElevatedButton.icon(
           key: const Key('upload_prescription_button'),
-          onPressed: () => _guardServiceAccess(
+          onPressed: () => _showUploadOrEditRecordSheet(
             context,
-            serviceTitle: 'Health Locker',
-            onAllowed: () => _showUploadOrEditRecordSheet(
-              context,
-              initialSection: HealthLockerUploadSection.prescriptions,
-            ),
+            initialSection: HealthLockerUploadSection.prescriptions,
           ),
           icon: const Icon(Icons.camera_alt_outlined, size: 16),
           label: const Text(
@@ -5171,13 +5200,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 const SizedBox(height: 18),
                 ElevatedButton.icon(
                   key: const Key('empty_upload_prescription_button'),
-                  onPressed: () => _guardServiceAccess(
+                  onPressed: () => _showUploadOrEditRecordSheet(
                     context,
-                    serviceTitle: 'Health Locker',
-                    onAllowed: () => _showUploadOrEditRecordSheet(
-                      context,
-                      initialSection: HealthLockerUploadSection.prescriptions,
-                    ),
+                    initialSection: HealthLockerUploadSection.prescriptions,
                   ),
                   icon: const Icon(Icons.camera_alt_rounded, size: 17),
                   label: Text(PatientLocaleService().t('capture_upload_prescription'),
@@ -5639,13 +5664,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         ),
         ElevatedButton.icon(
           key: const Key('upload_health_record_button'),
-          onPressed: () => _guardServiceAccess(
+          onPressed: () => _showUploadOrEditRecordSheet(
             context,
-            serviceTitle: 'Health Locker',
-            onAllowed: () => _showUploadOrEditRecordSheet(
-              context,
-              initialSection: HealthLockerUploadSection.healthRecords,
-            ),
+            initialSection: HealthLockerUploadSection.healthRecords,
           ),
           icon: const Icon(Icons.camera_alt_outlined, size: 16),
           label: const Text(
@@ -5713,13 +5734,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 const SizedBox(height: 18),
                 ElevatedButton.icon(
                   key: const Key('empty_upload_health_record_button'),
-                  onPressed: () => _guardServiceAccess(
+                  onPressed: () => _showUploadOrEditRecordSheet(
                     context,
-                    serviceTitle: 'Health Locker',
-                    onAllowed: () => _showUploadOrEditRecordSheet(
-                      context,
-                      initialSection: HealthLockerUploadSection.healthRecords,
-                    ),
+                    initialSection: HealthLockerUploadSection.healthRecords,
                   ),
                   icon: const Icon(Icons.camera_alt_rounded, size: 17),
                   label: Text(PatientLocaleService().t('capture_upload_record'),
@@ -5862,11 +5879,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               ),
             ElevatedButton.icon(
               key: const Key('add_dental_record_button'),
-              onPressed: () => _guardServiceAccess(
-                context,
-                serviceTitle: 'Health Locker',
-                onAllowed: () => _showUploadOrEditRecordSheet(context),
-              ),
+              onPressed: () => _showUploadOrEditRecordSheet(context),
               icon: const Icon(Icons.cloud_upload_outlined, size: 17),
               label: const Text(
                 '+ Add Record',
@@ -5965,11 +5978,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 const SizedBox(height: 18),
                 ElevatedButton.icon(
                   key: const Key('empty_state_add_record_button'),
-                  onPressed: () => _guardServiceAccess(
-                    context,
-                    serviceTitle: 'Health Locker',
-                    onAllowed: () => _showUploadOrEditRecordSheet(context),
-                  ),
+                  onPressed: () => _showUploadOrEditRecordSheet(context),
                   icon: const Icon(Icons.cloud_upload_rounded, size: 18),
                   label: const Text(
                     '+ Add Record',
@@ -6056,10 +6065,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
             const SizedBox(height: 18),
             ElevatedButton.icon(
               key: const Key('diagnostics_empty_upload_button'),
-              onPressed: () => _guardServiceAccess(
+              onPressed: () => _showUploadOrEditRecordSheet(
                 context,
-                serviceTitle: 'Diagnostics',
-                onAllowed: () => _showUploadOrEditRecordSheet(context),
+                initialSection: HealthLockerUploadSection.medicalReports,
               ),
               icon: const Icon(Icons.cloud_upload_rounded, size: 18),
               label: const Text('+ Upload Diagnostic Report', style: TextStyle(fontWeight: FontWeight.w700)),
@@ -6078,6 +6086,41 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${diagnosticRecords.length} ${diagnosticRecords.length == 1 ? 'Diagnostic Report' : 'Diagnostic Reports'}',
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF64748B),
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            ElevatedButton.icon(
+              key: const Key('upload_diagnostic_report_button'),
+              onPressed: () => _showUploadOrEditRecordSheet(
+                context,
+                initialSection: HealthLockerUploadSection.medicalReports,
+              ),
+              icon: const Icon(Icons.cloud_upload_rounded, size: 16),
+              label: const Text(
+                '+ Upload Report',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.gsNavy,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
         if (isLoading)
           const Padding(
             padding: EdgeInsets.only(bottom: 10),
@@ -6681,13 +6724,9 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                   icon: Icons.edit_rounded,
                   label: 'Edit',
                   color: AppTheme.gsRed,
-                  onTap: () => _guardServiceAccess(
+                  onTap: () => _showUploadOrEditRecordSheet(
                     context,
-                    serviceTitle: 'Health Locker',
-                    onAllowed: () => _showUploadOrEditRecordSheet(
-                      context,
-                      existingRecord: record,
-                    ),
+                    existingRecord: record,
                   ),
                 ),
               if (isPatientUpload || recId.isNotEmpty)

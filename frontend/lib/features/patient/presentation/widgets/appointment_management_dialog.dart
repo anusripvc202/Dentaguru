@@ -918,6 +918,7 @@ class _AppointmentManagementDialogState extends State<AppointmentManagementDialo
   }
 
   Future<void> _handleCancel() async {
+    if (_isProcessing) return;
     setState(() {
       _isProcessing = true;
       _errorMessage = null;

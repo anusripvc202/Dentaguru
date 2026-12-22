@@ -242,6 +242,8 @@ exports.sendMessage = async (req, res) => {
         receiverId,
         receiver_id,
         message,
+        clientMessageId,
+        client_message_id,
         type,
         message_type,
         messageType
@@ -315,6 +317,9 @@ exports.sendMessage = async (req, res) => {
                 sender_id: authResult.senderUser.id,
                 receiver_id: authResult.receiverUser ? authResult.receiverUser.id : null,
                 message: trimmedMsg,
+                ...(clientMessageId || client_message_id
+                    ? { clientMessageId: String(clientMessageId || client_message_id).trim() }
+                    : {}),
                 type: outgoingType,
                 ...(message_type || messageType ? { message_type: message_type || messageType } : {})
             },
