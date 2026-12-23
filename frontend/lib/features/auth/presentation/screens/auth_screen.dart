@@ -139,7 +139,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
   String _personalPhoneCountryCode = '+91';
   String _clinicPhoneCountryCode = '+91';
   bool _useSameContactNumber = false;
-  String? _selectedSpecialty = 'General Medicine';
+  String? _selectedSpecialty;
   List<String> _selectedClinicDepartmentIds = [];
   List<String> _selectedClinicDepartmentNames = [];
 
@@ -1201,7 +1201,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           final docUserId = (userData['userId'] ?? userData['id'] ?? SupabaseService.safeCurrentUser?.id ?? '').toString();
           final docDentistId = (userData['dentistId'] ?? userData['id'] ?? docUserId).toString();
           final returnedSpec = (userData['specialty'] ?? userData['speciality'] ?? '').toString().trim();
-          final effectiveSpec = returnedSpec.isNotEmpty ? returnedSpec : 'General Medicine';
+          final effectiveSpec = returnedSpec;
           final returnedQual = (userData['qualification'] ?? userData['qualifications'] ?? '').toString().trim();
           final effectiveQual = returnedQual.isNotEmpty
               ? returnedQual
@@ -1904,10 +1904,12 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         );
         return;
       }
-      if (doctorSpecialty.isEmpty) {
+      final specLower = doctorSpecialty.toLowerCase();
+      const invalidSpecs = {'', 'null', 'undefined', 'none', 'n/a', 'na', 'all', 'all specialties', 'not available', 'specialization not available', 'speciality not available'};
+      if (doctorSpecialty.isEmpty || invalidSpecs.contains(specLower)) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('⚠️ Please select a speciality.'),
+            content: Text('Please select your specialization.'),
             backgroundColor: AppTheme.gsRed,
           ),
         );
@@ -2139,7 +2141,7 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           // Wipe any cached visits/requests/patients from prior sessions before onboarding new doctor
           await PatientProblemService().clearAllDataAndStorage();
           final exp = parsedExperienceYears ?? 0;
-          final effectiveSpec = _selectedSpecialty ?? 'General Medicine';
+          final effectiveSpec = (_selectedSpecialty ?? '').trim();
           final effectiveQual = _qualificationController.text.trim().isNotEmpty
               ? _qualificationController.text.trim()
               : MedicalSpecialtyModel.getDefaultQualificationForSpecialty(effectiveSpec);

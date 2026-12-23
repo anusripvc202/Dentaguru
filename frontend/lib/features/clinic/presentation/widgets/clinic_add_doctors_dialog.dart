@@ -503,190 +503,332 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
     });
   }
 
+  Widget _buildModeTab({
+    required Key key,
+    required IconData icon,
+    required String label,
+    required bool isSelected,
+    required VoidCallback? onTap,
+  }) {
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+        decoration: BoxDecoration(
+          color: isSelected ? AppTheme.gsNavy : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.max,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: isSelected ? Colors.white : AppTheme.textDark,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                softWrap: true,
+                maxLines: 2,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.2,
+                  color: isSelected ? Colors.white : AppTheme.textDark,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildResponsiveActionFooter({
+    required VoidCallback? onCancel,
+    Key? cancelKey,
+    required Widget primaryButton,
+    double stackBreakpoint = 340.0,
+    bool isKeyboardCompact = false,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Divider(height: 1, color: Color(0xFFE2E8F0)),
+        SizedBox(height: isKeyboardCompact ? 6 : 10),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final effectiveScale =
+                (MediaQuery.textScalerOf(context).scale(14.0) / 14.0)
+                    .clamp(1.0, 2.5);
+            final stackVertically =
+                constraints.maxWidth < stackBreakpoint * effectiveScale;
+
+            final cancelButton = TextButton(
+              key: cancelKey,
+              onPressed: onCancel,
+              style: TextButton.styleFrom(
+                minimumSize: Size(0, isKeyboardCompact ? 34 : 42),
+                tapTargetSize: isKeyboardCompact
+                    ? MaterialTapTargetSize.shrinkWrap
+                    : MaterialTapTargetSize.padded,
+                padding: EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: isKeyboardCompact ? 6 : 10,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              child: const Text(
+                'Cancel',
+                textAlign: TextAlign.center,
+                softWrap: true,
+              ),
+            );
+
+            if (stackVertically) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  primaryButton,
+                  SizedBox(height: isKeyboardCompact ? 4 : 8),
+                  cancelButton,
+                ],
+              );
+            }
+
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                cancelButton,
+                const SizedBox(width: 10),
+                Flexible(child: primaryButton),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 680, maxHeight: 740),
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Header
-            Row(
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final availHeight = (media.size.height -
+            media.padding.vertical -
+            media.viewInsets.bottom)
+        .clamp(280.0, double.infinity);
+    final isCompact = screenWidth < 480;
+    final isTightHeight = availHeight < 640;
+    final isKeyboardCompact = availHeight < 480;
+    final verticalInset = isKeyboardCompact ? 6.0 : (isTightHeight ? 10.0 : 18.0);
+    final maxDialogHeight =
+        (availHeight - (verticalInset * 2)).clamp(260.0, 760.0);
+
+    return SafeArea(
+      child: Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        insetPadding: EdgeInsets.symmetric(
+          horizontal: isCompact ? 10 : 16,
+          vertical: verticalInset,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 680,
+            maxHeight: maxDialogHeight,
+          ),
+          child: Padding(
+            padding: isKeyboardCompact
+                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 10)
+                : EdgeInsets.all(isCompact ? 14 : 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: AppTheme.gsNavy.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(
-                    _isRegisterNewMode ? Icons.person_add_rounded : Icons.person_add_alt_1_rounded,
-                    color: AppTheme.gsNavy,
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _isRegisterNewMode ? 'Register New Doctor' : 'Add Doctors to Clinic',
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: AppTheme.textDark,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                // Header
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: EdgeInsets.all(isCompact ? 8 : 10),
+                      decoration: BoxDecoration(
+                        color: AppTheme.gsNavy.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                      Text(
+                      child: Icon(
                         _isRegisterNewMode
-                            ? 'Create a new GS Health doctor account linked to ${widget.clinicName}'
-                            : 'Attach existing doctors or register a new doctor for ${widget.clinicName}',
-                        style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                            ? Icons.person_add_rounded
+                            : Icons.person_add_alt_1_rounded,
+                        color: AppTheme.gsNavy,
+                        size: isCompact ? 20 : 22,
                       ),
-                    ],
+                    ),
+                    SizedBox(width: isCompact ? 10 : 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _isRegisterNewMode
+                                ? 'Register New Doctor'
+                                : 'Add Doctors to Clinic',
+                            style: TextStyle(
+                              fontSize: isCompact ? 16 : 17,
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.textDark,
+                              height: 1.25,
+                            ),
+                            softWrap: true,
+                            maxLines: 2,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _isRegisterNewMode
+                                ? 'Create a new GS Health doctor account linked to ${widget.clinicName}'
+                                : 'Attach existing doctors or register a new doctor for ${widget.clinicName}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.textMuted,
+                              height: 1.3,
+                            ),
+                            softWrap: true,
+                            maxLines: 3,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: _isSubmitting
+                          ? null
+                          : () => Navigator.of(context).pop(false),
+                      tooltip: 'Close',
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                SizedBox(height: isKeyboardCompact ? 6 : (isCompact ? 10 : 14)),
+
+                // Two Clear Options Bar: Option 1 (Add Existing Doctor) | Option 2 (Register New Doctor)
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final effectiveScale =
+                          (MediaQuery.textScalerOf(context).scale(12.5) / 12.5)
+                              .clamp(1.0, 2.5);
+                      final stackTabs =
+                          constraints.maxWidth < 250.0 * effectiveScale;
+
+                      final existingTab = _buildModeTab(
+                        key: const Key('clinic_add_doctors_tab_existing'),
+                        icon: Icons.person_search_rounded,
+                        label: 'Add Existing Doctor',
+                        isSelected: !_isRegisterNewMode,
+                        onTap: _isSubmitting
+                            ? null
+                            : () {
+                                setState(() {
+                                  _isRegisterNewMode = false;
+                                  _errorMessage = null;
+                                });
+                              },
+                      );
+
+                      final registerTab = _buildModeTab(
+                        key: const Key('clinic_add_doctors_tab_register_new'),
+                        icon: Icons.person_add_alt_rounded,
+                        label: 'Register New Doctor',
+                        isSelected: _isRegisterNewMode,
+                        onTap: _isSubmitting
+                            ? null
+                            : () {
+                                setState(() {
+                                  _isRegisterNewMode = true;
+                                  _errorMessage = null;
+                                });
+                              },
+                      );
+
+                      if (stackTabs) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            existingTab,
+                            const SizedBox(height: 6),
+                            registerTab,
+                          ],
+                        );
+                      }
+
+                      return IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(child: existingTab),
+                            const SizedBox(width: 6),
+                            Expanded(child: registerTab),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 ),
-                IconButton(
-                  onPressed: _isSubmitting ? null : () => Navigator.of(context).pop(false),
-                  icon: const Icon(Icons.close_rounded),
+                SizedBox(height: isKeyboardCompact ? 6 : (isCompact ? 10 : 12)),
+
+                if (_errorMessage != null) ...[
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: AppTheme.gsRed.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                          color: AppTheme.gsRed.withValues(alpha: 0.3)),
+                    ),
+                    child: Text(
+                      _errorMessage!,
+                      style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.gsRed),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
+                Expanded(
+                  child: _isRegisterNewMode
+                      ? _buildRegisterNewDoctorView(
+                          isKeyboardCompact: isKeyboardCompact,
+                        )
+                      : _buildExistingDoctorsView(
+                          isCompact: isCompact,
+                          isKeyboardCompact: isKeyboardCompact,
+                        ),
                 ),
               ],
             ),
-            const SizedBox(height: 14),
-
-            // Two Clear Options Bar: Option 1 (Add Existing Doctor) | Option 2 (Register New Doctor)
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF1F5F9),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: InkWell(
-                      key: const Key('clinic_add_doctors_tab_existing'),
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: _isSubmitting
-                          ? null
-                          : () {
-                              setState(() {
-                                _isRegisterNewMode = false;
-                                _errorMessage = null;
-                              });
-                            },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
-                        decoration: BoxDecoration(
-                          color: !_isRegisterNewMode ? AppTheme.gsNavy : Colors.transparent,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.person_search_rounded,
-                              size: 16,
-                              color: !_isRegisterNewMode ? Colors.white : AppTheme.textDark,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                'Add Existing Doctor',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: !_isRegisterNewMode ? Colors.white : AppTheme.textDark,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: InkWell(
-                      key: const Key('clinic_add_doctors_tab_register_new'),
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: _isSubmitting
-                          ? null
-                          : () {
-                              setState(() {
-                                _isRegisterNewMode = true;
-                                _errorMessage = null;
-                              });
-                            },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
-                        decoration: BoxDecoration(
-                          color: _isRegisterNewMode ? AppTheme.gsNavy : Colors.transparent,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.person_add_alt_rounded,
-                              size: 16,
-                              color: _isRegisterNewMode ? Colors.white : AppTheme.textDark,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                'Register New Doctor',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: _isRegisterNewMode ? Colors.white : AppTheme.textDark,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            if (_errorMessage != null) ...[
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: AppTheme.gsRed.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppTheme.gsRed.withValues(alpha: 0.3)),
-                ),
-                child: Text(
-                  _errorMessage!,
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.gsRed),
-                ),
-              ),
-              const SizedBox(height: 10),
-            ],
-
-            Expanded(
-              child: _isRegisterNewMode ? _buildRegisterNewDoctorView() : _buildExistingDoctorsView(),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -695,324 +837,495 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
   // ===========================================================================
   // OPTION 1: ADD EXISTING REGISTERED DOCTOR
   // ===========================================================================
-  Widget _buildExistingDoctorsView() {
-    final filtered = _filteredDoctors;
-    final specialties = _availableSpecialties;
-    final effectiveSpecialty =
-        specialties.contains(_selectedSpecialtyFilter) ? _selectedSpecialtyFilter : 'All';
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 310),
-              child: TextField(
-                key: const Key('clinic_add_doctors_search_field'),
-                controller: _searchController,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  hintText: 'Search by Name, Mobile, ID, or Specialty...',
-                  hintStyle: const TextStyle(fontSize: 12.5),
-                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                  suffixIcon: _searchController.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.close_rounded, size: 16),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() {});
-                          },
-                        )
-                      : null,
-                  isDense: true,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ),
-            SizedBox(
-              width: 190,
-              child: DropdownButtonFormField<String>(
-                key: const Key('clinic_add_doctors_specialty_filter'),
-                initialValue: effectiveSpecialty,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  labelText: 'Specialization',
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                items: specialties
-                    .map((sp) => DropdownMenuItem(
-                          value: sp,
-                          child: Text(sp, overflow: TextOverflow.ellipsis),
-                        ))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setState(() => _selectedSpecialtyFilter = v);
+  Widget _buildExistingDoctorsFilters(
+    List<String> specialties,
+    String effectiveSpecialty,
+  ) {
+    final searchField = TextField(
+      key: const Key('clinic_add_doctors_search_field'),
+      controller: _searchController,
+      onChanged: (_) => setState(() {}),
+      decoration: InputDecoration(
+        hintText: 'Search by Name, Mobile, ID, or Specialty',
+        hintStyle: const TextStyle(fontSize: 12.5),
+        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        suffixIcon: _searchController.text.isNotEmpty
+            ? IconButton(
+                icon: const Icon(Icons.close_rounded, size: 16),
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() {});
                 },
+              )
+            : null,
+        isDense: true,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+
+    final specialtyDropdown = DropdownButtonFormField<String>(
+      key: const Key('clinic_add_doctors_specialty_filter'),
+      initialValue: effectiveSpecialty,
+      isExpanded: true,
+      decoration: InputDecoration(
+        labelText: 'Specialization',
+        isDense: true,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      items: specialties
+          .map((sp) => DropdownMenuItem(
+                value: sp,
+                child: Text(sp, overflow: TextOverflow.ellipsis),
+              ))
+          .toList(),
+      onChanged: (v) {
+        if (v != null) setState(() => _selectedSpecialtyFilter = v);
+      },
+    );
+
+    final registerNewBtn = OutlinedButton.icon(
+      key: const Key('clinic_register_new_doctor_btn'),
+      onPressed: () {
+        setState(() {
+          _isRegisterNewMode = true;
+          _errorMessage = null;
+        });
+      },
+      icon: const Icon(Icons.person_add_alt_rounded, size: 16),
+      label: const Text(
+        'Register New Doctor',
+        softWrap: true,
+        maxLines: 2,
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+      ),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppTheme.gsNavy,
+        side: const BorderSide(color: AppTheme.gsNavy),
+        minimumSize: const Size(0, 40),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 520) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              searchField,
+              const SizedBox(height: 6),
+              specialtyDropdown,
+              const SizedBox(height: 6),
+              registerNewBtn,
+            ],
+          );
+        }
+
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(flex: 3, child: searchField),
+            const SizedBox(width: 10),
+            Expanded(flex: 2, child: specialtyDropdown),
+            const SizedBox(width: 10),
+            registerNewBtn,
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildRegisteredCountBar(int count) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Text(
+            '$count registered doctor(s) found',
+            key: const Key('clinic_add_doctors_count_text'),
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.textMuted,
+            ),
+            softWrap: true,
+          ),
+        ),
+        if (_selectedDoctorIds.isNotEmpty) ...[
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            decoration: BoxDecoration(
+              color: AppTheme.gsNavy.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              '${_selectedDoctorIds.length} selected',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.gsNavy,
               ),
             ),
-            OutlinedButton.icon(
-              key: const Key('clinic_register_new_doctor_btn'),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildEmptyDoctorsState() {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.person_search_outlined,
+              size: 40,
+              color: AppTheme.textMuted.withValues(alpha: 0.6),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'No matching registered doctors found',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Doctor not registered yet? Register a new doctor account directly under this clinic.',
+              style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton.icon(
               onPressed: () {
                 setState(() {
                   _isRegisterNewMode = true;
                   _errorMessage = null;
                 });
               },
-              icon: const Icon(Icons.person_add_alt_rounded, size: 16),
-              label: const Text(
-                'Register New Doctor',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-              ),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppTheme.gsNavy,
-                side: const BorderSide(color: AppTheme.gsNavy),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-
-        Row(
-          children: [
-            Flexible(
-              child: Text(
-                '${filtered.length} registered doctor(s) found',
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.textMuted,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const Spacer(),
-            if (_selectedDoctorIds.isNotEmpty)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                decoration: BoxDecoration(
-                  color: AppTheme.gsNavy.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  '${_selectedDoctorIds.length} selected',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.gsNavy,
-                  ),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 10),
-
-        Expanded(
-          child: filtered.isEmpty
-              ? Center(
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.person_search_outlined,
-                          size: 40,
-                          color: AppTheme.textMuted.withValues(alpha: 0.6),
-                        ),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'No matching registered doctors found',
-                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'Doctor not registered yet? Register a new doctor account directly under this clinic.',
-                          style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 12),
-                        ElevatedButton.icon(
-                          onPressed: () {
-                            setState(() {
-                              _isRegisterNewMode = true;
-                              _errorMessage = null;
-                            });
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.gsNavy,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          icon: const Icon(Icons.person_add_alt_rounded, size: 16),
-                          label: const Text('Register New Doctor'),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              : ListView.separated(
-                  itemCount: filtered.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (context, idx) {
-                    final doc = filtered[idx];
-                    final alreadyAssoc = _isAlreadyAssociated(doc);
-                    final isSelected = _selectedDoctorIds.contains(doc.id);
-                    final hasBytes = doc.photoBytes != null && doc.photoBytes!.isNotEmpty;
-                    final hasUrl = (doc.profileImageUrl ?? '').trim().isNotEmpty;
-
-                    return InkWell(
-                      key: Key('clinic_add_doctor_item_${doc.id}'),
-                      onTap: alreadyAssoc
-                          ? null
-                          : () {
-                              setState(() {
-                                if (isSelected) {
-                                  _selectedDoctorIds.remove(doc.id);
-                                } else {
-                                  _selectedDoctorIds.add(doc.id);
-                                }
-                              });
-                            },
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: alreadyAssoc
-                              ? const Color(0xFFF8FAFC)
-                              : (isSelected ? AppTheme.gsNavy.withValues(alpha: 0.06) : Colors.white),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: isSelected ? AppTheme.gsNavy : const Color(0xFFE2E8F0),
-                            width: isSelected ? 1.5 : 1,
-                          ),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Checkbox(
-                              value: alreadyAssoc ? true : isSelected,
-                              onChanged: alreadyAssoc
-                                  ? null
-                                  : (val) {
-                                      setState(() {
-                                        if (val == true) {
-                                          _selectedDoctorIds.add(doc.id);
-                                        } else {
-                                          _selectedDoctorIds.remove(doc.id);
-                                        }
-                                      });
-                                    },
-                            ),
-                            CircleAvatar(
-                              radius: 20,
-                              backgroundColor: AppTheme.gsNavy.withValues(alpha: 0.1),
-                              backgroundImage: hasBytes
-                                  ? MemoryImage(doc.photoBytes!)
-                                  : (hasUrl ? NetworkImage(doc.profileImageUrl!) as ImageProvider : null),
-                              child: (!hasBytes && !hasUrl)
-                                  ? const Icon(Icons.person_rounded, color: AppTheme.gsNavy, size: 20)
-                                  : null,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    doc.displayFullName,
-                                    key: Key('clinic_add_doctor_name_${doc.id}'),
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 14,
-                                      height: 1.25,
-                                    ),
-                                    softWrap: true,
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 4,
-                                    crossAxisAlignment: WrapCrossAlignment.center,
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                                        decoration: BoxDecoration(
-                                          color: alreadyAssoc
-                                              ? const Color(0xFF059669).withValues(alpha: 0.12)
-                                              : const Color(0xFF64748B).withValues(alpha: 0.1),
-                                          borderRadius: BorderRadius.circular(10),
-                                        ),
-                                        child: Text(
-                                          alreadyAssoc ? 'Associated' : 'Available',
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700,
-                                            color: alreadyAssoc ? const Color(0xFF059669) : const Color(0xFF475569),
-                                          ),
-                                        ),
-                                      ),
-                                      Text(
-                                        doc.specialty,
-                                        style: const TextStyle(fontSize: 11.5, color: AppTheme.textMedium),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'ID: ${doc.id}${doc.phone.trim().isNotEmpty ? ' • Mobile: ${doc.phone}' : ''}',
-                                    style: const TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
-                                    softWrap: true,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          alignment: WrapAlignment.end,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            TextButton(
-              onPressed: _isSubmitting ? null : () => Navigator.of(context).pop(false),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton.icon(
-              key: const Key('clinic_add_doctors_confirm_btn'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.gsNavy,
                 foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
               ),
-              onPressed: (_selectedDoctorIds.isEmpty || _isSubmitting) ? null : _submitAssociation,
-              icon: _isSubmitting
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Icon(Icons.check_rounded, size: 18),
-              label: Text(
-                _selectedDoctorIds.isEmpty
-                    ? 'Add Selected Doctors'
-                    : 'Add ${_selectedDoctorIds.length} Doctor${_selectedDoctorIds.length > 1 ? 's' : ''}',
+              icon: const Icon(Icons.person_add_alt_rounded, size: 16),
+              label: const Text('Register New Doctor'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExistingDoctorCard(DoctorModel doc, {required bool isCompact}) {
+    final alreadyAssoc = _isAlreadyAssociated(doc);
+    final isSelected = _selectedDoctorIds.contains(doc.id);
+    final hasBytes = doc.photoBytes != null && doc.photoBytes!.isNotEmpty;
+    final hasUrl = (doc.profileImageUrl ?? '').trim().isNotEmpty;
+
+    return InkWell(
+      key: Key('clinic_add_doctor_item_${doc.id}'),
+      onTap: alreadyAssoc
+          ? null
+          : () {
+              setState(() {
+                if (isSelected) {
+                  _selectedDoctorIds.remove(doc.id);
+                } else {
+                  _selectedDoctorIds.add(doc.id);
+                }
+              });
+            },
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: EdgeInsets.all(isCompact ? 10 : 12),
+        decoration: BoxDecoration(
+          color: alreadyAssoc
+              ? const Color(0xFFF8FAFC)
+              : (isSelected
+                  ? AppTheme.gsNavy.withValues(alpha: 0.06)
+                  : Colors.white),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isSelected ? AppTheme.gsNavy : const Color(0xFFE2E8F0),
+            width: isSelected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Checkbox(
+              value: alreadyAssoc ? true : isSelected,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onChanged: alreadyAssoc
+                  ? null
+                  : (val) {
+                      setState(() {
+                        if (val == true) {
+                          _selectedDoctorIds.add(doc.id);
+                        } else {
+                          _selectedDoctorIds.remove(doc.id);
+                        }
+                      });
+                    },
+            ),
+            const SizedBox(width: 6),
+            CircleAvatar(
+              radius: isCompact ? 18 : 20,
+              backgroundColor: AppTheme.gsNavy.withValues(alpha: 0.1),
+              backgroundImage: hasBytes
+                  ? MemoryImage(doc.photoBytes!)
+                  : (hasUrl
+                      ? NetworkImage(doc.profileImageUrl!) as ImageProvider
+                      : null),
+              child: (!hasBytes && !hasUrl)
+                  ? const Icon(Icons.person_rounded,
+                      color: AppTheme.gsNavy, size: 20)
+                  : null,
+            ),
+            SizedBox(width: isCompact ? 8 : 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    doc.displayFullName,
+                    key: Key('clinic_add_doctor_name_${doc.id}'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                      height: 1.25,
+                    ),
+                    softWrap: true,
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 2.5),
+                        decoration: BoxDecoration(
+                          color: alreadyAssoc
+                              ? const Color(0xFF059669).withValues(alpha: 0.12)
+                              : const Color(0xFF64748B).withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          alreadyAssoc ? 'Associated' : 'Available',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: alreadyAssoc
+                                ? const Color(0xFF059669)
+                                : const Color(0xFF475569),
+                          ),
+                        ),
+                      ),
+                      if (doc.specialty.trim().isNotEmpty)
+                        Text(
+                          doc.specialty,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppTheme.textMedium,
+                          ),
+                          softWrap: true,
+                        ),
+                    ],
+                  ),
+                  if (doc.phone.trim().isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 1.5),
+                          child: Icon(
+                            Icons.phone_outlined,
+                            size: 13,
+                            color: AppTheme.textMuted,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            'Mobile: ${doc.phone}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppTheme.textMuted,
+                              height: 1.3,
+                            ),
+                            softWrap: true,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 2),
+                  Text(
+                    'ID: ${doc.id}',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppTheme.textMuted,
+                      height: 1.3,
+                    ),
+                    softWrap: true,
+                  ),
+                ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExistingDoctorsView({
+    required bool isCompact,
+    bool isKeyboardCompact = false,
+  }) {
+    final filtered = _filteredDoctors;
+    final specialties = _availableSpecialties;
+    final effectiveSpecialty = specialties.contains(_selectedSpecialtyFilter)
+        ? _selectedSpecialtyFilter
+        : 'All';
+
+    final primaryButton = ElevatedButton.icon(
+      key: const Key('clinic_add_doctors_confirm_btn'),
+      style: ElevatedButton.styleFrom(
+        backgroundColor: AppTheme.gsNavy,
+        foregroundColor: Colors.white,
+        minimumSize: Size(0, isKeyboardCompact ? 38 : 44),
+        tapTargetSize: isKeyboardCompact
+            ? MaterialTapTargetSize.shrinkWrap
+            : MaterialTapTargetSize.padded,
+        padding: EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: isKeyboardCompact ? 8 : 10,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      onPressed: (_selectedDoctorIds.isEmpty || _isSubmitting)
+          ? null
+          : _submitAssociation,
+      icon: _isSubmitting
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                  strokeWidth: 2, color: Colors.white),
+            )
+          : const Icon(Icons.check_rounded, size: 18),
+      label: Text(
+        _selectedDoctorIds.isEmpty
+            ? 'Add Selected Doctors'
+            : 'Add ${_selectedDoctorIds.length} Doctor${_selectedDoctorIds.length > 1 ? 's' : ''}',
+        textAlign: TextAlign.center,
+        softWrap: true,
+        maxLines: 2,
+      ),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, bodyConstraints) {
+              // On very short viewports (e.g., keyboard open, landscape mobile,
+              // or large accessibility font scale), let filters and doctor cards
+              // scroll together above the fixed footer so multiple cards stay
+              // reachable with zero overflow.
+              final effectiveScale =
+                  (MediaQuery.textScalerOf(context).scale(14.0) / 14.0)
+                      .clamp(1.0, 2.5);
+              final useUnifiedScroll =
+                  bodyConstraints.maxHeight < 320.0 * effectiveScale;
+
+              if (useUnifiedScroll) {
+                return CustomScrollView(
+                  key: const Key('clinic_add_doctors_list_scroll'),
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildExistingDoctorsFilters(
+                              specialties, effectiveSpecialty),
+                          const SizedBox(height: 8),
+                          _buildRegisteredCountBar(filtered.length),
+                          const SizedBox(height: 8),
+                        ],
+                      ),
+                    ),
+                    if (filtered.isEmpty)
+                      SliverToBoxAdapter(child: _buildEmptyDoctorsState())
+                    else
+                      SliverPadding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        sliver: SliverList.separated(
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 8),
+                          itemBuilder: (context, idx) =>
+                              _buildExistingDoctorCard(
+                            filtered[idx],
+                            isCompact: isCompact,
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              }
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildExistingDoctorsFilters(specialties, effectiveSpecialty),
+                  const SizedBox(height: 8),
+                  _buildRegisteredCountBar(filtered.length),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? _buildEmptyDoctorsState()
+                        : ListView.separated(
+                            key: const Key('clinic_add_doctors_list_scroll'),
+                            padding: const EdgeInsets.only(bottom: 12),
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(height: 8),
+                            itemBuilder: (context, idx) =>
+                                _buildExistingDoctorCard(
+                              filtered[idx],
+                              isCompact: isCompact,
+                            ),
+                          ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        _buildResponsiveActionFooter(
+          onCancel:
+              _isSubmitting ? null : () => Navigator.of(context).pop(false),
+          cancelKey: const Key('clinic_add_doctors_cancel_btn'),
+          primaryButton: primaryButton,
+          stackBreakpoint: 340.0,
+          isKeyboardCompact: isKeyboardCompact,
         ),
       ],
     );
@@ -1021,7 +1334,7 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
   // ===========================================================================
   // OPTION 2: REGISTER NEW DOCTOR DIRECTLY UNDER THIS CLINIC
   // ===========================================================================
-  Widget _buildRegisterNewDoctorView() {
+  Widget _buildRegisterNewDoctorView({bool isKeyboardCompact = false}) {
     final localDup = _findLocalExistingDoctorByPhone(_docPhoneController.text);
     final Map<String, dynamic>? duplicateInfo = _backendDuplicateDoctor ??
         (localDup != null
@@ -1074,14 +1387,12 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
                                   fontWeight: FontWeight.w800,
                                   color: AppTheme.gsNavy,
                                 ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                                softWrap: true,
                               ),
                               Text(
                                 'Clinic ID: ${widget.clinicId} • Doctor will be linked automatically upon registration',
                                 style: const TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                                softWrap: true,
                               ),
                             ],
                           ),
@@ -1100,62 +1411,98 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: const Color(0xFFE2E8F0)),
                     ),
-                    child: Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 26,
-                          backgroundColor: AppTheme.gsNavy.withValues(alpha: 0.1),
-                          backgroundImage: _pickedPhotoBytes != null ? MemoryImage(_pickedPhotoBytes!) : null,
-                          child: _pickedPhotoBytes == null
-                              ? const Icon(Icons.add_a_photo_outlined, color: AppTheme.gsNavy, size: 22)
-                              : null,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
+                    child: LayoutBuilder(
+                      builder: (context, photoBox) {
+                        final photoInfoRow = Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 24,
+                              backgroundColor: AppTheme.gsNavy.withValues(alpha: 0.1),
+                              backgroundImage: _pickedPhotoBytes != null
+                                  ? MemoryImage(_pickedPhotoBytes!)
+                                  : null,
+                              child: _pickedPhotoBytes == null
+                                  ? const Icon(Icons.add_a_photo_outlined,
+                                      color: AppTheme.gsNavy, size: 22)
+                                  : null,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _pickedPhotoBytes != null
+                                        ? (_pickedPhotoName ?? 'Profile photo selected')
+                                        : 'Doctor Profile Photo (Optional)',
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w700, fontSize: 13),
+                                    softWrap: true,
+                                    maxLines: 2,
+                                  ),
+                                  const Text(
+                                    'JPG, PNG or WEBP up to 5 MB',
+                                    style: TextStyle(
+                                        fontSize: 11.5, color: AppTheme.textMuted),
+                                  ),
+                                  if (_photoErrorText != null)
+                                    Text(
+                                      _photoErrorText!,
+                                      style: const TextStyle(
+                                          fontSize: 11.5, color: AppTheme.gsRed),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+
+                        final photoActions = Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            OutlinedButton.icon(
+                              key: const Key('clinic_reg_doc_pick_photo_btn'),
+                              onPressed: _isSubmitting ? null : _pickDoctorPhoto,
+                              icon: const Icon(Icons.photo_library_outlined, size: 15),
+                              label: Text(_pickedPhotoBytes != null ? 'Change' : 'Upload'),
+                            ),
+                            if (_pickedPhotoBytes != null)
+                              IconButton(
+                                key: const Key('clinic_reg_doc_remove_photo_btn'),
+                                tooltip: 'Remove Photo',
+                                onPressed: _isSubmitting
+                                    ? null
+                                    : () => setState(() {
+                                          _pickedPhotoBytes = null;
+                                          _pickedPhotoName = null;
+                                        }),
+                                icon: const Icon(Icons.delete_outline_rounded,
+                                    color: AppTheme.gsRed, size: 18),
+                              ),
+                          ],
+                        );
+
+                        if (photoBox.maxWidth < 360) {
+                          return Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                _pickedPhotoBytes != null
-                                    ? (_pickedPhotoName ?? 'Profile photo selected')
-                                    : 'Doctor Profile Photo (Optional)',
-                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const Text(
-                                'JPG, PNG or WEBP up to 5 MB',
-                                style: TextStyle(fontSize: 11.5, color: AppTheme.textMuted),
-                              ),
-                              if (_photoErrorText != null)
-                                Text(
-                                  _photoErrorText!,
-                                  style: const TextStyle(fontSize: 11.5, color: AppTheme.gsRed),
-                                ),
+                              photoInfoRow,
+                              const SizedBox(height: 10),
+                              photoActions,
                             ],
-                          ),
-                        ),
-                        OutlinedButton.icon(
-                          key: const Key('clinic_reg_doc_pick_photo_btn'),
-                          onPressed: _isSubmitting ? null : _pickDoctorPhoto,
-                          icon: const Icon(Icons.photo_library_outlined, size: 15),
-                          label: Text(_pickedPhotoBytes != null ? 'Change' : 'Upload'),
-                        ),
-                        if (_pickedPhotoBytes != null) ...[
-                          const SizedBox(width: 6),
-                          IconButton(
-                            key: const Key('clinic_reg_doc_remove_photo_btn'),
-                            tooltip: 'Remove Photo',
-                            onPressed: _isSubmitting
-                                ? null
-                                : () => setState(() {
-                                      _pickedPhotoBytes = null;
-                                      _pickedPhotoName = null;
-                                    }),
-                            icon: const Icon(Icons.delete_outline_rounded, color: AppTheme.gsRed, size: 18),
-                          ),
-                        ],
-                      ],
+                          );
+                        }
+
+                        return Row(
+                          children: [
+                            Expanded(child: photoInfoRow),
+                            const SizedBox(width: 8),
+                            photoActions,
+                          ],
+                        );
+                      },
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -1672,35 +2019,41 @@ class _ClinicAddDoctorsDialogState extends State<ClinicAddDoctorsDialog> {
             ),
           ),
         ),
-        const SizedBox(height: 12),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(
-              key: const Key('clinic_reg_doc_cancel_btn'),
-              onPressed: _isSubmitting ? null : () => Navigator.of(context).pop(false),
-              child: const Text('Cancel'),
-            ),
-            const SizedBox(width: 10),
-            ElevatedButton.icon(
-              key: const Key('clinic_reg_doc_submit_btn'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.gsNavy,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        _buildResponsiveActionFooter(
+          onCancel: _isSubmitting ? null : () => Navigator.of(context).pop(false),
+          cancelKey: const Key('clinic_reg_doc_cancel_btn'),
+          stackBreakpoint: 380.0,
+          isKeyboardCompact: isKeyboardCompact,
+          primaryButton: ElevatedButton.icon(
+            key: const Key('clinic_reg_doc_submit_btn'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.gsNavy,
+              foregroundColor: Colors.white,
+              minimumSize: Size(0, isKeyboardCompact ? 38 : 44),
+              tapTargetSize: isKeyboardCompact
+                  ? MaterialTapTargetSize.shrinkWrap
+                  : MaterialTapTargetSize.padded,
+              padding: EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: isKeyboardCompact ? 8 : 10,
               ),
-              onPressed: _isSubmitting ? null : _submitNewDoctorRegistration,
-              icon: _isSubmitting
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Icon(Icons.person_add_alt_1_rounded, size: 18),
-              label: const Text('Register & Associate Doctor'),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
-          ],
+            onPressed: _isSubmitting ? null : _submitNewDoctorRegistration,
+            icon: _isSubmitting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.person_add_alt_1_rounded, size: 18),
+            label: const Text(
+              'Register & Associate Doctor',
+              textAlign: TextAlign.center,
+              softWrap: true,
+              maxLines: 2,
+            ),
+          ),
         ),
       ],
     );

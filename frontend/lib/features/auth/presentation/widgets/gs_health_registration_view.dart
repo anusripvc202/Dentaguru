@@ -766,36 +766,47 @@ class GsHealthRegistrationView extends StatelessWidget {
           initialValue: effectiveSpecialty,
           validator: (_) =>
               (effectiveSpecialty == null || effectiveSpecialty.isEmpty)
-                  ? 'Please select a speciality'
+                  ? 'Please select your specialization.'
                   : null,
           builder: (field) {
+            final showError = field.hasError &&
+                field.errorText != null &&
+                (effectiveSpecialty == null || effectiveSpecialty.isEmpty);
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SingleChildScrollView(
-                  key: const Key('reg_specialty_scroll'),
-                  scrollDirection: Axis.horizontal,
-                  physics: const BouncingScrollPhysics(),
-                  child: Row(
-                    children: [
-                      for (int i = 0; i < sortedSpecialtyOptions.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 8),
-                        _buildSelectableChip(
-                          key: Key('reg_specialty_chip_${sortedSpecialtyOptions[i]}'),
-                          label: gsSpecialtyDisplayLabel(sortedSpecialtyOptions[i]),
-                          selected: sortedSpecialtyOptions[i] == effectiveSpecialty,
-                          onTap: () {
-                            onSpecialtyChanged(sortedSpecialtyOptions[i]);
-                            field.didChange(sortedSpecialtyOptions[i]);
-                          },
-                        ),
+                Container(
+                  padding: showError ? const EdgeInsets.all(6) : EdgeInsets.zero,
+                  decoration: showError
+                      ? BoxDecoration(
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppTheme.gsRed, width: 1.5),
+                          color: AppTheme.gsRed.withValues(alpha: 0.04),
+                        )
+                      : null,
+                  child: SingleChildScrollView(
+                    key: const Key('reg_specialty_scroll'),
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    child: Row(
+                      children: [
+                        for (int i = 0; i < sortedSpecialtyOptions.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          _buildSelectableChip(
+                            key: Key('reg_specialty_chip_${sortedSpecialtyOptions[i]}'),
+                            label: gsSpecialtyDisplayLabel(sortedSpecialtyOptions[i]),
+                            selected: sortedSpecialtyOptions[i] == effectiveSpecialty,
+                            onTap: () {
+                              onSpecialtyChanged(sortedSpecialtyOptions[i]);
+                              field.didChange(sortedSpecialtyOptions[i]);
+                            },
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
-                if (field.hasError &&
-                    field.errorText != null &&
-                    (effectiveSpecialty == null || effectiveSpecialty.isEmpty)) ...[
+                if (showError) ...[
                   const SizedBox(height: 8),
                   Text(
                     field.errorText!,

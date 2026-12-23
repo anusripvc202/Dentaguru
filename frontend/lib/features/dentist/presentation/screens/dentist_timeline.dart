@@ -92,6 +92,7 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   final Set<String> _acceptingRequestIds = {};
   final Set<String> _completingAppointmentIds = {};
   final Set<String> _deletingAppointmentIds = {};
+  final Set<String> _updatingReferralStatusIds = {};
   final TextEditingController _referralSearchCtrl = TextEditingController();
   String _referralSearchQuery = '';
   String _referralStatusFilter = 'All';
@@ -7371,75 +7372,125 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
           if (normalizedStatus == 'accepted' ||
               normalizedStatus == 'contacted') ...[
             const SizedBox(height: 10),
-            Row(
-              children: [
-                if (normalizedStatus == 'accepted')
-                  Expanded(
-                    child: OutlinedButton(
+            Builder(
+              builder: (buttonCtx) {
+                final isUpdating = _updatingReferralStatusIds.contains(ref.id);
+                final effectiveScale =
+                    (MediaQuery.textScalerOf(buttonCtx).scale(14.0) / 14.0)
+                        .clamp(1.0, 2.5);
+
+                Widget buildMarkContactedButton() => OutlinedButton(
                       key: Key(
                           '${keyPrefix}_mark_contacted_referral_btn_${ref.id}'),
-                      onPressed: () async {
-                        final ok =
-                            await _patientService.updatePatientReferralStatus(
-                          ref.id,
-                          status: 'Contacted',
-                        );
-                        if (!mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              ok
-                                  ? 'Referral marked Contacted.'
-                                  : 'Could not update referral status.',
-                            ),
-                            backgroundColor:
-                                ok ? const Color(0xFF012A58) : AppTheme.gsRed,
-                          ),
-                        );
-                      },
-                      child: const Text('Mark Contacted',
-                          overflow: TextOverflow.ellipsis),
-                    ),
-                  ),
-                if (normalizedStatus == 'accepted') const SizedBox(width: 10),
-                Expanded(
-                  child: ElevatedButton(
-                    key: Key(
-                        '${keyPrefix}_mark_completed_referral_btn_${ref.id}'),
-                    onPressed: () async {
-                      final ok =
-                          await _patientService.updatePatientReferralStatus(
-                        ref.id,
-                        status: 'Completed',
+                      onPressed: isUpdating
+                          ? null
+                          : () => _updateDoctorReferralStatus(
+                                ref,
+                                status: 'Contacted',
+                              ),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 10),
+                      ),
+                      child: const Text(
+                        'Mark Contacted',
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        maxLines: 2,
+                      ),
+                    );
+
+                Widget buildMarkCompletedButton() => ElevatedButton(
+                      key: Key(
+                          '${keyPrefix}_mark_completed_referral_btn_${ref.id}'),
+                      onPressed: isUpdating
+                          ? null
+                          : () => _updateDoctorReferralStatus(
+                                ref,
+                                status: 'Completed',
+                              ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF012A58),
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 10),
+                      ),
+                      child: const Text(
+                        'Mark Completed',
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        maxLines: 2,
+                      ),
+                    );
+
+                if (normalizedStatus != 'accepted') {
+                  return SizedBox(
+                    width: double.infinity,
+                    child: buildMarkCompletedButton(),
+                  );
+                }
+
+                return LayoutBuilder(
+                  builder: (context, constraints) {
+                    final stackVertically =
+                        constraints.maxWidth < 330.0 * effectiveScale;
+                    if (stackVertically) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          buildMarkContactedButton(),
+                          const SizedBox(height: 8),
+                          buildMarkCompletedButton(),
+                        ],
                       );
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            ok
-                                ? 'Referral marked Completed.'
-                                : 'Could not update referral status.',
-                          ),
-                          backgroundColor:
-                              ok ? const Color(0xFF012A58) : AppTheme.gsRed,
-                        ),
-                      );
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF012A58),
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                    ),
-                    child: const Text('Mark Completed',
-                        overflow: TextOverflow.ellipsis),
-                  ),
-                ),
-              ],
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: buildMarkContactedButton()),
+                        const SizedBox(width: 10),
+                        Expanded(child: buildMarkCompletedButton()),
+                      ],
+                    );
+                  },
+                );
+              },
             ),
           ],
         ],
       ),
     );
+  }
+
+  Future<void> _updateDoctorReferralStatus(
+    PatientReferral ref, {
+    required String status,
+  }) async {
+    if (_updatingReferralStatusIds.contains(ref.id)) return;
+    setState(() => _updatingReferralStatusIds.add(ref.id));
+    try {
+      final ok = await _patientService.updatePatientReferralStatus(
+        ref.id,
+        status: status,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'Referral marked $status.'
+                : 'Could not update referral status.',
+          ),
+          backgroundColor: ok ? const Color(0xFF012A58) : AppTheme.gsRed,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _updatingReferralStatusIds.remove(ref.id));
+      }
+    }
   }
 
   Future<void> _confirmDeleteDoctorReferral(PatientReferral ref) async {

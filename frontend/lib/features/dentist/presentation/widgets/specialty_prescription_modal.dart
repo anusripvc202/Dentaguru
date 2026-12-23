@@ -567,15 +567,16 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
   @override
   Widget build(BuildContext context) {
     final schema = _profile.prescriptionSchema;
-    return Dialog(
-      key: const Key('specialty_prescription_modal'),
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 560),
-        padding: const EdgeInsets.all(20),
-        child: SingleChildScrollView(
+    return SafeArea(
+      child: Dialog(
+        key: const Key('specialty_prescription_modal'),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 560),
+          padding: const EdgeInsets.all(20),
+          child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -962,10 +963,14 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
                 ),
               ],
 
-              // Action Buttons: Preview PDF + Approve & Issue
-              Row(
-                children: [
-                  OutlinedButton.icon(
+              // Action Buttons: Responsive Preview PDF + Approve & Issue
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final textScale = MediaQuery.textScalerOf(context).scale(12.5) / 12.5;
+                  final effectiveScale = textScale > 1.0 ? textScale : 1.0;
+                  final stackVertically = constraints.maxWidth < (330.0 * effectiveScale);
+
+                  final pdfButton = OutlinedButton.icon(
                     key: const Key('rx_preview_pdf_btn'),
                     onPressed: _isSaving
                         ? null
@@ -986,44 +991,72 @@ class _SpecialtyPrescriptionModalState extends State<SpecialtyPrescriptionModal>
                             );
                           },
                     icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                    label: const Text('PDF', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+                    label: const Text(
+                      'PDF',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                      softWrap: false,
+                    ),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppTheme.gsNavy,
                       side: const BorderSide(color: AppTheme.gsNavy),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      key: const Key('rx_submit_button'),
-                      onPressed: _isSaving ? null : _submitPrescription,
-                      icon: _isSaving
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                            )
-                          : const Icon(Icons.check_circle_rounded, size: 18),
-                      label: Text(
-                        _isSaving ? 'Issuing...' : 'Approve & Issue E-Prescription',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.gsNavy,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
+                  );
+
+                  final approveButton = ElevatedButton.icon(
+                    key: const Key('rx_submit_button'),
+                    onPressed: _isSaving ? null : _submitPrescription,
+                    icon: _isSaving
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                          )
+                        : const Icon(Icons.check_circle_rounded, size: 18),
+                    label: Text(
+                      _isSaving ? 'Issuing...' : 'Approve & Issue E-Prescription',
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                      softWrap: true,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
                     ),
-                  ),
-                ],
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.gsNavy,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  );
+
+                  if (stackVertically) {
+                    return Column(
+                      key: const Key('rx_action_buttons_stacked'),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        approveButton,
+                        const SizedBox(height: 10),
+                        pdfButton,
+                      ],
+                    );
+                  }
+
+                  return Row(
+                    key: const Key('rx_action_buttons_row'),
+                    children: [
+                      pdfButton,
+                      const SizedBox(width: 10),
+                      Expanded(child: approveButton),
+                    ],
+                  );
+                },
               ),
             ],
           ),
         ),
+      ),
       ),
     );
   }

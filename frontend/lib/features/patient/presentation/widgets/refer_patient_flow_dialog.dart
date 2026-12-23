@@ -53,7 +53,8 @@ class ReferPatientFlowDialog extends StatefulWidget {
 
 class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
   final PatientProblemService _patientService = PatientProblemService();
-  int _currentStep = 1; // 1: Select (Patient/Doctor), 2: Next Step, 3: Confirm, 4: Success
+  int _currentStep =
+      1; // 1: Select (Patient/Doctor), 2: Next Step, 3: Confirm, 4: Success
 
   // Dentist Mode specific state
   List<PatientProfile> _associatedPatients = [];
@@ -79,7 +80,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
   final _complaintController = TextEditingController();
 
   String _gender = 'Female';
-  String _requiredSpecialist = 'Orthodontics';
+  String _requiredSpecialist = '';
   bool _isCheckingMobile = false;
   bool _isMobileRegistered = false;
   String? _matchedPatientName;
@@ -146,13 +147,19 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
       _isManualPatientEntry = false;
       _nameController.text = patient.name;
       final cleanPhone = patient.phone.replaceAll(RegExp(r'[^0-9]'), '');
-      _mobileController.text = cleanPhone.length >= 10 ? cleanPhone.substring(cleanPhone.length - 10) : cleanPhone;
+      _mobileController.text = cleanPhone.length >= 10
+          ? cleanPhone.substring(cleanPhone.length - 10)
+          : cleanPhone;
       _ageController.text = patient.age.isNotEmpty ? patient.age : '28';
-      _gender = _genderOptions.contains(patient.gender) ? patient.gender : 'Female';
-      _cityController.text = patient.city.isNotEmpty ? patient.city : 'Hyderabad';
+      _gender =
+          _genderOptions.contains(patient.gender) ? patient.gender : 'Female';
+      _cityController.text =
+          patient.city.isNotEmpty ? patient.city : 'Hyderabad';
       _pincodeController.text = patient.pincode;
-      _locationController.text = patient.address.isNotEmpty ? patient.address : patient.city;
-      if (patient.emergencyContact.isNotEmpty && patient.emergencyContact.length > 3) {
+      _locationController.text =
+          patient.address.isNotEmpty ? patient.address : patient.city;
+      if (patient.emergencyContact.isNotEmpty &&
+          patient.emergencyContact.length > 3) {
         _complaintController.text = patient.emergencyContact;
         if (_specialtyOptions.contains(patient.emergencyContact)) {
           _requiredSpecialist = patient.emergencyContact;
@@ -219,10 +226,13 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             : null)
         : null;
 
-    if (widget.isDentistMode && _selectedPatient == null && !_isManualPatientEntry) {
+    if (widget.isDentistMode &&
+        _selectedPatient == null &&
+        !_isManualPatientEntry) {
       setState(() {
         _isSubmitting = false;
-        _submissionErrorMessage = 'Please select a patient or choose "Add New Patient" to enter details.';
+        _submissionErrorMessage =
+            'Please select a patient or choose "Add New Patient" to enter details.';
       });
       return;
     }
@@ -231,7 +241,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
       if (_nameController.text.trim().length < 2 || cleanDigits.length != 10) {
         setState(() {
           _isSubmitting = false;
-          _submissionErrorMessage = 'Please enter a valid patient name and 10-digit mobile number.';
+          _submissionErrorMessage =
+              'Please enter a valid patient name and 10-digit mobile number.';
         });
         return;
       }
@@ -248,9 +259,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
       referredPatientLocation: _locationController.text.trim().isNotEmpty
           ? _locationController.text.trim()
           : _cityController.text.trim(),
-      requiredSpecialist: (_selectedDoctor != null && _selectedDoctor!.specialty.isNotEmpty)
-          ? _selectedDoctor!.specialty
-          : _requiredSpecialist,
+      requiredSpecialist: _selectedDoctor != null
+          ? _selectedDoctor!.specialty.trim()
+          : _requiredSpecialist.trim(),
       clinicalComplaint: _complaintController.text.trim().isNotEmpty
           ? _complaintController.text.trim()
           : 'Specialist consultation and medical evaluation',
@@ -276,13 +287,15 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
       }
       setState(() {
         _isSubmitting = false;
-        _createdReferral = ref ?? _patientService.myCreatedPatientReferrals.firstOrNull;
+        _createdReferral =
+            ref ?? _patientService.myCreatedPatientReferrals.firstOrNull;
         _currentStep = 4;
       });
     } else {
       setState(() {
         _isSubmitting = false;
-        _submissionErrorMessage = res['message'] ?? 'Failed to submit referral. Please try again.';
+        _submissionErrorMessage =
+            res['message'] ?? 'Failed to submit referral. Please try again.';
       });
     }
   }
@@ -308,7 +321,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
 
     final mq = MediaQuery.of(context);
     final kbBottom = mq.viewInsets.bottom;
-    final availHeight = (mq.size.height - kbBottom).clamp(320.0, mq.size.height * 0.92);
+    final availHeight =
+        (mq.size.height - kbBottom).clamp(320.0, mq.size.height * 0.92);
     return Container(
       margin: EdgeInsets.only(bottom: kbBottom),
       height: availHeight,
@@ -329,77 +343,81 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           children: [
             // Header Handle
             Container(
-            margin: const EdgeInsets.only(top: 12, bottom: 8),
-            width: 48,
-            height: 5,
-            decoration: BoxDecoration(
-              color: isDark ? Colors.white24 : Colors.black12,
-              borderRadius: BorderRadius.circular(10),
+              margin: const EdgeInsets.only(top: 12, bottom: 8),
+              width: 48,
+              height: 5,
+              decoration: BoxDecoration(
+                color: isDark ? Colors.white24 : Colors.black12,
+                borderRadius: BorderRadius.circular(10),
+              ),
             ),
-          ),
 
-          // Header Row
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: primaryColor.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
+            // Header Row
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: primaryColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.person_add_alt_1_rounded,
+                        color: primaryColor, size: 22),
                   ),
-                  child: const Icon(Icons.person_add_alt_1_rounded, color: primaryColor, size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.isDentistMode ? 'Doctor Referral Portal' : 'Refer a Patient',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.isDentistMode
+                              ? 'Doctor Referral Portal'
+                              : 'Refer a Patient',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color:
+                                isDark ? Colors.white : const Color(0xFF0F172A),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        widget.isDentistMode
-                            ? 'Refer your patient to a verified medical specialist'
-                            : 'Connect a patient with a specialized doctor',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isDark ? Colors.white60 : Colors.black54,
+                        Text(
+                          widget.isDentistMode
+                              ? 'Refer your patient to a verified medical specialist'
+                              : 'Connect a patient with a specialized doctor',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: isDark ? Colors.white60 : Colors.black54,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close_rounded),
-                  color: isDark ? Colors.white70 : Colors.black54,
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ],
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    color: isDark ? Colors.white70 : Colors.black54,
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
             ),
-          ),
 
-          // Stepper Progress Indicator
-          _buildStepProgressIndicator(isDark, primaryColor),
+            // Stepper Progress Indicator
+            _buildStepProgressIndicator(isDark, primaryColor),
 
-          const Divider(height: 1, thickness: 1),
+            const Divider(height: 1, thickness: 1),
 
-          // Main Step Body
-          Expanded(
-            child: _buildCurrentStepContent(isDark, primaryColor),
-          ),
-        ],
-      ),
+            // Main Step Body
+            Expanded(
+              child: _buildCurrentStepContent(isDark, primaryColor),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -430,17 +448,24 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                           shape: BoxShape.circle,
                           color: isCompleted
                               ? const Color(0xFF012A58)
-                              : (isCurrent ? primaryColor : (isDark ? Colors.white12 : Colors.black12)),
+                              : (isCurrent
+                                  ? primaryColor
+                                  : (isDark ? Colors.white12 : Colors.black12)),
                         ),
                         child: Center(
                           child: isCompleted
-                              ? const Icon(Icons.check_rounded, size: 14, color: Colors.white)
+                              ? const Icon(Icons.check_rounded,
+                                  size: 14, color: Colors.white)
                               : Text(
                                   '$stepNum',
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.bold,
-                                    color: (isCompleted || isCurrent) ? Colors.white : (isDark ? Colors.white54 : Colors.black54),
+                                    color: (isCompleted || isCurrent)
+                                        ? Colors.white
+                                        : (isDark
+                                            ? Colors.white54
+                                            : Colors.black54),
                                   ),
                                 ),
                         ),
@@ -451,9 +476,12 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                           steps[index],
                           style: TextStyle(
                             fontSize: 11,
-                            fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
+                            fontWeight:
+                                isCurrent ? FontWeight.bold : FontWeight.normal,
                             color: isCurrent
-                                ? (isDark ? Colors.white : const Color(0xFF0F172A))
+                                ? (isDark
+                                    ? Colors.white
+                                    : const Color(0xFF0F172A))
                                 : (isDark ? Colors.white38 : Colors.black45),
                           ),
                           maxLines: 1,
@@ -467,7 +495,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   Container(
                     width: 16,
                     height: 2,
-                    color: isCompleted ? const Color(0xFF012A58) : (isDark ? Colors.white12 : Colors.black12),
+                    color: isCompleted
+                        ? const Color(0xFF012A58)
+                        : (isDark ? Colors.white12 : Colors.black12),
                     margin: const EdgeInsets.symmetric(horizontal: 4),
                   ),
               ],
@@ -519,7 +549,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
         final cleanPhone = p.phone.replaceAll(RegExp(r'\D'), '');
         final matchName = p.name.toLowerCase().contains(q);
         final matchCity = p.city.toLowerCase().contains(q);
-        final matchPhone = (cleanDigitsQ.isNotEmpty && cleanPhone.contains(cleanDigitsQ)) || p.phone.toLowerCase().contains(q);
+        final matchPhone =
+            (cleanDigitsQ.isNotEmpty && cleanPhone.contains(cleanDigitsQ)) ||
+                p.phone.toLowerCase().contains(q);
         if (!matchName && !matchCity && !matchPhone) return false;
       }
       return true;
@@ -536,7 +568,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _isManualPatientEntry ? 'Enter Patient Details' : 'Select Associated Patient',
+                      _isManualPatientEntry
+                          ? 'Enter Patient Details'
+                          : 'Select Associated Patient',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -558,9 +592,12 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
               ),
               if (_isManualPatientEntry)
                 TextButton.icon(
-                  onPressed: () => setState(() => _isManualPatientEntry = false),
+                  onPressed: () =>
+                      setState(() => _isManualPatientEntry = false),
                   icon: const Icon(Icons.list_alt_rounded, size: 16),
-                  label: const Text('My Patients', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  label: const Text('My Patients',
+                      style:
+                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                 ),
             ],
           ),
@@ -579,44 +616,64 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     _buildFieldLabel('Patient Name', isDark, isRequired: true),
                     TextFormField(
                       controller: _nameController,
-                      style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                      style: TextStyle(
+                          color:
+                              isDark ? Colors.white : const Color(0xFF0F172A),
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500),
                       cursorColor: primaryColor,
-                      decoration: _inputDecoration('Enter full name of the patient', isDark),
+                      decoration: _inputDecoration(
+                          'Enter full name of the patient', isDark),
                       validator: (val) {
-                        if (val == null || val.trim().isEmpty) return 'Patient Name is required';
+                        if (val == null || val.trim().isEmpty)
+                          return 'Patient Name is required';
                         return null;
                       },
                     ),
                     const SizedBox(height: 14),
-
                     _buildFieldLabel('Mobile Number', isDark, isRequired: true),
                     TextFormField(
                       controller: _mobileController,
-                      style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                      style: TextStyle(
+                          color:
+                              isDark ? Colors.white : const Color(0xFF0F172A),
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500),
                       cursorColor: primaryColor,
                       keyboardType: TextInputType.phone,
                       maxLength: 10,
                       onChanged: _checkMobileNumber,
-                      decoration: _inputDecoration('10-digit mobile number', isDark).copyWith(
+                      decoration:
+                          _inputDecoration('10-digit mobile number', isDark)
+                              .copyWith(
                         counterText: '',
                         prefixText: '+91 ',
-                        prefixStyle: TextStyle(fontWeight: FontWeight.bold, color: isDark ? Colors.white70 : Colors.black87),
+                        prefixStyle: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: isDark ? Colors.white70 : Colors.black87),
                         suffixIcon: _isCheckingMobile
                             ? const Padding(
                                 padding: EdgeInsets.all(12),
-                                child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                                child: SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2)),
                               )
                             : (_isMobileRegistered
                                 ? const Padding(
                                     padding: EdgeInsets.only(right: 12),
-                                    child: Icon(Icons.verified_rounded, color: Color(0xFF012A58), size: 20),
+                                    child: Icon(Icons.verified_rounded,
+                                        color: Color(0xFF012A58), size: 20),
                                   )
                                 : null),
                       ),
                       validator: (val) {
-                        if (val == null || val.trim().isEmpty) return 'Mobile number is required';
+                        if (val == null || val.trim().isEmpty)
+                          return 'Mobile number is required';
                         final clean = val.replaceAll(RegExp(r'[^0-9]'), '');
-                        if (clean.length != 10) return 'Please enter a valid 10-digit mobile number';
+                        if (clean.length != 10)
+                          return 'Please enter a valid 10-digit mobile number';
                         return null;
                       },
                     ),
@@ -625,14 +682,18 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         padding: const EdgeInsets.only(top: 4, left: 4),
                         child: Row(
                           children: [
-                            const Icon(Icons.check_circle_outline_rounded, color: Color(0xFF012A58), size: 14),
+                            const Icon(Icons.check_circle_outline_rounded,
+                                color: Color(0xFF012A58), size: 14),
                             const SizedBox(width: 4),
                             Expanded(
                               child: Text(
                                 _matchedPatientName != null
                                     ? 'Registered patient: $_matchedPatientName (Will link directly)'
                                     : 'Existing GS HEALTH patient (Will link directly)',
-                                style: const TextStyle(fontSize: 11, color: Color(0xFF012A58), fontWeight: FontWeight.w600),
+                                style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xFF012A58),
+                                    fontWeight: FontWeight.w600),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -641,7 +702,6 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         ),
                       ),
                     const SizedBox(height: 14),
-
                     Row(
                       children: [
                         Expanded(
@@ -649,18 +709,27 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              _buildFieldLabel('Age', isDark, isRequired: false),
+                              _buildFieldLabel('Age', isDark,
+                                  isRequired: false),
                               TextFormField(
                                 controller: _ageController,
-                                style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                                style: TextStyle(
+                                    color: isDark
+                                        ? Colors.white
+                                        : const Color(0xFF0F172A),
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w500),
                                 cursorColor: primaryColor,
                                 keyboardType: TextInputType.number,
                                 maxLength: 3,
-                                decoration: _inputDecoration('e.g. 28', isDark).copyWith(counterText: ''),
+                                decoration: _inputDecoration('e.g. 28', isDark)
+                                    .copyWith(counterText: ''),
                                 validator: (val) {
-                                  if (val == null || val.trim().isEmpty) return null;
+                                  if (val == null || val.trim().isEmpty)
+                                    return null;
                                   final n = int.tryParse(val.trim());
-                                  if (n == null || n <= 0 || n > 120) return 'Invalid age';
+                                  if (n == null || n <= 0 || n > 120)
+                                    return 'Invalid age';
                                   return null;
                                 },
                               ),
@@ -673,15 +742,20 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              _buildFieldLabel('Gender', isDark, isRequired: false),
+                              _buildFieldLabel('Gender', isDark,
+                                  isRequired: false),
                               DropdownButtonFormField<String>(
                                 initialValue: _gender,
-                                dropdownColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+                                dropdownColor: isDark
+                                    ? const Color(0xFF1E293B)
+                                    : Colors.white,
                                 decoration: _inputDecoration('Select', isDark),
                                 items: _genderOptions
-                                    .map((g) => DropdownMenuItem(value: g, child: Text(g)))
+                                    .map((g) => DropdownMenuItem(
+                                        value: g, child: Text(g)))
                                     .toList(),
-                                onChanged: (val) => setState(() => _gender = val ?? 'Female'),
+                                onChanged: (val) =>
+                                    setState(() => _gender = val ?? 'Female'),
                               ),
                             ],
                           ),
@@ -689,11 +763,14 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       ],
                     ),
                     const SizedBox(height: 14),
-
                     _buildFieldLabel('City', isDark, isRequired: false),
                     TextFormField(
                       controller: _cityController,
-                      style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                      style: TextStyle(
+                          color:
+                              isDark ? Colors.white : const Color(0xFF0F172A),
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500),
                       cursorColor: primaryColor,
                       decoration: _inputDecoration('e.g. Hyderabad', isDark),
                       validator: (val) => null,
@@ -710,21 +787,30 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: TextField(
               onChanged: (val) => setState(() => _patientSearchQuery = val),
-              style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+              style: TextStyle(
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500),
               cursorColor: primaryColor,
               decoration: InputDecoration(
                 hintText: 'Search patient by name, contact number, or city...',
-                hintStyle: TextStyle(fontSize: 13, color: isDark ? Colors.white38 : Colors.black38),
-                prefixIcon: Icon(Icons.search_rounded, size: 20, color: primaryColor),
+                hintStyle: TextStyle(
+                    fontSize: 13,
+                    color: isDark ? Colors.white38 : Colors.black38),
+                prefixIcon:
+                    Icon(Icons.search_rounded, size: 20, color: primaryColor),
                 suffixIcon: _patientSearchQuery.isNotEmpty
                     ? IconButton(
                         icon: const Icon(Icons.clear_rounded, size: 18),
-                        onPressed: () => setState(() => _patientSearchQuery = ''),
+                        onPressed: () =>
+                            setState(() => _patientSearchQuery = ''),
                       )
                     : null,
                 filled: true,
-                fillColor: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                fillColor:
+                    isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                   borderSide: BorderSide.none,
@@ -743,9 +829,13 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   key: const Key('refer_flow_add_new_patient_card'),
                   margin: const EdgeInsets.only(bottom: 12),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E293B) : const Color(0x14012A58),
+                    color: isDark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0x14012A58),
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFF012A58).withValues(alpha: 0.4), width: 1.5),
+                    border: Border.all(
+                        color: const Color(0xFF012A58).withValues(alpha: 0.4),
+                        width: 1.5),
                   ),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(16),
@@ -771,10 +861,12 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                           Container(
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF012A58).withValues(alpha: 0.15),
+                              color: const Color(0xFF012A58)
+                                  .withValues(alpha: 0.15),
                               shape: BoxShape.circle,
                             ),
-                            child: const Icon(Icons.person_add_alt_1_rounded, color: Color(0xFF012A58), size: 20),
+                            child: const Icon(Icons.person_add_alt_1_rounded,
+                                color: Color(0xFF012A58), size: 20),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
@@ -786,17 +878,24 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                   style: TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.bold,
-                                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                    color: isDark
+                                        ? Colors.white
+                                        : const Color(0xFF0F172A),
                                   ),
                                 ),
                                 Text(
                                   'Refer a new or walk-in patient not in your directory',
-                                  style: TextStyle(fontSize: 11, color: isDark ? Colors.white60 : Colors.black54),
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      color: isDark
+                                          ? Colors.white60
+                                          : Colors.black54),
                                 ),
                               ],
                             ),
                           ),
-                          const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: Color(0xFF012A58)),
+                          const Icon(Icons.arrow_forward_ios_rounded,
+                              size: 14, color: Color(0xFF012A58)),
                         ],
                       ),
                     ),
@@ -808,14 +907,21 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     margin: const EdgeInsets.symmetric(vertical: 20),
                     padding: const EdgeInsets.all(24),
                     decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+                      color: isDark
+                          ? const Color(0xFF1E293B)
+                          : const Color(0xFFF8FAFC),
                       borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                      border: Border.all(
+                          color: isDark
+                              ? const Color(0xFF334155)
+                              : const Color(0xFFE2E8F0)),
                     ),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.person_search_rounded, size: 40, color: isDark ? Colors.white24 : Colors.black26),
+                        Icon(Icons.person_search_rounded,
+                            size: 40,
+                            color: isDark ? Colors.white24 : Colors.black26),
                         const SizedBox(height: 10),
                         Text(
                           _patientSearchQuery.isNotEmpty
@@ -831,7 +937,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         const SizedBox(height: 4),
                         Text(
                           'Tap "+ Add New Patient" above to refer any new patient directly.',
-                          style: TextStyle(fontSize: 11, color: isDark ? Colors.white38 : Colors.black45),
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: isDark ? Colors.white38 : Colors.black45),
                           textAlign: TextAlign.center,
                         ),
                       ],
@@ -841,20 +949,30 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   ...filteredPatients.map((patient) {
                     final isSelected = !_isManualPatientEntry &&
                         (_selectedPatient?.id == patient.id ||
-                            (_nameController.text.trim() == patient.name.trim() &&
-                                _mobileController.text.trim() == patient.phone.replaceAll(RegExp(r'[^0-9]'), '').trim()));
+                            (_nameController.text.trim() ==
+                                    patient.name.trim() &&
+                                _mobileController.text.trim() ==
+                                    patient.phone
+                                        .replaceAll(RegExp(r'[^0-9]'), '')
+                                        .trim()));
 
                     return Container(
                       margin: const EdgeInsets.only(bottom: 10),
                       decoration: BoxDecoration(
                         color: isDark
-                            ? (isSelected ? const Color(0xFF1E293B) : const Color(0xFF012A58))
-                            : (isSelected ? const Color(0x14FE3434) : Colors.white),
+                            ? (isSelected
+                                ? const Color(0xFF1E293B)
+                                : const Color(0xFF012A58))
+                            : (isSelected
+                                ? const Color(0x14FE3434)
+                                : Colors.white),
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
                           color: isSelected
                               ? primaryColor
-                              : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                              : (isDark
+                                  ? const Color(0xFF334155)
+                                  : const Color(0xFFE2E8F0)),
                           width: isSelected ? 2 : 1,
                         ),
                         boxShadow: isSelected
@@ -879,10 +997,18 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                 children: [
                                   CircleAvatar(
                                     radius: 24,
-                                    backgroundColor: primaryColor.withValues(alpha: 0.15),
+                                    backgroundColor:
+                                        primaryColor.withValues(alpha: 0.15),
                                     child: Text(
-                                      patient.name.isNotEmpty ? patient.name.substring(0, 1).toUpperCase() : 'P',
-                                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: primaryColor),
+                                      patient.name.isNotEmpty
+                                          ? patient.name
+                                              .substring(0, 1)
+                                              .toUpperCase()
+                                          : 'P',
+                                      style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.bold,
+                                          color: primaryColor),
                                     ),
                                   ),
                                   if (isSelected)
@@ -895,7 +1021,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                           color: Color(0xFF012A58),
                                           shape: BoxShape.circle,
                                         ),
-                                        child: const Icon(Icons.check, size: 12, color: Colors.white),
+                                        child: const Icon(Icons.check,
+                                            size: 12, color: Colors.white),
                                       ),
                                     ),
                                 ],
@@ -913,21 +1040,29 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                             style: TextStyle(
                                               fontSize: 14,
                                               fontWeight: FontWeight.bold,
-                                              color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                              color: isDark
+                                                  ? Colors.white
+                                                  : const Color(0xFF0F172A),
                                             ),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
                                         Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 7, vertical: 2),
                                           decoration: BoxDecoration(
-                                            color: primaryColor.withValues(alpha: 0.12),
-                                            borderRadius: BorderRadius.circular(8),
+                                            color: primaryColor.withValues(
+                                                alpha: 0.12),
+                                            borderRadius:
+                                                BorderRadius.circular(8),
                                           ),
                                           child: Text(
                                             '${patient.age.isNotEmpty ? patient.age : "28"} Yrs • ${patient.gender}',
-                                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: primaryColor),
+                                            style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.bold,
+                                                color: primaryColor),
                                           ),
                                         ),
                                       ],
@@ -935,32 +1070,54 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                     const SizedBox(height: 4),
                                     Row(
                                       children: [
-                                        Icon(Icons.phone_outlined, size: 13, color: isDark ? Colors.white54 : Colors.black45),
+                                        Icon(Icons.phone_outlined,
+                                            size: 13,
+                                            color: isDark
+                                                ? Colors.white54
+                                                : Colors.black45),
                                         const SizedBox(width: 4),
                                         Expanded(
                                           child: Text(
-                                            patient.phone.startsWith('+91') ? patient.phone : '+91 ${patient.phone}',
-                                            style: TextStyle(fontSize: 12, color: isDark ? Colors.white60 : Colors.black54),
+                                            patient.phone.startsWith('+91')
+                                                ? patient.phone
+                                                : '+91 ${patient.phone}',
+                                            style: TextStyle(
+                                                fontSize: 12,
+                                                color: isDark
+                                                    ? Colors.white60
+                                                    : Colors.black54),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
                                       ],
                                     ),
-                                    if (patient.city.isNotEmpty || patient.address.isNotEmpty) ...[
+                                    if (patient.city.isNotEmpty ||
+                                        patient.address.isNotEmpty) ...[
                                       const SizedBox(height: 2),
                                       Row(
                                         children: [
-                                          Icon(Icons.location_on_outlined, size: 13, color: isDark ? Colors.white54 : Colors.black45),
+                                          Icon(Icons.location_on_outlined,
+                                              size: 13,
+                                              color: isDark
+                                                  ? Colors.white54
+                                                  : Colors.black45),
                                           const SizedBox(width: 4),
                                           Expanded(
                                             child: Text(
                                               [
-                                                if (patient.address.isNotEmpty) patient.address,
-                                                if (patient.city.isNotEmpty) patient.city,
-                                                if (patient.pincode.isNotEmpty) patient.pincode,
+                                                if (patient.address.isNotEmpty)
+                                                  patient.address,
+                                                if (patient.city.isNotEmpty)
+                                                  patient.city,
+                                                if (patient.pincode.isNotEmpty)
+                                                  patient.pincode,
                                               ].join(', '),
-                                              style: TextStyle(fontSize: 11, color: isDark ? Colors.white60 : Colors.black54),
+                                              style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: isDark
+                                                      ? Colors.white60
+                                                      : Colors.black54),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                             ),
@@ -987,7 +1144,11 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: isDark ? const Color(0xFF0F172A) : Colors.white,
-            border: Border(top: BorderSide(color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0))),
+            border: Border(
+                top: BorderSide(
+                    color: isDark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0xFFE2E8F0))),
           ),
           child: SafeArea(
             top: false,
@@ -1001,7 +1162,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       setState(() => _currentStep = 2);
                     }
                   } else {
-                    if (_nameController.text.trim().isNotEmpty && _mobileController.text.trim().isNotEmpty) {
+                    if (_nameController.text.trim().isNotEmpty &&
+                        _mobileController.text.trim().isNotEmpty) {
                       setState(() => _currentStep = 2);
                     } else if (_associatedPatients.isNotEmpty) {
                       _selectPatient(_associatedPatients.first);
@@ -1011,7 +1173,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: primaryColor,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
                 ),
                 child: const Row(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -1021,11 +1184,15 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         'Continue to Select Doctor',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white),
+                        style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white),
                       ),
                     ),
                     SizedBox(width: 8),
-                    Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
+                    Icon(Icons.arrow_forward_rounded,
+                        size: 18, color: Colors.white),
                   ],
                 ),
               ),
@@ -1066,7 +1233,14 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           'All',
           ...allDoctors.map((d) => d.city).where((c) => c.isNotEmpty).toSet()
         ];
-        const languages = <String>['All', 'English', 'Hindi', 'Telugu', 'Tamil', 'Kannada'];
+        const languages = <String>[
+          'All',
+          'English',
+          'Hindi',
+          'Telugu',
+          'Tamil',
+          'Kannada'
+        ];
 
         // Check if user has entered search criteria (Doctor Name, Phone Number, PIN, or filter)
         final hasSearchCriteria = _doctorSearchQuery.trim().isNotEmpty ||
@@ -1080,22 +1254,35 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             ? <DoctorModel>[]
             : allDoctors.where((doc) {
                 if (widget.isDentistMode) {
-                  if (currentDocId.isNotEmpty && doc.id == currentDocId) return false;
-                  if (currentDocUserId.isNotEmpty && (doc.id == currentDocUserId || doc.userId == currentDocUserId)) return false;
-                  if (authUserId.isNotEmpty && (doc.id == authUserId || doc.userId == authUserId)) return false;
-                  if (currentDocEmail.isNotEmpty && doc.email.toLowerCase() == currentDocEmail) return false;
-                  if (authEmail.isNotEmpty && doc.email.toLowerCase() == authEmail) return false;
+                  if (currentDocId.isNotEmpty && doc.id == currentDocId)
+                    return false;
+                  if (currentDocUserId.isNotEmpty &&
+                      (doc.id == currentDocUserId ||
+                          doc.userId == currentDocUserId)) return false;
+                  if (authUserId.isNotEmpty &&
+                      (doc.id == authUserId || doc.userId == authUserId))
+                    return false;
+                  if (currentDocEmail.isNotEmpty &&
+                      doc.email.toLowerCase() == currentDocEmail) return false;
+                  if (authEmail.isNotEmpty &&
+                      doc.email.toLowerCase() == authEmail) return false;
                 }
                 if (_selectedSpecialtyFilter != 'All' &&
-                    !doc.specialty.toLowerCase().contains(_selectedSpecialtyFilter.toLowerCase())) {
+                    !doc.specialty
+                        .toLowerCase()
+                        .contains(_selectedSpecialtyFilter.toLowerCase())) {
                   return false;
                 }
                 if (_selectedCityFilter != 'All' &&
-                    !doc.city.toLowerCase().contains(_selectedCityFilter.toLowerCase())) {
+                    !doc.city
+                        .toLowerCase()
+                        .contains(_selectedCityFilter.toLowerCase())) {
                   return false;
                 }
                 if (_selectedLanguageFilter != 'All' &&
-                    !doc.languages.any((l) => l.toLowerCase() == _selectedLanguageFilter.toLowerCase())) {
+                    !doc.languages.any((l) =>
+                        l.toLowerCase() ==
+                        _selectedLanguageFilter.toLowerCase())) {
                   return false;
                 }
                 if (_doctorSearchQuery.trim().isNotEmpty) {
@@ -1104,11 +1291,20 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   final cleanDocPhone = doc.phone.replaceAll(RegExp(r'\D'), '');
                   final matchName = doc.name.toLowerCase().contains(q);
                   final matchSpec = doc.specialty.toLowerCase().contains(q);
-                  final matchClinic = doc.clinicName.toLowerCase().contains(q) || doc.clinicAddress.toLowerCase().contains(q);
+                  final matchClinic =
+                      doc.clinicName.toLowerCase().contains(q) ||
+                          doc.clinicAddress.toLowerCase().contains(q);
                   final matchCity = doc.city.toLowerCase().contains(q);
                   final matchPincode = doc.pincode.contains(q);
-                  final matchPhone = (cleanDigitsQ.isNotEmpty && cleanDocPhone.contains(cleanDigitsQ)) || doc.phone.toLowerCase().contains(q);
-                  if (!matchName && !matchSpec && !matchClinic && !matchCity && !matchPincode && !matchPhone) return false;
+                  final matchPhone = (cleanDigitsQ.isNotEmpty &&
+                          cleanDocPhone.contains(cleanDigitsQ)) ||
+                      doc.phone.toLowerCase().contains(q);
+                  if (!matchName &&
+                      !matchSpec &&
+                      !matchClinic &&
+                      !matchCity &&
+                      !matchPincode &&
+                      !matchPhone) return false;
                 }
                 return true;
               }).toList();
@@ -1124,11 +1320,14 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          widget.isDentistMode ? 'Select Receiving Specialist' : 'Select Doctor',
+                          widget.isDentistMode
+                              ? 'Select Receiving Specialist'
+                              : 'Select Doctor',
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
-                            color: isDark ? Colors.white : const Color(0xFF0F172A),
+                            color:
+                                isDark ? Colors.white : const Color(0xFF0F172A),
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -1153,23 +1352,33 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: TextField(
                 onChanged: (val) => setState(() => _doctorSearchQuery = val),
-                style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                style: TextStyle(
+                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500),
                 cursorColor: primaryColor,
                 decoration: InputDecoration(
                   hintText: widget.isDentistMode
                       ? 'Search specialist by doctor name, speciality, or clinic'
                       : 'Search doctor, contact number, specialty, clinic, city or pincode...',
-                  hintStyle: TextStyle(fontSize: 13, color: isDark ? Colors.white38 : Colors.black38),
-                  prefixIcon: Icon(Icons.search_rounded, size: 20, color: primaryColor),
+                  hintStyle: TextStyle(
+                      fontSize: 13,
+                      color: isDark ? Colors.white38 : Colors.black38),
+                  prefixIcon:
+                      Icon(Icons.search_rounded, size: 20, color: primaryColor),
                   suffixIcon: _doctorSearchQuery.isNotEmpty
                       ? IconButton(
                           icon: const Icon(Icons.clear_rounded, size: 18),
-                          onPressed: () => setState(() => _doctorSearchQuery = ''),
+                          onPressed: () =>
+                              setState(() => _doctorSearchQuery = ''),
                         )
                       : null,
                   filled: true,
-                  fillColor: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  fillColor: isDark
+                      ? const Color(0xFF1E293B)
+                      : const Color(0xFFF1F5F9),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(14),
                     borderSide: BorderSide.none,
@@ -1188,7 +1397,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     label: 'Specialty',
                     currentValue: _selectedSpecialtyFilter,
                     options: specialties,
-                    onChanged: (v) => setState(() => _selectedSpecialtyFilter = v ?? 'All'),
+                    onChanged: (v) =>
+                        setState(() => _selectedSpecialtyFilter = v ?? 'All'),
                     isDark: isDark,
                     primaryColor: primaryColor,
                   ),
@@ -1197,7 +1407,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     label: 'City',
                     currentValue: _selectedCityFilter,
                     options: cities,
-                    onChanged: (v) => setState(() => _selectedCityFilter = v ?? 'All'),
+                    onChanged: (v) =>
+                        setState(() => _selectedCityFilter = v ?? 'All'),
                     isDark: isDark,
                     primaryColor: primaryColor,
                   ),
@@ -1206,7 +1417,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     label: 'Language',
                     currentValue: _selectedLanguageFilter,
                     options: languages,
-                    onChanged: (v) => setState(() => _selectedLanguageFilter = v ?? 'All'),
+                    onChanged: (v) =>
+                        setState(() => _selectedLanguageFilter = v ?? 'All'),
                     isDark: isDark,
                     primaryColor: primaryColor,
                   ),
@@ -1225,7 +1437,10 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.search_rounded, size: 48, color: isDark ? Colors.white24 : Colors.black26),
+                            Icon(Icons.search_rounded,
+                                size: 48,
+                                color:
+                                    isDark ? Colors.white24 : Colors.black26),
                             const SizedBox(height: 12),
                             Text(
                               'Doctor Search',
@@ -1239,7 +1454,10 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                             Text(
                               'Enter Doctor Name, Phone Number, or PIN code above to view matching doctors.',
                               textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 12, color: isDark ? Colors.white38 : Colors.black38),
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color:
+                                      isDark ? Colors.white38 : Colors.black38),
                             ),
                           ],
                         ),
@@ -1252,32 +1470,43 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Icon(Icons.person_search_rounded, size: 48, color: isDark ? Colors.white24 : Colors.black26),
+                                Icon(Icons.person_search_rounded,
+                                    size: 48,
+                                    color: isDark
+                                        ? Colors.white24
+                                        : Colors.black26),
                                 const SizedBox(height: 12),
                                 Text(
                                   'No matching doctors found',
                                   style: TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white60 : Colors.black54,
+                                    color: isDark
+                                        ? Colors.white60
+                                        : Colors.black54,
                                   ),
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
                                   'Try searching with a different Doctor Name, Phone Number, or PIN.',
                                   textAlign: TextAlign.center,
-                                  style: TextStyle(fontSize: 12, color: isDark ? Colors.white38 : Colors.black38),
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: isDark
+                                          ? Colors.white38
+                                          : Colors.black38),
                                 ),
                               ],
                             ),
                           ),
                         )
                       : ListView.builder(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      itemCount: filteredDoctors.length,
-                      itemBuilder: (ctx, idx) {
-                        final doc = filteredDoctors[idx];
-                        final isSelected = _selectedDoctor?.id == doc.id;
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 6),
+                          itemCount: filteredDoctors.length,
+                          itemBuilder: (ctx, idx) {
+                            final doc = filteredDoctors[idx];
+                            final isSelected = _selectedDoctor?.id == doc.id;
 
                         return Container(
                           margin: const EdgeInsets.only(bottom: 10),
@@ -1312,9 +1541,7 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                   idOf: (d) => d.id.trim().isNotEmpty ? d.id : d.userId,
                                 );
                                 _selectedDoctor = nextDoc;
-                                if (nextDoc != null && _specialtyOptions.contains(nextDoc.specialty)) {
-                                  _requiredSpecialist = nextDoc.specialty;
-                                }
+                                _requiredSpecialist = nextDoc?.specialty.trim() ?? '';
                               });
                             },
                             child: Padding(
@@ -1326,154 +1553,249 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                   Stack(
                                     children: [
                                       CircleAvatar(
-                                        radius: 26,
-                                        backgroundColor: primaryColor.withValues(alpha: 0.15),
-                                        backgroundImage: doc.photoBytes != null ? MemoryImage(doc.photoBytes!) : null,
-                                        child: doc.photoBytes == null
-                                            ? Text(
-                                                doc.name.isNotEmpty ? doc.name.replaceAll('Dr. ', '').substring(0, 1).toUpperCase() : 'D',
-                                                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: primaryColor),
-                                              )
-                                            : null,
-                                      ),
-                                      if (isSelected)
-                                        Positioned(
-                                          right: 0,
-                                          bottom: 0,
-                                          child: Container(
-                                            padding: const EdgeInsets.all(2),
-                                            decoration: const BoxDecoration(
-                                              color: Color(0xFF012A58),
-                                              shape: BoxShape.circle,
-                                            ),
-                                            child: const Icon(Icons.check, size: 12, color: Colors.white),
+                                            radius: 26,
+                                            backgroundColor: primaryColor
+                                                .withValues(alpha: 0.15),
+                                            backgroundImage: doc.photoBytes !=
+                                                    null
+                                                ? MemoryImage(doc.photoBytes!)
+                                                : null,
+                                            child: doc.photoBytes == null
+                                                ? Text(
+                                                    doc.name.isNotEmpty
+                                                        ? doc.name
+                                                            .replaceAll(
+                                                                'Dr. ', '')
+                                                            .substring(0, 1)
+                                                            .toUpperCase()
+                                                        : 'D',
+                                                    style: TextStyle(
+                                                        fontSize: 18,
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        color: primaryColor),
+                                                  )
+                                                : null,
                                           ),
+                                          if (isSelected)
+                                            Positioned(
+                                              right: 0,
+                                              bottom: 0,
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.all(2),
+                                                decoration: const BoxDecoration(
+                                                  color: Color(0xFF012A58),
+                                                  shape: BoxShape.circle,
+                                                ),
+                                                child: const Icon(Icons.check,
+                                                    size: 12,
+                                                    color: Colors.white),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(width: 14),
+
+                                      // Doctor Details
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    doc.name.startsWith('Dr.')
+                                                        ? doc.name
+                                                        : 'Dr. ${doc.name}',
+                                                    style: TextStyle(
+                                                      fontSize: 15,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      color: isDark
+                                                          ? Colors.white
+                                                          : const Color(
+                                                              0xFF0F172A),
+                                                    ),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 3),
+                                                  decoration: BoxDecoration(
+                                                    color:
+                                                        primaryColor.withValues(
+                                                            alpha: 0.12),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            8),
+                                                  ),
+                                                  child: Text(
+                                                    doc.specialty.isNotEmpty
+                                                        ? doc.specialty
+                                                        : 'Doctor',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      color: primaryColor,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 4),
+                                                IconButton(
+                                                  icon: const Icon(
+                                                      Icons
+                                                          .delete_outline_rounded,
+                                                      color: Color(0xFFFE3434),
+                                                      size: 18),
+                                                  tooltip: 'Delete Doctor',
+                                                  padding: EdgeInsets.zero,
+                                                  constraints:
+                                                      const BoxConstraints(
+                                                          minWidth: 28,
+                                                          minHeight: 28),
+                                                  onPressed: () =>
+                                                      _confirmDeleteDoctor(doc),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Row(
+                                              children: [
+                                                Icon(
+                                                    Icons
+                                                        .local_hospital_outlined,
+                                                    size: 13,
+                                                    color: isDark
+                                                        ? Colors.white60
+                                                        : Colors.black54),
+                                                const SizedBox(width: 4),
+                                                Expanded(
+                                                  child: Text(
+                                                    doc.clinicName.isNotEmpty
+                                                        ? doc.clinicName
+                                                        : 'GS HEALTH Partner Clinic',
+                                                    style: TextStyle(
+                                                        fontSize: 12,
+                                                        color: isDark
+                                                            ? Colors.white70
+                                                            : Colors.black87),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 2),
+                                            if (doc.phone.isNotEmpty) ...[
+                                              Row(
+                                                children: [
+                                                  Icon(Icons.phone_outlined,
+                                                      size: 13,
+                                                      color: isDark
+                                                          ? Colors.white54
+                                                          : Colors.black45),
+                                                  const SizedBox(width: 4),
+                                                  Expanded(
+                                                    child: Text(
+                                                      doc.phone
+                                                              .startsWith('+91')
+                                                          ? doc.phone
+                                                          : '+91 ${doc.phone}',
+                                                      style: TextStyle(
+                                                          fontSize: 12,
+                                                          color: isDark
+                                                              ? Colors.white60
+                                                              : Colors.black54),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 2),
+                                            ],
+                                            Row(
+                                              children: [
+                                                Icon(Icons.location_on_outlined,
+                                                    size: 13,
+                                                    color: isDark
+                                                        ? Colors.white54
+                                                        : Colors.black45),
+                                                const SizedBox(width: 4),
+                                                Expanded(
+                                                  child: Text(
+                                                    '${doc.city.isNotEmpty ? doc.city : "City"}${doc.pincode.isNotEmpty ? " • ${doc.pincode}" : ""}',
+                                                    style: TextStyle(
+                                                        fontSize: 12,
+                                                        color: isDark
+                                                            ? Colors.white60
+                                                            : Colors.black54),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 4),
+                                            if (doc.languages.isNotEmpty)
+                                              Wrap(
+                                                spacing: 4,
+                                                children: doc.languages
+                                                    .take(3)
+                                                    .map((l) => Container(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                                  horizontal: 6,
+                                                                  vertical: 2),
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: isDark
+                                                                ? Colors.white10
+                                                                : Colors.black
+                                                                    .withValues(
+                                                                        alpha:
+                                                                            0.05),
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                                        6),
+                                                          ),
+                                                          child: Text(
+                                                            l,
+                                                            style: TextStyle(
+                                                                fontSize: 10,
+                                                                color: isDark
+                                                                    ? Colors
+                                                                        .white70
+                                                                    : Colors
+                                                                        .black87),
+                                                          ),
+                                                        ))
+                                                    .toList(),
+                                              ),
+                                          ],
                                         ),
+                                      ),
                                     ],
                                   ),
-                                  const SizedBox(width: 14),
-
-                                  // Doctor Details
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
-                                                doc.name.startsWith('Dr.') ? doc.name : 'Dr. ${doc.name}',
-                                                style: TextStyle(
-                                                  fontSize: 15,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: isDark ? Colors.white : const Color(0xFF0F172A),
-                                                ),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                              decoration: BoxDecoration(
-                                                color: primaryColor.withValues(alpha: 0.12),
-                                                borderRadius: BorderRadius.circular(8),
-                                              ),
-                                              child: Text(
-                                                doc.specialty.isNotEmpty ? doc.specialty : 'Doctor',
-                                                style: TextStyle(
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: primaryColor,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            IconButton(
-                                              icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFFFE3434), size: 18),
-                                              tooltip: 'Delete Doctor',
-                                              padding: EdgeInsets.zero,
-                                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                              onPressed: () => _confirmDeleteDoctor(doc),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 4),
-
-                                        Row(
-                                          children: [
-                                            Icon(Icons.local_hospital_outlined, size: 13, color: isDark ? Colors.white60 : Colors.black54),
-                                            const SizedBox(width: 4),
-                                            Expanded(
-                                              child: Text(
-                                                doc.clinicName.isNotEmpty ? doc.clinicName : 'GS HEALTH Partner Clinic',
-                                                style: TextStyle(fontSize: 12, color: isDark ? Colors.white70 : Colors.black87),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 2),
-
-                                        if (doc.phone.isNotEmpty) ...[
-                                          Row(
-                                            children: [
-                                              Icon(Icons.phone_outlined, size: 13, color: isDark ? Colors.white54 : Colors.black45),
-                                              const SizedBox(width: 4),
-                                              Expanded(
-                                                child: Text(
-                                                  doc.phone.startsWith('+91') ? doc.phone : '+91 ${doc.phone}',
-                                                  style: TextStyle(fontSize: 12, color: isDark ? Colors.white60 : Colors.black54),
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 2),
-                                        ],
-
-                                        Row(
-                                          children: [
-                                            Icon(Icons.location_on_outlined, size: 13, color: isDark ? Colors.white54 : Colors.black45),
-                                            const SizedBox(width: 4),
-                                            Expanded(
-                                              child: Text(
-                                                '${doc.city.isNotEmpty ? doc.city : "City"}${doc.pincode.isNotEmpty ? " • ${doc.pincode}" : ""}',
-                                                style: TextStyle(fontSize: 12, color: isDark ? Colors.white60 : Colors.black54),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 4),
-
-                                        if (doc.languages.isNotEmpty)
-                                          Wrap(
-                                            spacing: 4,
-                                            children: doc.languages.take(3).map((l) => Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                              decoration: BoxDecoration(
-                                                color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05),
-                                                borderRadius: BorderRadius.circular(6),
-                                              ),
-                                              child: Text(
-                                                l,
-                                                style: TextStyle(fontSize: 10, color: isDark ? Colors.white70 : Colors.black87),
-                                              ),
-                                            )).toList(),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+                            );
+                          },
+                        ),
             ),
 
             // Bottom Action Bar
@@ -1481,7 +1803,11 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: isDark ? const Color(0xFF0F172A) : Colors.white,
-                border: Border(top: BorderSide(color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0))),
+                border: Border(
+                    top: BorderSide(
+                        color: isDark
+                            ? const Color(0xFF1E293B)
+                            : const Color(0xFFE2E8F0))),
               ),
               child: SafeArea(
                 top: false,
@@ -1491,8 +1817,10 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                           OutlinedButton(
                             onPressed: () => setState(() => _currentStep = 1),
                             style: OutlinedButton.styleFrom(
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 16, vertical: 14),
                             ),
                             child: Text(_tr('back_btn', 'Back')),
                           ),
@@ -1508,15 +1836,22 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                       },
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: primaryColor,
-                                  disabledBackgroundColor: primaryColor.withValues(alpha: 0.4),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  disabledBackgroundColor:
+                                      primaryColor.withValues(alpha: 0.4),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12)),
                                 ),
                                 child: const Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    Text('Continue to Referral Details', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                                    Text('Continue to Referral Details',
+                                        style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.bold,
+                                            color: Colors.white)),
                                     SizedBox(width: 8),
-                                    Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
+                                    Icon(Icons.arrow_forward_rounded,
+                                        size: 18, color: Colors.white),
                                   ],
                                 ),
                               ),
@@ -1535,15 +1870,22 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                 },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: primaryColor,
-                            disabledBackgroundColor: primaryColor.withValues(alpha: 0.4),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            disabledBackgroundColor:
+                                primaryColor.withValues(alpha: 0.4),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12)),
                           ),
                           child: const Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Text('Continue to Patient Details', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                              Text('Continue to Patient Details',
+                                  style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white)),
                               SizedBox(width: 8),
-                              Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
+                              Icon(Icons.arrow_forward_rounded,
+                                  size: 18, color: Colors.white),
                             ],
                           ),
                         ),
@@ -1563,10 +1905,12 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         return AlertDialog(
           backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
           title: Row(
             children: [
-              const Icon(Icons.delete_forever_rounded, color: Color(0xFFFE3434), size: 24),
+              const Icon(Icons.delete_forever_rounded,
+                  color: Color(0xFFFE3434), size: 24),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -1595,8 +1939,11 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             ),
             ElevatedButton.icon(
               icon: const Icon(Icons.delete_forever_rounded, size: 16),
-              label: const Text('Delete Doctor', style: TextStyle(fontWeight: FontWeight.bold)),
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFE3434), foregroundColor: Colors.white),
+              label: const Text('Delete Doctor',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFE3434),
+                  foregroundColor: Colors.white),
               onPressed: () async {
                 Navigator.of(dialogCtx).pop();
                 if (_selectedDoctor?.id == doc.id) {
@@ -1643,14 +1990,24 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
         child: DropdownButton<String>(
           value: options.contains(currentValue) ? currentValue : 'All',
           isDense: true,
-          icon: Icon(Icons.arrow_drop_down_rounded, size: 18, color: currentValue != 'All' ? primaryColor : (isDark ? Colors.white60 : Colors.black54)),
+          icon: Icon(Icons.arrow_drop_down_rounded,
+              size: 18,
+              color: currentValue != 'All'
+                  ? primaryColor
+                  : (isDark ? Colors.white60 : Colors.black54)),
           dropdownColor: isDark ? const Color(0xFF1E293B) : Colors.white,
           style: TextStyle(
             fontSize: 12,
-            fontWeight: currentValue != 'All' ? FontWeight.bold : FontWeight.normal,
-            color: currentValue != 'All' ? primaryColor : (isDark ? Colors.white70 : Colors.black87),
+            fontWeight:
+                currentValue != 'All' ? FontWeight.bold : FontWeight.normal,
+            color: currentValue != 'All'
+                ? primaryColor
+                : (isDark ? Colors.white70 : Colors.black87),
           ),
-          items: options.map((opt) => DropdownMenuItem(value: opt, child: Text(opt == 'All' ? '$label: All' : opt))).toList(),
+          items: options
+              .map((opt) => DropdownMenuItem(
+                  value: opt, child: Text(opt == 'All' ? '$label: All' : opt)))
+              .toList(),
           onChanged: onChanged,
         ),
       ),
@@ -1671,7 +2028,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(_tr('referred_patient_details', 'Referred Patient Details'),
+                    Text(
+                      _tr('referred_patient_details',
+                          'Referred Patient Details'),
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -1704,44 +2063,62 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   _buildFieldLabel('Patient Name', isDark, isRequired: true),
                   TextFormField(
                     controller: _nameController,
-                    style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                    style: TextStyle(
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500),
                     cursorColor: primaryColor,
-                    decoration: _inputDecoration('Enter full name of the patient', isDark),
+                    decoration: _inputDecoration(
+                        'Enter full name of the patient', isDark),
                     validator: (val) {
-                      if (val == null || val.trim().isEmpty) return 'Patient Name is required';
+                      if (val == null || val.trim().isEmpty)
+                        return 'Patient Name is required';
                       return null;
                     },
                   ),
                   const SizedBox(height: 14),
-
                   _buildFieldLabel('Mobile Number', isDark, isRequired: true),
                   TextFormField(
                     controller: _mobileController,
-                    style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                    style: TextStyle(
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500),
                     cursorColor: primaryColor,
                     keyboardType: TextInputType.phone,
                     maxLength: 10,
                     onChanged: _checkMobileNumber,
-                    decoration: _inputDecoration('10-digit mobile number', isDark).copyWith(
+                    decoration:
+                        _inputDecoration('10-digit mobile number', isDark)
+                            .copyWith(
                       counterText: '',
                       prefixText: '+91 ',
-                      prefixStyle: TextStyle(fontWeight: FontWeight.bold, color: isDark ? Colors.white70 : Colors.black87),
+                      prefixStyle: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: isDark ? Colors.white70 : Colors.black87),
                       suffixIcon: _isCheckingMobile
                           ? const Padding(
                               padding: EdgeInsets.all(12),
-                              child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                              child: SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2)),
                             )
                           : (_isMobileRegistered
                               ? const Padding(
                                   padding: EdgeInsets.only(right: 12),
-                                  child: Icon(Icons.verified_rounded, color: Color(0xFF012A58), size: 20),
+                                  child: Icon(Icons.verified_rounded,
+                                      color: Color(0xFF012A58), size: 20),
                                 )
                               : null),
                     ),
                     validator: (val) {
-                      if (val == null || val.trim().isEmpty) return 'Mobile number is required';
+                      if (val == null || val.trim().isEmpty)
+                        return 'Mobile number is required';
                       final clean = val.replaceAll(RegExp(r'[^0-9]'), '');
-                      if (clean.length != 10) return 'Please enter a valid 10-digit mobile number';
+                      if (clean.length != 10)
+                        return 'Please enter a valid 10-digit mobile number';
                       return null;
                     },
                   ),
@@ -1750,14 +2127,18 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       padding: const EdgeInsets.only(top: 4, left: 4),
                       child: Row(
                         children: [
-                          const Icon(Icons.check_circle_outline_rounded, color: Color(0xFF012A58), size: 14),
+                          const Icon(Icons.check_circle_outline_rounded,
+                              color: Color(0xFF012A58), size: 14),
                           const SizedBox(width: 4),
                           Expanded(
                             child: Text(
                               _matchedPatientName != null
                                   ? 'Registered patient: $_matchedPatientName (Will link directly)'
                                   : 'Existing GS HEALTH patient (Will link directly)',
-                              style: const TextStyle(fontSize: 11, color: Color(0xFF012A58), fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Color(0xFF012A58),
+                                  fontWeight: FontWeight.w600),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -1766,7 +2147,6 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       ),
                     ),
                   const SizedBox(height: 14),
-
                   Row(
                     children: [
                       Expanded(
@@ -1777,15 +2157,23 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                             _buildFieldLabel('Age', isDark, isRequired: false),
                             TextFormField(
                               controller: _ageController,
-                              style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                              style: TextStyle(
+                                  color: isDark
+                                      ? Colors.white
+                                      : const Color(0xFF0F172A),
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500),
                               cursorColor: primaryColor,
                               keyboardType: TextInputType.number,
                               maxLength: 3,
-                              decoration: _inputDecoration('e.g. 28', isDark).copyWith(counterText: ''),
+                              decoration: _inputDecoration('e.g. 28', isDark)
+                                  .copyWith(counterText: ''),
                               validator: (val) {
-                                if (val == null || val.trim().isEmpty) return null;
+                                if (val == null || val.trim().isEmpty)
+                                  return null;
                                 final n = int.tryParse(val.trim());
-                                if (n == null || n <= 0 || n > 120) return 'Invalid age';
+                                if (n == null || n <= 0 || n > 120)
+                                  return 'Invalid age';
                                 return null;
                               },
                             ),
@@ -1798,15 +2186,20 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            _buildFieldLabel('Gender', isDark, isRequired: false),
+                            _buildFieldLabel('Gender', isDark,
+                                isRequired: false),
                             DropdownButtonFormField<String>(
                               initialValue: _gender,
-                              dropdownColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+                              dropdownColor: isDark
+                                  ? const Color(0xFF1E293B)
+                                  : Colors.white,
                               decoration: _inputDecoration('Select', isDark),
                               items: _genderOptions
-                                    .map((g) => DropdownMenuItem(value: g, child: Text(g)))
-                                    .toList(),
-                              onChanged: (val) => setState(() => _gender = val ?? 'Female'),
+                                  .map((g) => DropdownMenuItem(
+                                      value: g, child: Text(g)))
+                                  .toList(),
+                              onChanged: (val) =>
+                                  setState(() => _gender = val ?? 'Female'),
                             ),
                           ],
                         ),
@@ -1814,26 +2207,33 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     ],
                   ),
                   const SizedBox(height: 14),
-
                   _buildFieldLabel('City', isDark, isRequired: false),
                   TextFormField(
                     controller: _cityController,
-                    style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                    style: TextStyle(
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500),
                     cursorColor: primaryColor,
                     decoration: _inputDecoration('e.g. Hyderabad', isDark),
                     validator: (val) => null,
                   ),
                   const SizedBox(height: 14),
-
                   _buildFieldLabel('Problem', isDark, isRequired: true),
                   TextFormField(
                     controller: _complaintController,
-                    style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                    style: TextStyle(
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500),
                     cursorColor: primaryColor,
                     maxLines: 3,
-                    decoration: _inputDecoration('Describe the health concern, symptoms or reason for referral...', isDark),
+                    decoration: _inputDecoration(
+                        'Describe the health concern, symptoms or reason for referral...',
+                        isDark),
                     validator: (val) {
-                      if (val == null || val.trim().isEmpty) return 'Please describe the problem';
+                      if (val == null || val.trim().isEmpty)
+                        return 'Please describe the problem';
                       return null;
                     },
                   ),
@@ -1849,7 +2249,11 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: isDark ? const Color(0xFF0F172A) : Colors.white,
-            border: Border(top: BorderSide(color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0))),
+            border: Border(
+                top: BorderSide(
+                    color: isDark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0xFFE2E8F0))),
           ),
           child: SafeArea(
             top: false,
@@ -1858,8 +2262,10 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 OutlinedButton(
                   onPressed: () => setState(() => _currentStep = 1),
                   style: OutlinedButton.styleFrom(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 14),
                   ),
                   child: Text(_tr('back_btn', 'Back')),
                 ),
@@ -1875,14 +2281,20 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       },
                       style: ElevatedButton.styleFrom(
                         backgroundColor: primaryColor,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Text(_tr('review_and_confirm', 'Review & Confirm'), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                          Text(_tr('review_and_confirm', 'Review & Confirm'),
+                              style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white)),
                           const SizedBox(width: 8),
-                          const Icon(Icons.arrow_forward_rounded, size: 18, color: Colors.white),
+                          const Icon(Icons.arrow_forward_rounded,
+                              size: 18, color: Colors.white),
                         ],
                       ),
                     ),
@@ -1896,7 +2308,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
     );
   }
 
-  Widget _buildFieldLabel(String label, bool isDark, {bool isRequired = false}) {
+  Widget _buildFieldLabel(String label, bool isDark,
+      {bool isRequired = false}) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: RichText(
@@ -1911,7 +2324,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
               ? const [
                   TextSpan(
                     text: ' *',
-                    style: TextStyle(color: Color(0xFFFE3434), fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                        color: Color(0xFFFE3434), fontWeight: FontWeight.bold),
                   )
                 ]
               : null,
@@ -1923,17 +2337,20 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
   InputDecoration _inputDecoration(String hint, bool isDark) {
     return InputDecoration(
       hintText: hint,
-      hintStyle: TextStyle(fontSize: 13, color: isDark ? Colors.white30 : Colors.black38),
+      hintStyle: TextStyle(
+          fontSize: 13, color: isDark ? Colors.white30 : Colors.black38),
       filled: true,
       fillColor: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1)),
+        borderSide: BorderSide(
+            color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1)),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1)),
+        borderSide: BorderSide(
+            color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1)),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
@@ -1958,7 +2375,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(_tr('confirm_referral', 'Confirm Referral'),
+                    Text(
+                      _tr('confirm_referral', 'Confirm Referral'),
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -1987,16 +2405,21 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             decoration: BoxDecoration(
               color: const Color(0xFFFE3434).withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFFE3434).withValues(alpha: 0.3)),
+              border: Border.all(
+                  color: const Color(0xFFFE3434).withValues(alpha: 0.3)),
             ),
             child: Row(
               children: [
-                const Icon(Icons.error_outline_rounded, color: Color(0xFFFE3434), size: 20),
+                const Icon(Icons.error_outline_rounded,
+                    color: Color(0xFFFE3434), size: 20),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     _submissionErrorMessage!,
-                    style: const TextStyle(fontSize: 13, color: Color(0xFFFE3434), fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFFFE3434),
+                        fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
@@ -2016,8 +2439,18 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   color: const Color(0xFFFE3434),
                   isDark: isDark,
                   items: [
-                    {'label': 'Name', 'value': referrerPatient.name.isNotEmpty ? referrerPatient.name : 'Logged-in Patient'},
-                    {'label': 'Phone', 'value': referrerPatient.phone.isNotEmpty ? referrerPatient.phone : 'Verified Mobile'},
+                    {
+                      'label': 'Name',
+                      'value': referrerPatient.name.isNotEmpty
+                          ? referrerPatient.name
+                          : 'Logged-in Patient'
+                    },
+                    {
+                      'label': 'Phone',
+                      'value': referrerPatient.phone.isNotEmpty
+                          ? referrerPatient.phone
+                          : 'Verified Mobile'
+                    },
                     if (referrerPatient.email.isNotEmpty)
                       {'label': 'Email', 'value': referrerPatient.email},
                   ],
@@ -2031,11 +2464,25 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   color: const Color(0xFFFE3434),
                   isDark: isDark,
                   items: [
-                    {'label': 'Patient Name', 'value': _nameController.text.trim()},
-                    {'label': 'Mobile Number', 'value': '+91 ${_mobileController.text.trim()}'},
-                    {'label': 'Age & Gender', 'value': '${_ageController.text.trim()} Years • $_gender'},
+                    {
+                      'label': 'Patient Name',
+                      'value': _nameController.text.trim()
+                    },
+                    {
+                      'label': 'Mobile Number',
+                      'value': '+91 ${_mobileController.text.trim()}'
+                    },
+                    {
+                      'label': 'Age & Gender',
+                      'value': '${_ageController.text.trim()} Years • $_gender'
+                    },
                     {'label': 'City', 'value': _cityController.text.trim()},
-                    {'label': 'Reason', 'value': _complaintController.text.trim().isNotEmpty ? _complaintController.text.trim() : 'Medical consultation & referral'},
+                    {
+                      'label': 'Reason',
+                      'value': _complaintController.text.trim().isNotEmpty
+                          ? _complaintController.text.trim()
+                          : 'Medical consultation & referral'
+                    },
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -2048,12 +2495,34 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     color: const Color(0xFF012A58),
                     isDark: isDark,
                     items: [
-                      {'label': 'Doctor Name', 'value': _selectedDoctor!.name.startsWith('Dr.') ? _selectedDoctor!.name : 'Dr. ${_selectedDoctor!.name}'},
-                      {'label': 'Specialty', 'value': _selectedDoctor!.specialty},
+                      {
+                        'label': 'Doctor Name',
+                        'value': _selectedDoctor!.name.startsWith('Dr.')
+                            ? _selectedDoctor!.name
+                            : 'Dr. ${_selectedDoctor!.name}'
+                      },
+                      {
+                        'label': 'Specialty',
+                        'value': _selectedDoctor!.specialty
+                      },
                       if (_selectedDoctor!.phone.isNotEmpty)
-                        {'label': 'Contact Number', 'value': _selectedDoctor!.phone.startsWith('+91') ? _selectedDoctor!.phone : '+91 ${_selectedDoctor!.phone}'},
-                      {'label': 'Clinic', 'value': _selectedDoctor!.clinicName.isNotEmpty ? _selectedDoctor!.clinicName : 'GS HEALTH Partner Clinic'},
-                      {'label': 'City & Pincode', 'value': '${_selectedDoctor!.city.isNotEmpty ? _selectedDoctor!.city : "City"} • ${_selectedDoctor!.pincode}'},
+                        {
+                          'label': 'Contact Number',
+                          'value': _selectedDoctor!.phone.startsWith('+91')
+                              ? _selectedDoctor!.phone
+                              : '+91 ${_selectedDoctor!.phone}'
+                        },
+                      {
+                        'label': 'Clinic',
+                        'value': _selectedDoctor!.clinicName.isNotEmpty
+                            ? _selectedDoctor!.clinicName
+                            : 'GS HEALTH Partner Clinic'
+                      },
+                      {
+                        'label': 'City & Pincode',
+                        'value':
+                            '${_selectedDoctor!.city.isNotEmpty ? _selectedDoctor!.city : "City"} • ${_selectedDoctor!.pincode}'
+                      },
                     ],
                   ),
               ],
@@ -2066,17 +2535,25 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: isDark ? const Color(0xFF0F172A) : Colors.white,
-            border: Border(top: BorderSide(color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0))),
+            border: Border(
+                top: BorderSide(
+                    color: isDark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0xFFE2E8F0))),
           ),
           child: SafeArea(
             top: false,
             child: Row(
               children: [
                 OutlinedButton(
-                  onPressed: _isSubmitting ? null : () => setState(() => _currentStep = 2),
+                  onPressed: _isSubmitting
+                      ? null
+                      : () => setState(() => _currentStep = 2),
                   style: OutlinedButton.styleFrom(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 14),
                   ),
                   child: Text(_tr('back_btn', 'Back')),
                 ),
@@ -2088,20 +2565,27 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       onPressed: _isSubmitting ? null : _submitReferral,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF012A58),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
                       ),
                       child: _isSubmitting
                           ? const SizedBox(
                               width: 22,
                               height: 22,
-                              child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2.5, color: Colors.white),
                             )
                           : Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                const Icon(Icons.check_circle_outline_rounded, size: 18, color: Colors.white),
+                                const Icon(Icons.check_circle_outline_rounded,
+                                    size: 18, color: Colors.white),
                                 const SizedBox(width: 8),
-                                Text(_tr('submit_referral', 'Submit Referral'), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                                Text(_tr('submit_referral', 'Submit Referral'),
+                                    style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white)),
                               ],
                             ),
                     ),
@@ -2121,10 +2605,16 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
   Widget _buildDentistStep3ConfirmReferral(bool isDark, Color primaryColor) {
     final currentDoc = _patientService.currentDoctor;
     final docName = (currentDoc != null && currentDoc.name.isNotEmpty)
-        ? (currentDoc.name.startsWith('Dr.') ? currentDoc.name : 'Dr. ${currentDoc.name}')
+        ? (currentDoc.name.startsWith('Dr.')
+            ? currentDoc.name
+            : 'Dr. ${currentDoc.name}')
         : 'Attending Doctor';
-    final clinicName = (currentDoc != null && currentDoc.clinicName.isNotEmpty) ? currentDoc.clinicName : 'Registered Clinic';
-    final docSpecialty = (currentDoc != null && currentDoc.specialty.isNotEmpty) ? currentDoc.specialty : 'Medical Practitioner';
+    final clinicName = (currentDoc != null && currentDoc.clinicName.isNotEmpty)
+        ? currentDoc.clinicName
+        : 'Registered Clinic';
+    final docSpecialty = (currentDoc != null && currentDoc.specialty.isNotEmpty)
+        ? currentDoc.specialty
+        : 'Medical Practitioner';
 
     return Column(
       children: [
@@ -2166,16 +2656,21 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             decoration: BoxDecoration(
               color: const Color(0xFFFE3434).withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFFE3434).withValues(alpha: 0.3)),
+              border: Border.all(
+                  color: const Color(0xFFFE3434).withValues(alpha: 0.3)),
             ),
             child: Row(
               children: [
-                const Icon(Icons.error_outline_rounded, color: Color(0xFFFE3434), size: 20),
+                const Icon(Icons.error_outline_rounded,
+                    color: Color(0xFFFE3434), size: 20),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     _submissionErrorMessage!,
-                    style: const TextStyle(fontSize: 13, color: Color(0xFFFE3434), fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFFFE3434),
+                        fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
@@ -2200,7 +2695,12 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     {'label': 'Specialty', 'value': docSpecialty},
                     {'label': 'Clinic', 'value': clinicName},
                     if (currentDoc != null && currentDoc.phone.isNotEmpty)
-                      {'label': 'Contact Phone', 'value': currentDoc.phone.startsWith('+91') ? currentDoc.phone : '+91 ${currentDoc.phone}'},
+                      {
+                        'label': 'Contact Phone',
+                        'value': currentDoc.phone.startsWith('+91')
+                            ? currentDoc.phone
+                            : '+91 ${currentDoc.phone}'
+                      },
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -2212,9 +2712,18 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   color: const Color(0xFFFE3434),
                   isDark: isDark,
                   items: [
-                    {'label': 'Patient Name', 'value': _nameController.text.trim()},
-                    {'label': 'Mobile Number', 'value': '+91 ${_mobileController.text.trim()}'},
-                    {'label': 'Age & Gender', 'value': '${_ageController.text.trim()} Years • $_gender'},
+                    {
+                      'label': 'Patient Name',
+                      'value': _nameController.text.trim()
+                    },
+                    {
+                      'label': 'Mobile Number',
+                      'value': '+91 ${_mobileController.text.trim()}'
+                    },
+                    {
+                      'label': 'Age & Gender',
+                      'value': '${_ageController.text.trim()} Years • $_gender'
+                    },
                     {'label': 'City', 'value': _cityController.text.trim()},
                   ],
                 ),
@@ -2225,16 +2734,22 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                   width: double.infinity,
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+                    color: isDark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0xFFF8FAFC),
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                    border: Border.all(
+                        color: isDark
+                            ? const Color(0xFF334155)
+                            : const Color(0xFFE2E8F0)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Row(
                         children: [
-                          Icon(Icons.assignment_rounded, size: 18, color: Color(0xFF012A58)),
+                          Icon(Icons.assignment_rounded,
+                              size: 18, color: Color(0xFF012A58)),
                           SizedBox(width: 8),
                           Text(
                             '3. CLINICAL REFERRAL NOTES',
@@ -2250,26 +2765,46 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       const SizedBox(height: 10),
                       const Divider(height: 1, thickness: 1),
                       const SizedBox(height: 10),
-
-                      _buildFieldLabel('Required Specialist / Category', isDark, isRequired: true),
+                      _buildFieldLabel('Required Specialist / Category', isDark,
+                          isRequired: true),
                       DropdownButtonFormField<String>(
-                        initialValue: _specialtyOptions.contains(_requiredSpecialist) ? _requiredSpecialist : _specialtyOptions.first,
+                        key: ValueKey('refer_specialist_dropdown_$_requiredSpecialist'),
+                        initialValue: _specialtyOptions.contains(_requiredSpecialist) ? _requiredSpecialist : null,
+                        hint: Text(
+                          (_selectedDoctor != null && _selectedDoctor!.specialty.trim().isEmpty)
+                              ? 'Specialization not available'
+                              : (_requiredSpecialist.trim().isNotEmpty
+                                  ? _requiredSpecialist.trim()
+                                  : 'Select specialization'),
+                          style: TextStyle(
+                            color: isDark ? Colors.white60 : const Color(0xFF64748B),
+                            fontSize: 13,
+                          ),
+                        ),
                         dropdownColor: isDark ? const Color(0xFF1E293B) : Colors.white,
                         decoration: _inputDecoration('Select category', isDark),
                         items: _specialtyOptions
-                            .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                            .map((s) =>
+                                DropdownMenuItem(value: s, child: Text(s)))
                             .toList(),
-                        onChanged: (val) => setState(() => _requiredSpecialist = val ?? 'General Dentistry'),
+                        onChanged: (val) => setState(() => _requiredSpecialist = val ?? ''),
                       ),
                       const SizedBox(height: 12),
-
-                      _buildFieldLabel('Clinical Complaint / Reason for Referral', isDark, isRequired: true),
+                      _buildFieldLabel(
+                          'Clinical Complaint / Reason for Referral', isDark,
+                          isRequired: true),
                       TextFormField(
                         controller: _complaintController,
-                        style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.w500),
+                        style: TextStyle(
+                            color:
+                                isDark ? Colors.white : const Color(0xFF0F172A),
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500),
                         cursorColor: primaryColor,
                         maxLines: 3,
-                        decoration: _inputDecoration('Describe clinical findings, symptoms, x-ray notes, treatment required...', isDark),
+                        decoration: _inputDecoration(
+                            'Describe clinical findings, symptoms, x-ray notes, treatment required...',
+                            isDark),
                       ),
                     ],
                   ),
@@ -2284,12 +2819,34 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     color: const Color(0xFF012A58),
                     isDark: isDark,
                     items: [
-                      {'label': 'Doctor Name', 'value': _selectedDoctor!.name.startsWith('Dr.') ? _selectedDoctor!.name : 'Dr. ${_selectedDoctor!.name}'},
-                      {'label': 'Specialty', 'value': _selectedDoctor!.specialty},
+                      {
+                        'label': 'Doctor Name',
+                        'value': _selectedDoctor!.name.startsWith('Dr.')
+                            ? _selectedDoctor!.name
+                            : 'Dr. ${_selectedDoctor!.name}'
+                      },
+                      {
+                        'label': 'Specialty',
+                        'value': _selectedDoctor!.specialty
+                      },
                       if (_selectedDoctor!.phone.isNotEmpty)
-                        {'label': 'Contact Number', 'value': _selectedDoctor!.phone.startsWith('+91') ? _selectedDoctor!.phone : '+91 ${_selectedDoctor!.phone}'},
-                      {'label': 'Clinic', 'value': _selectedDoctor!.clinicName.isNotEmpty ? _selectedDoctor!.clinicName : 'GS HEALTH Partner Clinic'},
-                      {'label': 'City & Pincode', 'value': '${_selectedDoctor!.city.isNotEmpty ? _selectedDoctor!.city : "City"} • ${_selectedDoctor!.pincode}'},
+                        {
+                          'label': 'Contact Number',
+                          'value': _selectedDoctor!.phone.startsWith('+91')
+                              ? _selectedDoctor!.phone
+                              : '+91 ${_selectedDoctor!.phone}'
+                        },
+                      {
+                        'label': 'Clinic',
+                        'value': _selectedDoctor!.clinicName.isNotEmpty
+                            ? _selectedDoctor!.clinicName
+                            : 'GS HEALTH Partner Clinic'
+                      },
+                      {
+                        'label': 'City & Pincode',
+                        'value':
+                            '${_selectedDoctor!.city.isNotEmpty ? _selectedDoctor!.city : "City"} • ${_selectedDoctor!.pincode}'
+                      },
                     ],
                   ),
               ],
@@ -2302,17 +2859,25 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: isDark ? const Color(0xFF0F172A) : Colors.white,
-            border: Border(top: BorderSide(color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0))),
+            border: Border(
+                top: BorderSide(
+                    color: isDark
+                        ? const Color(0xFF1E293B)
+                        : const Color(0xFFE2E8F0))),
           ),
           child: SafeArea(
             top: false,
             child: Row(
               children: [
                 OutlinedButton(
-                  onPressed: _isSubmitting ? null : () => setState(() => _currentStep = 2),
+                  onPressed: _isSubmitting
+                      ? null
+                      : () => setState(() => _currentStep = 2),
                   style: OutlinedButton.styleFrom(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 14),
                   ),
                   child: Text(_tr('back_btn', 'Back')),
                 ),
@@ -2324,20 +2889,27 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       onPressed: _isSubmitting ? null : _submitReferral,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF012A58),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
                       ),
                       child: _isSubmitting
                           ? const SizedBox(
                               width: 22,
                               height: 22,
-                              child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2.5, color: Colors.white),
                             )
                           : Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                const Icon(Icons.check_circle_outline_rounded, size: 18, color: Colors.white),
+                                const Icon(Icons.check_circle_outline_rounded,
+                                    size: 18, color: Colors.white),
                                 const SizedBox(width: 8),
-                                Text(_tr('send_referral', 'Send Referral'), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+                                Text(_tr('send_referral', 'Send Referral'),
+                                    style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white)),
                               ],
                             ),
                     ),
@@ -2364,7 +2936,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+        border: Border.all(
+            color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2408,7 +2981,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          color:
+                              isDark ? Colors.white : const Color(0xFF0F172A),
                         ),
                       ),
                     ),
@@ -2424,9 +2998,16 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
   // STEP 4: REFERRAL SUBMITTED (SUCCESS SCREEN)
   // ─────────────────────────────────────────────
   Widget _buildStep4Success(bool isDark, Color primaryColor) {
-    final doctorName = _createdReferral?.doctorName ?? (_selectedDoctor != null ? (_selectedDoctor!.name.startsWith('Dr.') ? _selectedDoctor!.name : 'Dr. ${_selectedDoctor!.name}') : 'Doctor');
-    final patientName = _createdReferral?.referredPatientName ?? _nameController.text.trim();
-    final patientMobile = _createdReferral?.referredPatientMobile ?? _mobileController.text.trim();
+    final doctorName = _createdReferral?.doctorName ??
+        (_selectedDoctor != null
+            ? (_selectedDoctor!.name.startsWith('Dr.')
+                ? _selectedDoctor!.name
+                : 'Dr. ${_selectedDoctor!.name}')
+            : 'Doctor');
+    final patientName =
+        _createdReferral?.referredPatientName ?? _nameController.text.trim();
+    final patientMobile = _createdReferral?.referredPatientMobile ??
+        _mobileController.text.trim();
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
@@ -2444,12 +3025,14 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
               shape: BoxShape.circle,
             ),
             child: const Center(
-              child: Icon(Icons.check_circle_rounded, size: 48, color: Color(0xFF012A58)),
+              child: Icon(Icons.check_circle_rounded,
+                  size: 48, color: Color(0xFF012A58)),
             ),
           ),
           const SizedBox(height: 14),
 
-          Text(_tr('referral_sent_success', 'Referral Submitted Successfully!'),
+          Text(
+            _tr('referral_sent_success', 'Referral Submitted Successfully!'),
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.bold,
@@ -2475,7 +3058,10 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             decoration: BoxDecoration(
               color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1)),
+              border: Border.all(
+                  color: isDark
+                      ? const Color(0xFF334155)
+                      : const Color(0xFFCBD5E1)),
             ),
             child: Column(
               children: [
@@ -2487,9 +3073,15 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 const SizedBox(height: 8),
                 _buildSuccessRow('Receiving Doctor', doctorName, isDark),
                 const SizedBox(height: 8),
-                _buildSuccessRow('Reason', _complaintController.text.trim().isNotEmpty ? _complaintController.text.trim() : 'Medical consultation & referral', isDark),
+                _buildSuccessRow(
+                    'Reason',
+                    _complaintController.text.trim().isNotEmpty
+                        ? _complaintController.text.trim()
+                        : 'Medical consultation & referral',
+                    isDark),
                 const SizedBox(height: 8),
-                _buildSuccessRow('Status', 'Pending Review', isDark, isBadge: true, badgeColor: const Color(0xFFFE3434)),
+                _buildSuccessRow('Status', 'Pending Review', isDark,
+                    isBadge: true, badgeColor: const Color(0xFFFE3434)),
               ],
             ),
           ),
@@ -2501,15 +3093,19 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             decoration: BoxDecoration(
               color: const Color(0xFF128C7E).withValues(alpha: 0.10),
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFF128C7E).withValues(alpha: 0.30)),
+              border: Border.all(
+                  color: const Color(0xFF128C7E).withValues(alpha: 0.30)),
             ),
             child: Row(
               children: [
-                const Icon(Icons.chat_bubble_outline_rounded, color: Color(0xFF128C7E), size: 18),
+                const Icon(Icons.chat_bubble_outline_rounded,
+                    color: Color(0xFF128C7E), size: 18),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    AppointmentWhatsAppHelper.formatWhatsAppDigits(patientMobile).isNotEmpty
+                    AppointmentWhatsAppHelper.formatWhatsAppDigits(
+                                patientMobile)
+                            .isNotEmpty
                         ? 'Tap below to open WhatsApp and send the referral details to $patientName (+91 $patientMobile).'
                         : 'Referred patient mobile number is missing or invalid for WhatsApp.',
                     style: const TextStyle(
@@ -2531,124 +3127,183 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             height: 46,
             child: ElevatedButton.icon(
               key: const Key('refer_dialog_send_whatsapp_btn'),
-              icon: const Icon(Icons.chat_rounded, size: 18, color: Colors.white),
-              label: const Text(
+              icon:
+                  const Icon(Icons.chat_rounded, size: 18, color: Colors.white),
+              label: Text(
                 'Send Referral via WhatsApp',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
+                style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white),
               ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF128C7E),
                 disabledBackgroundColor: const Color(0xFFCBD5E1),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
               ),
-              onPressed: AppointmentWhatsAppHelper.formatWhatsAppDigits(patientMobile).isEmpty
+              onPressed: AppointmentWhatsAppHelper.formatWhatsAppDigits(
+                          patientMobile)
+                      .isEmpty
                   ? null
                   : () async {
-                final ref = _createdReferral;
-                final doc = _selectedDoctor;
+                      final ref = _createdReferral;
+                      final doc = _selectedDoctor;
 
-                // Priority for doctor name:
-                // 1. Explicitly selected doctor in this session
-                // 2. Created referral doctorName (if not fallback)
-                String rawDocName = '';
-                if (doc != null && doc.name.trim().isNotEmpty && doc.name != 'Dr. Specialist' && doc.name != 'Doctor') {
-                  rawDocName = doc.name.trim();
-                } else if (ref != null && ref.doctorName.trim().isNotEmpty && ref.doctorName != 'Dr. Specialist' && ref.doctorName != 'Doctor') {
-                  rawDocName = ref.doctorName.trim();
-                } else if (doc != null && doc.name.trim().isNotEmpty) {
-                  rawDocName = doc.name.trim();
-                } else {
-                  rawDocName = ref?.doctorName.trim() ?? 'Specialist Doctor';
-                }
+                      // Priority for doctor name:
+                      // 1. Explicitly selected doctor in this session
+                      // 2. Created referral doctorName (if not fallback)
+                      String rawDocName = '';
+                      if (doc != null &&
+                          doc.name.trim().isNotEmpty &&
+                          doc.name != 'Dr. Specialist' &&
+                          doc.name != 'Doctor') {
+                        rawDocName = doc.name.trim();
+                      } else if (ref != null &&
+                          ref.doctorName.trim().isNotEmpty &&
+                          ref.doctorName != 'Dr. Specialist' &&
+                          ref.doctorName != 'Doctor') {
+                        rawDocName = ref.doctorName.trim();
+                      } else if (doc != null && doc.name.trim().isNotEmpty) {
+                        rawDocName = doc.name.trim();
+                      } else {
+                        rawDocName =
+                            ref?.doctorName.trim() ?? 'Specialist Doctor';
+                      }
 
-                // Clean duplicate "Dr. Dr" prefixes
-                while (rawDocName.toLowerCase().startsWith('dr. dr.') || 
-                       rawDocName.toLowerCase().startsWith('dr. dr ') || 
-                       rawDocName.toLowerCase().startsWith('dr dr ')) {
-                  rawDocName = rawDocName.substring(3).trim();
-                  if (rawDocName.startsWith('.')) rawDocName = rawDocName.substring(1).trim();
-                }
-                final docName = (rawDocName.toLowerCase().startsWith('dr.') || rawDocName.toLowerCase().startsWith('dr '))
-                    ? rawDocName
-                    : 'Dr. $rawDocName';
+                      // Clean duplicate "Dr. Dr" prefixes
+                      while (rawDocName.toLowerCase().startsWith('dr. dr.') ||
+                          rawDocName.toLowerCase().startsWith('dr. dr ') ||
+                          rawDocName.toLowerCase().startsWith('dr dr ')) {
+                        rawDocName = rawDocName.substring(3).trim();
+                        if (rawDocName.startsWith('.'))
+                          rawDocName = rawDocName.substring(1).trim();
+                      }
+                      final docName =
+                          (rawDocName.toLowerCase().startsWith('dr.') ||
+                                  rawDocName.toLowerCase().startsWith('dr '))
+                              ? rawDocName
+                              : 'Dr. $rawDocName';
 
-                final specialty = (doc?.specialty.isNotEmpty == true && doc!.specialty != 'General Dentistry')
-                    ? doc.specialty
-                    : (ref?.requiredSpecialist.isNotEmpty == true ? ref!.requiredSpecialist : (doc?.specialty ?? _requiredSpecialist));
+                final specialty = (doc?.specialty.trim().isNotEmpty == true)
+                    ? doc!.specialty.trim()
+                    : (ref?.displayDoctorSpecialty ?? 'Specialization not available');
                 final qual = (doc?.qualification.isNotEmpty == true && doc!.qualification != 'BDS, MDS') ? ' (${doc.qualification})' : '';
                 final clinic = (doc?.clinicName.isNotEmpty == true && doc!.clinicName != 'GS HEALTH Partner Clinic' && doc.clinicName != 'DentaGuru Partner Clinic')
                     ? doc.clinicName
                     : (ref?.doctorClinicName.isNotEmpty == true ? ref!.doctorClinicName : (doc?.clinicName ?? ''));
-                
-                final locationParts = [
-                  if (doc?.clinicAddress.isNotEmpty == true) doc!.clinicAddress else if (ref?.doctorLocation.isNotEmpty == true) ref!.doctorLocation,
-                  if (doc?.city.isNotEmpty == true) doc!.city else if (ref?.doctorCity.isNotEmpty == true) ref!.doctorCity,
-                  if (doc?.pincode.isNotEmpty == true) 'PIN: ${doc!.pincode}' else if (ref?.doctorPincode.isNotEmpty == true) 'PIN: ${ref!.doctorPincode}',
-                ].where((s) => s.trim().isNotEmpty).toList();
 
-                final fullAddress = locationParts.join(', ');
+                      final locationParts = [
+                        if (doc?.clinicAddress.isNotEmpty == true)
+                          doc!.clinicAddress
+                        else if (ref?.doctorLocation.isNotEmpty == true)
+                          ref!.doctorLocation,
+                        if (doc?.city.isNotEmpty == true)
+                          doc!.city
+                        else if (ref?.doctorCity.isNotEmpty == true)
+                          ref!.doctorCity,
+                        if (doc?.pincode.isNotEmpty == true)
+                          'PIN: ${doc!.pincode}'
+                        else if (ref?.doctorPincode.isNotEmpty == true)
+                          'PIN: ${ref!.doctorPincode}',
+                      ].where((s) => s.trim().isNotEmpty).toList();
 
-                // Build Google Maps query for pinpoint navigation
-                String mapUrl = '';
-                if (doc != null && doc.latitude != null && doc.longitude != null) {
-                  mapUrl = 'https://maps.google.com/?q=${doc.latitude},${doc.longitude}';
-                } else {
-                  final mapQueryParts = [
-                    if (clinic.isNotEmpty && clinic != 'GS HEALTH Partner Clinic' && clinic != 'DentaGuru Partner Clinic') clinic,
-                    if (doc?.clinicAddress.isNotEmpty == true) doc!.clinicAddress else if (ref?.doctorLocation.isNotEmpty == true) ref!.doctorLocation,
-                    if (doc?.city.isNotEmpty == true) doc!.city else if (ref?.doctorCity.isNotEmpty == true) ref!.doctorCity,
-                    if (doc?.pincode.isNotEmpty == true) doc!.pincode else if (ref?.doctorPincode.isNotEmpty == true) ref!.doctorPincode,
-                  ].where((s) => s.trim().isNotEmpty).toList();
+                      final fullAddress = locationParts.join(', ');
 
-                  final mapQuery = mapQueryParts.join(', ');
-                  if (mapQuery.isNotEmpty) {
-                    mapUrl = 'https://maps.google.com/?q=${Uri.encodeComponent(mapQuery)}';
-                  }
-                }
+                      // Build Google Maps query for pinpoint navigation
+                      String mapUrl = '';
+                      if (doc != null &&
+                          doc.latitude != null &&
+                          doc.longitude != null) {
+                        mapUrl =
+                            'https://maps.google.com/?q=${doc.latitude},${doc.longitude}';
+                      } else {
+                        final mapQueryParts = [
+                          if (clinic.isNotEmpty &&
+                              clinic != 'GS HEALTH Partner Clinic' &&
+                              clinic != 'DentaGuru Partner Clinic')
+                            clinic,
+                          if (doc?.clinicAddress.isNotEmpty == true)
+                            doc!.clinicAddress
+                          else if (ref?.doctorLocation.isNotEmpty == true)
+                            ref!.doctorLocation,
+                          if (doc?.city.isNotEmpty == true)
+                            doc!.city
+                          else if (ref?.doctorCity.isNotEmpty == true)
+                            ref!.doctorCity,
+                          if (doc?.pincode.isNotEmpty == true)
+                            doc!.pincode
+                          else if (ref?.doctorPincode.isNotEmpty == true)
+                            ref!.doctorPincode,
+                        ].where((s) => s.trim().isNotEmpty).toList();
 
-                final docPhone = (doc?.phone.isNotEmpty == true) ? doc!.phone : (ref?.doctorPhone ?? '');
-                final referringDoc = _patientService.currentDoctor;
-                final referringDocName = (referringDoc != null && referringDoc.name.isNotEmpty)
-                    ? (referringDoc.name.startsWith('Dr.') ? referringDoc.name : 'Dr. ${referringDoc.name}')
-                    : null;
+                        final mapQuery = mapQueryParts.join(', ');
+                        if (mapQuery.isNotEmpty) {
+                          mapUrl =
+                              'https://maps.google.com/?q=${Uri.encodeComponent(mapQuery)}';
+                        }
+                      }
 
-                final buffer = StringBuffer();
-                buffer.writeln('Hi $patientName,');
-                buffer.writeln();
-                if (widget.isDentistMode && referringDocName != null) {
-                  buffer.writeln('This is $referringDocName from GS HEALTH. I have referred you to *$docName*$qual for specialized medical care.');
-                } else {
-                  buffer.writeln('I have referred you to *$docName*$qual on GS HEALTH for your healthcare consultation.');
-                }
-                buffer.writeln();
-                buffer.writeln('👨‍⚕️ *Doctor & Clinic Details:*');
-                buffer.writeln('• *Doctor:* $docName');
-                buffer.writeln('• *Specialty:* $specialty');
-                if (clinic.isNotEmpty) buffer.writeln('• *Clinic:* $clinic');
-                if (docPhone.isNotEmpty) buffer.writeln('• *Doctor Mobile:* +91 $docPhone');
-                if (fullAddress.isNotEmpty) buffer.writeln('• *Address:* $fullAddress');
-                if (mapUrl.isNotEmpty) buffer.writeln('• 📍 *Location Map:* $mapUrl');
-                if (doc != null && doc.experienceYears > 0) buffer.writeln('• *Experience:* ${doc.experienceYears}+ Years (${doc.rating} ⭐)');
-                if (_complaintController.text.trim().isNotEmpty) {
-                  buffer.writeln();
-                  buffer.writeln('📋 *Clinical Reason / Diagnosis:* ${_complaintController.text.trim()}');
-                }
-                buffer.writeln();
-                buffer.writeln('You can reach out directly to the clinic or doctor to schedule your appointment. Wishing you the best of health!');
+                      final docPhone = (doc?.phone.isNotEmpty == true)
+                          ? doc!.phone
+                          : (ref?.doctorPhone ?? '');
+                      final referringDoc = _patientService.currentDoctor;
+                      final referringDocName =
+                          (referringDoc != null && referringDoc.name.isNotEmpty)
+                              ? (referringDoc.name.startsWith('Dr.')
+                                  ? referringDoc.name
+                                  : 'Dr. ${referringDoc.name}')
+                              : null;
 
-                final launched = await AppointmentWhatsAppHelper.launchDirectWhatsApp(
-                  patientPhone: patientMobile,
-                  message: buffer.toString(),
-                );
-                if (!launched && mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Could not open WhatsApp. Ensure WhatsApp is installed and try again.'),
-                      backgroundColor: Color(0xFFB91C1C),
-                    ),
-                  );
-                }
-              },
+                      final buffer = StringBuffer();
+                      buffer.writeln('Hi $patientName,');
+                      buffer.writeln();
+                      if (widget.isDentistMode && referringDocName != null) {
+                        buffer.writeln(
+                            'This is $referringDocName from GS HEALTH. I have referred you to *$docName*$qual for specialized medical care.');
+                      } else {
+                        buffer.writeln(
+                            'I have referred you to *$docName*$qual on GS HEALTH for your healthcare consultation.');
+                      }
+                      buffer.writeln();
+                      buffer.writeln('👨‍⚕️ *Doctor & Clinic Details:*');
+                      buffer.writeln('• *Doctor:* $docName');
+                      buffer.writeln('• *Specialty:* $specialty');
+                      if (clinic.isNotEmpty)
+                        buffer.writeln('• *Clinic:* $clinic');
+                      if (docPhone.isNotEmpty)
+                        buffer.writeln('• *Doctor Mobile:* +91 $docPhone');
+                      if (fullAddress.isNotEmpty)
+                        buffer.writeln('• *Address:* $fullAddress');
+                      if (mapUrl.isNotEmpty)
+                        buffer.writeln('• 📍 *Location Map:* $mapUrl');
+                      if (doc != null && doc.experienceYears > 0)
+                        buffer.writeln(
+                            '• *Experience:* ${doc.experienceYears}+ Years (${doc.rating} ⭐)');
+                      if (_complaintController.text.trim().isNotEmpty) {
+                        buffer.writeln();
+                        buffer.writeln(
+                            '📋 *Clinical Reason / Diagnosis:* ${_complaintController.text.trim()}');
+                      }
+                      buffer.writeln();
+                      buffer.writeln(
+                          'You can reach out directly to the clinic or doctor to schedule your appointment. Wishing you the best of health!');
+
+                      final launched =
+                          await AppointmentWhatsAppHelper.launchDirectWhatsApp(
+                        patientPhone: patientMobile,
+                        message: buffer.toString(),
+                      );
+                      if (!launched && context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                                'Could not open WhatsApp. Ensure WhatsApp is installed and try again.'),
+                            backgroundColor: Color(0xFFB91C1C),
+                          ),
+                        );
+                      }
+                    },
             ),
           ),
           const SizedBox(height: 10),
@@ -2666,9 +3321,14 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
               },
               style: ElevatedButton.styleFrom(
                 backgroundColor: primaryColor,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
               ),
-              child: Text(_tr('my_referrals', 'View My Referrals'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
+              child: Text(_tr('my_referrals', 'View My Referrals'),
+                  style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white)),
             ),
           ),
           const SizedBox(height: 8),
@@ -2677,8 +3337,12 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             height: 40,
             child: TextButton(
               onPressed: () => Navigator.pop(context),
-              child: Text(_tr('back_to_dashboard', 'Back to Dashboard'),
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : Colors.black54),
+              child: Text(
+                _tr('back_to_dashboard', 'Back to Dashboard'),
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? Colors.white70 : Colors.black54),
               ),
             ),
           ),
@@ -2688,7 +3352,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
     );
   }
 
-  Widget _buildSuccessRow(String label, String value, bool isDark, {bool isBadge = false, Color badgeColor = const Color(0xFF012A58)}) {
+  Widget _buildSuccessRow(String label, String value, bool isDark,
+      {bool isBadge = false, Color badgeColor = const Color(0xFF012A58)}) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -2696,7 +3361,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           flex: 2,
           child: Text(
             label,
-            style: TextStyle(fontSize: 12, color: isDark ? Colors.white54 : Colors.black54),
+            style: TextStyle(
+                fontSize: 12, color: isDark ? Colors.white54 : Colors.black54),
             overflow: TextOverflow.ellipsis,
           ),
         ),
@@ -2710,7 +3376,8 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             ),
             child: Text(
               value,
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: badgeColor),
+              style: TextStyle(
+                  fontSize: 11, fontWeight: FontWeight.bold, color: badgeColor),
             ),
           )
         else
@@ -2719,7 +3386,10 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             child: Text(
               value,
               textAlign: TextAlign.end,
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: isDark ? Colors.white : const Color(0xFF0F172A)),
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? Colors.white : const Color(0xFF0F172A)),
               overflow: TextOverflow.ellipsis,
             ),
           ),

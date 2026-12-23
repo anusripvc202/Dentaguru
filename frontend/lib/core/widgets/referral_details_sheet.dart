@@ -176,9 +176,7 @@ class ReferralDetailsContent extends StatelessWidget {
         ref.doctorName.trim().toLowerCase() != 'any available specialist' &&
         ref.destinationType != 'clinic';
     final docName = ref.doctorName.trim().isNotEmpty ? ref.doctorName.trim() : 'Any Available Specialist';
-    final docSpecialty = ref.doctorSpecialty.trim().isNotEmpty
-        ? ref.doctorSpecialty.trim()
-        : (ref.requiredSpecialist.trim().isNotEmpty ? ref.requiredSpecialist.trim() : 'Specialist Consultation');
+    final docSpecialty = ref.displayDoctorSpecialty;
     final docPhone = ref.doctorPhone.trim();
 
     // Destination Clinic details (fetched strictly from destination clinic record / referral payload)

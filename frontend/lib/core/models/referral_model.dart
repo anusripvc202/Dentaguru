@@ -117,6 +117,37 @@ class PatientReferral {
     return raw;
   }
 
+  static bool _isMissingSpecialtyPlaceholder(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return lower.isEmpty ||
+        lower == 'null' ||
+        lower == 'undefined' ||
+        lower == 'none' ||
+        lower == 'n/a' ||
+        lower == 'na' ||
+        lower == 'not available' ||
+        lower == 'specialization not available' ||
+        lower == 'speciality not available' ||
+        lower == 'specialist consultation' ||
+        lower == 'clinic referral';
+  }
+
+  /// Displays the doctor's actual registered specialization (never guesses Cardiology).
+  /// Returns `'Specialization not available'` when missing or blank on legacy records.
+  String get displayDoctorSpecialty {
+    final docSpec = doctorSpecialty.trim();
+    if (!_isMissingSpecialtyPlaceholder(docSpec)) {
+      return docSpec;
+    }
+    final reqSpec = requiredSpecialist.trim();
+    if (!_isMissingSpecialtyPlaceholder(reqSpec) &&
+        reqSpec.toLowerCase() != 'specialist consultation' &&
+        reqSpec.toLowerCase() != 'clinic referral') {
+      return reqSpec;
+    }
+    return 'Specialization not available';
+  }
+
   String get displayReferrerPhone {
     final raw = referrerPatientPhone.trim();
     if (raw.isEmpty || raw.toLowerCase() == 'null') {
@@ -788,7 +819,7 @@ class PatientReferral {
             json['patient_preferred_language'],
       ),
 
-      requiredSpecialist: json['requiredSpecialist']?.toString() ?? json['required_specialist']?.toString() ?? 'General Dentistry',
+      requiredSpecialist: json['requiredSpecialist']?.toString() ?? json['required_specialist']?.toString() ?? '',
       clinicalComplaint: cleanedComplaint,
       referralReason: (json['referralReason'] ?? json['referral_reason'] ?? cleanedComplaint).toString().trim(),
       notes: (json['notes'] ?? json['additionalNotes'] ?? '').toString().trim(),

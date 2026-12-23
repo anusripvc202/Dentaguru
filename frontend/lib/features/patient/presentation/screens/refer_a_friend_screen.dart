@@ -952,9 +952,9 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
     final selectedClinic = _selectedClinic;
     final resolvedSpecialty = _selectedSpecialty != 'All'
         ? _selectedSpecialty
-        : (selectedDoc != null && selectedDoc.specialty.trim().isNotEmpty
+        : (selectedDoc != null
             ? selectedDoc.specialty.trim()
-            : 'General Physician / MBBS');
+            : '');
 
     if (selectedDoc == null && selectedClinic == null && _selectedSpecialty == 'All') {
       setState(() {

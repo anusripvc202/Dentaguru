@@ -151,8 +151,13 @@ function validateOptionalDoctorRegistrationFields({
     if (!cleanName) {
         return { ok: false, message: 'Doctor name is required.' };
     }
-    if (!cleanSpecialty) {
-        return { ok: false, message: 'Speciality is required.' };
+    const lowerSpec = cleanSpecialty.toLowerCase();
+    const INVALID_SPECIALTIES = new Set([
+        '', 'null', 'undefined', 'none', 'n/a', 'na', 'all', 'all specialties',
+        'not available', 'specialization not available', 'speciality not available',
+    ]);
+    if (!cleanSpecialty || INVALID_SPECIALTIES.has(lowerSpec)) {
+        return { ok: false, message: 'Please select your specialization.' };
     }
     if (cleanLanguages.length === 0) {
         return { ok: false, message: 'Please select at least one language you consult in.' };

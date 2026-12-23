@@ -879,8 +879,13 @@ exports.register = async (req, res) => {
         }
         const specResolution = isDoctorReg
             ? await resolveMedicalSpecialtyRecord(validatedDoctorSpecialty, req.body.specialtyId || req.body.specialty_id || null)
-            : { specialty: rawSpecInput || 'General Medicine', specialty_id: null, department: '' };
-        const resolvedDocSpecialty = specResolution.specialty;
+            : { specialty: rawSpecInput || '', specialty_id: null, department: '' };
+        const resolvedDocSpecialty = isDoctorReg
+            ? String(specResolution.specialty || '').trim()
+            : specResolution.specialty;
+        if (isDoctorReg && !resolvedDocSpecialty) {
+            return res.status(400).json({ success: false, message: 'Please select your specialization.' });
+        }
         const resolvedDocQualification = isDoctorReg
             ? validatedDoctorQualification
             : (rawQualificationInput || getDefaultQualificationForSpecialty(resolvedDocSpecialty));
@@ -1815,7 +1820,7 @@ exports.login = async (req, res) => {
         if (userRoleStr.includes('dentist') || userRoleStr.includes('doctor')) {
             try {
                 const docRec = await Dentist.findById(user.id) || await Dentist.findOne({ user_id: user.id });
-                const resolvedSpec = docRec?.speciality || docRec?.specialty || tokenMeta.specialty || 'General Medicine';
+                const resolvedSpec = docRec?.speciality || docRec?.specialty || tokenMeta.specialty || '';
                 const docLanguages = docRec ? extractDoctorLanguages({ ...docRec, users: user }) : userLanguages;
                 userLanguages = docLanguages;
                 const rawDocLat = docRec?.latitude ?? docRec?.clinics?.latitude ?? user.latitude ?? tokenMeta.latitude ?? null;
@@ -4764,7 +4769,7 @@ exports.verifyOTP = async (req, res) => {
             if (userRoleStr.includes('dentist') || userRoleStr.includes('doctor')) {
                 try {
                     const docRec = await Dentist.findById(user.id) || await Dentist.findOne({ user_id: user.id });
-                    const resolvedSpec = docRec?.speciality || docRec?.specialty || tokenMeta.specialty || 'General Medicine';
+                    const resolvedSpec = docRec?.speciality || docRec?.specialty || tokenMeta.specialty || '';
                     const docLanguages = docRec ? extractDoctorLanguages({ ...docRec, users: user }) : resolvedUserLanguages;
                     resolvedUserLanguages = docLanguages;
                     const docContactFields = buildContactFieldsForViewer(

@@ -1323,8 +1323,8 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                     Flexible(
                       child: Text(
                         isReadOnlySentView
-                            ? 'Referred To: ${ref.doctorName} • ${ref.requiredSpecialist}'
-                            : '${ref.doctorName} • ${ref.requiredSpecialist}',
+                            ? 'Referred To: ${ref.doctorName} • ${ref.displayDoctorSpecialty}'
+                            : '${ref.doctorName} • ${ref.displayDoctorSpecialty}',
                         key: isReadOnlySentView
                             ? Key('referred_sheet_sent_to_${ref.id}')
                             : null,
