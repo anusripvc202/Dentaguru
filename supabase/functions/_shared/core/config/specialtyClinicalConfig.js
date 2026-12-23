@@ -878,9 +878,6 @@ function isDoctorVerifiedForProblemMatch(doctor) {
     if (ver === 'PENDING_VERIFICATION' || ver === 'PENDING' || ver === 'REJECTED' || ver === 'SUSPENDED') {
         return false;
     }
-    if (doctor.online_consultation_enabled === false || doctor.onlineConsultationEnabled === false) {
-        return false;
-    }
     return true;
 }
 
