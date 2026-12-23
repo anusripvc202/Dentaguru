@@ -177,45 +177,10 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
   }
 
   List<PatientConsultationRequest> get _clinicBookings {
-    final scoped = _displayClinicName;
-    if (scoped.isNotEmpty) {
-      return _problemService.clinicBookingsFor(
-        clinicId: _resolvedClinic?.id,
-        clinicName: scoped,
-      );
-    }
-    final docs = _clinicDoctors;
-    if (docs.isEmpty) return const [];
-    final docIds = <String>{
-      for (final d in docs) ...[
-        if (d.id.isNotEmpty) d.id,
-        if (d.userId.isNotEmpty) d.userId,
-      ]
-    };
-    final docNames = <String>{
-      for (final d in docs)
-        if (d.name.isNotEmpty) d.name.replaceAll('Dr.', '').trim().toLowerCase(),
-    };
-    final Map<String, PatientConsultationRequest> merged = {};
-    for (final r in _problemService.requests) {
-      merged[r.id] = r;
-    }
-    for (final r in _problemService.dentistAssignedRequests) {
-      merged.putIfAbsent(r.id, () => r);
-    }
-    return merged.values.where((r) {
-      final docId = (r.assignedDoctorId ?? r.preferredDoctorId ?? '').trim();
-      final docName = (r.assignedDoctorName ?? r.preferredDoctorName ?? '')
-          .replaceAll('Dr.', '')
-          .trim()
-          .toLowerCase();
-      if (docId.isNotEmpty && docIds.contains(docId)) return true;
-      if (docName.isNotEmpty &&
-          docNames.any((n) => docName == n || docName.contains(n) || n.contains(docName))) {
-        return true;
-      }
-      return false;
-    }).toList();
+    return _problemService.clinicBookingsFor(
+      clinicId: _resolvedClinic?.id,
+      clinicName: _displayClinicName,
+    );
   }
 
   @override
