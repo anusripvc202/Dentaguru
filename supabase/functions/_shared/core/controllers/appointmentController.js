@@ -952,16 +952,17 @@ exports.bookAppointment = async (req, res) => {
         let clinicExternalAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
         try {
             const targetDocId = appointment.dentist_id || dentistId;
-            if (targetDocId) {
-                const docRec = await Dentist.findById(targetDocId).catch(() => null);
-                const docUser = docRec?.users || (docRec?.user_id ? await User.findById(docRec.user_id).catch(() => null) : null);
-                const docPhone = docUser?.phone || docRec?.phone || '';
-                if (docPhone) {
+            const docAlertTask = targetDocId
+                ? (async () => {
+                    const docRec = await Dentist.findById(targetDocId).catch(() => null);
+                    const docUser = docRec?.users || (docRec?.user_id ? await User.findById(docRec.user_id).catch(() => null) : null);
+                    const docPhone = docUser?.phone || docRec?.phone || '';
+                    if (!docPhone) return doctorExternalAlert;
                     const publicClinicContactForAlert = resolvePublicClinicPhone({
                         clinic: clinicRecord || null,
                         dentist: docRec ? { ...docRec, users: docUser || docRec.users } : null,
                     });
-                    doctorExternalAlert = await sendDoctorBookingAlert({
+                    return await sendDoctorBookingAlert({
                         doctorPhone: docPhone,
                         doctorName: doctorDisplayName,
                         clinicName: clinicDisplayName,
@@ -972,21 +973,28 @@ exports.bookAppointment = async (req, res) => {
                         appointmentType: effectiveTreatment,
                         bookingId: String(appointment.id)
                     });
-                }
+                })()
+                : Promise.resolve(doctorExternalAlert);
+
+            const clinicPhone = clinicRecord?.phone || clinicUser?.phone || '';
+            const clinicAlertTask = (resolvedClinicId && clinicPhone)
+                ? sendClinicBookingAlert({
+                    clinicPhone,
+                    clinicName: clinicDisplayName,
+                    doctorName: doctorDisplayName,
+                    patientName: patientDisplayName,
+                    appointmentDate: requestedDateStr,
+                    appointmentTime: normalizedSlot,
+                    bookingId: String(appointment.id)
+                })
+                : Promise.resolve(clinicExternalAlert);
+
+            const [docAlertRes, clinicAlertRes] = await Promise.allSettled([docAlertTask, clinicAlertTask]);
+            if (docAlertRes.status === 'fulfilled' && docAlertRes.value) {
+                doctorExternalAlert = docAlertRes.value;
             }
-            if (resolvedClinicId) {
-                const clinicPhone = clinicRecord?.phone || clinicUser?.phone || '';
-                if (clinicPhone) {
-                    clinicExternalAlert = await sendClinicBookingAlert({
-                        clinicPhone,
-                        clinicName: clinicDisplayName,
-                        doctorName: doctorDisplayName,
-                        patientName: patientDisplayName,
-                        appointmentDate: requestedDateStr,
-                        appointmentTime: normalizedSlot,
-                        bookingId: String(appointment.id)
-                    });
-                }
+            if (clinicAlertRes.status === 'fulfilled' && clinicAlertRes.value) {
+                clinicExternalAlert = clinicAlertRes.value;
             }
         } catch (extErr) {
             console.warn('⚠️ External booking notification dispatch notice:', extErr.message);

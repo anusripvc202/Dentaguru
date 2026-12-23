@@ -3621,26 +3621,10 @@ const Appointment = {
             if (!resolvedC) {
                 return [];
             }
-            const clinicDocIds = new Set();
-            try {
-                const { data: docsByClinic } = await supabaseAdmin
-                    .from('dentists')
-                    .select('id')
-                    .eq('clinic_id', resolvedC);
-                for (const d of (docsByClinic || [])) {
-                    if (d?.id) clinicDocIds.add(String(d.id));
-                }
-            } catch (_) { }
-            // Also accept explicit pre-resolved dentist IDs passed by caller (e.g. name-matched legacy rows)
-            if (Array.isArray(query.clinic_dentist_ids)) {
-                for (const id of query.clinic_dentist_ids) {
-                    if (id && isUUID(String(id))) clinicDocIds.add(String(id));
-                }
-            }
-            const docIdList = Array.from(clinicDocIds);
-            if (docIdList.length > 0 && isUUID(resolvedC)) {
-                req = req.or(`clinic_id.eq.${resolvedC},dentist_id.in.(${docIdList.join(',')})`);
-            } else if (isUUID(resolvedC)) {
+            // Strict clinic isolation: when a doctor works at multiple clinics, ONLY return
+            // appointments explicitly belonging to this clinic (`clinic_id`), never all
+            // appointments of that doctor across other clinics.
+            if (isUUID(resolvedC)) {
                 req = req.eq('clinic_id', resolvedC);
             } else if (clinicRecord?.id) {
                 req = req.eq('clinic_id', clinicRecord.id);

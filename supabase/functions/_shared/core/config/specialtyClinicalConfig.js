@@ -2,12 +2,13 @@
 import { Buffer } from 'node:buffer';
 import { process, runInBackground as __edgeRunInBackground } from '../../env.js';
 import { registerLazyModule, getLazyModule } from '../registry.js';
+import __dep_0 from '../utils/accountStatusHelper.js';
 
 const module = { exports: {} };
 let exports = module.exports;
 function require(spec) {
   switch (spec) {
-
+    case "../utils/accountStatusHelper": return __dep_0;
     default:
       throw new Error(`[EdgeRequire] Unmapped module "${spec}" in config/specialtyClinicalConfig`);
   }

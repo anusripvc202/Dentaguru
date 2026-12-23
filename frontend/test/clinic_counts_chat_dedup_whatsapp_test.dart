@@ -157,6 +157,58 @@ void main() {
       expect(exactCare.map((e) => e.id).toList(), equals(['c1']));
     });
 
+    test('2b. multi-clinic doctor appointments only show under the matching clinic', () {
+      final service = PatientProblemService();
+      service.addTestRequest(
+        PatientConsultationRequest(
+          id: 'appt-clinic-a',
+          patientId: 'p1',
+          patientName: 'Anu',
+          patientPhone: '9000000001',
+          problemCategory: 'In-Person - Consultation',
+          problemDescription: 'Visit at Devis Clinic',
+          preferredLocation: 'Kompally',
+          severity: 'Moderate',
+          submittedAt: DateTime(2026, 12, 23, 10, 0),
+          status: 'PENDING',
+          assignedDoctorId: 'doc-multi',
+          assignedDoctorName: 'Dr. Akhil',
+          assignedDoctorClinic: 'Devis Clinic',
+          clinicId: 'clinic-a',
+        ),
+      );
+      service.addTestRequest(
+        PatientConsultationRequest(
+          id: 'appt-clinic-b',
+          patientId: 'p2',
+          patientName: 'Testing',
+          patientPhone: '9000000002',
+          problemCategory: 'In-Person - Consultation',
+          problemDescription: 'Visit at Raghu Hospital',
+          preferredLocation: 'Hyderabad',
+          severity: 'Moderate',
+          submittedAt: DateTime(2026, 12, 23, 11, 0),
+          status: 'PENDING',
+          assignedDoctorId: 'doc-multi',
+          assignedDoctorName: 'Dr. Akhil',
+          assignedDoctorClinic: 'Raghu Hospital',
+          clinicId: 'clinic-b',
+        ),
+      );
+
+      final clinicABookings = service.clinicBookingsFor(
+        clinicId: 'clinic-a',
+        clinicName: 'Devis Clinic',
+      );
+      expect(clinicABookings.map((e) => e.id).toList(), equals(['appt-clinic-a']));
+
+      final clinicBBookings = service.clinicBookingsFor(
+        clinicId: 'clinic-b',
+        clinicName: 'Raghu Hospital',
+      );
+      expect(clinicBBookings.map((e) => e.id).toList(), equals(['appt-clinic-b']));
+    });
+
     testWidgets(
       '3. WhatsAppChatModal prevents duplicate sends on rapid taps and renders each message exactly once',
       (tester) async {

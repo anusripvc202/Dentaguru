@@ -1382,10 +1382,18 @@ exports.createReferral = async (req, res) => {
             (resolvedReferrerDentist && isRecordDeleted(resolvedReferrerDentist)) ||
             (resolvedReferrerClinic && isRecordDeleted(resolvedReferrerClinic))
         );
+        // Memoized once-per-request check so we never run 3 redundant full-table User.find({}) scans.
+        let _cachedHasAnyUsers = null;
+        const hasUsersInDb = async () => {
+            if (_cachedHasAnyUsers !== null) return _cachedHasAnyUsers;
+            const anyUsers = await User.find({}).catch(() => []);
+            _cachedHasAnyUsers = Array.isArray(anyUsers) && anyUsers.length > 0;
+            return _cachedHasAnyUsers;
+        };
+
         let referrerIsPermanentlyDeleted = false;
         if (!resolvedReferrerUser && !resolvedReferrerClinic) {
-            const anyUsers = await User.find({}).catch(() => []);
-            if (Array.isArray(anyUsers) && anyUsers.length > 0) {
+            if (await hasUsersInDb()) {
                 referrerIsPermanentlyDeleted = true;
             }
         }
@@ -1674,7 +1682,7 @@ exports.createReferral = async (req, res) => {
                 });
             }
 
-            const hasUsersData = targetDocUser !== null || (await User.find({}).catch(() => [])).length > 0;
+            const hasUsersData = targetDocUser !== null || await hasUsersInDb();
             const docIsDeleted = isDoctorAccountDeleted(targetReferralDoc, targetDocUser, {
                 userLookupPerformed: Boolean(targetReferralDoc.user_id && hasUsersData)
             });
@@ -1710,7 +1718,7 @@ exports.createReferral = async (req, res) => {
             const targetClinicUser = targetClinic.user_id
                 ? await User.findById(targetClinic.user_id).catch(() => null)
                 : null;
-            const hasUsersData = targetClinicUser !== null || (await User.find({}).catch(() => [])).length > 0;
+            const hasUsersData = targetClinicUser !== null || await hasUsersInDb();
             if (isClinicAccountDeleted(targetClinic, targetClinicUser, {
                 userLookupPerformed: Boolean(targetClinic.user_id && hasUsersData)
             })) {
@@ -2090,27 +2098,36 @@ exports.createReferral = async (req, res) => {
         let inAppDoctorNotified = false;
         let inAppClinicNotified = false;
         try {
+            const notifTasks = [];
+            const queueNotif = (payload, onCreated) => {
+                const key = `${payload.recipient_role}:${payload.recipient_id}:${payload.type}:${payload.referral_id}`;
+                if (!payload.recipient_id || notifiedKeys.has(key)) return;
+                notifiedKeys.add(key);
+                if (onCreated) onCreated();
+                notifTasks.push(Notification.create(payload).catch(() => null));
+            };
+
             if (doctorRecipientId) {
-                inAppDoctorNotified = await createUniqueNotification({
+                queueNotif({
                     recipient_role: 'Dentist',
                     recipient_id: doctorRecipientId,
                     referral_id: newReferralRecord.id,
                     type: 'NEW_REFERRAL',
                     title: 'New Patient Referral',
                     message: `${effectiveReferrerLabel}${referrerPhoneSuffix} referred ${referredPatientName} (${doctorSpecialty}) — ID: ${uniqueReferralCode}${hasNamedClinic ? ' at ' + doctorClinic : ''} on ${refDateOnly}. Status: Pending.`
-                });
+                }, () => { inAppDoctorNotified = true; });
             }
             if (loggedInUserId) {
-                inAppReferrerNotified = await createUniqueNotification({
+                queueNotif({
                     recipient_role: referrerRoleForNotif,
                     recipient_id: callerIsClinic && callerClinicScope?.clinicId ? callerClinicScope.clinicId : loggedInUserId,
                     referral_id: newReferralRecord.id,
                     type: 'REFERRAL_SUBMITTED',
                     title: 'Referral Submitted Successfully',
                     message: `Your referral for ${referredPatientName} to ${formattedDoctorName} (${doctorSpecialty}) was submitted. Referral ID: ${uniqueReferralCode}.`
-                });
+                }, () => { inAppReferrerNotified = true; });
                 if (callerIsClinic && callerClinicScope?.clinicUserId && callerClinicScope.clinicUserId !== callerClinicScope.clinicId) {
-                    await createUniqueNotification({
+                    queueNotif({
                         recipient_role: 'Clinic',
                         recipient_id: callerClinicScope.clinicUserId,
                         referral_id: newReferralRecord.id,
@@ -2127,16 +2144,16 @@ exports.createReferral = async (req, res) => {
                 const clinicNotifMessage = callerIsClinic
                     ? `${effectiveReferrerLabel}${referrerPhoneSuffix} referred patient ${referredPatientName} to ${formattedDoctorName} (${uniqueReferralCode}) on ${refDateOnly}. Status: Pending.`
                     : `${effectiveReferrerLabel} has referred ${formattedDoctorName}, ${doctorSpecialty} for ${referredPatientName} (${uniqueReferralCode}) on ${refDateOnly}. Status: Pending.`;
-                inAppClinicNotified = await createUniqueNotification({
+                queueNotif({
                     recipient_role: 'Clinic',
                     recipient_id: resolvedClinicId,
                     referral_id: newReferralRecord.id,
                     type: 'clinic_new_referral',
                     title: 'New Patient Referral',
                     message: clinicNotifMessage
-                });
+                }, () => { inAppClinicNotified = true; });
                 if (clinic?.user_id && String(clinic.user_id) !== String(resolvedClinicId)) {
-                    await createUniqueNotification({
+                    queueNotif({
                         recipient_role: 'Clinic',
                         recipient_id: clinic.user_id,
                         referral_id: newReferralRecord.id,
@@ -2147,7 +2164,7 @@ exports.createReferral = async (req, res) => {
                 }
             }
             if (linkedPatientId && String(linkedPatientId) !== String(loggedInUserId)) {
-                await createUniqueNotification({
+                queueNotif({
                     recipient_role: 'Patient',
                     recipient_id: linkedPatientId,
                     referral_id: newReferralRecord.id,
@@ -2156,7 +2173,7 @@ exports.createReferral = async (req, res) => {
                     message: `${referrerName} referred you for ${doctorSpecialty}${canonicalDoctorId ? ' with ' + formattedDoctorName : ''} (ID: ${uniqueReferralCode}).`
                 });
             }
-            await createUniqueNotification({
+            queueNotif({
                 recipient_role: 'Admin',
                 recipient_id: 'ALL_ADMINS',
                 referral_id: newReferralRecord.id,
@@ -2164,10 +2181,12 @@ exports.createReferral = async (req, res) => {
                 title: 'New Patient Referral Submitted',
                 message: `${referrerName} referred ${referredPatientName} (${doctorSpecialty})${canonicalDoctorId ? ' to ' + formattedDoctorName : ' (No specific doctor)'} — ID: ${uniqueReferralCode}.`
             });
+            await Promise.allSettled(notifTasks);
         } catch (_) { }
 
         // Multi-device FCM pushes are dispatched automatically via Notification.create -> dispatchNotificationPush.
-        // Send WhatsApp / Registered Mobile Alerts to Concerned Doctor and Clinic.
+        // Dispatch WhatsApp / Registered Mobile Alerts (Doctor, Clinic, Admin, Referred Patient) in PARALLEL
+        // instead of sequentially so total latency is bounded by the slowest single call (not 4x sequential timeouts).
         let doctorMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
         let clinicMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
         let adminMobileAlert = { success: false, providerConfigured: isWhatsAppProviderConfigured(), whatsappStatus: 'NotAttempted' };
@@ -2184,8 +2203,9 @@ exports.createReferral = async (req, res) => {
             dentist: doctor || null,
             explicitClinicPhone: doctorPhone || '',
         }).clinicPhoneFormatted || '';
-        if (doctorPhone) {
-            doctorMobileAlert = await sendDoctorReferralAlert({
+
+        const doctorAlertPromise = doctorPhone
+            ? sendDoctorReferralAlert({
                 referralDbId: newReferralRecord.id,
                 doctorPhone,
                 doctorName: formattedDoctorName,
@@ -2201,14 +2221,16 @@ exports.createReferral = async (req, res) => {
                 referralDate: refDateOnly,
                 referralStatus: 'Pending',
                 referralId: uniqueReferralCode
-            }).catch(() => doctorMobileAlert);
-        }
-        if (resolvedClinicId) {
-            try {
-                const clinicUser = clinic?.user_id ? await User.findById(clinic.user_id).catch(() => null) : null;
-                const clinicPhone = clinic?.phone || clinicUser?.phone || '';
-                if (clinicPhone) {
-                    clinicMobileAlert = await sendClinicReferralAlert({
+            }).catch(() => doctorMobileAlert)
+            : Promise.resolve(doctorMobileAlert);
+
+        const clinicAlertPromise = resolvedClinicId
+            ? (async () => {
+                try {
+                    const clinicUser = clinic?.user_id ? await User.findById(clinic.user_id).catch(() => null) : null;
+                    const clinicPhone = clinic?.phone || clinicUser?.phone || '';
+                    if (!clinicPhone) return clinicMobileAlert;
+                    return await sendClinicReferralAlert({
                         referralDbId: newReferralRecord.id,
                         clinicPhone,
                         clinicName: doctorClinic,
@@ -2225,18 +2247,22 @@ exports.createReferral = async (req, res) => {
                         referralStatus: 'Pending',
                         referralId: uniqueReferralCode
                     }).catch(() => clinicMobileAlert);
+                } catch (_) {
+                    return clinicMobileAlert;
                 }
-            } catch (_) { }
-        }
-        try {
-            let configuredAdminPhone = String(process.env.ADMIN_WHATSAPP_NUMBER || process.env.ADMIN_WHATSAPP_PHONE || '').trim();
-            if (!configuredAdminPhone) {
-                const adminUsers = await User.find({ role: 'Admin' }).catch(() => []);
-                const activeAdmin = (adminUsers || []).find((u) => u && !isRecordDeleted(u) && String(u.phone || '').replace(/\D/g, '').length >= 10);
-                if (activeAdmin?.phone) configuredAdminPhone = String(activeAdmin.phone).trim();
-            }
-            if (configuredAdminPhone) {
-                adminMobileAlert = await sendAdminReferralAlert({
+            })()
+            : Promise.resolve(clinicMobileAlert);
+
+        const adminAlertPromise = (async () => {
+            try {
+                let configuredAdminPhone = String(process.env.ADMIN_WHATSAPP_NUMBER || process.env.ADMIN_WHATSAPP_PHONE || '').trim();
+                if (!configuredAdminPhone) {
+                    const adminUsers = await User.find({ role: 'Admin' }).catch(() => []);
+                    const activeAdmin = (adminUsers || []).find((u) => u && !isRecordDeleted(u) && String(u.phone || '').replace(/\D/g, '').length >= 10);
+                    if (activeAdmin?.phone) configuredAdminPhone = String(activeAdmin.phone).trim();
+                }
+                if (!configuredAdminPhone) return adminMobileAlert;
+                return await sendAdminReferralAlert({
                     referralDbId: newReferralRecord.id,
                     adminPhone: configuredAdminPhone,
                     referralId: uniqueReferralCode,
@@ -2251,8 +2277,10 @@ exports.createReferral = async (req, res) => {
                     consultationMode: validatedConsultationMode,
                     referralStatus: 'Pending',
                 }).catch(() => adminMobileAlert);
+            } catch (_) {
+                return adminMobileAlert;
             }
-        } catch (_) { }
+        })();
 
         // 6. Send WhatsApp Notification to the REFERRED PATIENT (never the referrer) unless explicitly opted out
         const explicitOptOut = req.body?.sendWhatsApp === false || req.body?.whatsappConsent === false;
@@ -2285,61 +2313,76 @@ exports.createReferral = async (req, res) => {
             deliveryConfirmed: false,
             recipient: cleanMobile,
         };
-        if (wantsWhatsApp) {
-            try {
-                waResult = await sendNewReferralWhatsApp({
-                    referralDbId: newReferralRecord.id,
-                    referralId: uniqueReferralCode,
-                    referredPatientName: referredPatientName,
-                    referredPatientMobile: cleanMobile,
-                    doctorName: formattedDoctorName,
-                    doctorSpecialty: doctorSpecialty,
-                    clinicName: doctorClinic,
-                    doctorClinic: doctorClinic,
-                    clinicAddress: destClinicAddressForWa,
-                    doctorAddress: destClinicAddressForWa,
-                    doctorCity: destClinicCityForWa,
-                    doctorDistrict: destClinicDistrictForWa,
-                    doctorState: destClinicStateForWa,
-                    doctorPincode: destClinicPincodeForWa,
-                    clinicContactNumber: destClinicPhoneForWa,
-                    doctorPhone: doctorPhone,
-                    clinicLatitude: destClinicLatForWa,
-                    clinicLongitude: destClinicLngForWa,
-                    clinicPlaceId: destClinicPlaceIdForWa,
-                    clinicMapsUrl: destClinicMapsUrlForWa,
-                    referrerName: effectiveReferrerLabel,
-                    referralReason: resolvedComplaint,
-                    clinicalComplaint: resolvedComplaint,
-                    preferredDate: validatedPreferredDate,
-                    preferredTime: validatedPreferredTime,
-                    consultationMode: validatedConsultationMode,
-                    referralStatus: 'Pending',
-                    consentGranted: !explicitOptOut,
-                });
+        const patientWaPromise = wantsWhatsApp
+            ? (async () => {
+                try {
+                    const sent = await sendNewReferralWhatsApp({
+                        referralDbId: newReferralRecord.id,
+                        referralId: uniqueReferralCode,
+                        referredPatientName: referredPatientName,
+                        referredPatientMobile: cleanMobile,
+                        doctorName: formattedDoctorName,
+                        doctorSpecialty: doctorSpecialty,
+                        clinicName: doctorClinic,
+                        doctorClinic: doctorClinic,
+                        clinicAddress: destClinicAddressForWa,
+                        doctorAddress: destClinicAddressForWa,
+                        doctorCity: destClinicCityForWa,
+                        doctorDistrict: destClinicDistrictForWa,
+                        doctorState: destClinicStateForWa,
+                        doctorPincode: destClinicPincodeForWa,
+                        clinicContactNumber: destClinicPhoneForWa,
+                        doctorPhone: doctorPhone,
+                        clinicLatitude: destClinicLatForWa,
+                        clinicLongitude: destClinicLngForWa,
+                        clinicPlaceId: destClinicPlaceIdForWa,
+                        clinicMapsUrl: destClinicMapsUrlForWa,
+                        referrerName: effectiveReferrerLabel,
+                        referralReason: resolvedComplaint,
+                        clinicalComplaint: resolvedComplaint,
+                        preferredDate: validatedPreferredDate,
+                        preferredTime: validatedPreferredTime,
+                        consultationMode: validatedConsultationMode,
+                        referralStatus: 'Pending',
+                        consentGranted: !explicitOptOut,
+                    });
 
-                const persistedWaStatus = waResult?.whatsappStatus || 'Failed';
-                await Referral.findByIdAndUpdate(newReferralRecord.id, {
-                    whatsapp_status: persistedWaStatus
-                });
-                newReferralRecord.whatsapp_status = persistedWaStatus;
-            } catch (waErr) {
-                console.error('⚠️ WhatsApp notification error (non-fatal):', waErr.message);
-                waResult = {
-                    success: false,
-                    whatsappStatus: 'Failed',
-                    deliveryConfirmed: false,
-                    recipient: cleanMobile,
-                    error: waErr.message,
-                };
-                await Referral.findByIdAndUpdate(newReferralRecord.id, {
-                    whatsapp_status: 'Failed'
-                }).catch(() => null);
-                newReferralRecord.whatsapp_status = 'Failed';
-            }
-        }
+                    const persistedWaStatus = sent?.whatsappStatus || 'Failed';
+                    await Referral.findByIdAndUpdate(newReferralRecord.id, {
+                        whatsapp_status: persistedWaStatus
+                    }).catch(() => null);
+                    newReferralRecord.whatsapp_status = persistedWaStatus;
+                    return sent;
+                } catch (waErr) {
+                    console.error('⚠️ WhatsApp notification error (non-fatal):', waErr.message);
+                    const failed = {
+                        success: false,
+                        whatsappStatus: 'Failed',
+                        deliveryConfirmed: false,
+                        recipient: cleanMobile,
+                        error: waErr.message,
+                    };
+                    await Referral.findByIdAndUpdate(newReferralRecord.id, {
+                        whatsapp_status: 'Failed'
+                    }).catch(() => null);
+                    newReferralRecord.whatsapp_status = 'Failed';
+                    return failed;
+                }
+            })()
+            : Promise.resolve(waResult);
 
-        const populated = await populateReferralData(newReferralRecord);
+        const [docAlertRes, clinicAlertRes, adminAlertRes, patientWaRes, populated] = await Promise.all([
+            doctorAlertPromise,
+            clinicAlertPromise,
+            adminAlertPromise,
+            patientWaPromise,
+            populateReferralData(newReferralRecord),
+        ]);
+        doctorMobileAlert = docAlertRes;
+        clinicMobileAlert = clinicAlertRes;
+        adminMobileAlert = adminAlertRes;
+        waResult = patientWaRes;
+        populated.whatsappStatus = newReferralRecord.whatsapp_status || populated.whatsappStatus;
 
         return res.status(201).json({
             success: true,
@@ -2413,12 +2456,10 @@ exports.getMyReferrals = async (req, res) => {
             r.referrer_patient_id === rawUserId ||
             r.referrer_id === rawUserId
         );
-        const populatedList = [];
-
-        for (const ref of rawReferrals) {
-            const item = await populateReferralData(ref);
-            if (item && !isReferralForDeletedAccount(item)) populatedList.push(item);
-        }
+        const populatedResults = await Promise.all(
+            rawReferrals.map((ref) => populateReferralData(ref).catch(() => null))
+        );
+        const populatedList = populatedResults.filter((item) => item && !isReferralForDeletedAccount(item));
 
         const totalReferred = populatedList.length;
         const pending = populatedList.filter(r => r.status === 'Pending').length;

@@ -1626,6 +1626,7 @@ class PatientConsultationRequest {
   String? assignedDoctorName;
   String? assignedDoctorSpecialty;
   String? assignedDoctorClinic;
+  String? clinicId;
   String?
       clinicPhone; // Strictly public clinic contact number (never doctor personal phone)
   String? assignedDoctorPhone;
@@ -1685,6 +1686,7 @@ class PatientConsultationRequest {
     this.assignedDoctorName,
     this.assignedDoctorSpecialty,
     this.assignedDoctorClinic,
+    this.clinicId,
     this.clinicPhone,
     this.assignedDoctorPhone,
     this.assignedDoctorFee,
@@ -2245,6 +2247,7 @@ class PatientConsultationRequest {
         'assignedDoctorName': assignedDoctorName,
         'assignedDoctorSpecialty': assignedDoctorSpecialty,
         'assignedDoctorClinic': assignedDoctorClinic,
+        if (clinicId != null && clinicId!.isNotEmpty) 'clinicId': clinicId,
         'clinicPhone': clinicPhone,
         'assignedDoctorPhone': assignedDoctorPhone,
         'assignedDoctorFee': assignedDoctorFee,
@@ -2412,6 +2415,11 @@ class PatientConsultationRequest {
           json['suggested_dentist']?['speciality'],
       assignedDoctorClinic: json['assignedDoctorClinic'] ??
           json['suggested_dentist']?['clinics']?['clinic_name'],
+      clinicId: (json['clinicId'] ??
+              json['clinic_id'] ??
+              (json['clinic'] is Map ? json['clinic']['id'] : null))
+          ?.toString()
+          .trim(),
       clinicPhone: (json['clinicPhoneFormatted'] ??
               json['clinicPhone'] ??
               json['clinic_phone'] ??
@@ -9455,6 +9463,12 @@ class PatientProblemService extends ChangeNotifier {
         final clinicObj = item['clinic'] is Map
             ? Map<String, dynamic>.from(item['clinic'])
             : <String, dynamic>{};
+        final itemClinicId = (item['clinic_id'] ??
+                item['clinicId'] ??
+                clinicObj['id'] ??
+                '')
+            .toString()
+            .trim();
         final clinic = (selectedDocMap['clinicName'] ??
                 clinicObj['clinic_name'] ??
                 clinicObj['name'] ??
@@ -9608,6 +9622,9 @@ class PatientProblemService extends ChangeNotifier {
           if (clinic.isNotEmpty) {
             _requests[existingIndex].assignedDoctorClinic = clinic;
           }
+          if (itemClinicId.isNotEmpty) {
+            _requests[existingIndex].clinicId = itemClinicId;
+          }
           if (parsedClinicPhone.isNotEmpty &&
               parsedClinicPhone.toLowerCase() != 'null') {
             _requests[existingIndex].clinicPhone = parsedClinicPhone;
@@ -9662,6 +9679,7 @@ class PatientProblemService extends ChangeNotifier {
                   : 'General Dentistry',
               assignedDoctorClinic:
                   clinic.isNotEmpty ? clinic : 'GS HEALTH Practice',
+              clinicId: itemClinicId.isNotEmpty ? itemClinicId : null,
               clinicPhone: (parsedClinicPhone.isNotEmpty &&
                       parsedClinicPhone.toLowerCase() != 'null')
                   ? parsedClinicPhone
@@ -13997,23 +14015,6 @@ class PatientProblemService extends ChangeNotifier {
     _doctorFavouriteClinicIds
       ..clear()
       ..addAll(clinicIds.map((id) => id.trim()).where((id) => id.isNotEmpty));
-    _doctorFavouriteClinicsOwnerId = resolvedOwner;
-    _doctorFavouriteClinicsError = null;
-    notifyListeners();
-  }
-
-  /// Sync ONLY the authenticated doctor's own Favourite Clinics from backend API
-  Future<void> syncDoctorFavouriteClinicsFromApi() async {
-    final ownIds = _currentDoctorOwnIdentitySet();
-    final sessRole =
-        (SessionService().currentSession?.role ?? '').trim().toLowerCase();
-    final isDoctorSession = _isDentistMode ||
-        sessRole == 'doctor' ||
-        sessRole == 'dentist' ||
-        currentDoctor != null;
-    if (!isDoctorSession || ownIds.isEmpty) return;
-
-    final ownerKey = (currentDoctor?.userId.trim().isNotEmpty == true)
         ? currentDoctor!.userId.trim()
         : ((currentDoctor?.id.trim().isNotEmpty == true)
             ? currentDoctor!.id.trim()
@@ -18102,21 +18103,8 @@ class PatientProblemService extends ChangeNotifier {
     required String clinicName,
   }) {
     final cleanClinic = clinicName.trim().toLowerCase();
-    final cleanClinicId = (clinicId ?? '').trim();
+    final cleanClinicId = (clinicId ?? '').trim().toLowerCase();
     if (cleanClinic.isEmpty && cleanClinicId.isEmpty) return const [];
-
-    final attachedDocs = clinicDoctorsFor(clinicName);
-    final docIds = <String>{
-      for (final d in attachedDocs) ...[
-        if (d.id.trim().isNotEmpty) d.id.trim(),
-        if (d.userId.trim().isNotEmpty) d.userId.trim(),
-      ]
-    };
-    final docNames = <String>{
-      for (final d in attachedDocs)
-        if (d.name.trim().isNotEmpty)
-          d.name.replaceAll('Dr.', '').trim().toLowerCase(),
-    };
 
     final Map<String, PatientConsultationRequest> merged = {};
     for (final r in _requests) {
@@ -18126,26 +18114,32 @@ class PatientProblemService extends ChangeNotifier {
       merged.putIfAbsent(r.id, () => r);
     }
 
+    bool isGenericClinicPlaceholder(String name) {
+      return name.isEmpty ||
+          name == 'gs health practice' ||
+          name == 'gs health partner clinic' ||
+          name == 'independent practice';
+    }
+
     return merged.values.where((req) {
+      final reqClinicId = (req.clinicId ?? '').trim().toLowerCase();
       final reqClinic = req.displayDoctorClinic.trim().toLowerCase();
       final prefClinic = (req.preferredDoctorClinic ?? '').trim().toLowerCase();
-      final reqDocId =
-          (req.assignedDoctorId ?? req.preferredDoctorId ?? '').trim();
-      final reqDocName =
-          (req.assignedDoctorName ?? req.preferredDoctorName ?? '')
-              .replaceAll('Dr.', '')
-              .trim()
-              .toLowerCase();
 
-      if (cleanClinic.isNotEmpty &&
-          (reqClinic == cleanClinic || prefClinic == cleanClinic)) {
-        return true;
+      // 1. Strict clinic ID match when the booking carries an explicit clinic ID.
+      // Prevents doctors who practice at multiple clinics from leaking another clinic's bookings.
+      if (reqClinicId.isNotEmpty && cleanClinicId.isNotEmpty) {
+        return reqClinicId == cleanClinicId;
       }
-      if (reqDocId.isNotEmpty && docIds.contains(reqDocId)) return true;
-      if (reqDocName.isNotEmpty &&
-          docNames.any((n) => reqDocName == n)) {
-        return true;
+
+      // 2. Strict exact clinic name match (ignoring generic placeholders).
+      final hasExplicitClinicName = !isGenericClinicPlaceholder(reqClinic) ||
+          !isGenericClinicPlaceholder(prefClinic);
+      if (hasExplicitClinicName) {
+        if (cleanClinic.isEmpty) return false;
+        return reqClinic == cleanClinic || prefClinic == cleanClinic;
       }
+
       return false;
     }).toList();
   }
