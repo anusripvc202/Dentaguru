@@ -68,15 +68,17 @@ void main() {
   });
 
   group('Patient Optional Fields & Doctor Registration Profile Image', () {
-    testWidgets('1. Patient profile completion succeeds without image, pincode, or age and shows no required asterisks for them', (tester) async {
+    testWidgets('1. Patient profile completion requires Full Name, Pincode, Gender, and Preferred Language while Image and Age stay optional', (tester) async {
       tester.view.physicalSize = const Size(412, 915);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
       expect(PatientProfileRequirementsConfig.requireProfileImage, isFalse);
-      expect(PatientProfileRequirementsConfig.requirePincode, isFalse);
+      expect(PatientProfileRequirementsConfig.requirePincode, isTrue);
       expect(PatientProfileRequirementsConfig.requireAge, isFalse);
       expect(PatientProfileRequirementsConfig.requireGender, isTrue);
+      expect(PatientProfileRequirementsConfig.requireFullName, isTrue);
+      expect(PatientProfileRequirementsConfig.requirePreferredLanguage, isTrue);
 
       await SessionService().saveSession(
         token: 'pat-jwt-opt-1',
@@ -94,6 +96,7 @@ void main() {
         pincode: '',
       );
 
+      String? sentName;
       String? sentPincode;
       String? sentAge;
       String? sentGender;
@@ -110,6 +113,7 @@ void main() {
         String? city,
         bool completeProfile = true,
       }) async {
+        sentName = name;
         sentPincode = pincode;
         sentAge = age;
         sentGender = gender;
@@ -141,16 +145,15 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 150));
 
-      // Verify labels show (OPTIONAL) and NO asterisks on Profile Image, Pincode, Age
+      // Verify mandatory labels show * and optional labels show (OPTIONAL)
       expect(find.text('PROFILE IMAGE (OPTIONAL)'), findsOneWidget);
-      expect(find.text('PINCODE (OPTIONAL)'), findsOneWidget);
       expect(find.text('AGE (OPTIONAL)'), findsOneWidget);
-      expect(find.text('PROFILE IMAGE *'), findsNothing);
-      expect(find.text('PINCODE *'), findsNothing);
-      expect(find.text('AGE *'), findsNothing);
+      expect(find.text('FULL NAME *'), findsOneWidget);
+      expect(find.text('PINCODE *'), findsOneWidget);
       expect(find.text('GENDER *'), findsOneWidget);
+      expect(find.text('PREFERRED COMMUNICATION LANGUAGES *'), findsOneWidget);
 
-      // Select ONLY Gender (leave image, pincode, and age blank)
+      // Selecting ONLY Gender must NOT complete profile because Name, Pincode, and Language are required
       final genderMale = find.byKey(const Key('profile_completion_gender_Male'));
       await tester.ensureVisible(genderMale);
       await tester.tap(genderMale);
@@ -159,11 +162,33 @@ void main() {
       final submitBtn = find.byKey(const Key('profile_completion_submit_button'));
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(completed, isFalse);
+      expect(find.byKey(const Key('profile_completion_language_error')), findsOneWidget);
+
+      // Fill required Name, Pincode, and Preferred Language (leave Image and Age blank)
+      final nameField = find.byKey(const Key('profile_completion_name_field'));
+      await tester.ensureVisible(nameField);
+      await tester.enterText(nameField, 'Ravi Kumar');
+
+      final pincodeField = find.byKey(const Key('profile_completion_pincode_field'));
+      await tester.ensureVisible(pincodeField);
+      await tester.enterText(pincodeField, '500001');
+
+      final englishChip = find.byKey(const Key('profile_completion_lang_English'));
+      await tester.ensureVisible(englishChip);
+      await tester.tap(englishChip);
+      await tester.pump();
+
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(completed, isTrue);
+      expect(sentName, equals('Ravi Kumar'));
       expect(sentGender, equals('Male'));
-      expect(sentPincode, isEmpty);
+      expect(sentPincode, equals('500001'));
       expect(sentAge, isEmpty);
       expect(sentPhoto, isNull);
     });

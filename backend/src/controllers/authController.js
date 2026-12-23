@@ -209,15 +209,16 @@ async function issueTokensWithOptionalDeviceSession({ user, req, fcmToken = null
 const normalizeAdminPhone = (phone) => canonicalPhone10(phone);
 
 // Flexible Patient Profile Completion Mandatory Field Configuration
-// Profile Image, Pincode, and Age are optional by default; Gender remains required.
+// Full Name, Pincode, Gender, and Preferred Language are required by default;
+// Profile Image, Age, Address, and Blood Group remain optional.
 const PATIENT_PROFILE_REQUIREMENTS = {
     requireProfileImage: process.env.PATIENT_REQ_PROFILE_IMAGE === 'true',
-    requirePincode: process.env.PATIENT_REQ_PINCODE === 'true',
+    requirePincode: process.env.PATIENT_REQ_PINCODE !== 'false',
     requireAge: process.env.PATIENT_REQ_AGE === 'true',
     requireGender: process.env.PATIENT_REQ_GENDER !== 'false',
-    requireFullName: process.env.PATIENT_REQ_FULL_NAME === 'true',
+    requireFullName: process.env.PATIENT_REQ_FULL_NAME !== 'false',
     requireAddress: process.env.PATIENT_REQ_ADDRESS === 'true',
-    requirePreferredLanguage: process.env.PATIENT_REQ_PREFERRED_LANGUAGE === 'true',
+    requirePreferredLanguage: process.env.PATIENT_REQ_PREFERRED_LANGUAGE !== 'false',
     requireBloodGroup: process.env.PATIENT_REQ_BLOOD_GROUP === 'true',
 };
 

@@ -860,8 +860,10 @@ class _PatientProfileCompletionScreenState
                               border: Border.all(
                                 color: selected
                                     ? AppTheme.gsNavy
-                                    : const Color(0xFFCBD5E1),
-                                width: 1.2,
+                                    : (_languageError != null
+                                        ? AppTheme.gsRed
+                                        : const Color(0xFFCBD5E1)),
+                                width: _languageError != null ? 1.4 : 1.2,
                               ),
                             ),
                             child: Text(

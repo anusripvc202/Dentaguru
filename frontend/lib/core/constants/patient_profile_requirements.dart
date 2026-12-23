@@ -9,14 +9,14 @@ class PatientProfileRequirementsConfig {
 
   // Core mandatory fields currently active across staging & automated suites:
   static bool requireProfileImage = false;
-  static bool requirePincode = false;
+  static bool requirePincode = true;
   static bool requireAge = false;
   static bool requireGender = true;
 
-  // Flexible fields awaiting final client mandatory/optional sign-off:
-  static bool requireFullName = false;
+  // Additional mandatory / optional fields:
+  static bool requireFullName = true;
   static bool requireAddress = false;
-  static bool requirePreferredLanguage = false;
+  static bool requirePreferredLanguage = true;
   static bool requireBloodGroup = false;
 
   static const List<String> genderOptions = <String>[
@@ -51,12 +51,12 @@ class PatientProfileRequirementsConfig {
 
   static void resetDefaults() {
     requireProfileImage = false;
-    requirePincode = false;
+    requirePincode = true;
     requireAge = false;
     requireGender = true;
-    requireFullName = false;
+    requireFullName = true;
     requireAddress = false;
-    requirePreferredLanguage = false;
+    requirePreferredLanguage = true;
     requireBloodGroup = false;
   }
 
