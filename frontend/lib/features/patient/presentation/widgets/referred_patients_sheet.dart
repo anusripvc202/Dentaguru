@@ -53,6 +53,162 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
   String _statusFilter = 'All'; // 'All', 'Pending', 'Accepted', 'Contacted', 'Completed', 'Rejected'
   late String _doctorTab; // 'received' | 'sent'
 
+  bool _isCallablePhone(String raw) =>
+      raw.replaceAll(RegExp(r'\D'), '').length >= 7;
+
+  String _formatPhoneForDisplay(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    return trimmed.startsWith('+') ? trimmed : '+91 $trimmed';
+  }
+
+  String _firstCallablePhone(Iterable<String?> candidates) {
+    for (final c in candidates) {
+      final s = (c ?? '').trim();
+      if (_isCallablePhone(s)) return s;
+    }
+    return '';
+  }
+
+  /// Resolves the receiving doctor's (or receiving clinic's, for clinic-only referrals)
+  /// contact details strictly by `doctorId` / `clinicId` — NEVER using the patient's
+  /// or referrer's phone number.
+  ({
+    String phone,
+    String label,
+    bool isClinicTarget,
+    bool hasCallablePhone,
+    String unavailableMessage,
+  }) _resolveReceivingContact(PatientReferral ref) {
+    final receivingDoctorId = ref.doctorId.trim();
+    final receivingClinicId = ref.clinicId.trim();
+    final hasAssignedDoctor = receivingDoctorId.isNotEmpty;
+    final isClinicDirectedOnly = !hasAssignedDoctor &&
+        (ref.destinationType.trim().toLowerCase() == 'clinic' ||
+            receivingClinicId.isNotEmpty);
+
+    if (hasAssignedDoctor) {
+      DoctorModel? matchedDoctor;
+      for (final d in _patientService.allDoctors) {
+        if (d.id.trim() == receivingDoctorId ||
+            (d.userId.trim().isNotEmpty && d.userId.trim() == receivingDoctorId)) {
+          matchedDoctor = d;
+          break;
+        }
+      }
+
+      final resolvedPhone = _firstCallablePhone([
+        ref.doctorPhone,
+        matchedDoctor?.clinicPhone,
+        matchedDoctor?.phone,
+      ]);
+      final resolvedLabel = ref.doctorName.trim().isNotEmpty &&
+              ref.doctorName.trim().toLowerCase() != 'any available specialist'
+          ? ref.doctorName.trim()
+          : (matchedDoctor?.name.trim().isNotEmpty == true
+              ? matchedDoctor!.name.trim()
+              : 'Receiving Doctor');
+
+      return (
+        phone: resolvedPhone,
+        label: resolvedLabel,
+        isClinicTarget: false,
+        hasCallablePhone: resolvedPhone.isNotEmpty,
+        unavailableMessage: 'Doctor phone not available',
+      );
+    }
+
+    if (isClinicDirectedOnly) {
+      ClinicModel? matchedClinic;
+      if (receivingClinicId.isNotEmpty) {
+        for (final c in _patientService.allClinics) {
+          if (c.id.trim() == receivingClinicId) {
+            matchedClinic = c;
+            break;
+          }
+        }
+      }
+
+      final resolvedPhone = _firstCallablePhone([
+        ref.destinationClinicPhone,
+        matchedClinic?.phone,
+      ]);
+      final resolvedLabel = ref.effectiveDestinationClinicName.isNotEmpty
+          ? ref.effectiveDestinationClinicName
+          : (matchedClinic?.clinicName.trim().isNotEmpty == true
+              ? matchedClinic!.clinicName.trim()
+              : 'Receiving Clinic');
+
+      return (
+        phone: resolvedPhone,
+        label: resolvedLabel,
+        isClinicTarget: true,
+        hasCallablePhone: resolvedPhone.isNotEmpty,
+        unavailableMessage: 'Clinic phone not available',
+      );
+    }
+
+    // Legacy referral without explicit doctorId/clinicId
+    final isClinicDest = ref.destinationType.trim().toLowerCase() == 'clinic';
+    final fallbackPhone = _firstCallablePhone(
+      isClinicDest ? [ref.destinationClinicPhone] : [ref.doctorPhone],
+    );
+    final fallbackLabel = isClinicDest
+        ? (ref.effectiveDestinationClinicName.isNotEmpty
+            ? ref.effectiveDestinationClinicName
+            : 'Receiving Clinic')
+        : (ref.doctorName.trim().isNotEmpty
+            ? ref.doctorName.trim()
+            : 'Receiving Doctor');
+    return (
+      phone: fallbackPhone,
+      label: fallbackLabel,
+      isClinicTarget: isClinicDest,
+      hasCallablePhone: fallbackPhone.isNotEmpty,
+      unavailableMessage:
+          isClinicDest ? 'Clinic phone not available' : 'Doctor phone not available',
+    );
+  }
+
+  Future<void> _callReceivingContact(PatientReferral ref) async {
+    final target = _resolveReceivingContact(ref);
+    if (!target.hasCallablePhone) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${target.unavailableMessage}.'),
+          backgroundColor: const Color(0xFF475569),
+        ),
+      );
+      return;
+    }
+    final cleaned = target.phone.replaceAll(RegExp(r'[^0-9+]'), '').trim();
+    if (!_isCallablePhone(cleaned)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${target.unavailableMessage}.'),
+          backgroundColor: const Color(0xFF475569),
+        ),
+      );
+      return;
+    }
+    final override = ReferredPatientsSheet.debugPhoneCallOverride;
+    if (override != null) {
+      await override(cleaned, target.label);
+      return;
+    }
+    final launched = await launchUrl(Uri(scheme: 'tel', path: cleaned));
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to place call to $cleaned.'),
+          backgroundColor: const Color(0xFF475569),
+        ),
+      );
+    }
+  }
+
   Future<void> _callReferredPatient(PatientReferral ref) async {
     final rawPhone = ref.referredPatientMobile.trim();
     if (!ref.hasCallablePatientPhone) {
@@ -139,6 +295,12 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
         ? 'sent'
         : 'received';
     _patientService.syncReferralsFromApi();
+    if (_patientService.allDoctors.isEmpty) {
+      unawaited(_patientService.syncDoctorsFromApi());
+    }
+    if (_patientService.allClinics.isEmpty) {
+      unawaited(_patientService.syncClinicsFromApi());
+    }
     if (_isDoctorSession) {
       _patientService.syncDoctorReferralsFromApi();
     }
@@ -1080,51 +1242,53 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              const SizedBox(width: 6),
-                              Tooltip(
-                                message: ref.hasCallablePatientPhone
-                                    ? 'Call ${ref.referredPatientName}'
-                                    : 'Patient phone number is not available',
-                                child: InkWell(
-                                  key: Key('referred_sheet_call_patient_${ref.id}'),
-                                  onTap: ref.hasCallablePatientPhone
-                                      ? () => _callReferredPatient(ref)
-                                      : null,
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                                    decoration: BoxDecoration(
-                                      color: ref.hasCallablePatientPhone
-                                          ? const Color(0xFFFE3434).withValues(alpha: 0.1)
-                                          : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.call_rounded,
-                                          size: 11.5,
-                                          color: ref.hasCallablePatientPhone
-                                              ? const Color(0xFFFE3434)
-                                              : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
-                                        ),
-                                        const SizedBox(width: 3),
-                                        Text(
-                                          _tr('call', 'Call'),
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700,
+                              if (_isDoctorSession && !isReadOnlySentView) ...[
+                                const SizedBox(width: 6),
+                                Tooltip(
+                                  message: ref.hasCallablePatientPhone
+                                      ? 'Call ${ref.referredPatientName}'
+                                      : 'Patient phone number is not available',
+                                  child: InkWell(
+                                    key: Key('referred_sheet_call_patient_${ref.id}'),
+                                    onTap: ref.hasCallablePatientPhone
+                                        ? () => _callReferredPatient(ref)
+                                        : null,
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                                      decoration: BoxDecoration(
+                                        color: ref.hasCallablePatientPhone
+                                            ? const Color(0xFFFE3434).withValues(alpha: 0.1)
+                                            : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.call_rounded,
+                                            size: 11.5,
                                             color: ref.hasCallablePatientPhone
                                                 ? const Color(0xFFFE3434)
                                                 : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
                                           ),
-                                        ),
-                                      ],
+                                          const SizedBox(width: 3),
+                                          Text(
+                                            _tr('call', 'Call'),
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: ref.hasCallablePatientPhone
+                                                  ? const Color(0xFFFE3434)
+                                                  : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
+                              ],
                             ],
                           ),
                           if (ref.referredPatientEmail.isNotEmpty ||
@@ -1384,6 +1548,90 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
               ),
             ],
           ),
+
+          if (!_isDoctorSession || isReadOnlySentView) ...[
+            const SizedBox(height: 6),
+            Builder(
+              builder: (context) {
+                final target = _resolveReceivingContact(ref);
+                final contactLabel = target.isClinicTarget ? 'Clinic Phone: ' : 'Doctor Phone: ';
+                return Row(
+                  children: [
+                    Icon(
+                      Icons.phone_in_talk_outlined,
+                      size: 14,
+                      color: target.hasCallablePhone
+                          ? const Color(0xFF012A58)
+                          : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        target.hasCallablePhone
+                            ? '$contactLabel${_formatPhoneForDisplay(target.phone)}'
+                            : target.unavailableMessage,
+                        key: Key('referred_sheet_receiving_phone_${ref.id}'),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: target.hasCallablePhone ? FontWeight.w600 : FontWeight.w500,
+                          color: target.hasCallablePhone
+                              ? (isDark ? Colors.white70 : const Color(0xFF334155))
+                              : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: target.hasCallablePhone
+                          ? 'Call ${target.label}'
+                          : target.unavailableMessage,
+                      child: InkWell(
+                        key: Key('referred_sheet_call_receiving_${ref.id}'),
+                        onTap: target.hasCallablePhone
+                            ? () => _callReceivingContact(ref)
+                            : null,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: target.hasCallablePhone
+                                ? const Color(0xFF012A58).withValues(alpha: 0.1)
+                                : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.call_rounded,
+                                size: 12,
+                                color: target.hasCallablePhone
+                                    ? const Color(0xFF012A58)
+                                    : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                _tr('call', 'Call'),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: target.hasCallablePhone
+                                      ? const Color(0xFF012A58)
+                                      : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
 
           if (ref.clinicalComplaint.isNotEmpty) ...[
             const SizedBox(height: 6),

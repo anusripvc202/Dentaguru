@@ -10411,6 +10411,10 @@ class ApiService {
     return [];
   }
 
+  @visibleForTesting
+  static Future<List<dynamic>> Function({String? patientId, String? patientPhone})?
+      debugFetchReceivedPatientReferralsOverride;
+
   /// Patient: Fetch Referrals where this patient is the referred person
   Future<List<dynamic>> fetchReceivedPatientReferrals({
     String? patientId,
@@ -10418,6 +10422,10 @@ class ApiService {
     int? page,
     int? limit,
   }) async {
+    final override = debugFetchReceivedPatientReferralsOverride;
+    if (override != null) {
+      return override(patientId: patientId, patientPhone: patientPhone);
+    }
     final effectiveId = (patientId != null && patientId.isNotEmpty)
         ? patientId
         : (SessionService().currentSession?.userId ?? SupabaseService.safeCurrentUser?.id ?? '');

@@ -171,13 +171,32 @@ class ReferralDetailsContent extends StatelessWidget {
     final referrerPhone = ref.displayReferrerPhone;
     final sourceType = ref.normalizedReferrerType;
 
-    // Destination Doctor details
+    // Destination Doctor details (resolve registered doctor contact by doctorId if payload omitted it)
+    DoctorModel? matchedDestDoctor;
+    final targetDocId = ref.doctorId.trim();
+    if (targetDocId.isNotEmpty) {
+      for (final d in PatientProblemService().allDoctors) {
+        if (d.id.trim() == targetDocId ||
+            (d.userId.trim().isNotEmpty && d.userId.trim() == targetDocId)) {
+          matchedDestDoctor = d;
+          break;
+        }
+      }
+    }
     final hasSpecificDoctor = ref.doctorName.trim().isNotEmpty &&
         ref.doctorName.trim().toLowerCase() != 'any available specialist' &&
         ref.destinationType != 'clinic';
     final docName = ref.doctorName.trim().isNotEmpty ? ref.doctorName.trim() : 'Any Available Specialist';
     final docSpecialty = ref.displayDoctorSpecialty;
-    final docPhone = ref.doctorPhone.trim();
+    final docPhone = ref.hasCallableDoctorPhone
+        ? ref.doctorPhone.trim()
+        : ((matchedDestDoctor?.clinicPhone.replaceAll(RegExp(r'\D'), '').length ?? 0) >= 7
+            ? matchedDestDoctor!.clinicPhone.trim()
+            : ((matchedDestDoctor?.phone.replaceAll(RegExp(r'\D'), '').length ?? 0) >= 7
+                ? matchedDestDoctor!.phone.trim()
+                : ''));
+    final hasCallableDocPhone =
+        docPhone.replaceAll(RegExp(r'\D'), '').length >= 7;
 
     // Destination Clinic details (fetched strictly from destination clinic record / referral payload)
     final clinicName = ref.effectiveDestinationClinicName.isNotEmpty
@@ -566,7 +585,7 @@ class ReferralDetailsContent extends StatelessWidget {
                           color: AppTheme.gsNavy,
                         ),
                       ),
-                      if (ref.hasCallableDoctorPhone) ...[
+                      if (hasCallableDocPhone) ...[
                         const SizedBox(height: 6),
                         Row(
                           children: [

@@ -574,7 +574,32 @@ class PatientReferral {
         json['doctor_name']?.toString() ??
         (json['doctor'] is Map ? (json['doctor']['users']?['name'] ?? json['doctor']['name'])?.toString() : null) ??
         '';
-    final rawDoctorId = json['doctorId']?.toString() ?? json['doctor_id']?.toString() ?? json['assigned_doctor_id']?.toString() ?? '';
+    String firstNonEmpty(Iterable<dynamic> candidates) {
+      for (final c in candidates) {
+        final s = (c ?? '').toString().trim();
+        if (s.isNotEmpty && s.toLowerCase() != 'null') return s;
+      }
+      return '';
+    }
+
+    final rawDoctorId = firstNonEmpty([
+      json['receivingDoctorId'],
+      json['receiving_doctor_id'],
+      json['destinationDoctorId'],
+      json['destination_doctor_id'],
+      json['doctorId'],
+      json['doctor_id'],
+      json['assignedDoctorId'],
+      json['assigned_doctor_id'],
+      if (json['doctor'] is Map) json['doctor']['id'],
+    ]);
+    final rawClinicId = firstNonEmpty([
+      json['destinationClinicId'],
+      json['destination_clinic_id'],
+      json['clinicId'],
+      json['clinic_id'],
+      if (json['clinic'] is Map) json['clinic']['id'],
+    ]);
     final doctorDeletedFlag = json['doctorAccountDeleted'] == true ||
         json['doctor_account_deleted'] == true ||
         (json['doctorAccountStatus'] ?? json['doctor_account_status'] ?? '').toString().trim().toUpperCase() == 'DELETED';
@@ -672,12 +697,29 @@ class PatientReferral {
             : (json['doctor'] is Map ? json['doctor']['clinic_address']?.toString() : '')) ??
         '';
 
-    final phone = json['doctorPhone']?.toString() ??
-        json['doctor_phone']?.toString() ??
-        (json['doctor'] is Map && json['doctor']['users'] is Map
-            ? json['doctor']['users']['phone']?.toString()
-            : (json['doctor'] is Map ? json['doctor']['phone']?.toString() : '')) ??
-        '';
+    final phone = firstNonEmpty([
+      json['doctorPhone'],
+      json['doctor_phone'],
+      json['receivingDoctorPhone'],
+      json['receiving_doctor_phone'],
+      json['doctorClinicPhone'],
+      json['doctor_clinic_phone'],
+      if (json['doctor'] is Map) json['doctor']['clinicPhone'],
+      if (json['doctor'] is Map) json['doctor']['clinic_phone'],
+      if (json['doctor'] is Map) json['doctor']['phone'],
+      if (json['doctor'] is Map && json['doctor']['users'] is Map)
+        json['doctor']['users']['phone'],
+    ]);
+
+    final resolvedDestClinicPhone = firstNonEmpty([
+      json['destinationClinicPhone'],
+      json['destination_clinic_phone'],
+      json['clinicContactNumber'],
+      json['clinic_contact_number'],
+      json['clinicPhone'],
+      json['clinic_phone'],
+      if (json['clinic'] is Map) json['clinic']['phone'],
+    ]);
 
     final rawComplaint = json['clinicalComplaint']?.toString() ?? json['clinical_complaint']?.toString() ?? '';
     final emailMatch = RegExp(r'(?:^|\n|\|\s*)Friend Email:\s*([^\s|,\n]+@[^\s|,\n]+)', caseSensitive: false)
@@ -771,7 +813,7 @@ class PatientReferral {
           : (json['destination_clinic_longitude'] != null ? double.tryParse(json['destination_clinic_longitude'].toString()) : null),
       destinationClinicPlaceId: (json['destinationClinicPlaceId'] ?? json['destination_clinic_place_id'] ?? '').toString().trim(),
       destinationClinicMapsUrl: (json['destinationClinicMapsUrl'] ?? json['destination_clinic_maps_url'] ?? '').toString().trim(),
-      destinationClinicPhone: (json['destinationClinicPhone'] ?? json['destination_clinic_phone'] ?? '').toString().trim(),
+      destinationClinicPhone: resolvedDestClinicPhone,
 
       referredPatientId: json['referredPatientId']?.toString() ?? json['referred_patient_id']?.toString() ?? json['referredUserId']?.toString() ?? json['referred_user_id']?.toString(),
       referredPatientName: () {
@@ -840,8 +882,8 @@ class PatientReferral {
       destinationType: (json['destinationType'] ?? json['destination_type'] ?? (rawDoctorId.isNotEmpty ? 'doctor' : 'clinic')).toString().trim().toLowerCase(),
       referringClinicId: (json['referringClinicId'] ?? json['referring_clinic_id'] ?? '').toString().trim(),
 
-      doctorId: json['doctorId']?.toString() ?? json['doctor_id']?.toString() ?? json['assigned_doctor_id']?.toString() ?? '',
-      clinicId: json['clinicId']?.toString() ?? json['clinic_id']?.toString() ?? '',
+      doctorId: rawDoctorId,
+      clinicId: rawClinicId,
       doctorName: docName,
       doctorSpecialty: json['doctorSpecialty']?.toString() ?? json['doctor_specialty']?.toString() ?? (json['doctor'] is Map ? (json['doctor']['speciality'] ?? json['doctor']['specialty'])?.toString() : null) ?? '',
       doctorClinicName: clinic,
