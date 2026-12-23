@@ -990,12 +990,32 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
       return true;
     }
 
-    // 1. Direct clinic matches ONLY when search intent permits clinic matching:
+    // Helper: match partial clinic name (fallback when plain-text search matches no doctor/specialty/location)
+    bool matchesClinicNameFallback(ClinicModel c) {
+      final trimmedQ = _searchQuery.trim();
+      if (trimmedQ.isEmpty) return false;
+      if (!DoctorSearchHelper.matchesClinicNameOnly(c, trimmedQ)) return false;
+      if (cityQ.isNotEmpty &&
+          !c.city.toLowerCase().contains(cityQ) &&
+          !c.location.toLowerCase().contains(cityQ) &&
+          !c.clinicAddress.toLowerCase().contains(cityQ)) {
+        return false;
+      }
+      if (pinQ.isNotEmpty &&
+          !c.pincode.toLowerCase().contains(pinQ) &&
+          !c.location.toLowerCase().contains(pinQ) &&
+          !c.clinicAddress.toLowerCase().contains(pinQ)) {
+        return false;
+      }
+      return true;
+    }
+
+    // 1. Direct clinic matches when search intent permits clinic matching:
     //    - DoctorSearchIntent.none (dedicated city/pincode input only)
     //    - DoctorSearchIntent.phoneOrPincode (numeric phone/pincode search)
     //    - DoctorSearchIntent.clinic (explicit facility keyword like "Srinus Clinic" or exact full clinic name)
-    //    NEVER match clinics directly on DoctorSearchIntent.doctorPrefix or DoctorSearchIntent.plainText
-    //    (e.g., searching "sri" must NEVER return "Srinus Clinic" just because its name contains "sri").
+    //    For DoctorSearchIntent.plainText (e.g., "sri", "gls"), doctor name/specialty/location ALWAYS win first;
+    //    partial clinic name is only used as fallback when no doctor name/specialty/location matches.
     final bool allowDirectClinicMatch =
         searchIntent == DoctorSearchIntent.none ||
         searchIntent == DoctorSearchIntent.phoneOrPincode ||
@@ -1003,6 +1023,9 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     final List<ClinicModel> directClinicMatches = (hasClinicSearchInput && allowDirectClinicMatch)
         ? candidateClinics.where(_matchesDirectClinicQuery).toList()
         : const <ClinicModel>[];
+
+    // Tracks fallback clinics matched by partial clinic name (e.g., "gls" -> "GLS DENTAL LASER & IMPLANT CENTRE")
+    List<ClinicModel> fallbackClinicMatches = const <ClinicModel>[];
 
     // 2. Strictly matched doctors (before secondary filters like Online/Offline/Language):
     final List<DoctorModel> rawSearchMatchedDocs = () {
@@ -1033,8 +1056,8 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         return const <DoctorModel>[];
       }
 
-      // Doctor-prefix, plain-text (e.g., "sri", "rag"), or solo-doctor phone/pincode search:
-      // Apply deterministic intent filtering — NEVER match a partial clinic name for doctor queries!
+      // Doctor-prefix, plain-text (e.g., "sri", "rag", "gls"), or solo-doctor phone/pincode search:
+      // Apply deterministic intent filtering — doctor name/specialty/location take strict priority.
       final eligibleBase = _dedupeAndFilterEligible(baseDocs)
           .where((d) => matchesCityAndPincode(d, candidateClinics))
           .toList();
@@ -1042,19 +1065,55 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         eligibleBase,
         _searchQuery,
         includePersonalPhone: widget.isAdminView,
+        includeClinicNameFallback: false,
         knownClinics: candidateClinics,
       );
-      return intentMatched;
+      if (intentMatched.isNotEmpty || searchIntent != DoctorSearchIntent.plainText) {
+        return intentMatched;
+      }
+
+      // Fallback: plain-text query (e.g., "gls") matched no doctor name/specialty/location;
+      // check candidateClinics first so Matching Clinics stays strictly scoped to matching clinics
+      // (never unrelated clinics of multi-clinic doctors) and works even before Edge redeploy.
+      fallbackClinicMatches = candidateClinics.where(matchesClinicNameFallback).toList();
+      if (fallbackClinicMatches.isNotEmpty) {
+        final combined = <DoctorModel>[];
+        for (final clinic in fallbackClinicMatches) {
+          combined.addAll(
+            allDocs.where((d) => _isDoctorAssociatedWithClinic(d, clinic)),
+          );
+        }
+        if (useBackendFiltered) {
+          combined.addAll(
+            baseDocs.where(
+              (d) => fallbackClinicMatches.any((c) => _isDoctorAssociatedWithClinic(d, c)),
+            ),
+          );
+        }
+        return _dedupeAndFilterEligible(combined);
+      }
+
+      return eligibleBase
+          .where((d) => DoctorSearchHelper.matchesDoctorClinicNameOnly(
+                d,
+                _searchQuery,
+                knownClinics: candidateClinics,
+              ))
+          .toList();
     }();
 
     // 3. Matching clinics:
     //    - For clinic/pincode/phone/city searches: ONLY the directly matching clinics.
-    //    - For doctor-prefix / plain-text searches: ONLY active clinics genuinely associated
+    //    - For plain-text fallback (e.g., "gls"): the matched clinics.
+    //    - For doctor-prefix / plain-text doctor searches: ONLY active clinics genuinely associated
     //      with the strictly matching doctors (never unrelated clinics or REMOVED associations).
     final List<ClinicModel> matchingClinics = () {
       if (!hasClinicSearchInput) return const <ClinicModel>[];
       if (allowDirectClinicMatch && directClinicMatches.isNotEmpty) {
         return directClinicMatches;
+      }
+      if (fallbackClinicMatches.isNotEmpty) {
+        return fallbackClinicMatches;
       }
       if (rawSearchMatchedDocs.isEmpty) {
         return const <ClinicModel>[];

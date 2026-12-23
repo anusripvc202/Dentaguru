@@ -507,6 +507,32 @@ function matchesDoctorLocationOnly(doc, rawQuery) {
     return false;
 }
 
+function matchesClinicNameOnly(clinic, rawQuery) {
+    const trimmed = String(rawQuery || '').trim().toLowerCase();
+    if (!trimmed || !clinic || typeof clinic !== 'object') return false;
+    const name = String(clinic.clinicName || clinic.clinic_name || '').trim().toLowerCase();
+    if (!name) return false;
+    if (name.includes(trimmed)) return true;
+    const tokens = tokenizeDoctorSearchQuery(trimmed);
+    return tokens.length > 1 && tokens.every((t) => name.includes(t.toLowerCase()));
+}
+
+function matchesDoctorClinicNameOnly(doc, rawQuery) {
+    const trimmed = String(rawQuery || '').trim().toLowerCase();
+    if (!trimmed || !doc || typeof doc !== 'object') return false;
+    const tokens = tokenizeDoctorSearchQuery(trimmed);
+    const hit = (rawName) => {
+        const name = String(rawName || '').trim().toLowerCase();
+        if (!name) return false;
+        if (name.includes(trimmed)) return true;
+        return tokens.length > 1 && tokens.every((t) => name.includes(t.toLowerCase()));
+    };
+    if (hit(doc.clinicName || doc.clinic_name || '')) return true;
+    return (doc.associatedClinics || []).some(
+        (a) => isActiveClinicAssociation(a) && hit(a?.clinicName || a?.clinic_name || '')
+    );
+}
+
 function filterDoctorsBySearchIntent(doctors, rawQuery, options = {}) {
     const list = Array.isArray(doctors) ? doctors : [];
     const trimmed = String(rawQuery || '').trim();
@@ -533,7 +559,11 @@ function filterDoctorsBySearchIntent(doctors, rawQuery, options = {}) {
     const specMatches = list.filter((d) => matchesDoctorSpecialtyOrQualification(d, trimmed));
     if (specMatches.length > 0) return specMatches;
 
-    return list.filter((d) => matchesDoctorLocationOnly(d, trimmed));
+    const locMatches = list.filter((d) => matchesDoctorLocationOnly(d, trimmed));
+    if (locMatches.length > 0) return locMatches;
+
+    // Final fallback: partial clinic name match (e.g., "gls" -> "GLS DENTAL LASER & IMPLANT CENTRE")
+    return list.filter((d) => matchesDoctorClinicNameOnly(d, trimmed));
 }
 
 function filterClinicsBySearchIntent(clinics, rawQuery, options = {}) {
@@ -565,9 +595,13 @@ function filterClinicsBySearchIntent(clinics, rawQuery, options = {}) {
     );
     if (byDocSpec.length > 0) return byDocSpec;
 
-    return list.filter((c) =>
+    const byDocLoc = list.filter((c) =>
         (c.associatedDoctors || []).some((d) => isActiveClinicAssociation(d) && matchesDoctorLocationOnly(d, trimmed))
     );
+    if (byDocLoc.length > 0) return byDocLoc;
+
+    // Final fallback: partial clinic name match (e.g., "gls" -> "GLS DENTAL LASER & IMPLANT CENTRE")
+    return list.filter((c) => matchesClinicNameOnly(c, trimmed));
 }
 
 module.exports = {
@@ -580,6 +614,8 @@ module.exports = {
     matchesDoctorNameOnly,
     matchesDoctorSpecialtyOrQualification,
     matchesDoctorLocationOnly,
+    matchesClinicNameOnly,
+    matchesDoctorClinicNameOnly,
     filterDoctorsBySearchIntent,
     filterClinicsBySearchIntent,
     matchesDoctorSearchQuery,

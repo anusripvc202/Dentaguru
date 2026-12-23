@@ -494,11 +494,38 @@ function matchesDoctorLocationOnly(doc, rawQuery) {
     return false;
 }
 
+function matchesClinicNameOnly(clinic, rawQuery) {
+    const trimmed = String(rawQuery || '').trim().toLowerCase();
+    if (!trimmed || !clinic || typeof clinic !== 'object') return false;
+    const name = String(clinic.clinicName || clinic.clinic_name || '').trim().toLowerCase();
+    if (!name) return false;
+    if (name.includes(trimmed)) return true;
+    const tokens = tokenizeDoctorSearchQuery(trimmed);
+    return tokens.length > 1 && tokens.every((t) => name.includes(t.toLowerCase()));
+}
+
+function matchesDoctorClinicNameOnly(doc, rawQuery) {
+    const trimmed = String(rawQuery || '').trim().toLowerCase();
+    if (!trimmed || !doc || typeof doc !== 'object') return false;
+    const tokens = tokenizeDoctorSearchQuery(trimmed);
+    const hit = (rawName) => {
+        const name = String(rawName || '').trim().toLowerCase();
+        if (!name) return false;
+        if (name.includes(trimmed)) return true;
+        return tokens.length > 1 && tokens.every((t) => name.includes(t.toLowerCase()));
+    };
+    if (hit(doc.clinicName || doc.clinic_name || '')) return true;
+    return (doc.associatedClinics || []).some(
+        (a) => isActiveClinicAssociation(a) && hit(a?.clinicName || a?.clinic_name || '')
+    );
+}
+
 /**
  * Filters a list of formatted doctors according to deterministic search intent.
- * Never returns a doctor solely because their clinic name shares a partial keyword
- * with a doctor-name search (e.g., searching "sri" will never return a doctor at
- * "Srinus Clinic" unless that doctor's own name matches "sri").
+ * Doctor name, specialty/qualification, and location always take priority over partial
+ * clinic names (so searching "sri" with "Dr. Sri" present never pulls in "Srinus Clinic").
+ * If none of those match, falls back to partial clinic name matching (e.g., "gls" ->
+ * "GLS DENTAL LASER & IMPLANT CENTRE").
  */
 function filterDoctorsBySearchIntent(doctors, rawQuery, options = {}) {
     const list = Array.isArray(doctors) ? doctors : [];
@@ -520,14 +547,17 @@ function filterDoctorsBySearchIntent(doctors, rawQuery, options = {}) {
         return list.filter((d) => matchesDoctorNameOnly(d, trimmed));
     }
 
-    // intent === 'plainText': strict priority order (never falls back to partial clinicName!)
+    // intent === 'plainText': strict priority order, with partial clinicName as final fallback
     const nameMatches = list.filter((d) => matchesDoctorNameOnly(d, trimmed));
     if (nameMatches.length > 0) return nameMatches;
 
     const specMatches = list.filter((d) => matchesDoctorSpecialtyOrQualification(d, trimmed));
     if (specMatches.length > 0) return specMatches;
 
-    return list.filter((d) => matchesDoctorLocationOnly(d, trimmed));
+    const locMatches = list.filter((d) => matchesDoctorLocationOnly(d, trimmed));
+    if (locMatches.length > 0) return locMatches;
+
+    return list.filter((d) => matchesDoctorClinicNameOnly(d, trimmed));
 }
 
 function filterClinicsBySearchIntent(clinics, rawQuery, options = {}) {
@@ -549,8 +579,8 @@ function filterClinicsBySearchIntent(clinics, rawQuery, options = {}) {
         );
     }
 
-    // intent === 'plainText': derive clinics strictly from matching associated doctors
-    // (never match a clinic solely because its clinicName shares a partial keyword like "sri").
+    // intent === 'plainText': derive clinics from matching associated doctors first,
+    // then fall back to partial clinic name match (e.g., "gls" -> "GLS DENTAL LASER & IMPLANT CENTRE").
     const byDocName = list.filter((c) =>
         (c.associatedDoctors || []).some((d) => isActiveClinicAssociation(d) && matchesDoctorNameOnly(d, trimmed))
     );
@@ -561,9 +591,12 @@ function filterClinicsBySearchIntent(clinics, rawQuery, options = {}) {
     );
     if (byDocSpec.length > 0) return byDocSpec;
 
-    return list.filter((c) =>
+    const byDocLoc = list.filter((c) =>
         (c.associatedDoctors || []).some((d) => isActiveClinicAssociation(d) && matchesDoctorLocationOnly(d, trimmed))
     );
+    if (byDocLoc.length > 0) return byDocLoc;
+
+    return list.filter((c) => matchesClinicNameOnly(c, trimmed));
 }
 
 module.exports = {
@@ -576,6 +609,8 @@ module.exports = {
     matchesDoctorNameOnly,
     matchesDoctorSpecialtyOrQualification,
     matchesDoctorLocationOnly,
+    matchesClinicNameOnly,
+    matchesDoctorClinicNameOnly,
     filterDoctorsBySearchIntent,
     filterClinicsBySearchIntent,
     matchesDoctorSearchQuery,
