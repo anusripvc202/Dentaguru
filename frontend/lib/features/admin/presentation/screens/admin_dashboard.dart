@@ -33,6 +33,7 @@ import '../../../admin_web/presentation/widgets/admin_web_doctor_calendar_panel.
 import '../widgets/admin_clinic_management_panel.dart';
 import '../widgets/admin_certificate_verification_panel.dart';
 import '../widgets/doctor_slot_management_dialog.dart';
+import '../widgets/admin_sponsored_ads_manager_sheet.dart';
 import '../widgets/gs_health_admin_overview.dart';
 import '../widgets/gs_health_district_management_panel.dart';
 import '../widgets/gs_health_patient_assignment_panel.dart';
@@ -4306,7 +4307,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       id: 'sponsored_ads',
       label: 'Sponsored ads',
       icon: Icons.campaign_outlined,
-      onTap: () => showAdminSponsoredAdsSheet(context, ads),
+      onTap: () => showAdminSponsoredAdsManagerSheet(context),
     );
     final smsAct = AdminQuickActionData(
       id: 'sms_login',

@@ -16,6 +16,7 @@ import '../models/referral_model.dart';
 import '../models/user_session.dart';
 import '../models/doctor_availability.dart';
 import '../models/medical_specialty_model.dart';
+import '../models/sponsored_ad_model.dart';
 import '../models/specialty_clinical_config.dart';
 import '../utils/clinic_directions_helper.dart';
 import '../widgets/gs_cached_network_image.dart';
@@ -5574,6 +5575,7 @@ class PatientProblemService extends ChangeNotifier {
         if (isAdminOrSubAdmin) syncPatientsFromApi(),
         if (isPatientSession) syncCurrentPatientProfileFromApi(),
         syncClinicsFromApi(),
+        syncSponsoredAdsFromApi(),
         syncDoctorsFromApi(
             adminView: isAdminOrSubAdmin, forceRefresh: forceRefresh),
         syncMedicalRecordsFromApi(),
@@ -17007,6 +17009,34 @@ class PatientProblemService extends ChangeNotifier {
   // =========================================================================
   // MULTI-SPECIALTY HEALTHCARE PLATFORM MANAGEMENT (Specialties, Profiles, Departments)
   // =========================================================================
+
+  List<SponsoredAdModel> _sponsoredAds = const [];
+  List<SponsoredAdModel> get sponsoredAds => List.unmodifiable(_sponsoredAds);
+
+  List<SponsoredAdModel> sponsoredAdsForAudience(String audience) {
+    final target = audience.trim().toLowerCase();
+    final filtered = _sponsoredAds.where((ad) {
+      if (!ad.isActive) return false;
+      final a = ad.targetAudience.trim().toLowerCase();
+      return a == 'all' || a == target;
+    }).toList()
+      ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+    return filtered;
+  }
+
+  Future<void> syncSponsoredAdsFromApi({String? audience}) async {
+    try {
+      final raw = await _api.fetchSponsoredAds(audience: audience);
+      _sponsoredAds = raw
+          .map((e) => SponsoredAdModel.fromJson(e))
+          .where((ad) => ad.id.isNotEmpty && ad.title.isNotEmpty)
+          .toList()
+        ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+      notifyListeners();
+    } catch (e) {
+      debugPrint('syncSponsoredAdsFromApi notice: $e');
+    }
+  }
 
   List<MedicalSpecialtyModel> _specialties =
       List.from(MedicalSpecialtyModel.defaultSpecialties);

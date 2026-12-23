@@ -49,6 +49,7 @@ import './controllers/recordController.js'; // 47
 import './controllers/referralController.js'; // 48
 import './controllers/requestsReferralsCalendarController.js'; // 49
 import './controllers/specialtyController.js'; // 50
-import './controllers/uploadController.js'; // 51
-import './controllers/verificationController.js'; // 52
+import './controllers/sponsoredAdsController.js'; // 51
+import './controllers/uploadController.js'; // 52
+import './controllers/verificationController.js'; // 53
 export const EDGE_CORE_READY = true;

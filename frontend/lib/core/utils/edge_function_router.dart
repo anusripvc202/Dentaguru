@@ -108,8 +108,11 @@ class EdgeFunctionRouter {
       return 'appointments';
     }
 
-    // 14. Admin Metrics, Activity Calendars & Data Export
-    if (lower.startsWith('/admin/dashboard-metrics') ||
+    // 14. Admin Metrics, Activity Calendars, Data Export & Sponsored Ads
+    if (lower == '/ads' ||
+        lower.startsWith('/ads/') ||
+        lower.startsWith('/admin/ads') ||
+        lower.startsWith('/admin/dashboard-metrics') ||
         lower.startsWith('/admin/activity-calendar') ||
         lower.startsWith('/admin/doctor-activity-calendar') ||
         lower.startsWith('/doctor-activity-calendar/admin') ||

@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
+import '../../../../core/models/sponsored_ad_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/widgets/gs_cached_network_image.dart';
 import '../screens/ai_triage_screen.dart';
 import '../screens/find_doctors_screen.dart';
 
@@ -11,6 +15,7 @@ enum GsSponsoredDestination {
   findDoctorsAll,
   findDoctorsSpecialty,
   aiTriage,
+  customLink,
 }
 
 class GsHealthSponsoredAdItem {
@@ -18,6 +23,9 @@ class GsHealthSponsoredAdItem {
   final String title;
   final String subtitle;
   final String description;
+  final String badgeLabel;
+  final String imageUrl;
+  final String targetUrl;
   final IconData icon;
   final GsSponsoredDestination destination;
   final String? targetSpecialty;
@@ -27,6 +35,9 @@ class GsHealthSponsoredAdItem {
     required this.title,
     required this.subtitle,
     required this.description,
+    this.badgeLabel = '',
+    this.imageUrl = '',
+    this.targetUrl = '',
     required this.icon,
     required this.destination,
     this.targetSpecialty,
@@ -36,12 +47,14 @@ class GsHealthSponsoredAdItem {
 class GsHealthPatientSponsoredBanner extends StatefulWidget {
   final List<MedicalSpecialtyModel> activeSpecialties;
   final List<DoctorModel> availableDoctors;
+  final List<SponsoredAdModel> managedAds;
   final void Function(GsHealthSponsoredAdItem ad)? onAdTap;
 
   const GsHealthPatientSponsoredBanner({
     super.key,
     required this.activeSpecialties,
     required this.availableDoctors,
+    this.managedAds = const [],
     this.onAdTap,
   });
 
@@ -230,10 +243,28 @@ class _GsHealthPatientSponsoredBannerState
     extends State<GsHealthPatientSponsoredBanner> {
   int _activeIndex = 0;
 
-  void _openAdDestination(BuildContext context, GsHealthSponsoredAdItem ad) {
+  Future<void> _openAdDestination(BuildContext context, GsHealthSponsoredAdItem ad) async {
     if (widget.onAdTap != null) {
       widget.onAdTap!(ad);
       return;
+    }
+
+    if (ad.destination == GsSponsoredDestination.customLink &&
+        ad.targetUrl.trim().isNotEmpty) {
+      final cleanUrl = ad.targetUrl.trim();
+      if (cleanUrl.startsWith('/') && !cleanUrl.startsWith('//')) {
+        try {
+          context.go(cleanUrl);
+          return;
+        } catch (_) {}
+      }
+      final uri = Uri.tryParse(cleanUrl);
+      if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
+        try {
+          await launchUrl(uri, mode: LaunchMode.externalApplication);
+        } catch (_) {}
+        return;
+      }
     }
 
     if (ad.destination == GsSponsoredDestination.aiTriage) {
@@ -271,10 +302,30 @@ class _GsHealthPatientSponsoredBannerState
 
   @override
   Widget build(BuildContext context) {
-    final ads = GsHealthPatientSponsoredBanner.buildDynamicAds(
-      activeSpecialties: widget.activeSpecialties,
-      availableDoctors: widget.availableDoctors,
-    );
+    final activeManagedAds = widget.managedAds.where((a) => a.isActive).toList()
+      ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+    final ads = activeManagedAds.isNotEmpty
+        ? activeManagedAds
+            .map(
+              (a) => GsHealthSponsoredAdItem(
+                id: a.id,
+                title: a.title,
+                subtitle: a.subtitle,
+                description: a.description,
+                badgeLabel: a.badgeLabel,
+                imageUrl: a.imageUrl,
+                targetUrl: a.targetUrl,
+                icon: Icons.campaign_rounded,
+                destination: a.hasTargetUrl
+                    ? GsSponsoredDestination.customLink
+                    : GsSponsoredDestination.findDoctorsAll,
+              ),
+            )
+            .toList()
+        : GsHealthPatientSponsoredBanner.buildDynamicAds(
+            activeSpecialties: widget.activeSpecialties,
+            availableDoctors: widget.availableDoctors,
+          );
     final safeIndex = _activeIndex >= ads.length ? 0 : _activeIndex;
     final ad = ads[safeIndex];
 
@@ -331,7 +382,10 @@ class _GsHealthPatientSponsoredBannerState
                       color: AppTheme.brandOrange,
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: Text(PatientLocaleService().t('sponsored'),
+                    child: Text(
+                      ad.badgeLabel.isNotEmpty
+                          ? ad.badgeLabel.toUpperCase()
+                          : PatientLocaleService().t('sponsored'),
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 9.5,
@@ -394,13 +448,21 @@ class _GsHealthPatientSponsoredBannerState
                         width: 1.4,
                       ),
                     ),
-                    child: Center(
-                      child: Icon(
-                        ad.icon,
-                        color: AppTheme.gsNavy,
-                        size: 25,
-                      ),
-                    ),
+                    child: ad.imageUrl.trim().isNotEmpty
+                        ? ClipRRect(
+                            borderRadius: BorderRadius.circular(11),
+                            child: GsCachedNetworkImage(
+                              imageUrl: ad.imageUrl.trim(),
+                              fit: BoxFit.cover,
+                            ),
+                          )
+                        : Center(
+                            child: Icon(
+                              ad.icon,
+                              color: AppTheme.gsNavy,
+                              size: 25,
+                            ),
+                          ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
