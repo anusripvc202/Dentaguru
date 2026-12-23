@@ -2444,7 +2444,21 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
     return GsHealthPatientSponsoredBanner(
       activeSpecialties: _patientService.activeSpecialties,
       availableDoctors: _patientService.availableDoctors,
+      managedAds: _patientService.sponsoredAdsForAudience('patient'),
       onAdTap: (ad) {
+        if (ad.destination == GsSponsoredDestination.customLink &&
+            ad.targetUrl.trim().isNotEmpty) {
+          final cleanUrl = ad.targetUrl.trim();
+          if (cleanUrl.startsWith('/') && !cleanUrl.startsWith('//')) {
+            context.go(cleanUrl);
+            return;
+          }
+          final uri = Uri.tryParse(cleanUrl);
+          if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
+            launchUrl(uri, mode: LaunchMode.externalApplication);
+            return;
+          }
+        }
         _guardServiceAccess(
           context,
           serviceTitle: ad.title,

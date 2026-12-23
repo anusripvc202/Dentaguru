@@ -115,9 +115,9 @@ test('filterDoctorsBySearchIntent and filterClinicsBySearchIntent never match pa
   assert.deepEqual(filterDoctorsBySearchIntent(doctors, 'sri').map((d) => d.id), ['d2']);
   assert.deepEqual(filterClinicsBySearchIntent(clinics, 'sri').map((c) => c.id), ['c2']);
 
-  // 2. "sri" when NO doctor named *sri* exists -> ZERO results (NOT Srinus Clinic / Dr. Raghava!)
-  assert.deepEqual(filterDoctorsBySearchIntent([doctors[0]], 'sri'), []);
-  assert.deepEqual(filterClinicsBySearchIntent([clinics[0]], 'sri'), []);
+  // 2. "sri" when NO doctor named *sri* exists falls back to partial clinic name -> Srinus Clinic & Dr. Raghava
+  assert.deepEqual(filterDoctorsBySearchIntent([doctors[0]], 'sri').map((d) => d.id), ['d1']);
+  assert.deepEqual(filterClinicsBySearchIntent([clinics[0]], 'sri').map((c) => c.id), ['c1']);
 
   // 3. "rag" -> ONLY Dr. Raghava & Srinus Clinic
   assert.deepEqual(filterDoctorsBySearchIntent(doctors, 'rag').map((d) => d.id), ['d1']);
@@ -130,4 +130,32 @@ test('filterDoctorsBySearchIntent and filterClinicsBySearchIntent never match pa
   // 5. Clinic contact & pincode preserved
   assert.deepEqual(filterClinicsBySearchIntent(clinics, '7095015195').map((c) => c.id), ['c1']);
   assert.deepEqual(filterClinicsBySearchIntent(clinics, '500100').map((c) => c.id), ['c1']);
+
+  // 6. Partial clinic prefix "gls" finds GLS DENTAL LASER & IMPLANT CENTRE & its active doctors
+  const glsDoctors = [
+    ...doctors,
+    { id: 'd3', name: 'Dr. G Pradeep', clinicName: 'GLS DENTAL LASER & IMPLANT CENTRE', specialty: 'Dentistry', city: 'Warangal', pincode: '506001' },
+    {
+      id: 'd4',
+      name: 'Dr. Sana',
+      clinicName: 'Devis Clinic',
+      specialty: 'Dentistry',
+      city: 'Hyd',
+      pincode: '500100',
+      associatedClinics: [{ clinicName: 'GLS DENTAL LASER & IMPLANT CENTRE', status: 'ACTIVE' }],
+    },
+  ];
+  const glsClinics = [
+    ...clinics,
+    {
+      id: 'c3',
+      clinicName: 'GLS DENTAL LASER & IMPLANT CENTRE',
+      city: 'Warangal',
+      pincode: '506001',
+      phone: '9550686566',
+      associatedDoctors: [{ name: 'Dr. G Pradeep', specialty: 'Dentistry', status: 'ACTIVE' }],
+    },
+  ];
+  assert.deepEqual(filterDoctorsBySearchIntent(glsDoctors, 'gls').map((d) => d.id), ['d3', 'd4']);
+  assert.deepEqual(filterClinicsBySearchIntent(glsClinics, 'gls').map((c) => c.id), ['c3']);
 });

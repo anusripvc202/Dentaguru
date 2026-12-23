@@ -34,7 +34,7 @@ const { supabaseAdmin } = require('../config/supabase');
 const { MedicalRecord, User, Dentist, Clinic, SubAdminDistrict, resolveUserUuid, resolveDentistIds } = require('../models/Schemas');
 const { resolveCallerAccessContext } = require('../middleware/auth');
 
-const ALLOWED_FOLDERS = ['xrays', 'documents', 'avatars', 'uploads'];
+const ALLOWED_FOLDERS = ['xrays', 'documents', 'avatars', 'uploads', 'ads'];
 const PRIVATE_PHI_FOLDERS = new Set(['xrays', 'documents']);
 
 function detectMagicFileType(buffer) {

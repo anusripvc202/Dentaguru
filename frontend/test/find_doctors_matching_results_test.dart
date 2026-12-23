@@ -578,13 +578,13 @@ void main() {
       expect(find.byKey(const Key('doctor_card_doc-alp-other')), findsOneWidget);
       expect(find.byKey(const Key('doctor_card_doc-kiran')), findsNothing);
 
-      // 2. Searching "zqx" when NO doctor name contains "zqx" MUST return ZERO results
-      //    (must NOT return Zqx Care Clinic or Dr. Mohan just because clinic name contains "zqx").
+      // 2. Searching "zqx" when NO doctor name/specialty/location contains "zqx"
+      //    falls back to partial clinic name matching -> returns Zqx Care Clinic & Dr. Mohan.
       await enterSearch(tester, 'zqx');
-      expect(find.byKey(const Key('find_doctors_matching_clinics_heading')), findsNothing);
-      expect(find.byKey(const Key('find_doctors_matching_doctors_heading')), findsNothing);
-      expect(find.byKey(const Key('find_doctors_clinic_card_clinic-gamma')), findsNothing);
-      expect(find.byKey(const Key('doctor_card_doc-mohan')), findsNothing);
+      expect(find.text('Matching Clinics (1)'), findsOneWidget);
+      expect(find.byKey(const Key('find_doctors_clinic_card_clinic-gamma')), findsOneWidget);
+      expect(find.text('Matching Doctors (1)'), findsOneWidget);
+      expect(find.byKey(const Key('doctor_card_doc-mohan')), findsOneWidget);
 
       // 3. Searching "kir" returns ONLY Dr. Kiran & Alpha Care Clinic.
       await enterSearch(tester, 'kir');
@@ -607,6 +607,126 @@ void main() {
       expect(find.byKey(const Key('find_doctors_clinic_card_clinic-gamma')), findsOneWidget);
       expect(find.text('Matching Doctors (1)'), findsOneWidget);
       expect(find.byKey(const Key('doctor_card_doc-mohan')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('14. Partial clinic prefix "gls" finds GLS DENTAL LASER & IMPLANT CENTRE and its doctors', (tester) async {
+      final glsClinic = ClinicModel(
+        id: 'clinic-gls',
+        userId: 'user-clinic-gls',
+        clinicName: 'GLS DENTAL LASER & IMPLANT CENTRE',
+        location: 'Kakaji colony , hanumakonda',
+        clinicAddress: 'Kakaji colony , hanumakonda',
+        city: 'Warangal',
+        state: 'Telangana',
+        pincode: '506001',
+        phone: '9550686566',
+        verified: true,
+        verificationStatus: 'VERIFIED',
+        associatedDoctorsCount: 3,
+      );
+      final drPradeep = DoctorModel(
+        id: 'doc-pradeep',
+        userId: 'user-doc-pradeep',
+        name: 'Dr. G Pradeep',
+        specialty: 'Dentistry',
+        qualification: 'BDS, MDS',
+        experienceYears: 10,
+        rating: 4.9,
+        reviewCount: 55,
+        clinicId: 'clinic-gls',
+        clinicName: 'GLS DENTAL LASER & IMPLANT CENTRE',
+        clinicAddress: 'Kakaji colony , hanumakonda',
+        city: 'Warangal',
+        state: 'Telangana',
+        pincode: '506001',
+        phone: '9550686566',
+        clinicPhone: '9550686566',
+        email: 'pradeep@example.com',
+        status: 'Available',
+        onlineStatus: 'Online',
+        verificationStatus: 'VERIFIED',
+        nextAvailableSlots: const ['10:00 AM'],
+        consultationFee: '500',
+        onlineConsultationEnabled: true,
+        inPersonConsultationEnabled: true,
+      );
+      final drPreetham = DoctorModel(
+        id: 'doc-preetham',
+        userId: 'user-doc-preetham',
+        name: 'Dr. preetham',
+        specialty: 'Dentistry',
+        qualification: 'BDS',
+        experienceYears: 5,
+        rating: 4.6,
+        reviewCount: 20,
+        clinicId: 'clinic-gls',
+        clinicName: 'GLS DENTAL LASER & IMPLANT CENTRE',
+        clinicAddress: 'Kakaji colony , hanumakonda',
+        city: 'Warangal',
+        state: 'Telangana',
+        pincode: '506001',
+        phone: '9550686566',
+        clinicPhone: '9550686566',
+        email: 'preetham@example.com',
+        status: 'Available',
+        onlineStatus: 'Online',
+        verificationStatus: 'VERIFIED',
+        nextAvailableSlots: const ['11:00 AM'],
+        consultationFee: '400',
+        onlineConsultationEnabled: true,
+        inPersonConsultationEnabled: true,
+      );
+      final drSana = DoctorModel(
+        id: 'doc-sana',
+        userId: 'user-doc-sana',
+        name: 'Dr. Sana',
+        specialty: 'Dentistry',
+        qualification: 'BDS',
+        experienceYears: 4,
+        rating: 4.7,
+        reviewCount: 15,
+        clinicId: 'clinic-devis',
+        clinicName: 'Devis Clinic',
+        clinicAddress: 'Kompally',
+        city: 'Hyd',
+        state: 'Telangana',
+        pincode: '500100',
+        phone: '8985732915',
+        clinicPhone: '8985732915',
+        email: 'sana@example.com',
+        status: 'Available',
+        onlineStatus: 'Online',
+        verificationStatus: 'VERIFIED',
+        nextAvailableSlots: const ['12:00 PM'],
+        consultationFee: '400',
+        onlineConsultationEnabled: true,
+        inPersonConsultationEnabled: true,
+        associatedClinics: [
+          {
+            'clinicId': 'clinic-gls',
+            'clinicName': 'GLS DENTAL LASER & IMPLANT CENTRE',
+            'city': 'Warangal',
+            'pincode': '506001',
+            'status': 'ACTIVE',
+          },
+        ],
+      );
+
+      service.setClinicsForTesting([devisClinic, glsClinic]);
+      service.setDoctorsForTesting([drLoke, drPradeep, drPreetham, drSana]);
+
+      await pumpFindDoctors(tester);
+      await enterSearch(tester, 'gls');
+
+      expect(find.text('Matching Clinics (1)'), findsOneWidget);
+      expect(find.byKey(const Key('find_doctors_clinic_card_clinic-gls')), findsOneWidget);
+      expect(find.byKey(const Key('find_doctors_clinic_card_clinic-devis')), findsNothing);
+      expect(find.text('Matching Doctors (3)'), findsOneWidget);
+      expect(find.byKey(const Key('doctor_card_doc-pradeep')), findsOneWidget);
+      expect(find.byKey(const Key('doctor_card_doc-preetham')), findsOneWidget);
+      expect(find.byKey(const Key('doctor_card_doc-sana')), findsOneWidget);
+      expect(find.byKey(const Key('doctor_card_doc-loke')), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

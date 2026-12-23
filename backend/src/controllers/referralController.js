@@ -3,6 +3,7 @@ const {
     Referral,
     User,
     Appointment,
+    AppointmentStatusHistory,
     AppointmentSlotLock,
     Dentist,
     Clinic,
@@ -43,6 +44,7 @@ const {
     normalizeConsultationType,
     normalizeDateToTimezoneYmd,
     parseClockSlotMinutes,
+    validateCanMarkCompleted,
     minutesToClockSlot,
     encodeAppointmentQrWithMeta,
     intervalsOverlap,
@@ -3285,12 +3287,74 @@ exports.updateReferralStatus = async (req, res) => {
             });
         }
 
+        let prePopulatedForCompletion = null;
+        if (normalizedStatus === 'Completed') {
+            const rules = getBookingRulesConfig();
+            prePopulatedForCompletion = await populateReferralData(ref).catch(() => null);
+            const scheduledDate =
+                prePopulatedForCompletion?.appointmentDate ||
+                prePopulatedForCompletion?.preferredAppointmentDate ||
+                ref.preferred_appointment_date ||
+                '';
+            const scheduledTime =
+                prePopulatedForCompletion?.appointmentTime ||
+                prePopulatedForCompletion?.preferredAppointmentTime ||
+                ref.preferred_appointment_time ||
+                '';
+            const completionTimeCheck = validateCanMarkCompleted(
+                scheduledDate,
+                scheduledTime,
+                { timezone: rules.timezone }
+            );
+            if (!completionTimeCheck.allowed) {
+                return res.status(400).json({
+                    success: false,
+                    code: completionTimeCheck.code,
+                    message: completionTimeCheck.message,
+                });
+            }
+        }
+
         const reason = String(req.body?.rejectionReason || req.body?.reason || '').trim();
         const updatePayload = {
             status: normalizedStatus,
             rejection_reason: normalizedStatus === 'Rejected' ? (reason || 'Unavailable') : null,
         };
         const updated = await Referral.findByIdAndUpdate(referralId, updatePayload);
+
+        // Keep linked appointment in sync so Visit & Completed counts increment together
+        if (normalizedStatus === 'Completed') {
+            const linkedApptId = String(
+                ref.appointment_id || prePopulatedForCompletion?.appointmentId || ''
+            ).trim();
+            if (linkedApptId) {
+                try {
+                    const linkedAppt = await Appointment.findById(linkedApptId);
+                    const linkedUpper = String(linkedAppt?.status || '').trim().toUpperCase();
+                    if (linkedAppt && !['COMPLETED', 'CANCELLED', 'CANCELED', 'REJECTED'].includes(linkedUpper)) {
+                        const completedAtIso = new Date().toISOString();
+                        await Appointment.findByIdAndUpdate(linkedApptId, {
+                            status: 'COMPLETED',
+                            actual_end_at: completedAtIso,
+                            delay_minutes: 0,
+                        });
+                        if (AppointmentStatusHistory?.logTransition) {
+                            await AppointmentStatusHistory.logTransition({
+                                appointmentId: linkedApptId,
+                                previousStatus: linkedAppt.status,
+                                newStatus: 'COMPLETED',
+                                changedByUserId: caller.id || null,
+                                changedByRole: caller.role || 'Dentist',
+                                reason: 'Linked referral marked Completed',
+                            }).catch(() => null);
+                        }
+                    }
+                } catch (syncErr) {
+                    console.warn('⚠️ Could not sync linked appointment completion:', syncErr?.message || syncErr);
+                }
+            }
+        }
+
         const populated = await populateReferralData(updated || { ...ref, ...updatePayload });
 
         if (populated) {

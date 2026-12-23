@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../core/constants/booking_rules_config.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
@@ -516,9 +517,34 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
 
   Future<void> _handleUpdateStatus(PatientReferral ref, String status) async {
     if (ref.id.isEmpty || _updatingReferralIds.contains(ref.id)) return;
+    if (status.trim().toLowerCase() == 'completed') {
+      final rawDate = ref.appointmentDate.trim().isNotEmpty
+          ? ref.appointmentDate
+          : ref.preferredAppointmentDate;
+      final rawTime = ref.appointmentTime.trim().isNotEmpty
+          ? ref.appointmentTime
+          : ref.preferredAppointmentTime;
+      final timeCheck = BookingRulesConfig.validateCanMarkCompleted(
+        rawDate: rawDate,
+        rawTime: rawTime,
+      );
+      if (!timeCheck.allowed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(timeCheck.message),
+            backgroundColor: const Color(0xFFFE3434),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+    }
     setState(() => _updatingReferralIds.add(ref.id));
     final ok = await _patientService.updatePatientReferralStatus(ref.id, status: status);
     if (ok) {
+      if (status.trim().toLowerCase() == 'completed') {
+        unawaited(_patientService.syncAppointmentsFromApi());
+      }
       unawaited(_patientService.syncDoctorReferralsFromApi());
       unawaited(_patientService.syncReferralsFromApi());
     }

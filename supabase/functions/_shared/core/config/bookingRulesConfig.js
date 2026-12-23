@@ -518,6 +518,69 @@ function computeUnifiedAvailableSlots({
     });
 }
 
+function parseStartTimeMinutes(rawTime) {
+    const trimmed = String(rawTime || '').trim();
+    if (!trimmed) return null;
+    const direct = parseClockSlotMinutes(trimmed);
+    if (direct !== null) return direct;
+    const firstPart = trimmed.split(/\s*(?:-|–|—|\bto\b)\s*/i)[0].trim();
+    const fromRange = parseClockSlotMinutes(firstPart);
+    if (fromRange !== null) return fromRange;
+    const m24 = firstPart.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (m24) {
+        const h = parseInt(m24[1], 10);
+        const m = parseInt(m24[2], 10);
+        if (h >= 0 && h <= 23 && m >= 0 && m <= 59) return h * 60 + m;
+    }
+    return null;
+}
+
+function formatFriendlyYmd(ymd) {
+    const m = String(ymd || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return String(ymd || '');
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const monthIdx = parseInt(m[2], 10);
+    const day = parseInt(m[3], 10);
+    if (monthIdx < 1 || monthIdx > 12 || day < 1 || day > 31) return String(ymd || '');
+    return `${day} ${months[monthIdx - 1]} ${m[1]}`;
+}
+
+/**
+ * Validates whether an appointment or referral scheduled at (rawDate, rawTime)
+ * may be marked as Completed at `now` in `timezone` (defaults to Asia/Kolkata).
+ */
+function validateCanMarkCompleted(rawDate, rawTime, { timezone = bookingRulesState.timezone, now = new Date() } = {}) {
+    const scheduledYmd = normalizeDateToTimezoneYmd(rawDate, timezone);
+    if (!scheduledYmd) {
+        return { allowed: true, code: '', message: '' };
+    }
+    const nowParts = getNowPartsInTimezone(now, timezone);
+    const friendlyDate = formatFriendlyYmd(scheduledYmd);
+    const cleanTime = String(rawTime || '').trim();
+
+    if (scheduledYmd > nowParts.ymd) {
+        const whenLabel = cleanTime ? `${friendlyDate} at ${cleanTime}` : friendlyDate;
+        return {
+            allowed: false,
+            code: 'COMPLETION_BEFORE_SCHEDULED_DATE',
+            message: `Cannot mark as completed before the scheduled date (${whenLabel}).`,
+        };
+    }
+
+    if (scheduledYmd === nowParts.ymd) {
+        const scheduledMin = parseStartTimeMinutes(cleanTime);
+        if (scheduledMin !== null && nowParts.totalMinutes < scheduledMin) {
+            return {
+                allowed: false,
+                code: 'COMPLETION_BEFORE_SCHEDULED_TIME',
+                message: `Cannot mark as completed before the scheduled time (${cleanTime} today).`,
+            };
+        }
+    }
+
+    return { allowed: true, code: '', message: '' };
+}
+
 module.exports = {
     APPOINTMENT_STATUSES,
     DOCTOR_PRESENCE_AND_SCHEDULE_STATUSES,
@@ -530,6 +593,8 @@ module.exports = {
     normalizeDateToTimezoneYmd,
     addDaysToYmd,
     parseClockSlotMinutes,
+    parseStartTimeMinutes,
+    validateCanMarkCompleted,
     minutesToClockSlot,
     normalizeConsultationType,
     getConsultationTimingForType,

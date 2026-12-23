@@ -16,6 +16,7 @@ import '../models/referral_model.dart';
 import '../models/user_session.dart';
 import '../models/doctor_availability.dart';
 import '../models/medical_specialty_model.dart';
+import '../models/sponsored_ad_model.dart';
 import '../models/specialty_clinical_config.dart';
 import '../utils/clinic_directions_helper.dart';
 import '../widgets/gs_cached_network_image.dart';
@@ -5574,6 +5575,7 @@ class PatientProblemService extends ChangeNotifier {
         if (isAdminOrSubAdmin) syncPatientsFromApi(),
         if (isPatientSession) syncCurrentPatientProfileFromApi(),
         syncClinicsFromApi(),
+        syncSponsoredAdsFromApi(),
         syncDoctorsFromApi(
             adminView: isAdminOrSubAdmin, forceRefresh: forceRefresh),
         syncMedicalRecordsFromApi(),
@@ -10269,6 +10271,20 @@ class PatientProblemService extends ChangeNotifier {
   /// Doctor/Admin: Complete consultation lifecycle -> marks COMPLETED only after backend confirms
   Future<Map<String, dynamic>> completeConsultationLifecycle(
       String appointmentId) async {
+    final localIdx = _requests.indexWhere((r) => r.id == appointmentId);
+    if (localIdx != -1) {
+      final check = BookingRulesConfig.validateCanMarkCompleted(
+        rawDate: _requests[localIdx].confirmedDate,
+        rawTime: _requests[localIdx].confirmedTimeSlot,
+      );
+      if (!check.allowed) {
+        return {
+          'success': false,
+          'code': check.code,
+          'message': check.message,
+        };
+      }
+    }
     final res = await _api.completeConsultation(appointmentId: appointmentId);
     if (res['success'] == true) {
       final idx = _requests.indexWhere((r) => r.id == appointmentId);
@@ -15221,6 +15237,7 @@ class PatientProblemService extends ChangeNotifier {
       _adminPatientReferrals,
     ];
     bool updatedAny = false;
+    final linkedApptIds = <String>{};
     for (final list in pools) {
       for (int i = 0; i < list.length; i++) {
         if (list[i].id == referralId) {
@@ -15229,8 +15246,32 @@ class PatientProblemService extends ChangeNotifier {
             ..['status'] = status
             ..['rejectionReason'] = status == 'Rejected' ? rejectionReason : null
             ..['updatedAt'] = DateTime.now().toIso8601String();
+          if (status.trim().toLowerCase() == 'completed') {
+            final aid = (old.appointmentId ?? '').trim();
+            if (aid.isNotEmpty) {
+              linkedApptIds.add(aid);
+              merged['appointmentStatus'] = 'COMPLETED';
+            }
+          }
           list[i] = PatientReferral.fromJson(merged);
           updatedAny = true;
+        }
+      }
+    }
+    if (status.trim().toLowerCase() == 'completed' && linkedApptIds.isNotEmpty) {
+      final nowIso = DateTime.now().toIso8601String();
+      for (final req in _requests) {
+        if (linkedApptIds.contains(req.id)) {
+          final upper = req.status.trim().toUpperCase();
+          if (upper != 'COMPLETED' &&
+              upper != 'CANCELLED' &&
+              upper != 'CANCELED' &&
+              upper != 'REJECTED') {
+            req.status = 'COMPLETED';
+            req.actualEndAt = nowIso;
+            req.delayMinutes = 0;
+            updatedAny = true;
+          }
         }
       }
     }
@@ -15388,6 +15429,32 @@ class PatientProblemService extends ChangeNotifier {
       debugPrint(
           'Blocked referral status update attempt from non-doctor/patient session.');
       return false;
+    }
+    if (status.trim().toLowerCase() == 'completed') {
+      final allKnown = [
+        ..._doctorReceivedPatientReferrals,
+        ..._receivedForMePatientReferrals,
+        ..._clinicPatientReferrals,
+        ..._myCreatedPatientReferrals,
+        ..._adminPatientReferrals,
+      ];
+      final match = allKnown.where((r) => r.id == referralId).firstOrNull;
+      if (match != null) {
+        final rawDate = match.appointmentDate.trim().isNotEmpty
+            ? match.appointmentDate
+            : match.preferredAppointmentDate;
+        final rawTime = match.appointmentTime.trim().isNotEmpty
+            ? match.appointmentTime
+            : match.preferredAppointmentTime;
+        final check = BookingRulesConfig.validateCanMarkCompleted(
+          rawDate: rawDate,
+          rawTime: rawTime,
+        );
+        if (!check.allowed) {
+          debugPrint('Blocked early referral completion: ${check.message}');
+          return false;
+        }
+      }
     }
     try {
       final res = await ApiService().updatePatientReferralStatus(referralId,
@@ -17017,6 +17084,34 @@ class PatientProblemService extends ChangeNotifier {
   // =========================================================================
   // MULTI-SPECIALTY HEALTHCARE PLATFORM MANAGEMENT (Specialties, Profiles, Departments)
   // =========================================================================
+
+  List<SponsoredAdModel> _sponsoredAds = const [];
+  List<SponsoredAdModel> get sponsoredAds => List.unmodifiable(_sponsoredAds);
+
+  List<SponsoredAdModel> sponsoredAdsForAudience(String audience) {
+    final target = audience.trim().toLowerCase();
+    final filtered = _sponsoredAds.where((ad) {
+      if (!ad.isActive) return false;
+      final a = ad.targetAudience.trim().toLowerCase();
+      return a == 'all' || a == target;
+    }).toList()
+      ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+    return filtered;
+  }
+
+  Future<void> syncSponsoredAdsFromApi({String? audience}) async {
+    try {
+      final raw = await _api.fetchSponsoredAds(audience: audience);
+      _sponsoredAds = raw
+          .map((e) => SponsoredAdModel.fromJson(e))
+          .where((ad) => ad.id.isNotEmpty && ad.title.isNotEmpty)
+          .toList()
+        ..sort((a, b) => a.displayOrder.compareTo(b.displayOrder));
+      notifyListeners();
+    } catch (e) {
+      debugPrint('syncSponsoredAdsFromApi notice: $e');
+    }
+  }
 
   List<MedicalSpecialtyModel> _specialties =
       List.from(MedicalSpecialtyModel.defaultSpecialties);

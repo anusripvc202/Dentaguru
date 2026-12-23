@@ -304,6 +304,110 @@ class BookingRulesConfig {
     return hours * 60 + mins;
   }
 
+  /// Parses the start time of a slot/time string (supports `"10:00 AM"`,
+  /// `"10:00 AM - 10:30 AM"`, `"19:30"`, or `"19:30:00"`). Returns minutes from
+  /// midnight, or `null` if no clock time is present.
+  static int? parseStartTimeMinutes(String? rawTime) {
+    final trimmed = (rawTime ?? '').trim();
+    if (trimmed.isEmpty) return null;
+    final direct = parseClockSlotMinutes(trimmed);
+    if (direct != null) return direct;
+    final firstPart = trimmed
+        .split(RegExp(r'\s*(?:-|–|—|\bto\b)\s*', caseSensitive: false))
+        .first
+        .trim();
+    final fromRange = parseClockSlotMinutes(firstPart);
+    if (fromRange != null) return fromRange;
+    final m24 = RegExp(r'^(\d{1,2}):(\d{2})(?::\d{2})?$').firstMatch(firstPart);
+    if (m24 != null) {
+      final h = int.tryParse(m24.group(1)!) ?? -1;
+      final m = int.tryParse(m24.group(2)!) ?? -1;
+      if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        return h * 60 + m;
+      }
+    }
+    return null;
+  }
+
+  /// Formats a `YYYY-MM-DD` date string as `"25 Dec 2026"` for user-facing messages.
+  static String _formatFriendlyYmd(String ymd) {
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(ymd.trim());
+    if (m == null) return ymd;
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final year = m.group(1)!;
+    final monthIdx = int.tryParse(m.group(2)!) ?? 0;
+    final day = int.tryParse(m.group(3)!) ?? 0;
+    if (monthIdx < 1 || monthIdx > 12 || day < 1 || day > 31) return ymd;
+    return '$day ${months[monthIdx - 1]} $year';
+  }
+
+  /// Extracts a normalized `YYYY-MM-DD` date string from a date or ISO timestamp.
+  static String? normalizeScheduledYmd(String? rawDate) {
+    final trimmed = (rawDate ?? '').trim();
+    if (trimmed.isEmpty) return null;
+    if (RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(trimmed)) return trimmed;
+    if (RegExp(r'^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z?$', caseSensitive: false)
+        .hasMatch(trimmed)) {
+      return trimmed.substring(0, 10);
+    }
+    final parsed = DateTime.tryParse(trimmed);
+    if (parsed != null) {
+      final local = parsed.toLocal();
+      return '${local.year.toString().padLeft(4, '0')}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')}';
+    }
+    final prefix = RegExp(r'^(\d{4}-\d{2}-\d{2})').firstMatch(trimmed);
+    return prefix?.group(1);
+  }
+
+  /// Validates whether an appointment or referral scheduled for [rawDate] / [rawTime]
+  /// can be marked as Completed at [now] (defaults to current local time).
+  ///
+  /// - Future date (e.g. 25 Dec when today is 23 Dec) -> blocked.
+  /// - Today before the scheduled start time (e.g. 09:00 PM when now is 07:06 PM) -> blocked.
+  /// - Past date, today at/after start time, or no scheduled date -> allowed.
+  static ({bool allowed, String code, String message}) validateCanMarkCompleted({
+    String? rawDate,
+    String? rawTime,
+    DateTime? now,
+  }) {
+    final scheduledYmd = normalizeScheduledYmd(rawDate);
+    if (scheduledYmd == null || scheduledYmd.isEmpty) {
+      return (allowed: true, code: '', message: '');
+    }
+    final current = now ?? DateTime.now();
+    final todayYmd =
+        '${current.year.toString().padLeft(4, '0')}-${current.month.toString().padLeft(2, '0')}-${current.day.toString().padLeft(2, '0')}';
+    final friendlyDate = _formatFriendlyYmd(scheduledYmd);
+    final cleanTime = (rawTime ?? '').trim();
+
+    final dateCmp = scheduledYmd.compareTo(todayYmd);
+    if (dateCmp > 0) {
+      final whenLabel = cleanTime.isNotEmpty ? '$friendlyDate at $cleanTime' : friendlyDate;
+      return (
+        allowed: false,
+        code: 'COMPLETION_BEFORE_SCHEDULED_DATE',
+        message: 'Cannot mark as completed before the scheduled date ($whenLabel).',
+      );
+    }
+
+    if (dateCmp == 0) {
+      final scheduledMin = parseStartTimeMinutes(cleanTime);
+      final nowMin = current.hour * 60 + current.minute;
+      if (scheduledMin != null && nowMin < scheduledMin) {
+        return (
+          allowed: false,
+          code: 'COMPLETION_BEFORE_SCHEDULED_TIME',
+          message: 'Cannot mark as completed before the scheduled time ($cleanTime today).',
+        );
+      }
+    }
+
+    return (allowed: true, code: '', message: '');
+  }
+
   /// Returns `true` if [slot] on [date] is not in the past and satisfies [minAdvanceBookingMinutes].
   static bool isSlotBookableForDate(
     DateTime date,

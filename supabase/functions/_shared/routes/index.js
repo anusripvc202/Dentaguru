@@ -23,6 +23,7 @@ import adminActivityCalendar from '../core/controllers/adminActivityCalendarCont
 import adminDataExport from '../core/controllers/adminDataExportController.js';
 import adminDashboardMetrics from '../core/controllers/adminDashboardMetricsController.js';
 import locations from '../core/controllers/locationController.js';
+import sponsoredAds from '../core/controllers/sponsoredAdsController.js';
 
 import authMiddleware from '../core/middleware/auth.js';
 import apiCacheService from '../core/services/apiCacheService.js';
@@ -464,6 +465,14 @@ export function registerAdminRoutes(router) {
     router.get('/requests-referrals-calendar/admin', authenticateJWT, requirePermission('PROBLEM_VIEW', ['ASSIGNMENT_VIEW', 'REFERRAL_VIEW']), requestsReferralsCalendar.getRequestsReferralsCalendar);
     router.get('/admin/data-export/preview', authenticateJWT, requireMainAdmin, adminDataExport.getExportPreview);
     router.get('/admin/data-export/download', authenticateJWT, requireMainAdmin, adminDataExport.downloadExportFile);
+
+    // Sponsored Ads Banner Management (Public active read + Main Admin CRUD)
+    router.get('/ads', optionalAuth, sponsoredAds.getActiveAds);
+    router.get('/admin/ads', authenticateJWT, requireMainAdmin, sponsoredAds.getAdminAds);
+    router.post('/admin/ads', authenticateJWT, requireMainAdmin, sponsoredAds.createAdminAd);
+    router.put('/admin/ads/:id', authenticateJWT, requireMainAdmin, sponsoredAds.updateAdminAd);
+    router.patch('/admin/ads/:id', authenticateJWT, requireMainAdmin, sponsoredAds.updateAdminAd);
+    router.delete('/admin/ads/:id', authenticateJWT, requireMainAdmin, sponsoredAds.deleteAdminAd);
 }
 
 // 16. HEALTH & OG BRAND PREVIEW

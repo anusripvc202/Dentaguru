@@ -149,6 +149,7 @@ const {
     checkSlotBookableForDateYmd,
     formatLocalYmd,
     parseClockSlotMinutes,
+    validateCanMarkCompleted,
     minutesToClockSlot,
     normalizeConsultationType,
     getConsultationTimingForType,
@@ -2052,6 +2053,18 @@ exports.completeConsultation = async (req, res) => {
         }
 
         const rules = getBookingRulesConfig();
+        const completionTimeCheck = validateCanMarkCompleted(
+            appointment.appointment_date || appointment.date,
+            appointment.time_slot || appointment.timeSlot,
+            { timezone: rules.timezone }
+        );
+        if (!completionTimeCheck.allowed) {
+            return res.status(400).json({
+                success: false,
+                code: completionTimeCheck.code,
+                message: completionTimeCheck.message,
+            });
+        }
         const completedAtIso = actualEndAt ? new Date(actualEndAt).toISOString() : new Date().toISOString();
         const interval = getAppointmentOccupiedInterval({
             ...appointment,

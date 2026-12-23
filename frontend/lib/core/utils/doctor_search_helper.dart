@@ -136,14 +136,78 @@ class DoctorSearchHelper {
     return false;
   }
 
+  /// Matches clinic name (partial substring or multi-token match) for fallback clinic discovery
+  /// when a plain-text search (e.g., `"gls"`) matches no doctor name, specialty, or location.
+  static bool matchesClinicNameOnly(ClinicModel c, String rawQuery) {
+    final trimmed = rawQuery.trim().toLowerCase();
+    if (trimmed.isEmpty) return false;
+    final name = c.clinicName.trim().toLowerCase();
+    if (name.isEmpty) return false;
+    if (name.contains(trimmed)) return true;
+    final tokens = tokenizeQuery(trimmed);
+    return tokens.length > 1 && tokens.every((t) => name.contains(t.toLowerCase()));
+  }
+
+  /// Matches a doctor's own clinic name or any active linked clinic name (partial or multi-token).
+  /// Used only as the final fallback after doctor name, specialty/qualification, and location.
+  static bool matchesDoctorClinicNameOnly(
+    DoctorModel d,
+    String rawQuery, {
+    List<ClinicModel> knownClinics = const [],
+  }) {
+    final trimmed = rawQuery.trim().toLowerCase();
+    if (trimmed.isEmpty) return false;
+    final tokens = tokenizeQuery(trimmed);
+    bool matchName(String rawName) {
+      final name = rawName.trim().toLowerCase();
+      if (name.isEmpty) return false;
+      if (name.contains(trimmed)) return true;
+      return tokens.length > 1 && tokens.every((t) => name.contains(t.toLowerCase()));
+    }
+
+    if (matchName(d.clinicName)) return true;
+
+    final activeAssocs = d.associatedClinics.where(_isActiveAssociation).toList();
+    for (final assoc in activeAssocs) {
+      if (matchName(assoc['clinicName'] ?? '')) return true;
+    }
+
+    if (knownClinics.isNotEmpty) {
+      final cleanDocCid = d.clinicId.trim();
+      final cleanDocCname = d.clinicName.trim().toLowerCase();
+      final assocIds = activeAssocs
+          .map((a) => (a['clinicId'] ?? '').trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      final assocNames = activeAssocs
+          .map((a) => (a['clinicName'] ?? '').trim().toLowerCase())
+          .where((n) => n.isNotEmpty)
+          .toSet();
+      for (final c in knownClinics) {
+        final cid = c.id.trim();
+        final cuid = c.userId.trim();
+        final cname = c.clinicName.trim().toLowerCase();
+        final isLinked = (cleanDocCid.isNotEmpty && (cid == cleanDocCid || cuid == cleanDocCid)) ||
+            (cid.isNotEmpty && assocIds.contains(cid)) ||
+            (cuid.isNotEmpty && assocIds.contains(cuid)) ||
+            (cleanDocCid.isEmpty && cleanDocCname.isNotEmpty && cname == cleanDocCname) ||
+            (cname.isNotEmpty && assocNames.contains(cname));
+        if (isLinked && matchName(c.clinicName)) return true;
+      }
+    }
+    return false;
+  }
+
   /// Filters doctors by deterministic search intent.
-  /// For [DoctorSearchIntent.plainText] (e.g., `"sri"`, `"rag"`), enforces strict priority:
-  /// 1) doctor name ONLY -> 2) specialty/qualification/language -> 3) exact city/state or multi-word address.
-  /// Never matches a partial clinic name when searching for a doctor!
+  /// For [DoctorSearchIntent.plainText] (e.g., `"sri"`, `"rag"`, `"gls"`), enforces strict priority:
+  /// 1) doctor name ONLY -> 2) specialty/qualification/language -> 3) exact city/state or multi-word address
+  /// -> 4) partial clinic name fallback (when [includeClinicNameFallback] is true, so typing `"gls"` finds
+  /// `"GLS DENTAL LASER & IMPLANT CENTRE"` doctors without overriding doctor-name matches like `"sri"` -> `"Dr. Sri"`).
   static List<DoctorModel> filterDoctorsBySearchIntent(
     List<DoctorModel> doctors,
     String rawQuery, {
     required bool includePersonalPhone,
+    bool includeClinicNameFallback = true,
     List<ClinicModel> knownClinics = const [],
     Iterable<String> exactClinicNames = const [],
   }) {
@@ -179,8 +243,17 @@ class DoctorSearchHelper {
         doctors.where((d) => matchesDoctorSpecialtyOrQualification(d, trimmed)).toList();
     if (specMatches.isNotEmpty) return specMatches;
 
-    return doctors
+    final locMatches = doctors
         .where((d) => matchesDoctorLocationOnly(d, trimmed, knownClinics: knownClinics))
+        .toList();
+    if (locMatches.isNotEmpty) return locMatches;
+
+    if (!includeClinicNameFallback) {
+      return const <DoctorModel>[];
+    }
+
+    return doctors
+        .where((d) => matchesDoctorClinicNameOnly(d, trimmed, knownClinics: knownClinics))
         .toList();
   }
 

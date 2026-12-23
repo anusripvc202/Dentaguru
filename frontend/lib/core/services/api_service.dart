@@ -15018,6 +15018,198 @@ class ApiService {
       };
     }
   }
+
+  // ── Admin-Managed Sponsored Ads CRUD ───────────────────────────────────────
+
+  /// Public read: fetch active sponsored ads for a given audience (`patient`, `doctor`, `clinic`, `all`).
+  Future<List<Map<String, dynamic>>> fetchSponsoredAds({String? audience}) async {
+    try {
+      final base = EdgeFunctionRouter.rewriteUriForEdgeFunctions(
+        Uri.parse('${ApiConstants.baseUrl}/ads'),
+      );
+      final cleanAudience = (audience ?? '').trim().toLowerCase();
+      final uri = cleanAudience.isNotEmpty
+          ? base.replace(queryParameters: {'audience': cleanAudience})
+          : base;
+      final response = await _httpGet(uri, headers: _headers)
+          .timeout(const Duration(seconds: 35));
+      if (response.statusCode == 200 && response.body.isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['ads'] is List) {
+          return (decoded['ads'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+      return const [];
+    } catch (e) {
+      debugPrint('fetchSponsoredAds notice: $e');
+      return const [];
+    }
+  }
+
+  /// Main Admin only: fetch all sponsored ads (active and inactive).
+  Future<Map<String, dynamic>> fetchAdminSponsoredAds() async {
+    try {
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(
+        Uri.parse('${ApiConstants.baseUrl}/admin/ads'),
+      );
+      final response = await _httpGet(uri, headers: _headersWithUser())
+          .timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : {};
+      if (decoded is Map) {
+        return {
+          ...Map<String, dynamic>.from(decoded),
+          'statusCode': response.statusCode,
+          'success': response.statusCode == 200 && decoded['success'] == true,
+        };
+      }
+      return {'success': false, 'statusCode': response.statusCode, 'ads': const []};
+    } catch (e) {
+      return {'success': false, 'message': 'Unable to load sponsored ads: $e', 'ads': const []};
+    }
+  }
+
+  /// Main Admin only: create a sponsored ad.
+  Future<Map<String, dynamic>> createSponsoredAd(Map<String, dynamic> payload) async {
+    try {
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(
+        Uri.parse('${ApiConstants.baseUrl}/admin/ads'),
+      );
+      final response = await _httpPost(
+        uri,
+        headers: _headersWithUser(),
+        body: jsonEncode(payload),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : {};
+      if (decoded is Map) {
+        return {
+          ...Map<String, dynamic>.from(decoded),
+          'statusCode': response.statusCode,
+          'success': (response.statusCode == 200 || response.statusCode == 201) &&
+              decoded['success'] == true,
+        };
+      }
+      return {'success': false, 'statusCode': response.statusCode, 'message': 'Failed to create ad.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Unable to create ad: $e'};
+    }
+  }
+
+  /// Main Admin only: update a sponsored ad.
+  Future<Map<String, dynamic>> updateSponsoredAd(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(
+        Uri.parse('${ApiConstants.baseUrl}/admin/ads/$id'),
+      );
+      final response = await _httpPut(
+        uri,
+        headers: _headersWithUser(),
+        body: jsonEncode(payload),
+      ).timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : {};
+      if (decoded is Map) {
+        return {
+          ...Map<String, dynamic>.from(decoded),
+          'statusCode': response.statusCode,
+          'success': response.statusCode == 200 && decoded['success'] == true,
+        };
+      }
+      return {'success': false, 'statusCode': response.statusCode, 'message': 'Failed to update ad.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Unable to update ad: $e'};
+    }
+  }
+
+  /// Main Admin only: delete a sponsored ad.
+  Future<Map<String, dynamic>> deleteSponsoredAd(String id) async {
+    try {
+      final uri = EdgeFunctionRouter.rewriteUriForEdgeFunctions(
+        Uri.parse('${ApiConstants.baseUrl}/admin/ads/$id'),
+      );
+      final response = await _httpDelete(uri, headers: _headersWithUser())
+          .timeout(const Duration(seconds: 35));
+      final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : {};
+      if (decoded is Map) {
+        return {
+          ...Map<String, dynamic>.from(decoded),
+          'statusCode': response.statusCode,
+          'success': response.statusCode == 200 && decoded['success'] == true,
+        };
+      }
+      return {'success': false, 'statusCode': response.statusCode, 'message': 'Failed to delete ad.'};
+    } catch (e) {
+      return {'success': false, 'message': 'Unable to delete ad: $e'};
+    }
+  }
+
+  /// Main Admin only: upload a sponsored ad banner image to `dentaguru-storage/ads/`.
+  Future<Map<String, dynamic>> uploadSponsoredAdImage({
+    required Uint8List bytes,
+    required String fileName,
+  }) async {
+    final token = (currentToken ?? '').trim();
+    final safeName = fileName.trim().isNotEmpty ? fileName.trim() : 'ad_banner.jpg';
+    final ext = safeName.split('.').last.toLowerCase();
+    final mime = ext == 'png'
+        ? 'image/png'
+        : (ext == 'webp' ? 'image/webp' : 'image/jpeg');
+
+    if (token.isNotEmpty && !token.startsWith('sb_direct_')) {
+      try {
+        final uploadUri = _prepareEdgeUri(Uri.parse(ApiConstants.upload));
+        final request = http.MultipartRequest('POST', uploadUri);
+        final edgeHeaders = _prepareEdgeHeaders(uploadUri, {'Authorization': 'Bearer $token'});
+        if (edgeHeaders != null) request.headers.addAll(edgeHeaders);
+        request.fields['folder'] = 'ads';
+        request.files.add(
+          http.MultipartFile.fromBytes(
+            'file',
+            bytes,
+            filename: safeName,
+            contentType: http.MediaType.parse(mime),
+          ),
+        );
+        final streamed = await request.send().timeout(const Duration(seconds: 35));
+        final response = await http.Response.fromStream(streamed);
+        final decoded = response.body.isNotEmpty ? jsonDecode(response.body) : null;
+        if ((response.statusCode == 200 || response.statusCode == 201) &&
+            decoded is Map &&
+            decoded['success'] == true) {
+          final url = (decoded['url'] ?? '').toString().trim();
+          if (url.isNotEmpty) {
+            return {'success': true, 'url': url};
+          }
+        }
+      } catch (e) {
+        debugPrint('uploadSponsoredAdImage Edge notice: $e');
+      }
+    }
+
+    // Fallback: direct upload to public dentaguru-storage/ads/ bucket
+    final sb = SupabaseService.safeClient;
+    if (sb != null) {
+      try {
+        final cleanBase = safeName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+        final path = 'ads/${DateTime.now().millisecondsSinceEpoch}_$cleanBase';
+        await sb.storage.from('dentaguru-storage').uploadBinary(
+              path,
+              bytes,
+              fileOptions: FileOptions(contentType: mime, upsert: true),
+            );
+        final publicUrl = sb.storage.from('dentaguru-storage').getPublicUrl(path);
+        return {'success': true, 'url': publicUrl};
+      } catch (e) {
+        return {'success': false, 'message': 'Failed to upload ad image: $e'};
+      }
+    }
+
+    return {'success': false, 'message': 'Image upload service unavailable.'};
+  }
 }
 
 
