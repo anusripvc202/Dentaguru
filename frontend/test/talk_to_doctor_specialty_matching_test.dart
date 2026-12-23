@@ -83,6 +83,7 @@ void main() {
       id: 'd-cardio-offline',
       name: 'Dr. OfflineOnly',
       specialty: 'Cardiology',
+      status: 'Offline',
       onlineEnabled: false,
     );
 

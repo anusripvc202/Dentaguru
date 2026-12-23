@@ -309,7 +309,22 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
         onTapNotification: (notif) {
           final text = '${notif.title} ${notif.message}'.toLowerCase();
           if (text.contains('referral')) {
-            if (mounted) setState(() => _currentIndex = 1);
+            _problemService.syncClinicReferralsFromApi(clinicId: clinicId, clinicName: clinicName);
+            if (mounted) {
+              setState(() => _currentIndex = 0);
+              showClinicReferralsSheet(
+                context: context,
+                clinicName: clinicName,
+                clinicId: clinicId,
+                referrals: _problemService.clinicReferralsFor(clinicName: clinicName, clinicId: clinicId),
+                onOpenReferralDirectory: () => ReferredPatientsSheet.show(context),
+                onAcceptReferral: (refId) => _problemService.acceptPatientReferralByDoctor(refId),
+                onRejectReferral: (refId) => _problemService.rejectPatientReferralByDoctor(
+                  refId,
+                  rejectionReason: 'Declined by clinic',
+                ),
+              );
+            }
           } else {
             if (mounted) setState(() => _currentIndex = 0);
           }
@@ -676,6 +691,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
 
     void openNotifications() {
       _problemService.syncNotificationsFromApi(role: 'Clinic');
+      _problemService.syncClinicReferralsFromApi(clinicId: clinicId, clinicName: clinicName);
       showClinicNotificationsSheet(
         context: context,
         notifications: notifications,

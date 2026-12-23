@@ -625,8 +625,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       decoration: _inputDecoration(
                           'Enter full name of the patient', isDark),
                       validator: (val) {
-                        if (val == null || val.trim().isEmpty)
+                        if (val == null || val.trim().isEmpty) {
                           return 'Patient Name is required';
+                        }
                         return null;
                       },
                     ),
@@ -669,11 +670,13 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                 : null),
                       ),
                       validator: (val) {
-                        if (val == null || val.trim().isEmpty)
+                        if (val == null || val.trim().isEmpty) {
                           return 'Mobile number is required';
+                        }
                         final clean = val.replaceAll(RegExp(r'[^0-9]'), '');
-                        if (clean.length != 10)
+                        if (clean.length != 10) {
                           return 'Please enter a valid 10-digit mobile number';
+                        }
                         return null;
                       },
                     ),
@@ -725,11 +728,13 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                                 decoration: _inputDecoration('e.g. 28', isDark)
                                     .copyWith(counterText: ''),
                                 validator: (val) {
-                                  if (val == null || val.trim().isEmpty)
+                                  if (val == null || val.trim().isEmpty) {
                                     return null;
+                                  }
                                   final n = int.tryParse(val.trim());
-                                  if (n == null || n <= 0 || n > 120)
+                                  if (n == null || n <= 0 || n > 120) {
                                     return 'Invalid age';
+                                  }
                                   return null;
                                 },
                               ),
@@ -1254,18 +1259,26 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             ? <DoctorModel>[]
             : allDoctors.where((doc) {
                 if (widget.isDentistMode) {
-                  if (currentDocId.isNotEmpty && doc.id == currentDocId)
+                  if (currentDocId.isNotEmpty && doc.id == currentDocId) {
                     return false;
+                  }
                   if (currentDocUserId.isNotEmpty &&
                       (doc.id == currentDocUserId ||
-                          doc.userId == currentDocUserId)) return false;
-                  if (authUserId.isNotEmpty &&
-                      (doc.id == authUserId || doc.userId == authUserId))
+                          doc.userId == currentDocUserId)) {
                     return false;
+                  }
+                  if (authUserId.isNotEmpty &&
+                      (doc.id == authUserId || doc.userId == authUserId)) {
+                    return false;
+                  }
                   if (currentDocEmail.isNotEmpty &&
-                      doc.email.toLowerCase() == currentDocEmail) return false;
+                      doc.email.toLowerCase() == currentDocEmail) {
+                    return false;
+                  }
                   if (authEmail.isNotEmpty &&
-                      doc.email.toLowerCase() == authEmail) return false;
+                      doc.email.toLowerCase() == authEmail) {
+                    return false;
+                  }
                 }
                 if (_selectedSpecialtyFilter != 'All' &&
                     !doc.specialty
@@ -1304,7 +1317,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       !matchClinic &&
                       !matchCity &&
                       !matchPincode &&
-                      !matchPhone) return false;
+                      !matchPhone) {
+                    return false;
+                  }
                 }
                 return true;
               }).toList();
@@ -2071,8 +2086,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                     decoration: _inputDecoration(
                         'Enter full name of the patient', isDark),
                     validator: (val) {
-                      if (val == null || val.trim().isEmpty)
+                      if (val == null || val.trim().isEmpty) {
                         return 'Patient Name is required';
+                      }
                       return null;
                     },
                   ),
@@ -2114,11 +2130,13 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                               : null),
                     ),
                     validator: (val) {
-                      if (val == null || val.trim().isEmpty)
+                      if (val == null || val.trim().isEmpty) {
                         return 'Mobile number is required';
+                      }
                       final clean = val.replaceAll(RegExp(r'[^0-9]'), '');
-                      if (clean.length != 10)
+                      if (clean.length != 10) {
                         return 'Please enter a valid 10-digit mobile number';
+                      }
                       return null;
                     },
                   ),
@@ -2169,11 +2187,13 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                               decoration: _inputDecoration('e.g. 28', isDark)
                                   .copyWith(counterText: ''),
                               validator: (val) {
-                                if (val == null || val.trim().isEmpty)
+                                if (val == null || val.trim().isEmpty) {
                                   return null;
+                                }
                                 final n = int.tryParse(val.trim());
-                                if (n == null || n <= 0 || n > 120)
+                                if (n == null || n <= 0 || n > 120) {
                                   return 'Invalid age';
+                                }
                                 return null;
                               },
                             ),
@@ -2232,8 +2252,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                         'Describe the health concern, symptoms or reason for referral...',
                         isDark),
                     validator: (val) {
-                      if (val == null || val.trim().isEmpty)
+                      if (val == null || val.trim().isEmpty) {
                         return 'Please describe the problem';
+                      }
                       return null;
                     },
                   ),
@@ -3129,9 +3150,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
               key: const Key('refer_dialog_send_whatsapp_btn'),
               icon:
                   const Icon(Icons.chat_rounded, size: 18, color: Colors.white),
-              label: Text(
+              label: const Text(
                 'Send Referral via WhatsApp',
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.bold,
                     color: Colors.white),
@@ -3176,8 +3197,9 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                           rawDocName.toLowerCase().startsWith('dr. dr ') ||
                           rawDocName.toLowerCase().startsWith('dr dr ')) {
                         rawDocName = rawDocName.substring(3).trim();
-                        if (rawDocName.startsWith('.'))
+                        if (rawDocName.startsWith('.')) {
                           rawDocName = rawDocName.substring(1).trim();
+                        }
                       }
                       final docName =
                           (rawDocName.toLowerCase().startsWith('dr.') ||
@@ -3269,17 +3291,22 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       buffer.writeln('👨‍⚕️ *Doctor & Clinic Details:*');
                       buffer.writeln('• *Doctor:* $docName');
                       buffer.writeln('• *Specialty:* $specialty');
-                      if (clinic.isNotEmpty)
+                      if (clinic.isNotEmpty) {
                         buffer.writeln('• *Clinic:* $clinic');
-                      if (docPhone.isNotEmpty)
+                      }
+                      if (docPhone.isNotEmpty) {
                         buffer.writeln('• *Doctor Mobile:* +91 $docPhone');
-                      if (fullAddress.isNotEmpty)
+                      }
+                      if (fullAddress.isNotEmpty) {
                         buffer.writeln('• *Address:* $fullAddress');
-                      if (mapUrl.isNotEmpty)
+                      }
+                      if (mapUrl.isNotEmpty) {
                         buffer.writeln('• 📍 *Location Map:* $mapUrl');
-                      if (doc != null && doc.experienceYears > 0)
+                      }
+                      if (doc != null && doc.experienceYears > 0) {
                         buffer.writeln(
                             '• *Experience:* ${doc.experienceYears}+ Years (${doc.rating} ⭐)');
+                      }
                       if (_complaintController.text.trim().isNotEmpty) {
                         buffer.writeln();
                         buffer.writeln(
@@ -3289,13 +3316,14 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                       buffer.writeln(
                           'You can reach out directly to the clinic or doctor to schedule your appointment. Wishing you the best of health!');
 
+                      final messenger = ScaffoldMessenger.of(context);
                       final launched =
                           await AppointmentWhatsAppHelper.launchDirectWhatsApp(
                         patientPhone: patientMobile,
                         message: buffer.toString(),
                       );
-                      if (!launched && context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
+                      if (!launched && mounted) {
+                        messenger.showSnackBar(
                           const SnackBar(
                             content: Text(
                                 'Could not open WhatsApp. Ensure WhatsApp is installed and try again.'),

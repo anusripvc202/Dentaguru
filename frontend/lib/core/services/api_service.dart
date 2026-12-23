@@ -10370,40 +10370,64 @@ class ApiService {
       debugPrint('⚠️ Express fetch clinic referrals notice: $e');
     }
 
-    // 2. Direct Supabase Cloud Fallback (resolve clinic -> clinic doctors -> referrals)
+    // 2. Direct Supabase Cloud Fallback (resolve clinic -> dentists + clinic_doctors -> referrals)
     final client = SupabaseService.safeClient;
     if (client == null) return [];
     try {
       String? resolvedClinicId;
+      String? resolvedClinicUserId;
       if (effectiveId.isNotEmpty) {
         final cRow = await client
             .from('clinics')
-            .select('id')
+            .select('id, user_id')
             .or('id.eq.$effectiveId,user_id.eq.$effectiveId')
             .limit(1)
             .maybeSingle();
         resolvedClinicId = cRow?['id']?.toString();
+        resolvedClinicUserId = cRow?['user_id']?.toString();
       }
       if (resolvedClinicId == null && cleanName.isNotEmpty) {
         final cByName = await client
             .from('clinics')
-            .select('id')
+            .select('id, user_id')
             .ilike('clinic_name', cleanName)
             .limit(1)
             .maybeSingle();
         resolvedClinicId = cByName?['id']?.toString();
+        resolvedClinicUserId = cByName?['user_id']?.toString();
       }
       if (resolvedClinicId == null) return [];
 
+      final docIdSet = <String>{};
       final docsRes = await client.from('dentists').select('id').eq('clinic_id', resolvedClinicId);
-      final docIds = <String>[
-        for (final row in docsRes)
-          if (row['id'] != null) row['id'].toString(),
-      ];
-      if (docIds.isEmpty) return [];
+      for (final row in docsRes) {
+        if (row['id'] != null) docIdSet.add(row['id'].toString());
+      }
+      try {
+        final cdRes = await client
+            .from('clinic_doctors')
+            .select('doctor_id, status')
+            .eq('clinic_id', resolvedClinicId);
+        for (final row in cdRes) {
+          final st = (row['status'] ?? 'ACTIVE').toString().trim().toUpperCase();
+          if (st != 'REMOVED' && row['doctor_id'] != null) {
+            docIdSet.add(row['doctor_id'].toString());
+          }
+        }
+      } catch (_) {}
 
-      final conds = docIds.map((id) => 'doctor_id.eq.$id,assigned_doctor_id.eq.$id').join(',');
-      final res = await client.from('referrals').select('*').or(conds).order('created_at', ascending: false);
+      final conds = <String>[
+        for (final id in docIdSet) ...['doctor_id.eq.$id', 'assigned_doctor_id.eq.$id'],
+        'referrer_patient_id.eq.$resolvedClinicId',
+        'referrer_id.eq.$resolvedClinicId',
+        if (resolvedClinicUserId != null && resolvedClinicUserId.isNotEmpty) ...[
+          'referrer_patient_id.eq.$resolvedClinicUserId',
+          'referrer_id.eq.$resolvedClinicUserId',
+        ],
+      ];
+      if (conds.isEmpty) return [];
+
+      final res = await client.from('referrals').select('*').or(conds.join(',')).order('created_at', ascending: false);
       return List<dynamic>.from(res);
     } catch (e) {
       debugPrint('⚠️ Supabase fetch clinic referrals notice: $e');

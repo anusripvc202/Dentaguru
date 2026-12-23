@@ -6138,6 +6138,8 @@ class PatientProblemService extends ChangeNotifier {
     _doctorReceivedPatientReferrals.clear();
     _receivedForMePatientReferrals.clear();
     _clinicPatientReferrals.clear();
+    _clinicReferralsOwnerId = '';
+    _clinicReferralsOwnerName = '';
     _adminPatientReferrals.clear();
     _allDoctors.clear();
     _myDoctorIds.clear();
@@ -10644,6 +10646,8 @@ class PatientProblemService extends ChangeNotifier {
       _doctorReceivedPatientReferrals.clear();
       _receivedForMePatientReferrals.clear();
       _clinicPatientReferrals.clear();
+      _clinicReferralsOwnerId = '';
+      _clinicReferralsOwnerName = '';
       _adminPatientReferrals.clear();
       _medicalRecords.clear();
       _doctorSharedRecords.clear();
@@ -11420,6 +11424,8 @@ class PatientProblemService extends ChangeNotifier {
     _doctorReceivedPatientReferrals.clear();
     _receivedForMePatientReferrals.clear();
     _clinicPatientReferrals.clear();
+    _clinicReferralsOwnerId = '';
+    _clinicReferralsOwnerName = '';
     _adminPatientReferrals.clear();
     _myDoctorIds.clear();
     _myDoctorsOwnerPatientId = '';
@@ -13030,6 +13036,8 @@ class PatientProblemService extends ChangeNotifier {
   String _doctorReceivedReferralsOwnerId = '';
   final List<PatientReferral> _receivedForMePatientReferrals = [];
   final List<PatientReferral> _clinicPatientReferrals = [];
+  String _clinicReferralsOwnerId = '';
+  String _clinicReferralsOwnerName = '';
   List<PatientReferral> _adminPatientReferrals = [];
 
   List<ReferralItem> get myReferrals => _myReferrals;
@@ -13137,6 +13145,8 @@ class PatientProblemService extends ChangeNotifier {
       _clinicPatientReferrals
         ..clear()
         ..addAll(parsedMap.values);
+      _clinicReferralsOwnerId = effectiveId.trim().toLowerCase();
+      _clinicReferralsOwnerName = effectiveName.trim().toLowerCase();
       notifyListeners();
     } catch (e) {
       debugPrint('Error in syncClinicReferralsFromApi: $e');
@@ -14016,6 +14026,7 @@ class PatientProblemService extends ChangeNotifier {
       ..clear()
       ..addAll(clinicIds.map((id) => id.trim()).where((id) => id.isNotEmpty));
     _doctorFavouriteClinicsOwnerId = resolvedOwner;
+    _doctorFavouriteClinicsError = null;
     notifyListeners();
   }
 
@@ -18106,11 +18117,27 @@ class PatientProblemService extends ChangeNotifier {
   List<DoctorModel> clinicDoctorsFor(String clinicName) {
     final cleanClinic = clinicName.trim().toLowerCase();
     if (cleanClinic.isEmpty) return const [];
+    final resolved = resolveClinic(explicitClinicName: clinicName);
+    if (resolved != null) {
+      return getDoctorsForClinic(resolved);
+    }
     return _allDoctors.where((d) {
       final docClinic = d.clinicName.trim().toLowerCase();
-      if (docClinic.isEmpty) return false;
-      return docClinic == cleanClinic ||
-          (cleanClinic.length > 3 && docClinic.contains(cleanClinic));
+      if (docClinic.isNotEmpty &&
+          (docClinic == cleanClinic ||
+              (cleanClinic.length > 3 && docClinic.contains(cleanClinic)))) {
+        return true;
+      }
+      for (final ac in d.associatedClinics) {
+        final acName =
+            (ac['clinicName'] ?? ac['clinic_name'] ?? '').trim().toLowerCase();
+        if (acName.isNotEmpty &&
+            (acName == cleanClinic ||
+                (cleanClinic.length > 3 && acName.contains(cleanClinic)))) {
+          return true;
+        }
+      }
+      return false;
     }).toList();
   }
 
@@ -18173,7 +18200,15 @@ class PatientProblemService extends ChangeNotifier {
         _authenticatedClinicId.trim(),
       if (sessUserId.isNotEmpty) sessUserId,
     };
-    final resolvedClinic = resolveClinic(explicitClinicName: clinicName);
+    ClinicModel? resolvedClinic = resolveClinic(explicitClinicName: clinicName);
+    if (resolvedClinic == null && cleanClinicId.isNotEmpty) {
+      for (final c in _allClinics) {
+        if (c.id.trim() == cleanClinicId || c.userId.trim() == cleanClinicId) {
+          resolvedClinic = c;
+          break;
+        }
+      }
+    }
     if (resolvedClinic != null) {
       if (resolvedClinic.id.trim().isNotEmpty) {
         ownClinicIds.add(resolvedClinic.id.trim());
@@ -18183,7 +18218,17 @@ class PatientProblemService extends ChangeNotifier {
       }
     }
 
-    final attachedDocs = clinicDoctorsFor(clinicName);
+    final ownClinicIdsLower = ownClinicIds.map((e) => e.toLowerCase()).toSet();
+    final bool apiSyncedForThisClinic =
+        (_clinicReferralsOwnerId.isNotEmpty &&
+                ownClinicIdsLower.contains(_clinicReferralsOwnerId)) ||
+            (cleanClinic.isNotEmpty &&
+                _clinicReferralsOwnerName.isNotEmpty &&
+                _clinicReferralsOwnerName == cleanClinic);
+
+    final attachedDocs = resolvedClinic != null
+        ? getDoctorsForClinic(resolvedClinic)
+        : clinicDoctorsFor(clinicName);
     final docIds = <String>{
       for (final d in attachedDocs) ...[
         if (d.id.trim().isNotEmpty) d.id.trim(),
@@ -18231,8 +18276,13 @@ class PatientProblemService extends ChangeNotifier {
                   refDocName == n ||
                   refDocName.contains(n) ||
                   n.contains(refDocName)));
+      final matchesBackendScopedClinicList =
+          apiSyncedForThisClinic && _clinicPatientReferrals.contains(ref);
 
-      if (isOutgoing || matchesDestClinic || matchesDoc) {
+      if (isOutgoing ||
+          matchesDestClinic ||
+          matchesDoc ||
+          matchesBackendScopedClinicList) {
         if (ref.id.isNotEmpty && !result.containsKey(ref.id)) {
           result[ref.id] = ref;
         }

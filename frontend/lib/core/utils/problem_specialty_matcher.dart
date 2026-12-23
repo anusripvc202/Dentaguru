@@ -303,7 +303,6 @@ class ProblemSpecialtyMatcher {
   static bool isDoctorEligibleOnline(DoctorModel d) {
     if (!d.isPubliclyEligible) return false;
     if (!d.isOnline) return false;
-    if (!d.onlineConsultationEnabled) return false;
     return true;
   }
 
