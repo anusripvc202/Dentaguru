@@ -1754,7 +1754,43 @@ exports.cancelAppointment = async (req, res) => {
     try {
         const appointment = await Appointment.findById(id);
         if (!appointment) {
-            return res.status(404).json({ success: false, message: 'Appointment not found.' });
+            // Also support cancelling a patient's own Pending consultation/problem request
+            // when the My Visits card references a patient_problem_requests record ID.
+            const problemReq = await PatientProblemRequest.findById(id).catch(() => null);
+            if (!problemReq) {
+                return res.status(404).json({ success: false, message: 'Appointment not found.' });
+            }
+            const reqAuth = await _verifyAppointmentAccess(
+                req,
+                {
+                    patient_id: problemReq.patient_id,
+                    dentist_id: problemReq.suggested_dentist_id || null,
+                    clinic_id: problemReq.clinic_id || null,
+                },
+                { allowPatientOwner: true }
+            );
+            if (!reqAuth.authorized) {
+                return res.status(reqAuth.status).json({
+                    success: false,
+                    message: reqAuth.message || 'Access Denied: You are not authorized to cancel this appointment.'
+                });
+            }
+            const reqStatusUpper = String(problemReq.status || 'PENDING').trim().toUpperCase();
+            if (reqStatusUpper === 'COMPLETED' || FINALIZED_APPOINTMENT_STATUSES.has(reqStatusUpper) || reqStatusUpper === 'CLOSED') {
+                return res.status(409).json({
+                    success: false,
+                    code: reqStatusUpper === 'COMPLETED' ? 'APPOINTMENT_ALREADY_COMPLETED' : 'APPOINTMENT_FINALIZED',
+                    message: `Cannot cancel appointment because it is already ${problemReq.status}.`
+                });
+            }
+            const updatedReq = await PatientProblemRequest.findByIdAndUpdate(id, {
+                status: 'CANCELLED',
+            });
+            return res.json({
+                success: true,
+                message: 'Appointment cancelled successfully.',
+                appointment: updatedReq || { ...problemReq, status: 'CANCELLED' },
+            });
         }
 
         // Strict Role & Ownership Authorization Guard (Fail-Closed: never allows unauthenticated access)
