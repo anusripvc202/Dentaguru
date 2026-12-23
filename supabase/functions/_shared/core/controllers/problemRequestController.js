@@ -9,6 +9,7 @@ import __dep_3 from '../utils/patientLanguageHelper.js';
 import __dep_4 from '../utils/doctorPatientAccessHelper.js';
 import __dep_5 from '../utils/accountStatusHelper.js';
 import __dep_6 from '../utils/paginationHelper.js';
+import __dep_7 from '../config/specialtyClinicalConfig.js';
 
 const module = { exports: {} };
 let exports = module.exports;
@@ -21,6 +22,7 @@ function require(spec) {
     case "../utils/doctorPatientAccessHelper": return __dep_4;
     case "../utils/accountStatusHelper": return __dep_5;
     case "../utils/paginationHelper": return __dep_6;
+    case "../config/specialtyClinicalConfig": return __dep_7;
     case "../config/supabase": return getLazyModule("config/supabase");
     default:
       throw new Error(`[EdgeRequire] Unmapped module "${spec}" in controllers/problemRequestController`);
