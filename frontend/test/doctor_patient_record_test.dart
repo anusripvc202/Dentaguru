@@ -562,11 +562,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Riya has 1 COMPLETED visit (req_riya_1) and 1 CONFIRMED visit (req_riya_2)
+    // Riya has 1 COMPLETED visit (req_riya_1) and 1 CONFIRMED visit (req_riya_2):
+    // both Visits stat and Completed stat count completed visits (1/1),
+    // while the Visits tab still shows all 2 scheduled appointments.
     expect(
       find.descendant(
         of: find.byKey(const Key('stat_visits')),
-        matching: find.text('2'),
+        matching: find.text('1'),
       ),
       findsOneWidget,
     );
@@ -583,6 +585,13 @@ void main() {
         matching: find.text('2'),
       ),
       findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('tab_visits')),
+        matching: find.text('Visits (2)'),
+      ),
+      findsOneWidget,
     );
   });
 }

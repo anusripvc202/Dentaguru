@@ -661,11 +661,12 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
     final patientRequests = _getPatientRequests();
     final patientRecords = _getPatientRecords();
 
-    final visitsCount = widget.visitsCountOverride ?? patientRequests.length;
+    final totalAppointmentsCount = patientRequests.length;
     final completedCount = widget.completedCountOverride ??
         patientRequests
             .where((r) => r.status.trim().toUpperCase() == 'COMPLETED')
             .length;
+    final visitsCount = widget.visitsCountOverride ?? completedCount;
     final treatmentsCount = widget.treatmentsCountOverride ?? patientRecords.length;
     final consultsCount = widget.consultsCountOverride ??
         (patientRequests.where((r) => r.problemCategory.toLowerCase().contains('consult')).isNotEmpty
@@ -1181,7 +1182,7 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
                         _buildTabPill(
                           keyName: 'tab_visits',
                           index: widget.showToothChart ? 1 : 0,
-                          title: 'Visits ($visitsCount)',
+                          title: 'Visits ($totalAppointmentsCount)',
                         ),
                         const SizedBox(width: 8),
                         _buildTabPill(

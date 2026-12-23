@@ -3813,6 +3813,20 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
   Future<void> _handleCompleteTimelineAppointment(
       PatientConsultationRequest req, String patientName) async {
     if (_completingAppointmentIds.contains(req.id)) return;
+    final timeCheck = BookingRulesConfig.validateCanMarkCompleted(
+      rawDate: req.confirmedDate,
+      rawTime: req.confirmedTimeSlot,
+    );
+    if (!timeCheck.allowed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(timeCheck.message),
+          backgroundColor: AppTheme.gsRed,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogCtx) => AlertDialog(
@@ -5415,9 +5429,11 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
                               req.patientPhone.replaceAll(RegExp(r'\D'), '');
                           final rName = req.patientName.trim().toLowerCase();
 
-                          if ((pId.isNotEmpty && rPid == pId) ||
-                              (rName.isNotEmpty && rName == nameLower) ||
-                              (raw10.isNotEmpty && rPhone.contains(raw10))) {
+                          if (((pId.isNotEmpty && rPid == pId) ||
+                                  (rName.isNotEmpty && rName == nameLower) ||
+                                  (raw10.isNotEmpty &&
+                                      rPhone.contains(raw10))) &&
+                              req.status.trim().toUpperCase() == 'COMPLETED') {
                             visitsCount++;
                             DateTime? d;
                             if (req.confirmedDate != null &&
@@ -7469,12 +7485,40 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
     required String status,
   }) async {
     if (_updatingReferralStatusIds.contains(ref.id)) return;
+    if (status.trim().toLowerCase() == 'completed') {
+      final rawDate = ref.appointmentDate.trim().isNotEmpty
+          ? ref.appointmentDate
+          : ref.preferredAppointmentDate;
+      final rawTime = ref.appointmentTime.trim().isNotEmpty
+          ? ref.appointmentTime
+          : ref.preferredAppointmentTime;
+      final timeCheck = BookingRulesConfig.validateCanMarkCompleted(
+        rawDate: rawDate,
+        rawTime: rawTime,
+      );
+      if (!timeCheck.allowed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(timeCheck.message),
+            backgroundColor: AppTheme.gsRed,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+    }
     setState(() => _updatingReferralStatusIds.add(ref.id));
     try {
       final ok = await _patientService.updatePatientReferralStatus(
         ref.id,
         status: status,
       );
+      if (ok && status.trim().toLowerCase() == 'completed') {
+        unawaited(Future.wait([
+          _patientService.syncAppointmentsFromApi(),
+          _patientService.syncDoctorReferralsFromApi(),
+        ]));
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
