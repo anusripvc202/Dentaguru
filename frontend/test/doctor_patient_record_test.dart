@@ -539,4 +539,50 @@ void main() {
       expect(find.text('Consults'), findsOneWidget);
     }
   });
+
+  testWidgets('CONFIRMED visits are not counted as Completed without marking completed', (tester) async {
+    final patient = PatientProfile(
+      id: 'pat_riya_1',
+      name: 'Riya Sharma',
+      phone: '9000000200',
+      city: 'Mumbai',
+      languages: ['English', 'Hindi'],
+    );
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: DoctorPatientRecordScreen(patient: patient),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Riya has 1 COMPLETED visit (req_riya_1) and 1 CONFIRMED visit (req_riya_2)
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('stat_visits')),
+        matching: find.text('2'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('stat_completed')),
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('stat_completed')),
+        matching: find.text('2'),
+      ),
+      findsNothing,
+    );
+  });
 }

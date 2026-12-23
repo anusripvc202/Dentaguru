@@ -663,7 +663,9 @@ class _DoctorPatientRecordScreenState extends State<DoctorPatientRecordScreen> {
 
     final visitsCount = widget.visitsCountOverride ?? patientRequests.length;
     final completedCount = widget.completedCountOverride ??
-        patientRequests.where((r) => r.status == 'COMPLETED' || r.status == 'CONFIRMED').length;
+        patientRequests
+            .where((r) => r.status.trim().toUpperCase() == 'COMPLETED')
+            .length;
     final treatmentsCount = widget.treatmentsCountOverride ?? patientRecords.length;
     final consultsCount = widget.consultsCountOverride ??
         (patientRequests.where((r) => r.problemCategory.toLowerCase().contains('consult')).isNotEmpty
