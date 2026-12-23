@@ -14015,6 +14015,23 @@ class PatientProblemService extends ChangeNotifier {
     _doctorFavouriteClinicIds
       ..clear()
       ..addAll(clinicIds.map((id) => id.trim()).where((id) => id.isNotEmpty));
+    _doctorFavouriteClinicsOwnerId = resolvedOwner;
+    _doctorFavouriteClinicsError = null;
+    notifyListeners();
+  }
+
+  /// Sync ONLY the authenticated doctor's own Favourite Clinics from backend API
+  Future<void> syncDoctorFavouriteClinicsFromApi() async {
+    final ownIds = _currentDoctorOwnIdentitySet();
+    final sessRole =
+        (SessionService().currentSession?.role ?? '').trim().toLowerCase();
+    final isDoctorSession = _isDentistMode ||
+        sessRole == 'doctor' ||
+        sessRole == 'dentist' ||
+        currentDoctor != null;
+    if (!isDoctorSession || ownIds.isEmpty) return;
+
+    final ownerKey = (currentDoctor?.userId.trim().isNotEmpty == true)
         ? currentDoctor!.userId.trim()
         : ((currentDoctor?.id.trim().isNotEmpty == true)
             ? currentDoctor!.id.trim()
