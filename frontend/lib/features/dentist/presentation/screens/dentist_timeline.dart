@@ -10792,11 +10792,6 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
           );
         }
 
-        await _patientService.syncDoctorReferralsFromApi();
-        await _patientService.syncReferralsFromApi();
-        await _patientService.syncProblemRequestsFromApi();
-        if (!mounted) return;
-
         setState(() {
           _referPatientNameCtrl.clear();
           _referPatientMobileCtrl.clear();
@@ -10812,7 +10807,17 @@ class _DentistTimelineScreenState extends State<DentistTimelineScreen>
           _selectedReferDoctorClinic = null;
           _isLockedToPreselectedDoctor = false;
           _selectedReferClinic = null;
+          _isSubmittingReferral = false;
+          // Navigate away from the Refer form to Today (shows My Sent Referrals & Latest Appointments)
+          _currentIndex = 0;
         });
+
+        // Refresh feeds in parallel in the background so the button does not stay stuck after saving
+        unawaited(Future.wait([
+          _patientService.syncDoctorReferralsFromApi(),
+          _patientService.syncReferralsFromApi(),
+          _patientService.syncProblemRequestsFromApi(),
+        ]).catchError((_) => <dynamic>[]));
 
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
