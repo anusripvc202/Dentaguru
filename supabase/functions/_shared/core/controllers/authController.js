@@ -742,7 +742,9 @@ exports.register = async (req, res) => {
                 state: normalizedState,
                 pincode: normalizedPincode,
                 latitude: effectiveLatitude,
-                longitude: effectiveLongitude
+                longitude: effectiveLongitude,
+                placeId: placeId || place_id || '',
+                mapsUrl: req.body?.mapsUrl || req.body?.maps_url || ''
             });
             if (!facilityCheck.ok) {
                 return res.status(400).json({ success: false, message: facilityCheck.message });

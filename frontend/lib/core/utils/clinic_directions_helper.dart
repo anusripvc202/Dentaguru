@@ -77,6 +77,112 @@ class ClinicDirectionsHelper {
     return RegExp(r'^\d{6}$').hasMatch(pincode.trim());
   }
 
+  static const Set<String> _allowedGoogleMapsHosts = {
+    'google.com',
+    'www.google.com',
+    'maps.google.com',
+    'google.co.in',
+    'www.google.co.in',
+    'maps.google.co.in',
+    'maps.app.goo.gl',
+    'goo.gl',
+    'g.page',
+    'share.google',
+  };
+
+  /// Normalizes a user-pasted Google Business Profile (GMB) / Google Maps URL.
+  /// Returns `null` if empty, malformed, or not from an allowlisted Google Maps host.
+  static String? normalizeGoogleMapsUrl(String? raw) {
+    if (raw == null) return null;
+    var trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (!trimmed.contains('://')) {
+      final lower = trimmed.toLowerCase();
+      if (lower.startsWith('www.google.') ||
+          lower.startsWith('google.') ||
+          lower.startsWith('maps.google.') ||
+          lower.startsWith('maps.app.goo.gl/') ||
+          lower.startsWith('goo.gl/maps') ||
+          lower.startsWith('g.page/') ||
+          lower.startsWith('share.google/')) {
+        trimmed = 'https://$trimmed';
+      } else {
+        return null;
+      }
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasAuthority) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'https' && scheme != 'http') return null;
+    final host = uri.host.toLowerCase();
+    if (!_allowedGoogleMapsHosts.contains(host)) return null;
+    if (host == 'goo.gl' && !uri.path.toLowerCase().startsWith('/maps')) {
+      return null;
+    }
+    if ((host == 'google.com' ||
+            host == 'www.google.com' ||
+            host == 'google.co.in' ||
+            host == 'www.google.co.in') &&
+        !uri.path.toLowerCase().startsWith('/maps')) {
+      return null;
+    }
+    return uri.replace(scheme: 'https').toString();
+  }
+
+  static bool isGoogleMapsUrl(String? raw) => normalizeGoogleMapsUrl(raw) != null;
+
+  /// Returns a saved Google Maps / GMB URL from either [mapsUrl] or [placeId].
+  static String? extractSavedMapsUrl({String? mapsUrl, String? placeId}) {
+    final fromUrl = normalizeGoogleMapsUrl(mapsUrl);
+    if (fromUrl != null) return fromUrl;
+    return normalizeGoogleMapsUrl(placeId);
+  }
+
+  /// Best-effort extracts latitude/longitude from a Google Maps URL when embedded
+  /// (e.g. `@17.4501,78.3891`, `!3d17.4501!4d78.3891`, `q=17.4501,78.3891`, `ll=...`).
+  static ({double latitude, double longitude})? extractCoordinatesFromGoogleMapsUrl(String? raw) {
+    final normalized = normalizeGoogleMapsUrl(raw);
+    if (normalized == null) return null;
+
+    ({double latitude, double longitude})? fromMatch(String? latStr, String? lngStr) {
+      final lat = double.tryParse((latStr ?? '').trim());
+      final lng = double.tryParse((lngStr ?? '').trim());
+      if (hasValidCoordinates(lat, lng)) {
+        return (latitude: double.parse(lat!.toStringAsFixed(6)), longitude: double.parse(lng!.toStringAsFixed(6)));
+      }
+      return null;
+    }
+
+    // Exact pin format inside Google Maps URLs: !3d<lat>!4d<lng>
+    final pinMatch = RegExp(r'!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)').firstMatch(normalized);
+    if (pinMatch != null) {
+      final parsed = fromMatch(pinMatch.group(1), pinMatch.group(2));
+      if (parsed != null) return parsed;
+    }
+
+    // Viewport format: @<lat>,<lng>,15z
+    final atMatch = RegExp(r'@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)').firstMatch(normalized);
+    if (atMatch != null) {
+      final parsed = fromMatch(atMatch.group(1), atMatch.group(2));
+      if (parsed != null) return parsed;
+    }
+
+    // Query parameter format: q=, query=, ll=, destination=
+    final uri = Uri.tryParse(normalized);
+    if (uri != null) {
+      for (final key in const ['destination', 'query', 'q', 'll']) {
+        final val = uri.queryParameters[key];
+        if (val == null) continue;
+        final pair = RegExp(r'^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$').firstMatch(val.trim());
+        if (pair != null) {
+          final parsed = fromMatch(pair.group(1), pair.group(2));
+          if (parsed != null) return parsed;
+        }
+      }
+    }
+    return null;
+  }
+
   static String composeAddressQuery({
     String clinicName = '',
     String clinicAddress = '',
@@ -103,18 +209,26 @@ class ClinicDirectionsHelper {
   }
 
   /// Builds the primary Google Maps directions URI.
-  /// - Uses exact coordinates when valid latitude & longitude are saved.
+  /// - Uses the saved Google Maps / GMB link directly when available.
+  /// - Falls back to exact coordinates when valid latitude & longitude are saved.
   /// - Falls back to the saved clinic address when coordinates are unavailable for an existing doctor.
-  /// - Returns `null` when neither coordinates nor clinic address exist (never fabricates fake coords).
+  /// - Returns `null` when none exist (never fabricates fake coords).
   static Uri? buildDirectionsUri({
     double? latitude,
     double? longitude,
+    String? mapsUrl,
+    String? placeId,
     String clinicName = '',
     String clinicAddress = '',
     String city = '',
     String state = '',
     String pincode = '',
   }) {
+    final savedUrl = extractSavedMapsUrl(mapsUrl: mapsUrl, placeId: placeId);
+    if (savedUrl != null) {
+      return Uri.parse(savedUrl);
+    }
+
     if (hasValidCoordinates(latitude, longitude)) {
       final latStr = latitude!.toStringAsFixed(6);
       final lngStr = longitude!.toStringAsFixed(6);
@@ -138,11 +252,13 @@ class ClinicDirectionsHelper {
   }
 
   /// Builds an official "Open in Google Maps" search/place URI.
+  /// - Returns the saved GMB / Google Maps link directly when present.
   /// - Uses `query=<lat>,<lng>` and includes `query_place_id=<placeId>` when a Google Place ID is present.
   /// - Falls back to the composed clinic address when coordinates are absent.
   static Uri? buildGoogleMapsPlaceUri({
     double? latitude,
     double? longitude,
+    String? mapsUrl,
     String? placeId,
     String clinicName = '',
     String clinicAddress = '',
@@ -151,6 +267,11 @@ class ClinicDirectionsHelper {
     String state = '',
     String pincode = '',
   }) {
+    final savedUrl = extractSavedMapsUrl(mapsUrl: mapsUrl, placeId: placeId);
+    if (savedUrl != null) {
+      return Uri.parse(savedUrl);
+    }
+
     final cleanPlaceId = (placeId ?? '').trim();
     final lowerPlaceId = cleanPlaceId.toLowerCase();
     final isGooglePlaceId = cleanPlaceId.isNotEmpty &&
@@ -193,6 +314,7 @@ class ClinicDirectionsHelper {
     required BuildContext context,
     double? latitude,
     double? longitude,
+    String? mapsUrl,
     String? placeId,
     String clinicName = '',
     String clinicAddress = '',
@@ -204,6 +326,7 @@ class ClinicDirectionsHelper {
     final uri = buildGoogleMapsPlaceUri(
       latitude: latitude,
       longitude: longitude,
+      mapsUrl: mapsUrl,
       placeId: placeId,
       clinicName: clinicName,
       clinicAddress: clinicAddress,
@@ -276,6 +399,8 @@ class ClinicDirectionsHelper {
     required BuildContext context,
     double? latitude,
     double? longitude,
+    String? mapsUrl,
+    String? placeId,
     String clinicName = '',
     String clinicAddress = '',
     String city = '',
@@ -285,6 +410,8 @@ class ClinicDirectionsHelper {
     final primaryUri = buildDirectionsUri(
       latitude: latitude,
       longitude: longitude,
+      mapsUrl: mapsUrl,
+      placeId: placeId,
       clinicName: clinicName,
       clinicAddress: clinicAddress,
       city: city,
@@ -343,11 +470,14 @@ class ClinicDirectionsHelper {
   }
 }
 
-/// Compact OpenStreetMap preview card with mandatory © OpenStreetMap contributors attribution
-/// and graceful network/tile error fallback.
+/// Compact location preview card.
+/// - When a Google Maps / GMB link is configured (`mapsUrl`), displays a clean
+///   Google Maps Directions Link card (no OSM tile loading).
+/// - Otherwise falls back to the legacy OpenStreetMap preview for saved coordinates.
 class OsmLocationPreviewCard extends StatefulWidget {
-  final double latitude;
-  final double longitude;
+  final double? latitude;
+  final double? longitude;
+  final String mapsUrl;
   final String title;
   final String subtitle;
   final VoidCallback? onChangeLocation;
@@ -358,8 +488,9 @@ class OsmLocationPreviewCard extends StatefulWidget {
 
   const OsmLocationPreviewCard({
     super.key,
-    required this.latitude,
-    required this.longitude,
+    this.latitude,
+    this.longitude,
+    this.mapsUrl = '',
     this.title = 'Selected Clinic Location',
     this.subtitle = '',
     this.onChangeLocation,
@@ -384,9 +515,173 @@ class _OsmLocationPreviewCardState extends State<OsmLocationPreviewCard> {
 
   @override
   Widget build(BuildContext context) {
-    final point = LatLng(widget.latitude, widget.longitude);
+    final savedMapsUrl = ClinicDirectionsHelper.extractSavedMapsUrl(mapsUrl: widget.mapsUrl);
+    final hasValidCoords = ClinicDirectionsHelper.hasValidCoordinates(widget.latitude, widget.longitude);
+    final showGmbCard = savedMapsUrl != null || !hasValidCoords;
+
+    if (showGmbCard) {
+      return Container(
+        key: const Key('gmb_location_preview_card'),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF8FAFC),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFFBFDBFE)),
+        ),
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                  ),
+                  child: const Icon(Icons.directions_rounded, size: 20, color: Color(0xFF1D4ED8)),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.title,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF0F172A),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        savedMapsUrl != null
+                            ? 'Google Maps directions link connected'
+                            : 'No Google Maps link added yet',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: savedMapsUrl != null ? const Color(0xFF1D4ED8) : const Color(0xFF64748B),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (widget.subtitle.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                widget.subtitle.trim(),
+                key: const Key('osm_preview_coords_text'),
+                style: const TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+            if (savedMapsUrl != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                savedMapsUrl,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+              ),
+            ],
+            if (widget.onChangeLocation != null ||
+                widget.onRemoveLocation != null ||
+                widget.onOpenDirections != null ||
+                widget.onOpenGoogleMaps != null) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (widget.onOpenDirections != null)
+                    ElevatedButton.icon(
+                      key: const Key('osm_preview_directions_btn'),
+                      onPressed: widget.onOpenDirections,
+                      icon: const Icon(Icons.directions_rounded, size: 15),
+                      label: const Text(
+                        'Get Directions',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.gsNavy,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        minimumSize: const Size(0, 34),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                  if (widget.onOpenGoogleMaps != null)
+                    OutlinedButton.icon(
+                      key: const Key('osm_preview_open_google_maps_btn'),
+                      onPressed: widget.onOpenGoogleMaps,
+                      icon: const Icon(Icons.open_in_new_rounded, size: 14),
+                      label: const Text(
+                        'Open in Google Maps',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF1D4ED8),
+                        side: const BorderSide(color: Color(0xFF93C5FD)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        minimumSize: const Size(0, 34),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                  if (widget.onChangeLocation != null)
+                    OutlinedButton.icon(
+                      key: const Key('osm_preview_change_location_btn'),
+                      onPressed: widget.onChangeLocation,
+                      icon: const Icon(Icons.edit_location_alt_outlined, size: 15),
+                      label: const Text(
+                        'Change Link',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.gsNavy,
+                        side: const BorderSide(color: AppTheme.gsNavy),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        minimumSize: const Size(0, 34),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                  if (widget.onRemoveLocation != null)
+                    TextButton.icon(
+                      key: const Key('osm_preview_remove_location_btn'),
+                      onPressed: widget.onRemoveLocation,
+                      icon: const Icon(Icons.link_off_rounded, size: 15),
+                      label: const Text(
+                        'Remove Link',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppTheme.gsRed,
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        minimumSize: const Size(0, 34),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    final point = LatLng(widget.latitude!, widget.longitude!);
     final coordLabel =
-        'Lat: ${widget.latitude.toStringAsFixed(5)}, Lng: ${widget.longitude.toStringAsFixed(5)}';
+        'Lat: ${widget.latitude!.toStringAsFixed(5)}, Lng: ${widget.longitude!.toStringAsFixed(5)}';
 
     return Container(
       decoration: BoxDecoration(

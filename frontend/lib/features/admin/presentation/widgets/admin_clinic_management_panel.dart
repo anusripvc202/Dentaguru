@@ -892,11 +892,12 @@ class _AdminClinicDetailsDialogState extends State<_AdminClinicDetailsDialog> {
                           _infoRow('City', clinic.city.isNotEmpty ? clinic.city : '—'),
                           _infoRow('State', clinic.state.isNotEmpty ? clinic.state : '—'),
                           _infoRow('Pincode', clinic.pincode.isNotEmpty ? clinic.pincode : '—'),
-                          if (hasCoords) ...[
+                          if (clinic.hasMapsLink || hasCoords) ...[
                             const SizedBox(height: 10),
                             OsmLocationPreviewCard(
-                              latitude: clinic.latitude!,
-                              longitude: clinic.longitude!,
+                              latitude: clinic.latitude,
+                              longitude: clinic.longitude,
+                              mapsUrl: clinic.mapsUrl,
                               title: clinic.clinicName,
                               subtitle: clinic.displayAddress,
                               mapHeight: 150,
@@ -904,6 +905,8 @@ class _AdminClinicDetailsDialogState extends State<_AdminClinicDetailsDialog> {
                                 context: context,
                                 latitude: clinic.latitude,
                                 longitude: clinic.longitude,
+                                mapsUrl: clinic.mapsUrl,
+                                placeId: clinic.placeId,
                                 clinicAddress: clinic.displayAddress,
                                 clinicName: clinic.clinicName,
                                 city: clinic.city,

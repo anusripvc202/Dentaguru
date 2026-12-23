@@ -235,6 +235,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
     bool removeExistingPhoto = false;
     double? selectedLat = doc.latitude;
     double? selectedLng = doc.longitude;
+    String selectedMapsUrl = doc.resolvedMapsUrl;
+    String selectedPlaceId = doc.placeId;
     bool clearLocationFlag = false;
     bool onlineConsultationEnabled = doc.onlineConsultationEnabled;
     bool inPersonConsultationEnabled = doc.inPersonConsultationEnabled;
@@ -780,12 +782,14 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       ),
                       const SizedBox(height: 12),
 
-                      // OpenStreetMap Clinic Location Picker / Preview
-                      if (ClinicDirectionsHelper.hasValidCoordinates(selectedLat, selectedLng)) ...[
+                      // Google Maps / GMB Directions Link Picker / Preview
+                      if (ClinicDirectionsHelper.isGoogleMapsUrl(selectedMapsUrl) ||
+                          ClinicDirectionsHelper.hasValidCoordinates(selectedLat, selectedLng)) ...[
                         OsmLocationPreviewCard(
                           key: const Key('edit_doctor_osm_preview'),
-                          latitude: selectedLat!,
-                          longitude: selectedLng!,
+                          latitude: selectedLat,
+                          longitude: selectedLng,
+                          mapsUrl: selectedMapsUrl,
                           title: clinicCtrl.text.trim().isNotEmpty
                               ? clinicCtrl.text.trim()
                               : 'Selected Clinic Location',
@@ -800,6 +804,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                     initialCity: cityCtrl.text,
                                     initialState: stateCtrl.text,
                                     initialPincode: pincodeCtrl.text,
+                                    initialPlaceId: selectedPlaceId,
+                                    initialMapsUrl: selectedMapsUrl,
                                     initialLat: selectedLat,
                                     initialLng: selectedLng,
                                   );
@@ -807,6 +813,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                     setSheetState(() {
                                       selectedLat = picked.latitude;
                                       selectedLng = picked.longitude;
+                                      selectedMapsUrl = picked.mapsUrl;
+                                      selectedPlaceId = picked.placeId;
                                       clearLocationFlag = false;
                                       if (picked.address.isNotEmpty) clinicAddressCtrl.text = picked.address;
                                       if (picked.city.isNotEmpty) cityCtrl.text = picked.city;
@@ -821,6 +829,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                   setSheetState(() {
                                     selectedLat = null;
                                     selectedLng = null;
+                                    selectedMapsUrl = '';
+                                    selectedPlaceId = '';
                                     clearLocationFlag = true;
                                   });
                                 },
@@ -838,6 +848,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                     initialCity: cityCtrl.text,
                                     initialState: stateCtrl.text,
                                     initialPincode: pincodeCtrl.text,
+                                    initialPlaceId: selectedPlaceId,
+                                    initialMapsUrl: selectedMapsUrl,
                                     initialLat: selectedLat,
                                     initialLng: selectedLng,
                                   );
@@ -845,6 +857,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                     setSheetState(() {
                                       selectedLat = picked.latitude;
                                       selectedLng = picked.longitude;
+                                      selectedMapsUrl = picked.mapsUrl;
+                                      selectedPlaceId = picked.placeId;
                                       clearLocationFlag = false;
                                       if (picked.address.isNotEmpty) clinicAddressCtrl.text = picked.address;
                                       if (picked.city.isNotEmpty) cityCtrl.text = picked.city;
@@ -853,9 +867,9 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                     });
                                   }
                                 },
-                          icon: const Icon(Icons.add_location_alt_outlined, size: 17),
+                          icon: const Icon(Icons.add_link_rounded, size: 17),
                           label: const Text(
-                            'Select Clinic Location',
+                            'Add Google Maps Link',
                             style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                           ),
                           style: OutlinedButton.styleFrom(
@@ -1017,6 +1031,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                                     pincode: pincodeCtrl.text.trim(),
                                     latitude: selectedLat,
                                     longitude: selectedLng,
+                                    placeId: selectedPlaceId,
+                                    mapsUrl: selectedMapsUrl,
                                     clearLocation: clearLocationFlag,
                                     consultationFee: doc.consultationFee,
                                     city: cityCtrl.text.trim(),
@@ -1844,14 +1860,27 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                       ),
                     ],
                     const SizedBox(height: 10),
-                    if (doc.hasCoordinates)
+                    if (doc.hasMapsLink || doc.hasCoordinates)
                       OsmLocationPreviewCard(
                         key: const Key('doctor_profile_osm_preview'),
-                        latitude: doc.latitude!,
-                        longitude: doc.longitude!,
+                        latitude: doc.latitude,
+                        longitude: doc.longitude,
+                        mapsUrl: doc.resolvedMapsUrl,
                         title: doc.clinicName.trim().isNotEmpty ? doc.clinicName.trim() : 'Selected Clinic Location',
                         subtitle: doc.clinicAddress.trim(),
                         mapHeight: 118,
+                        onOpenDirections: () => ClinicDirectionsHelper.launchDirections(
+                          context: context,
+                          latitude: doc.latitude,
+                          longitude: doc.longitude,
+                          mapsUrl: doc.resolvedMapsUrl,
+                          placeId: doc.placeId,
+                          clinicName: doc.clinicName,
+                          clinicAddress: doc.clinicAddress,
+                          city: doc.city,
+                          state: doc.state,
+                          pincode: doc.pincode,
+                        ),
                         onChangeLocation: () => _showEditProfileDialog(context, doc),
                       )
                     else

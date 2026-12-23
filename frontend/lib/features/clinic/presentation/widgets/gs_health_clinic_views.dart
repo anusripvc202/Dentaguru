@@ -3065,6 +3065,7 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
       initialPincode: _pincodeCtrl.text.trim(),
       initialCountry: _countryCtrl.text.trim().isNotEmpty ? _countryCtrl.text.trim() : 'India',
       initialPlaceId: _placeId,
+      initialMapsUrl: ClinicDirectionsHelper.extractSavedMapsUrl(placeId: _placeId) ?? '',
       initialLat: _latitude,
       initialLng: _longitude,
       isDentist: false,
@@ -3489,13 +3490,15 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.location_on_outlined, size: 16, color: AppTheme.gsNavy),
+                      const Icon(Icons.link_rounded, size: 16, color: AppTheme.gsNavy),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          ClinicDirectionsHelper.hasValidCoordinates(_latitude, _longitude)
-                              ? 'Pinned: ${_latitude!.toStringAsFixed(5)}, ${_longitude!.toStringAsFixed(5)}'
-                              : 'No map pin set yet — search any location across India',
+                          ClinicDirectionsHelper.isGoogleMapsUrl(_placeId)
+                              ? 'Google Maps link added: $_placeId'
+                              : (ClinicDirectionsHelper.hasValidCoordinates(_latitude, _longitude)
+                                  ? 'Pinned: ${_latitude!.toStringAsFixed(5)}, ${_longitude!.toStringAsFixed(5)}'
+                                  : 'No Google Maps / GMB link set yet'),
                           key: const Key('edit_clinic_coords_label'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -3516,10 +3519,12 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
                       OutlinedButton.icon(
                         key: const Key('edit_clinic_open_map_picker_btn'),
                         onPressed: _isSaving ? null : _openIndiaLocationPicker,
-                        icon: const Icon(Icons.map_outlined, size: 16),
-                        label: const Text(
-                          'Search & Pin Location (India)',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        icon: const Icon(Icons.add_link_rounded, size: 16),
+                        label: Text(
+                          ClinicDirectionsHelper.isGoogleMapsUrl(_placeId)
+                              ? 'Change Google Maps Link'
+                              : 'Add Google Maps Link',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                         ),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: AppTheme.gsNavy,
@@ -3528,7 +3533,8 @@ class _EditClinicDetailsBodyState extends State<_EditClinicDetailsBody> {
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                         ),
                       ),
-                      if (ClinicDirectionsHelper.hasValidCoordinates(_latitude, _longitude) ||
+                      if (ClinicDirectionsHelper.isGoogleMapsUrl(_placeId) ||
+                          ClinicDirectionsHelper.hasValidCoordinates(_latitude, _longitude) ||
                           _locCtrl.text.trim().isNotEmpty)
                         OutlinedButton.icon(
                           key: const Key('edit_clinic_open_google_maps_btn'),
@@ -5952,7 +5958,9 @@ Future<void> showClinicReferralDetailsSheet({
                                   'Receiving Doctor',
                                   '${ref.doctorName.trim()} (${ref.doctorSpecialty.isNotEmpty ? ref.doctorSpecialty : ref.requiredSpecialist})',
                                 ),
-                              if (ref.hasDestinationClinicCoords || ref.effectiveDestinationClinicAddress.isNotEmpty)
+                              if (ref.destinationClinicMapsUrl.isNotEmpty ||
+                                  ref.hasDestinationClinicCoords ||
+                                  ref.effectiveDestinationClinicAddress.isNotEmpty)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 6),
                                   child: OutlinedButton.icon(
@@ -5960,6 +5968,7 @@ Future<void> showClinicReferralDetailsSheet({
                                       context: ctx,
                                       latitude: ref.destinationClinicLatitude,
                                       longitude: ref.destinationClinicLongitude,
+                                      mapsUrl: ref.destinationClinicMapsUrl,
                                       placeId: ref.destinationClinicPlaceId,
                                       clinicName: destinationClinicTitle,
                                       clinicAddress: ref.effectiveDestinationClinicAddress,

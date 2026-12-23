@@ -1705,14 +1705,16 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
     }
 
     final bool isFormValid = _registerFormKey.currentState!.validate();
-    final bool isClinicMissingMap = _selectedRole == UserRole.clinic &&
-        !ClinicDirectionsHelper.hasValidCoordinates(_selectedLatitude, _selectedLongitude);
+    final bool hasClinicMapOrLink =
+        ClinicDirectionsHelper.isGoogleMapsUrl(_selectedPlaceId) ||
+            ClinicDirectionsHelper.hasValidCoordinates(_selectedLatitude, _selectedLongitude);
+    final bool isClinicMissingMap = _selectedRole == UserRole.clinic && !hasClinicMapOrLink;
     final bool isMissingCertificate =
         (_selectedRole == UserRole.dentist || _selectedRole == UserRole.clinic) &&
             (_pickedCertificateFile == null || _pickedCertificateFile!.bytes.isEmpty);
     if (isClinicMissingMap) {
       setState(() {
-        _mapLocationError = 'Please select your clinic location on the map.';
+        _mapLocationError = 'Please add your Google Maps / GMB directions link.';
       });
     } else if (_mapLocationError != null) {
       setState(() => _mapLocationError = null);
@@ -1866,13 +1868,14 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         );
         return;
       }
-      if (!ClinicDirectionsHelper.hasValidCoordinates(_selectedLatitude, _selectedLongitude)) {
+      if (!ClinicDirectionsHelper.isGoogleMapsUrl(_selectedPlaceId) &&
+          !ClinicDirectionsHelper.hasValidCoordinates(_selectedLatitude, _selectedLongitude)) {
         setState(() {
-          _mapLocationError = 'Please select your clinic location on the map.';
+          _mapLocationError = 'Please add your Google Maps / GMB directions link.';
         });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('⚠️ Please select your clinic location on the map.'),
+            content: Text('⚠️ Please add your Google Maps / GMB directions link.'),
             backgroundColor: AppTheme.gsRed,
           ),
         );
@@ -3975,7 +3978,11 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '📍 Clinic location confirmed (${result.latitude.toStringAsFixed(4)}, ${result.longitude.toStringAsFixed(4)})',
+              result.mapsUrl.isNotEmpty
+                  ? '📍 Google Maps directions link saved'
+                  : (result.latitude != null && result.longitude != null
+                      ? '📍 Clinic location confirmed (${result.latitude!.toStringAsFixed(4)}, ${result.longitude!.toStringAsFixed(4)})'
+                      : '📍 Clinic location saved'),
             ),
             backgroundColor: AppTheme.gsNavy,
             duration: const Duration(seconds: 2),

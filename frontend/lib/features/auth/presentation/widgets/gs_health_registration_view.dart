@@ -1006,10 +1006,12 @@ class GsHealthRegistrationView extends StatelessWidget {
   }
 
   Widget _buildMapLocationSection({bool isRequired = false}) {
-    final hasPin = ClinicDirectionsHelper.hasValidCoordinates(
-      selectedLatitude,
-      selectedLongitude,
-    );
+    final hasSavedLink = ClinicDirectionsHelper.isGoogleMapsUrl(selectedPlaceId);
+    final hasPin = hasSavedLink ||
+        ClinicDirectionsHelper.hasValidCoordinates(
+          selectedLatitude,
+          selectedLongitude,
+        );
     final hasError = mapLocationErrorText != null && mapLocationErrorText!.trim().isNotEmpty;
 
     return Builder(
@@ -1019,8 +1021,9 @@ class GsHealthRegistrationView extends StatelessWidget {
       children: [
         if (hasPin)
           OsmLocationPreviewCard(
-            latitude: selectedLatitude!,
-            longitude: selectedLongitude!,
+            latitude: selectedLatitude,
+            longitude: selectedLongitude,
+            mapsUrl: hasSavedLink ? selectedPlaceId : '',
             title: (selectedMapLocationName != null && selectedMapLocationName!.trim().isNotEmpty)
                 ? selectedMapLocationName!.trim()
                 : (clinicNameController.text.trim().isNotEmpty
@@ -1032,6 +1035,7 @@ class GsHealthRegistrationView extends StatelessWidget {
               context: context,
               latitude: selectedLatitude,
               longitude: selectedLongitude,
+              mapsUrl: hasSavedLink ? selectedPlaceId : null,
               placeId: selectedPlaceId,
               clinicName: clinicNameController.text.trim(),
               clinicAddress: clinicAddressController.text.trim(),
@@ -1072,7 +1076,7 @@ class GsHealthRegistrationView extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Search & pin clinic location (India)',
+                            'Google Maps / GMB directions link',
                             style: GoogleFonts.plusJakartaSans(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w700,
@@ -1084,8 +1088,8 @@ class GsHealthRegistrationView extends StatelessWidget {
                           const SizedBox(height: 2),
                           Text(
                             isRequired
-                                ? 'Required — search any location across India or adjust marker on map.'
-                                : 'Optional — search any location across India or adjust marker on map.',
+                                ? 'Required — paste your Google Business Profile or Google Maps directions link.'
+                                : 'Optional — paste your Google Business Profile or Google Maps directions link.',
                             style: GoogleFonts.plusJakartaSans(
                               fontSize: 11.5,
                               color: const Color(0xFF64748B),
@@ -1102,9 +1106,9 @@ class GsHealthRegistrationView extends StatelessWidget {
                 OutlinedButton.icon(
                   key: const Key('reg_open_map_picker_button'),
                   onPressed: isRegistering ? null : onOpenMapPicker,
-                  icon: const Icon(Icons.add_location_alt_outlined, size: 17),
+                  icon: const Icon(Icons.add_link_rounded, size: 17),
                   label: const Text(
-                    'Select Clinic Location',
+                    'Add Google Maps Link',
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                   ),
                   style: OutlinedButton.styleFrom(

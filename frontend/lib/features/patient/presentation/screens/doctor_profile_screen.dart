@@ -1192,6 +1192,8 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
         context: context,
         latitude: doc.latitude,
         longitude: doc.longitude,
+        mapsUrl: doc.resolvedMapsUrl,
+        placeId: doc.placeId,
         clinicName: doc.clinicName,
         clinicAddress: doc.clinicAddress,
         city: doc.city,
@@ -1376,12 +1378,13 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
               value: cityLine,
             ),
           ],
-          if (doc.hasCoordinates) ...[
+          if (doc.hasMapsLink || doc.hasCoordinates) ...[
             const SizedBox(height: 12),
             OsmLocationPreviewCard(
               key: const Key('patient_doctor_osm_preview'),
-              latitude: doc.latitude!,
-              longitude: doc.longitude!,
+              latitude: doc.latitude,
+              longitude: doc.longitude,
+              mapsUrl: doc.resolvedMapsUrl,
               title: doc.clinicName.trim().isNotEmpty ? doc.clinicName.trim() : 'Clinic Location',
               subtitle: doc.clinicAddress.trim().isNotEmpty ? doc.clinicAddress.trim() : cityLine,
               mapHeight: 130,

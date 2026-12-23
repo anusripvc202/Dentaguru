@@ -3266,6 +3266,8 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                                   context: context,
                                   latitude: doc.latitude,
                                   longitude: doc.longitude,
+                                  mapsUrl: doc.resolvedMapsUrl,
+                                  placeId: doc.placeId,
                                   clinicName: doc.clinicName,
                                   clinicAddress: doc.clinicAddress,
                                   city: doc.city,

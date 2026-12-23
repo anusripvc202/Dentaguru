@@ -497,6 +497,8 @@ function formatDentistRecord(d, options = {}) {
     const rawLng = d.longitude ?? cObj.longitude ?? uObj.longitude ?? uMeta.longitude ?? null;
     const resolvedLat = rawLat !== null && rawLat !== '' && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
     const resolvedLng = rawLng !== null && rawLng !== '' && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null;
+    const resolvedPlaceId = String(d.place_id || d.placeId || cObj.place_id || cObj.placeId || uMeta.placeId || uMeta.place_id || '').trim();
+    const resolvedMapsUrl = String(d.maps_url || d.mapsUrl || cObj.maps_url || cObj.mapsUrl || uMeta.mapsUrl || uMeta.maps_url || (resolvedPlaceId.startsWith('http') ? resolvedPlaceId : '')).trim();
     const consultModes = resolveDoctorConsultationModes(d);
     const certInfo = resolveCertificateInfo(d, 'doctor');
 
@@ -536,6 +538,10 @@ function formatDentistRecord(d, options = {}) {
         languages: doctorLangs,
         latitude: resolvedLat,
         longitude: resolvedLng,
+        place_id: resolvedPlaceId,
+        placeId: resolvedPlaceId,
+        maps_url: resolvedMapsUrl,
+        mapsUrl: resolvedMapsUrl,
         availability_status: isAccountActive ? availabilityStatus : 'Unavailable',
         status: isAccountActive ? availabilityStatus : 'Unavailable',
         accountStatus: rawAccountStatus,
@@ -3740,6 +3746,10 @@ exports.updateDoctorProfile = async (req, res) => {
         state,
         latitude,
         longitude,
+        placeId,
+        place_id,
+        mapsUrl,
+        maps_url,
         clearLocation,
         status,
         availability_status,
@@ -4003,6 +4013,23 @@ exports.updateDoctorProfile = async (req, res) => {
             metaPatch.latitude = coordValidation.latitude;
             metaPatch.longitude = coordValidation.longitude;
         }
+        const resolvedDentistPlaceId = placeId !== undefined ? String(placeId || '').trim() : (place_id !== undefined ? String(place_id || '').trim() : undefined);
+        const resolvedDentistMapsUrl = mapsUrl !== undefined ? String(mapsUrl || '').trim() : (maps_url !== undefined ? String(maps_url || '').trim() : undefined);
+        if (clearLocation === true) {
+            metaPatch.placeId = '';
+            metaPatch.place_id = '';
+            metaPatch.mapsUrl = '';
+            metaPatch.maps_url = '';
+        } else {
+            if (resolvedDentistPlaceId !== undefined) {
+                metaPatch.placeId = resolvedDentistPlaceId;
+                metaPatch.place_id = resolvedDentistPlaceId;
+            }
+            if (resolvedDentistMapsUrl !== undefined) {
+                metaPatch.mapsUrl = resolvedDentistMapsUrl;
+                metaPatch.maps_url = resolvedDentistMapsUrl;
+            }
+        }
         if (requestedOnlineFlag !== undefined) {
             metaPatch.onlineConsultationEnabled = requestedOnlineFlag;
             metaPatch.online_consultation_enabled = requestedOnlineFlag;
@@ -4214,6 +4241,21 @@ exports.updateDoctorProfile = async (req, res) => {
             if (coordValidation.hasUpdate) {
                 formattedDoctor.latitude = coordValidation.latitude;
                 formattedDoctor.longitude = coordValidation.longitude;
+            }
+            if (clearLocation === true) {
+                formattedDoctor.placeId = '';
+                formattedDoctor.place_id = '';
+                formattedDoctor.mapsUrl = '';
+                formattedDoctor.maps_url = '';
+            } else {
+                if (resolvedDentistPlaceId !== undefined) {
+                    formattedDoctor.placeId = resolvedDentistPlaceId;
+                    formattedDoctor.place_id = resolvedDentistPlaceId;
+                }
+                if (resolvedDentistMapsUrl !== undefined) {
+                    formattedDoctor.mapsUrl = resolvedDentistMapsUrl;
+                    formattedDoctor.maps_url = resolvedDentistMapsUrl;
+                }
             }
             if (requestedOnlineFlag !== undefined) {
                 formattedDoctor.onlineConsultationEnabled = requestedOnlineFlag;
@@ -4599,6 +4641,7 @@ exports.updateClinicDepartments = async (req, res) => {
         placeId: rawPlaceId,
         latitude,
         longitude,
+        clearLocation,
         departmentIds: rawDepartmentIds,
         department_ids: rawDepartmentIdsSnake,
         departments,
@@ -4645,7 +4688,7 @@ exports.updateClinicDepartments = async (req, res) => {
         if (cleanPincode !== undefined && cleanPincode.length > 0 && !isValidIndianPincode(cleanPincode)) {
             return res.status(400).json({ success: false, message: 'Please enter a valid 6-digit pincode.' });
         }
-        const coordCheck = validateCoordinates(latitude, longitude, false);
+        const coordCheck = validateCoordinates(latitude, longitude, clearLocation === true);
         if (!coordCheck.ok) {
             return res.status(400).json({ success: false, message: coordCheck.message });
         }

@@ -880,6 +880,8 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
             latitude: latitude,
             longitude: longitude,
             placeId: placeId,
+            clearLocation: ClinicDirectionsHelper.isGoogleMapsUrl(placeId) &&
+                (latitude == null || longitude == null),
             previousClinicName: clinicName,
             coverImageUrl: removeCoverPhoto ? '' : coverUrl,
             coverImageBytes: removeCoverPhoto ? null : coverBytes,
@@ -911,8 +913,8 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                 'state': state,
                 'pincode': pincode,
                 'country': country,
-                if (latitude != null) 'latitude': latitude,
-                if (longitude != null) 'longitude': longitude,
+                if (latitude != null) 'latitude': latitude else if (ClinicDirectionsHelper.isGoogleMapsUrl(placeId)) 'latitude': null,
+                if (longitude != null) 'longitude': longitude else if (ClinicDirectionsHelper.isGoogleMapsUrl(placeId)) 'longitude': null,
                 'placeId': placeId,
                 'coverImageUrl': removeCoverPhoto ? '' : coverUrl,
                 'departmentIds': departmentIds,
@@ -1642,6 +1644,8 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
     final double? lat = clinic?.latitude ?? double.tryParse((sessionMeta['latitude'] ?? '').toString());
     final double? lng = clinic?.longitude ?? double.tryParse((sessionMeta['longitude'] ?? '').toString());
     final hasCoords = ClinicDirectionsHelper.hasValidCoordinates(lat, lng);
+    final savedMapsUrl = ClinicDirectionsHelper.extractSavedMapsUrl(placeId: placeId) ?? '';
+    final hasMapsLink = savedMapsUrl.isNotEmpty;
 
     return RefreshIndicator(
       onRefresh: onRefresh,
@@ -1760,10 +1764,11 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                   ),
                 ],
                 const SizedBox(height: 12),
-                if (hasCoords)
+                if (hasMapsLink || hasCoords)
                   OsmLocationPreviewCard(
-                    latitude: lat!,
-                    longitude: lng!,
+                    latitude: lat,
+                    longitude: lng,
+                    mapsUrl: savedMapsUrl,
                     title: clinicName.isNotEmpty ? clinicName : 'Clinic Location',
                     subtitle: addr,
                     mapHeight: 160,
@@ -1779,6 +1784,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                         initialPincode: pincode,
                         initialCountry: country,
                         initialPlaceId: placeId,
+                        initialMapsUrl: savedMapsUrl,
                         isDentist: false,
                       );
                       if (picked != null && clinicId.isNotEmpty) {
@@ -1789,6 +1795,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                         final savedPin = picked.pincode.isNotEmpty ? picked.pincode : pincode;
                         final savedCountry = picked.country.isNotEmpty ? picked.country : country;
                         final savedPlaceId = picked.placeId.isNotEmpty ? picked.placeId : placeId;
+                        final clearOldCoords = picked.latitude == null || picked.longitude == null;
                         await ApiService().updateClinicProfileDetails(
                           clinicId: clinicId,
                           clinicName: clinicName,
@@ -1801,6 +1808,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                           latitude: picked.latitude,
                           longitude: picked.longitude,
                           placeId: savedPlaceId,
+                          clearLocation: clearOldCoords,
                         );
                         if (SessionService().currentSession?.role.toLowerCase().contains('clinic') == true) {
                           await SessionService().updateSessionUser(
@@ -1812,9 +1820,10 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                               'state': savedState,
                               'pincode': savedPin,
                               'country': savedCountry,
-                              'latitude': picked.latitude,
-                              'longitude': picked.longitude,
+                              if (picked.latitude != null) 'latitude': picked.latitude else 'latitude': null,
+                              if (picked.longitude != null) 'longitude': picked.longitude else 'longitude': null,
                               'placeId': savedPlaceId,
+                              'mapsUrl': picked.mapsUrl,
                             },
                           );
                         }
@@ -1825,6 +1834,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                       context: context,
                       latitude: lat,
                       longitude: lng,
+                      mapsUrl: savedMapsUrl,
                       placeId: placeId,
                       clinicAddress: addr,
                       clinicName: clinicName,
@@ -1837,6 +1847,8 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                       context: context,
                       latitude: lat,
                       longitude: lng,
+                      mapsUrl: savedMapsUrl,
+                      placeId: placeId,
                       clinicAddress: addr,
                       clinicName: clinicName,
                       city: city,
@@ -1856,6 +1868,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                         initialPincode: pincode,
                         initialCountry: country,
                         initialPlaceId: placeId,
+                        initialMapsUrl: savedMapsUrl,
                         isDentist: false,
                       );
                       if (picked != null && clinicId.isNotEmpty) {
@@ -1866,6 +1879,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                         final savedPin = picked.pincode.isNotEmpty ? picked.pincode : pincode;
                         final savedCountry = picked.country.isNotEmpty ? picked.country : country;
                         final savedPlaceId = picked.placeId.isNotEmpty ? picked.placeId : placeId;
+                        final clearOldCoords = picked.latitude == null || picked.longitude == null;
                         await ApiService().updateClinicProfileDetails(
                           clinicId: clinicId,
                           clinicName: clinicName,
@@ -1878,6 +1892,7 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                           latitude: picked.latitude,
                           longitude: picked.longitude,
                           placeId: savedPlaceId,
+                          clearLocation: clearOldCoords,
                         );
                         if (SessionService().currentSession?.role.toLowerCase().contains('clinic') == true) {
                           await SessionService().updateSessionUser(
@@ -1889,17 +1904,18 @@ class _ClinicDashboardScreenState extends State<ClinicDashboardScreen> with Widg
                               'state': savedState,
                               'pincode': savedPin,
                               'country': savedCountry,
-                              'latitude': picked.latitude,
-                              'longitude': picked.longitude,
+                              if (picked.latitude != null) 'latitude': picked.latitude else 'latitude': null,
+                              if (picked.longitude != null) 'longitude': picked.longitude else 'longitude': null,
                               'placeId': savedPlaceId,
+                              'mapsUrl': picked.mapsUrl,
                             },
                           );
                         }
                         await onRefresh();
                       }
                     },
-                    icon: const Icon(Icons.add_location_alt_outlined),
-                    label: const Text('Select Clinic Location (India Map)'),
+                    icon: const Icon(Icons.add_link_rounded),
+                    label: const Text('Add Google Maps / GMB Link'),
                   ),
                 const SizedBox(height: 12),
                 Wrap(

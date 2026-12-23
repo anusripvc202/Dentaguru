@@ -73,6 +73,43 @@ function isValidIndianPincode(raw) {
 }
 
 /**
+ * Validates whether a string is a safe Google Maps / GMB URL.
+ */
+function isValidGoogleMapsUrl(raw) {
+    const str = String(raw || '').trim();
+    if (!str) return false;
+    let normalized = str;
+    if (!normalized.includes('://')) {
+        normalized = `https://${normalized}`;
+    }
+    try {
+        const parsed = new URL(normalized);
+        const host = parsed.hostname.toLowerCase();
+        const allowed = new Set([
+            'google.com',
+            'www.google.com',
+            'maps.google.com',
+            'google.co.in',
+            'www.google.co.in',
+            'maps.google.co.in',
+            'maps.app.goo.gl',
+            'goo.gl',
+            'g.page',
+            'share.google',
+        ]);
+        if (!allowed.has(host)) return false;
+        if (host === 'goo.gl' && !parsed.pathname.toLowerCase().startsWith('/maps')) return false;
+        if ((host === 'google.com' || host === 'www.google.com' || host === 'google.co.in' || host === 'www.google.co.in') &&
+            !parsed.pathname.toLowerCase().startsWith('/maps')) {
+            return false;
+        }
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+/**
  * Validates all required doctor clinic registration fields.
  */
 function validateDoctorRegistrationClinicFields({
@@ -82,7 +119,9 @@ function validateDoctorRegistrationClinicFields({
     state,
     pincode,
     latitude,
-    longitude
+    longitude,
+    placeId,
+    mapsUrl
 }) {
     const cleanClinicName = (clinicName || '').toString().trim();
     const cleanClinicAddress = (clinicAddress || '').toString().trim();
@@ -106,12 +145,13 @@ function validateDoctorRegistrationClinicFields({
         return { ok: false, message: 'Please enter a valid 6-digit pincode.' };
     }
 
+    const hasMapsLink = isValidGoogleMapsUrl(mapsUrl) || isValidGoogleMapsUrl(placeId);
     const coordCheck = validateCoordinates(latitude, longitude, false);
     if (!coordCheck.ok) {
         return coordCheck;
     }
-    if (!coordCheck.hasUpdate || coordCheck.latitude === null || coordCheck.longitude === null) {
-        return { ok: false, message: 'Please select your clinic location on the map.' };
+    if (!hasMapsLink && (!coordCheck.hasUpdate || coordCheck.latitude === null || coordCheck.longitude === null)) {
+        return { ok: false, message: 'Please add a valid Google Maps / GMB directions link.' };
     }
 
     return {
@@ -121,8 +161,8 @@ function validateDoctorRegistrationClinicFields({
         city: cleanCity,
         state: cleanState,
         pincode: cleanPincode,
-        latitude: coordCheck.latitude,
-        longitude: coordCheck.longitude
+        latitude: coordCheck.hasUpdate ? coordCheck.latitude : null,
+        longitude: coordCheck.hasUpdate ? coordCheck.longitude : null
     };
 }
 

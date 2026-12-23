@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../utils/clinic_directions_helper.dart';
 import '../utils/doctor_search_helper.dart';
 import '../utils/pagination_helper.dart';
 import '../utils/edge_function_router.dart';
@@ -12200,7 +12201,6 @@ class ApiService {
           'doctorId': doctorId,
           'clinicName': clinicName,
           if (specialty != null) 'specialty': specialty,
-          if (consultationFee != null) 'consultationFee': consultationFee,
           if (availableDays != null) 'availableDays': availableDays,
           if (availableSlots != null) 'availableSlots': availableSlots,
         }),
@@ -12515,6 +12515,7 @@ class ApiService {
     double? latitude,
     double? longitude,
     String? placeId,
+    bool clearLocation = false,
     String? coverImageUrl,
     bool removeCoverPhoto = false,
     List<String>? departmentIds,
@@ -12533,10 +12534,13 @@ class ApiService {
       if (state != null) 'state': state.trim(),
       if (pincode != null) 'pincode': pincode.trim(),
       if (country != null && country.trim().isNotEmpty) 'country': country.trim(),
+      if (clearLocation) 'clearLocation': true,
       if (latitude != null) 'latitude': latitude,
       if (longitude != null) 'longitude': longitude,
       if (placeId != null) 'placeId': placeId.trim(),
       if (placeId != null) 'place_id': placeId.trim(),
+      if (placeId != null && ClinicDirectionsHelper.isGoogleMapsUrl(placeId))
+        'mapsUrl': placeId.trim(),
       'updated_at': DateTime.now().toIso8601String(),
       if (removeCoverPhoto) ...{
         'removeCoverPhoto': true,
@@ -13612,6 +13616,7 @@ class ApiService {
     double? latitude,
     double? longitude,
     String? placeId,
+    bool clearLocation = false,
     http.Client? client,
   }) async {
     try {
@@ -13625,10 +13630,13 @@ class ApiService {
         if (state != null) 'state': state.trim(),
         if (pincode != null) 'pincode': pincode.trim(),
         if (country != null && country.trim().isNotEmpty) 'country': country.trim(),
+        if (clearLocation) 'clearLocation': true,
         if (latitude != null) 'latitude': latitude,
         if (longitude != null) 'longitude': longitude,
         if (placeId != null) 'placeId': placeId.trim(),
         if (placeId != null) 'place_id': placeId.trim(),
+        if (placeId != null && ClinicDirectionsHelper.isGoogleMapsUrl(placeId))
+          'mapsUrl': placeId.trim(),
       });
       final response = await (client != null
               ? client.put(uri, headers: _headersWithUser(), body: body)

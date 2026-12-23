@@ -284,6 +284,8 @@ class _PatientClinicProfileScreenState
       context: context,
       latitude: _clinic.latitude,
       longitude: _clinic.longitude,
+      mapsUrl: _clinic.mapsUrl,
+      placeId: _clinic.placeId,
       clinicName: _clinic.clinicName,
       clinicAddress: _clinic.displayAddress,
       city: _clinic.city,
@@ -300,6 +302,8 @@ class _PatientClinicProfileScreenState
       context: context,
       latitude: _clinic.latitude,
       longitude: _clinic.longitude,
+      mapsUrl: _clinic.mapsUrl,
+      placeId: _clinic.placeId,
       clinicName: _clinic.clinicName,
       clinicAddress: _clinic.displayAddress,
       city: _clinic.city,
@@ -842,10 +846,11 @@ class _PatientClinicProfileScreenState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (hasCoords)
+          if (_clinic.hasMapsLink || hasCoords)
             OsmLocationPreviewCard(
-              latitude: _clinic.latitude!,
-              longitude: _clinic.longitude!,
+              latitude: _clinic.latitude,
+              longitude: _clinic.longitude,
+              mapsUrl: _clinic.mapsUrl,
               title: _clinic.clinicName.trim().isNotEmpty ? _clinic.clinicName.trim() : 'Clinic Location',
               subtitle: fullAddress,
               onOpenDirections: _openDirections,

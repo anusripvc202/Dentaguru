@@ -80,6 +80,8 @@ class DoctorModel {
   final List<String> languages;
   final double? latitude;
   final double? longitude;
+  final String placeId;
+  final String mapsUrl;
   final double? distanceKm;
   final Map<String, String> procedureFees;
   final bool onlineConsultationEnabled;
@@ -135,6 +137,8 @@ class DoctorModel {
     this.languages = const ['English'],
     this.latitude,
     this.longitude,
+    this.placeId = '',
+    this.mapsUrl = '',
     this.distanceKm,
     this.onlineConsultationEnabled = false,
     this.inPersonConsultationEnabled = true,
@@ -299,9 +303,13 @@ class DoctorModel {
     return 'Consultation Mode Not Set';
   }
 
+  String get resolvedMapsUrl =>
+      ClinicDirectionsHelper.extractSavedMapsUrl(mapsUrl: mapsUrl, placeId: placeId) ?? '';
+  bool get hasMapsLink => resolvedMapsUrl.isNotEmpty;
   bool get hasCoordinates =>
       ClinicDirectionsHelper.hasValidCoordinates(latitude, longitude);
   bool get hasPhysicalClinicLocation =>
+      hasMapsLink ||
       hasCoordinates ||
       ClinicDirectionsHelper.composeAddressQuery(
         clinicName: clinicName,
@@ -403,6 +411,8 @@ class DoctorModel {
     String? pincode,
     double? latitude,
     double? longitude,
+    String? placeId,
+    String? mapsUrl,
     bool clearCoordinates = false,
     bool? onlineConsultationEnabled,
     bool? inPersonConsultationEnabled,
@@ -444,6 +454,8 @@ class DoctorModel {
       languages: languages,
       latitude: clearCoordinates ? null : (latitude ?? this.latitude),
       longitude: clearCoordinates ? null : (longitude ?? this.longitude),
+      placeId: clearCoordinates ? '' : (placeId ?? this.placeId),
+      mapsUrl: clearCoordinates ? '' : (mapsUrl ?? this.mapsUrl),
       onlineConsultationEnabled:
           onlineConsultationEnabled ?? this.onlineConsultationEnabled,
       inPersonConsultationEnabled:
@@ -991,6 +1003,36 @@ class DoctorModel {
                   uMap['longitude'])
               .toString())
           : null,
+      placeId: firstNonEmpty([
+        json['placeId'],
+        json['place_id'],
+        cMap['place_id'],
+        cMap['placeId'],
+        uMap['placeId'],
+        uMap['place_id'],
+      ]),
+      mapsUrl: firstNonEmpty([
+        json['mapsUrl'],
+        json['maps_url'],
+        json['googleMapsUrl'],
+        json['google_maps_url'],
+        cMap['mapsUrl'],
+        cMap['maps_url'],
+        cMap['google_maps_url'],
+        uMap['mapsUrl'],
+        uMap['maps_url'],
+        uMap['googleMapsUrl'],
+        ClinicDirectionsHelper.extractSavedMapsUrl(
+          placeId: firstNonEmpty([
+            json['placeId'],
+            json['place_id'],
+            cMap['place_id'],
+            cMap['placeId'],
+            uMap['placeId'],
+            uMap['place_id'],
+          ]),
+        ),
+      ]),
       onlineConsultationEnabled: parsedModes.online,
       inPersonConsultationEnabled: parsedModes.inPerson,
       isDeleted: json['is_deleted'] == true ||
@@ -2503,6 +2545,11 @@ class ClinicModel {
 
   String get displayAddress =>
       clinicAddress.trim().isNotEmpty ? clinicAddress.trim() : location.trim();
+
+  String get mapsUrl =>
+      ClinicDirectionsHelper.extractSavedMapsUrl(placeId: placeId) ?? '';
+
+  bool get hasMapsLink => mapsUrl.isNotEmpty;
 
   String get cityAndDistrict {
     final parts = <String>[
@@ -17178,6 +17225,8 @@ class PatientProblemService extends ChangeNotifier {
     String? pincode,
     double? latitude,
     double? longitude,
+    String? placeId,
+    String? mapsUrl,
     bool clearLocation = false,
     bool? onlineConsultationEnabled,
     bool? inPersonConsultationEnabled,
@@ -17230,6 +17279,15 @@ class PatientProblemService extends ChangeNotifier {
       if (!clearLocation && latitude != null && longitude != null) ...{
         'latitude': latitude,
         'longitude': longitude,
+      },
+      if (clearLocation) ...{
+        'placeId': '',
+        'place_id': '',
+        'mapsUrl': '',
+      } else ...{
+        if (placeId != null) 'placeId': placeId.trim(),
+        if (placeId != null) 'place_id': placeId.trim(),
+        if (mapsUrl != null) 'mapsUrl': mapsUrl.trim(),
       },
       if (consultationFee != null) 'consultationFee': consultationFee,
       if (licenseNumber != null) 'licenseNumber': licenseNumber,
@@ -17354,6 +17412,8 @@ class PatientProblemService extends ChangeNotifier {
       languages: languages ?? baseDoc.languages,
       latitude: clearLocation ? null : (latitude ?? baseDoc.latitude),
       longitude: clearLocation ? null : (longitude ?? baseDoc.longitude),
+      placeId: clearLocation ? '' : (placeId ?? baseDoc.placeId),
+      mapsUrl: clearLocation ? '' : (mapsUrl ?? baseDoc.mapsUrl),
       onlineConsultationEnabled: resolvedOnline,
       inPersonConsultationEnabled: resolvedInPerson,
       procedureFees: baseDoc.procedureFees,
@@ -18185,6 +18245,7 @@ class PatientProblemService extends ChangeNotifier {
     double? latitude,
     double? longitude,
     String? placeId,
+    bool clearLocation = false,
     String? previousClinicName,
     String? coverImageUrl,
     Uint8List? coverImageBytes,
@@ -18224,6 +18285,7 @@ class PatientProblemService extends ChangeNotifier {
       latitude: latitude,
       longitude: longitude,
       placeId: placeId,
+      clearLocation: clearLocation,
       coverImageUrl: removeCoverPhoto ? null : coverImageUrl,
       removeCoverPhoto: removeCoverPhoto,
       departmentIds: departmentIds,
@@ -18314,8 +18376,8 @@ class PatientProblemService extends ChangeNotifier {
             ? country.trim()
             : base.country,
         placeId: placeId != null ? placeId.trim() : base.placeId,
-        latitude: latitude ?? base.latitude,
-        longitude: longitude ?? base.longitude,
+        latitude: clearLocation ? latitude : (latitude ?? base.latitude),
+        longitude: clearLocation ? longitude : (longitude ?? base.longitude),
         associatedDoctorsCount: base.associatedDoctorsCount,
         phone: base.phone,
         email: base.email,
