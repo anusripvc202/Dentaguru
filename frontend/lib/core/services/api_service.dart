@@ -6077,6 +6077,10 @@ class ApiService {
   }
 
   /// Patient: Create a new Multi-Specialty Consultation / Triage Request
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)?
+      debugCreateProblemRequestOverride;
+
   Future<Map<String, dynamic>> createProblemRequest({
     required String problemCategory,
     required String problemDescription,
@@ -6120,6 +6124,10 @@ class ApiService {
       if (referringDentistName != null && referringDentistName.trim().isNotEmpty)
         'referringDentistName': referringDentistName.trim(),
     };
+
+    if (debugCreateProblemRequestOverride != null) {
+      return debugCreateProblemRequestOverride!(expressPayload);
+    }
 
     // 1. Primary: Authenticated Express Backend API (enforces RLS-safe service_role write + direct-doctor preservation + notifications)
     try {

@@ -113,6 +113,69 @@ class AppointmentWhatsAppHelper {
     return lines.join('\n');
   }
 
+  /// Builds a branded GS Health referral WhatsApp message addressed strictly to the
+  /// REFERRED patient's registered mobile number (never the referrer's phone).
+  static String buildReferralWhatsAppMessage({
+    required String patientName,
+    required String referrerName,
+    required String doctorName,
+    String clinicName = '',
+    String clinicLocation = '',
+    String locationMapUrl = '',
+    String specialty = '',
+    String preferredDate = '',
+    String preferredTime = '',
+    String consultationMode = '',
+    String referralId = '',
+    String statusLabel = 'Pending Doctor Acceptance',
+    String? brandPreviewUrlOverride,
+  }) {
+    final cleanPatient = patientName.trim().isNotEmpty ? patientName.trim() : 'Patient';
+    final cleanReferrer = referrerName.trim().isNotEmpty ? referrerName.trim() : 'A GS Health member';
+    final rawDoc = doctorName.trim();
+    final cleanDoctor = rawDoc.isEmpty ? 'Specialist Doctor' : rawDoc;
+    final cleanClinic = clinicName.trim();
+    final cleanLocation = clinicLocation.trim();
+    final cleanMapUrl = locationMapUrl.trim();
+    final cleanSpecialty = specialty.trim();
+    final cleanDate = preferredDate.trim();
+    final cleanTime = preferredTime.trim();
+    final cleanMode = consultationMode.trim();
+    final cleanRefId = referralId.trim();
+    final cleanStatus = statusLabel.trim().isNotEmpty ? statusLabel.trim() : 'Pending Doctor Acceptance';
+    final previewUrl = (brandPreviewUrlOverride != null && AppShareConfig.isVerifiedWebUrl(brandPreviewUrlOverride))
+        ? brandPreviewUrlOverride.trim()
+        : resolvedBrandPreviewUrl;
+
+    final slotLine = (cleanDate.isNotEmpty && cleanTime.isNotEmpty)
+        ? '$cleanDate at $cleanTime${cleanMode.isNotEmpty ? ' ($cleanMode)' : ''}'
+        : (cleanDate.isNotEmpty ? cleanDate : (cleanTime.isNotEmpty ? cleanTime : ''));
+
+    final lines = <String>[
+      '*GS HEALTH Referral*',
+      '_Smile • Care • Live Better_',
+      '────────────────────',
+      '',
+      'Hello $cleanPatient,',
+      '',
+      '$cleanReferrer has referred you to *$cleanDoctor* on GS Health.',
+      '',
+      if (cleanRefId.isNotEmpty) 'Referral ID: $cleanRefId',
+      'Referred By: $cleanReferrer',
+      'Receiving Doctor: $cleanDoctor',
+      if (cleanSpecialty.isNotEmpty) 'Specialty: $cleanSpecialty',
+      if (cleanClinic.isNotEmpty) 'Clinic: $cleanClinic',
+      if (cleanLocation.isNotEmpty) 'Location: $cleanLocation',
+      if (cleanMapUrl.isNotEmpty) 'Google Maps: $cleanMapUrl',
+      if (slotLine.isNotEmpty) 'Preferred Slot: $slotLine',
+      'Status: $cleanStatus',
+      '',
+      'The receiving doctor/clinic will review and confirm your appointment shortly.',
+      if (previewUrl.isNotEmpty) previewUrl,
+    ];
+    return lines.join('\n');
+  }
+
   /// Builds the direct `https://wa.me/<digits>?text=<message>` URI for the patient.
   static Uri? buildDirectWhatsAppUri({
     required String patientPhone,

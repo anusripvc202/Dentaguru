@@ -3,6 +3,7 @@ import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/patient_problem_service.dart';
+import '../../../../core/utils/problem_specialty_matcher.dart';
 import 'ai_triage_screen.dart';
 
 /// Screen allowing patients to instantly connect with an online dentist matching their language.
@@ -35,32 +36,30 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
   @override
   void initState() {
     super.initState();
+    _concernController.addListener(_onConcernChanged);
     _patientService.syncDoctorsFromApi();
     _patientService.syncMyDoctorsFromApi();
   }
 
+  void _onConcernChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    _concernController.removeListener(_onConcernChanged);
     _concernController.dispose();
     _concernFocusNode.dispose();
     super.dispose();
   }
 
-  List<DoctorModel> _getOnlineDentists() {
-    return _patientService.allDoctors.where((d) {
-      if (!d.isOnline) return false;
-      final isVerified = d.verificationStatus.toUpperCase() != 'REJECTED' &&
-          d.verificationStatus.toUpperCase() != 'SUSPENDED';
-      if (!isVerified) return false;
-      if (_selectedSpecialty != 'All') {
-        return MedicalSpecialtyModel.matchesSpecialtyFilter(
-          d.specialty,
-          _selectedSpecialty,
-          specialties: _patientService.specialties,
-        );
-      }
-      return true;
-    }).toList();
+  ProblemDoctorMatchResult _getMatchResult() {
+    return ProblemSpecialtyMatcher.matchEligibleOnlineDoctors(
+      allDoctors: _patientService.allDoctors,
+      problemText: _concernController.text,
+      selectedSpecialty: _selectedSpecialty,
+      specialties: _patientService.specialties,
+    );
   }
 
   DoctorModel? _matchOnlineDentist(List<DoctorModel> onlineDentists) {
@@ -118,14 +117,25 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
       return;
     }
 
-    final onlineDentists = _getOnlineDentists();
+    final matchResult = _getMatchResult();
+
+    // Safety requirement: direct immediate emergency care instead of waiting for online matching
+    if (matchResult.classification.isEmergency) {
+      _showEmergencyGuidanceDialog(concern, matchResult);
+      return;
+    }
+
+    final onlineDentists = matchResult.matchedDoctors;
 
     if (onlineDentists.isEmpty) {
-      _showNoDentistsDialog(concern);
+      _showNoDentistsDialog(concern, matchResult);
       return;
     }
 
     final matchedDoctor = _matchOnlineDentist(onlineDentists)!;
+    final effectiveSpecialty = matchResult.effectiveSpecialty != 'All'
+        ? matchResult.effectiveSpecialty
+        : matchedDoctor.specialty;
 
     setState(() {
       _isSubmitting = true;
@@ -133,13 +143,13 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
 
     try {
       final submitRes = await _patientService.submitProblem(
-        specialty: _selectedSpecialty != 'All' ? _selectedSpecialty : null,
-        problemCategory: _selectedSpecialty != 'All'
-            ? 'Immediate $_selectedSpecialty Consultation'
-            : 'Immediate Consultation',
+        specialty: effectiveSpecialty,
+        problemCategory: 'Immediate $effectiveSpecialty Consultation',
         problemDescription: concern,
         severity: 'Moderate',
-        symptoms: 'Online Match: ${matchedDoctor.languages.join(", ")}',
+        symptoms: matchResult.isGeneralMedicineFallback
+            ? 'General Medicine Fallback for ${matchResult.classification.specialty} • Online Match: ${matchedDoctor.languages.join(", ")}'
+            : 'Online Match: ${matchedDoctor.languages.join(", ")}',
         preferredDoctorId: matchedDoctor.id,
         preferredDoctorName: matchedDoctor.name,
         preferredDoctorClinic: matchedDoctor.clinicName,
@@ -156,7 +166,7 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
         return;
       }
 
-      _showConnectedDialog(matchedDoctor);
+      _showConnectedDialog(matchedDoctor, matchResult);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -175,7 +185,64 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
     }
   }
 
-  void _showConnectedDialog(DoctorModel doctor) {
+  void _showEmergencyGuidanceDialog(String concern, ProblemDoctorMatchResult matchResult) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('talk_to_dentist_emergency_dialog'),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 58,
+              height: 58,
+              decoration: BoxDecoration(
+                color: AppTheme.gsRed.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.emergency_rounded, color: AppTheme.gsRed, size: 32),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Immediate Emergency Care Recommended',
+              style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              matchResult.classification.emergencyWarning ?? ProblemSpecialtyMatcher.emergencyGuidanceMessage,
+              style: const TextStyle(fontSize: 13, color: Color(0xFF475569), height: 1.45),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'This guidance is not a medical diagnosis.',
+              style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B), fontStyle: FontStyle.italic),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                key: const Key('talk_to_dentist_emergency_close_btn'),
+                onPressed: () => Navigator.of(ctx).pop(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.gsRed,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+                child: const Text('I Understand', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showConnectedDialog(DoctorModel doctor, ProblemDoctorMatchResult matchResult) {
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -216,6 +283,21 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
               ),
               textAlign: TextAlign.center,
             ),
+            if (matchResult.isGeneralMedicineFallback) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF3C7),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Text(
+                  ProblemSpecialtyMatcher.generalMedicineFallbackBanner,
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Color(0xFF92400E)),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -262,8 +344,9 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
     );
   }
 
-  void _showNoDentistsDialog(String concern) {
+  void _showNoDentistsDialog(String concern, ProblemDoctorMatchResult matchResult) {
     final specLabel = _selectedSpecialty != 'All' ? '$_selectedSpecialty ' : '';
+    final targetName = matchResult.classification.specialty;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -291,12 +374,32 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 8),
-            const Text(
-              'No matching doctors are online right now. Request Coordinator Assistance for a phone call back and manual specialist matching, or try AI triage.',
-              style: TextStyle(fontSize: 13, color: Color(0xFF64748B), height: 1.4),
+            Text(
+              'No eligible $targetName or General Medicine doctors are online right now. You can retry, request Coordinator Assistance for a phone call back, or try AI triage.',
+              style: const TextStyle(fontSize: 13, color: Color(0xFF64748B), height: 1.4),
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const Key('talk_to_dentist_retry_button'),
+                icon: const Icon(Icons.refresh_rounded, size: 17),
+                label: const Text('Retry', style: TextStyle(fontWeight: FontWeight.bold)),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.gsNavy,
+                  side: const BorderSide(color: AppTheme.gsNavy),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                ),
+                onPressed: () async {
+                  Navigator.of(ctx).pop();
+                  await _patientService.syncDoctorsFromApi();
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
@@ -433,8 +536,10 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
       listenable: _patientService,
       builder: (context, _) {
         final l10n = context.pl10n;
-        final onlineDentists = _getOnlineDentists();
+        final matchResult = _getMatchResult();
+        final onlineDentists = matchResult.matchedDoctors;
         final hasOnlineDentists = onlineDentists.isNotEmpty;
+        final hasProblemInput = _concernController.text.trim().isNotEmpty;
 
         return Scaffold(
           backgroundColor: const Color(0xFFF8FAFC),
@@ -484,6 +589,98 @@ class _TalkToDentistNowScreenState extends State<TalkToDentistNowScreen> {
 
                         // Online doctor availability card
                         _buildAvailabilityCard(hasOnlineDentists, onlineDentists.length),
+                        if (matchResult.classification.isEmergency) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            key: const Key('talk_to_dentist_emergency_banner'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: AppTheme.gsRed.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: AppTheme.gsRed.withValues(alpha: 0.35)),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(Icons.emergency_rounded, size: 18, color: AppTheme.gsRed),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    matchResult.classification.emergencyWarning ??
+                                        ProblemSpecialtyMatcher.emergencyGuidanceMessage,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF991B1B),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ] else if (matchResult.isGeneralMedicineFallback) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            key: const Key('talk_to_dentist_fallback_banner'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF3C7),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFF59E0B)),
+                            ),
+                            child: const Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(Icons.info_outline_rounded, size: 18, color: Color(0xFFB45309)),
+                                SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    ProblemSpecialtyMatcher.generalMedicineFallbackBanner,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF92400E),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ] else if (hasProblemInput || _selectedSpecialty != 'All') ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            key: const Key('talk_to_dentist_matched_specialty_badge'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFBFDBFE)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.medical_services_outlined, size: 16, color: AppTheme.gsNavy),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    matchResult.classification.isUncertain && _selectedSpecialty == 'All'
+                                        ? 'Routing to General Medicine (informational guidance — not a diagnosis)'
+                                        : 'Matched Speciality: ${matchResult.effectiveSpecialty} • Guidance only',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppTheme.gsNavy,
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 24),
 
                         // Section label: WHAT'S BOTHERING YOU?

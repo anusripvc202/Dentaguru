@@ -5,6 +5,11 @@ const { extractPatientLanguageInfo } = require('../utils/patientLanguageHelper')
 const { isPatientAuthorizedForDoctor } = require('../utils/doctorPatientAccessHelper');
 const { isRecordDeleted } = require('../utils/accountStatusHelper');
 const { parsePaginationParams, paginateArray } = require('../utils/paginationHelper');
+const {
+    classifyProblemToSpecialty,
+    doctorMatchesSpecialtyConfig,
+    isDoctorVerifiedForProblemMatch,
+} = require('../config/specialtyClinicalConfig');
 
 /**
  * Resolves a consultation request's patient district strictly from the PATIENT'S registered location
@@ -152,6 +157,12 @@ exports.createProblemRequest = async (req, res) => {
 
         const preferredDoctorId = req.body.preferredDoctorId || req.body.suggested_dentist_id;
         let resolvedSpecialty = String(specialty || speciality || '').trim();
+        const isImmediateTalkToDoctor =
+            req.body.enforceSpecialtyMatch === true ||
+            String(problemCategory || '').toLowerCase().startsWith('immediate ');
+        const problemClassification = classifyProblemToSpecialty(problemDescription, resolvedSpecialty);
+        let usedGeneralMedicineFallback = false;
+
         if (preferredDoctorId) {
             const targetDoc = await Dentist.findById(preferredDoctorId);
             if (targetDoc && !isDoctorRecordAvailable(targetDoc)) {
@@ -162,9 +173,54 @@ exports.createProblemRequest = async (req, res) => {
                     message: 'Doctor is currently unavailable and not accepting new consultation requests.'
                 });
             }
-            if (!resolvedSpecialty && targetDoc) {
+            if (isImmediateTalkToDoctor) {
+                if (!targetDoc || !isDoctorVerifiedForProblemMatch(targetDoc)) {
+                    return res.status(409).json({
+                        success: false,
+                        ineligible: true,
+                        message: 'Selected doctor is not verified, active, or eligible for online consultation.'
+                    });
+                }
+                const docSpec = String(targetDoc.speciality || targetDoc.specialty || '').trim();
+                const matchesTarget = doctorMatchesSpecialtyConfig(docSpec, problemClassification.specialty);
+                if (!matchesTarget) {
+                    const isGenMedDoc = doctorMatchesSpecialtyConfig(docSpec, 'General Medicine');
+                    if (isGenMedDoc) {
+                        // Only allow General Medicine fallback when no eligible doctor in the target speciality is available
+                        const allDocs = await Dentist.find().catch(() => []);
+                        const hasEligibleTargetSpecialist = (Array.isArray(allDocs) ? allDocs : []).some((d) =>
+                            d &&
+                            isDoctorRecordAvailable(d) &&
+                            isDoctorVerifiedForProblemMatch(d) &&
+                            doctorMatchesSpecialtyConfig(d.speciality || d.specialty || '', problemClassification.specialty)
+                        );
+                        if (hasEligibleTargetSpecialist) {
+                            return res.status(422).json({
+                                success: false,
+                                specialtyMismatch: true,
+                                expectedSpecialty: problemClassification.specialty,
+                                message: `Please connect with an available ${problemClassification.specialty} specialist for this concern.`
+                            });
+                        }
+                        usedGeneralMedicineFallback = true;
+                        resolvedSpecialty = 'General Medicine';
+                    } else {
+                        return res.status(422).json({
+                            success: false,
+                            specialtyMismatch: true,
+                            expectedSpecialty: problemClassification.specialty,
+                            doctorSpecialty: docSpec,
+                            message: `Selected doctor (${docSpec || 'Specialist'}) does not match ${problemClassification.specialty}. Only relevant speciality or General Medicine fallback doctors may be connected.`
+                        });
+                    }
+                } else {
+                    resolvedSpecialty = problemClassification.specialty;
+                }
+            } else if (!resolvedSpecialty && targetDoc) {
                 resolvedSpecialty = String(targetDoc.speciality || targetDoc.specialty || '').trim();
             }
+        } else if (!resolvedSpecialty && problemClassification.specialty) {
+            resolvedSpecialty = problemClassification.specialty;
         }
         const isDirectReferral = !!preferredDoctorId;
         const isCoordinatorEscalation = !isDirectReferral && String(escalationType || '').toUpperCase() === 'COORDINATOR_ASSISTANCE';
@@ -324,6 +380,10 @@ exports.createProblemRequest = async (req, res) => {
                     : 'Consultation request submitted successfully. Awaiting admin review.'),
             coordinatorStatus: COORDINATOR_STAGE_LABELS[initialStatus] || 'Submitted',
             assignedCoordinator: matchedCoordinator ? { id: matchedCoordinator.id, name: matchedCoordinator.name } : null,
+            matchedSpecialty: resolvedSpecialty || problemClassification.specialty,
+            usedGeneralMedicineFallback,
+            isEmergency: problemClassification.isEmergency,
+            disclaimer: problemClassification.disclaimer,
             request
         });
     } catch (err) {

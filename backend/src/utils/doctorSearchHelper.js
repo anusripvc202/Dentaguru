@@ -124,11 +124,37 @@ function tokenizeDoctorSearchQuery(rawQuery) {
     return tokens;
 }
 
+function stripDoctorTitlePrefix(str) {
+    return String(str || '').trim().replace(/^(?:(?:dr\.?|doctor)\s+)+/i, '').trim();
+}
+
+function isDoctorTitleToken(token) {
+    return /^(?:dr\.?|doctor)$/i.test(String(token || '').trim());
+}
+
+function isActiveClinicAssociation(assoc) {
+    if (!assoc || typeof assoc !== 'object') return false;
+    const status = String(assoc.status || '').trim().toUpperCase();
+    return status !== 'REMOVED' && status !== 'INACTIVE';
+}
+
 function doctorMatchesTextToken(doc, tokenLower) {
     if (!tokenLower) return true;
+    const rawName = String(doc.name || '').toLowerCase();
+    const rawFullName = String(doc.fullName || '').toLowerCase();
+    const strippedName = stripDoctorTitlePrefix(rawName);
+    const strippedFullName = stripDoctorTitlePrefix(rawFullName);
+    const strippedToken = stripDoctorTitlePrefix(tokenLower);
+    const nameMatches = (q) =>
+        rawName.includes(q) ||
+        rawFullName.includes(q) ||
+        (strippedName && strippedName.includes(q)) ||
+        (strippedFullName && strippedFullName.includes(q));
+
+    if (nameMatches(tokenLower)) return true;
+    if (strippedToken && strippedToken !== tokenLower && nameMatches(strippedToken)) return true;
+
     return (
-        (doc.name || '').toLowerCase().includes(tokenLower) ||
-        (doc.fullName || '').toLowerCase().includes(tokenLower) ||
         (doc.specialty || '').toLowerCase().includes(tokenLower) ||
         (doc.speciality || '').toLowerCase().includes(tokenLower) ||
         (doc.qualification || '').toLowerCase().includes(tokenLower) ||
@@ -197,7 +223,10 @@ function matchesDoctorSearchQuery(doc, rawQuery, options = {}) {
         return false;
     }
 
-    return tokens.every((tok) => {
+    const nonTitleTokens = tokens.filter((tok) => !isDoctorTitleToken(tok));
+    const effectiveTokens = nonTitleTokens.length > 0 ? nonTitleTokens : tokens;
+
+    return effectiveTokens.every((tok) => {
         if (doctorMatchesTextToken(doc, tok.toLowerCase())) {
             return true;
         }
@@ -225,7 +254,7 @@ function extractSearchableClinicPhoneDigits(clinic) {
     return candidates;
 }
 
-function clinicMatchesTextToken(clinic, tokenLower) {
+function clinicOwnMatchesTextToken(clinic, tokenLower) {
     if (!tokenLower) return true;
     return (
         (clinic.clinicName || clinic.clinic_name || '').toLowerCase().includes(tokenLower) ||
@@ -235,10 +264,29 @@ function clinicMatchesTextToken(clinic, tokenLower) {
         (clinic.district || '').toLowerCase().includes(tokenLower) ||
         (clinic.state || '').toLowerCase().includes(tokenLower) ||
         (clinic.pincode || '').toLowerCase().includes(tokenLower) ||
-        (clinic.services || []).some((s) => String(s || '').toLowerCase().includes(tokenLower)) ||
-        (clinic.associatedDoctors || []).some((d) =>
-            `${d?.name || ''} ${d?.specialty || d?.speciality || ''} ${d?.pincode || ''} ${d?.city || ''}`.toLowerCase().includes(tokenLower)
-        )
+        (clinic.services || []).some((s) => String(s || '').toLowerCase().includes(tokenLower))
+    );
+}
+
+function associatedDoctorMatchesTextToken(d, tokenLower) {
+    if (!d || typeof d !== 'object') return false;
+    if (!isActiveClinicAssociation(d)) return false;
+    const rawName = String(d.name || d.fullName || '').toLowerCase();
+    const strippedName = stripDoctorTitlePrefix(rawName);
+    const strippedToken = stripDoctorTitlePrefix(tokenLower);
+    const nameMatch = (q) => rawName.includes(q) || (strippedName && strippedName.includes(q));
+    if (nameMatch(tokenLower)) return true;
+    if (strippedToken && strippedToken !== tokenLower && nameMatch(strippedToken)) return true;
+    return `${d.specialty || d.speciality || ''} ${d.pincode || ''} ${d.city || ''}`
+        .toLowerCase()
+        .includes(tokenLower);
+}
+
+function clinicMatchesTextToken(clinic, tokenLower) {
+    if (!tokenLower) return true;
+    if (clinicOwnMatchesTextToken(clinic, tokenLower)) return true;
+    return (clinic.associatedDoctors || []).some((d) =>
+        associatedDoctorMatchesTextToken(d, tokenLower)
     );
 }
 
@@ -250,7 +298,8 @@ function matchesClinicSearchQuery(clinic, rawQuery, options = {}) {
         ? options.minPhoneDigits
         : 3;
 
-    if (clinicMatchesTextToken(clinic, trimmed.toLowerCase())) {
+    const trimmedLower = trimmed.toLowerCase();
+    if (clinicMatchesTextToken(clinic, trimmedLower)) {
         return true;
     }
 
@@ -265,15 +314,27 @@ function matchesClinicSearchQuery(clinic, rawQuery, options = {}) {
         return false;
     }
 
-    return tokens.every((tok) => {
-        if (clinicMatchesTextToken(clinic, tok.toLowerCase())) {
-            return true;
+    // Tokens not matched by the clinic's own fields/phone must ALL match the SAME single
+    // active associated doctor so unrelated doctors in a clinic cannot jointly satisfy a query
+    // (e.g., Doctor A matching "Dr." + Doctor B matching "Loke").
+    const unmatchedTokens = tokens.filter((tok) => {
+        if (clinicOwnMatchesTextToken(clinic, tok.toLowerCase())) return false;
+        if (!/[a-zA-Z]/.test(tok) && /\d/.test(tok) && doctorMatchesPhoneToken(phoneCandidates, tok, minPhoneDigits)) {
+            return false;
         }
-        if (!/[a-zA-Z]/.test(tok) && /\d/.test(tok)) {
-            return doctorMatchesPhoneToken(phoneCandidates, tok, minPhoneDigits);
-        }
-        return false;
+        return true;
     });
+
+    if (unmatchedTokens.length === 0) {
+        return true;
+    }
+
+    const nonTitleDocTokens = unmatchedTokens.filter((tok) => !isDoctorTitleToken(tok));
+    const effectiveDocTokens = nonTitleDocTokens.length > 0 ? nonTitleDocTokens : unmatchedTokens;
+
+    return (clinic.associatedDoctors || []).some((d) =>
+        effectiveDocTokens.every((tok) => associatedDoctorMatchesTextToken(d, tok.toLowerCase()))
+    );
 }
 
 function extractSearchablePatientPhoneDigits(patient) {
@@ -336,12 +397,187 @@ function matchesPatientSearchQuery(patient, rawQuery, options = {}) {
     });
 }
 
+const CLINIC_FACILITY_KEYWORD_RE =
+    /\b(?:clinic|clinics|hospital|hospitals|center|centre|studio|dental|polyclinic|diagnostics|diagnostic|lab|labs|pharmacy|medicals|healthcare|institute|foundation|multispecialty|multispeciality)\b/i;
+
+function isDoctorPrefixedQuery(rawQuery) {
+    return /^(?:dr\.?|doctor)\s+\S/i.test(String(rawQuery || '').trim());
+}
+
+/**
+ * Deterministically classifies Find Doctors search intent:
+ * - 'none': empty query
+ * - 'phoneOrPincode': numeric / phone-formatted input (e.g., "500100", "7095015195", "+91 91234 56780")
+ * - 'doctorPrefix': explicitly prefixed doctor query (e.g., "Dr. Sri", "Doctor Loke")
+ * - 'clinic': contains a facility keyword (e.g., "Srinus Clinic", "Raghu Hospital") or exact full clinic name
+ * - 'plainText': partial name / specialty / location text (e.g., "sri", "rag", "Cardiology", "Banjara Hills")
+ */
+function classifySearchIntent(rawQuery, exactClinicNames = null) {
+    const trimmed = String(rawQuery || '').trim();
+    if (!trimmed) return 'none';
+    if (!/[a-zA-Z]/.test(trimmed) && /\d/.test(trimmed)) return 'phoneOrPincode';
+    if (isDoctorPrefixedQuery(trimmed)) return 'doctorPrefix';
+    if (CLINIC_FACILITY_KEYWORD_RE.test(trimmed)) return 'clinic';
+    if (exactClinicNames) {
+        const lower = trimmed.toLowerCase();
+        for (const name of exactClinicNames) {
+            if (String(name || '').trim().toLowerCase() === lower) {
+                return 'clinic';
+            }
+        }
+    }
+    return 'plainText';
+}
+
+function matchesDoctorNameOnly(doc, rawQuery) {
+    const trimmed = String(rawQuery || '').trim();
+    if (!trimmed || !doc || typeof doc !== 'object') return false;
+    const rawName = String(doc.name || '').toLowerCase();
+    const rawFullName = String(doc.fullName || '').toLowerCase();
+    const strippedName = stripDoctorTitlePrefix(rawName);
+    const strippedFullName = stripDoctorTitlePrefix(rawFullName);
+
+    const tokenMatchesName = (tokLower) => {
+        const strippedTok = stripDoctorTitlePrefix(tokLower);
+        const hit = (needle) =>
+            rawName.includes(needle) ||
+            rawFullName.includes(needle) ||
+            (strippedName && strippedName.includes(needle)) ||
+            (strippedFullName && strippedFullName.includes(needle));
+        if (hit(tokLower)) return true;
+        if (strippedTok && strippedTok !== tokLower && hit(strippedTok)) return true;
+        return false;
+    };
+
+    if (tokenMatchesName(trimmed.toLowerCase())) return true;
+    const tokens = tokenizeDoctorSearchQuery(trimmed);
+    if (tokens.length <= 1) return false;
+    const nonTitleTokens = tokens.filter((t) => !isDoctorTitleToken(t));
+    const effective = nonTitleTokens.length > 0 ? nonTitleTokens : tokens;
+    return effective.every((t) => tokenMatchesName(t.toLowerCase()));
+}
+
+function matchesDoctorSpecialtyOrQualification(doc, rawQuery) {
+    const trimmed = String(rawQuery || '').trim().toLowerCase();
+    if (!trimmed || !doc || typeof doc !== 'object') return false;
+    const check = (tok) =>
+        (doc.specialty || '').toLowerCase().includes(tok) ||
+        (doc.speciality || '').toLowerCase().includes(tok) ||
+        (doc.department || '').toLowerCase().includes(tok) ||
+        (doc.qualification || '').toLowerCase().includes(tok) ||
+        (doc.languages || []).some((l) => String(l || '').toLowerCase().includes(tok));
+    if (check(trimmed)) return true;
+    const tokens = tokenizeDoctorSearchQuery(trimmed);
+    return tokens.length > 1 && tokens.every((t) => check(t.toLowerCase()));
+}
+
+function matchesDoctorLocationOnly(doc, rawQuery) {
+    const trimmed = String(rawQuery || '').trim().toLowerCase();
+    if (!trimmed || !doc || typeof doc !== 'object') return false;
+    const city = String(doc.city || '').toLowerCase();
+    const district = String(doc.district || '').toLowerCase();
+    const state = String(doc.state || '').toLowerCase();
+    // Require exact city/district/state match (avoid 3-letter clinic prefixes hitting address fragments),
+    // OR multi-word address phrase match (e.g., "Banjara Hills").
+    if (
+        (city && city === trimmed) ||
+        (district && district === trimmed) ||
+        (state && state === trimmed)
+    ) {
+        return true;
+    }
+    const tokens = tokenizeDoctorSearchQuery(trimmed);
+    if (tokens.length >= 2) {
+        const addr = `${doc.clinicAddress || ''} ${doc.location || ''} ${city} ${district} ${state}`.toLowerCase();
+        return addr.includes(trimmed) || tokens.every((t) => addr.includes(t.toLowerCase()));
+    }
+    return false;
+}
+
+/**
+ * Filters a list of formatted doctors according to deterministic search intent.
+ * Never returns a doctor solely because their clinic name shares a partial keyword
+ * with a doctor-name search (e.g., searching "sri" will never return a doctor at
+ * "Srinus Clinic" unless that doctor's own name matches "sri").
+ */
+function filterDoctorsBySearchIntent(doctors, rawQuery, options = {}) {
+    const list = Array.isArray(doctors) ? doctors : [];
+    const trimmed = String(rawQuery || '').trim();
+    if (!trimmed) return list;
+
+    const exactClinicNames = options.exactClinicNames || new Set(
+        list.map((d) => String(d?.clinicName || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const intent = classifySearchIntent(trimmed, exactClinicNames);
+
+    if (intent === 'phoneOrPincode' || intent === 'clinic') {
+        return list.filter((d) => matchesDoctorSearchQuery(d, trimmed, {
+            ...options,
+            extraPhoneNumbers: options.getExtraPhoneNumbers ? options.getExtraPhoneNumbers(d) : options.extraPhoneNumbers,
+        }));
+    }
+    if (intent === 'doctorPrefix') {
+        return list.filter((d) => matchesDoctorNameOnly(d, trimmed));
+    }
+
+    // intent === 'plainText': strict priority order (never falls back to partial clinicName!)
+    const nameMatches = list.filter((d) => matchesDoctorNameOnly(d, trimmed));
+    if (nameMatches.length > 0) return nameMatches;
+
+    const specMatches = list.filter((d) => matchesDoctorSpecialtyOrQualification(d, trimmed));
+    if (specMatches.length > 0) return specMatches;
+
+    return list.filter((d) => matchesDoctorLocationOnly(d, trimmed));
+}
+
+function filterClinicsBySearchIntent(clinics, rawQuery, options = {}) {
+    const list = Array.isArray(clinics) ? clinics : [];
+    const trimmed = String(rawQuery || '').trim();
+    if (!trimmed) return list;
+
+    const exactClinicNames = options.exactClinicNames || new Set(
+        list.map((c) => String(c?.clinicName || c?.clinic_name || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const intent = classifySearchIntent(trimmed, exactClinicNames);
+
+    if (intent === 'phoneOrPincode' || intent === 'clinic') {
+        return list.filter((c) => matchesClinicSearchQuery(c, trimmed, options));
+    }
+    if (intent === 'doctorPrefix') {
+        return list.filter((c) =>
+            (c.associatedDoctors || []).some((d) => isActiveClinicAssociation(d) && matchesDoctorNameOnly(d, trimmed))
+        );
+    }
+
+    // intent === 'plainText': derive clinics strictly from matching associated doctors
+    // (never match a clinic solely because its clinicName shares a partial keyword like "sri").
+    const byDocName = list.filter((c) =>
+        (c.associatedDoctors || []).some((d) => isActiveClinicAssociation(d) && matchesDoctorNameOnly(d, trimmed))
+    );
+    if (byDocName.length > 0) return byDocName;
+
+    const byDocSpec = list.filter((c) =>
+        (c.associatedDoctors || []).some((d) => isActiveClinicAssociation(d) && matchesDoctorSpecialtyOrQualification(d, trimmed))
+    );
+    if (byDocSpec.length > 0) return byDocSpec;
+
+    return list.filter((c) =>
+        (c.associatedDoctors || []).some((d) => isActiveClinicAssociation(d) && matchesDoctorLocationOnly(d, trimmed))
+    );
+}
+
 module.exports = {
     normalizePhoneDigitsForSearch,
     extractSearchableDoctorPhoneDigits,
     extractSearchableClinicPhoneDigits,
     extractSearchablePatientPhoneDigits,
     tokenizeDoctorSearchQuery,
+    classifySearchIntent,
+    matchesDoctorNameOnly,
+    matchesDoctorSpecialtyOrQualification,
+    matchesDoctorLocationOnly,
+    filterDoctorsBySearchIntent,
+    filterClinicsBySearchIntent,
     matchesDoctorSearchQuery,
     matchesClinicSearchQuery,
     matchesPatientSearchQuery,

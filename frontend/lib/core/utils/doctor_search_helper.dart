@@ -1,6 +1,15 @@
 import '../models/referral_model.dart';
 import '../services/patient_problem_service.dart';
 
+/// Search intent categories shared across Find Doctors (frontend & backend parity).
+enum DoctorSearchIntent {
+  none,
+  phoneOrPincode,
+  doctorPrefix,
+  clinic,
+  plainText,
+}
+
 /// Privacy-safe doctor search matcher shared by Find Doctors (Mobile & Web) and API fallback.
 ///
 /// Matches doctor name, specialty, clinic, location, pincode, qualification, languages,
@@ -18,6 +27,173 @@ class DoctorSearchHelper {
   static final RegExp _nonDigits = RegExp(r'[^0-9]');
   static final RegExp _phoneChunk = RegExp(r'^[+\d().-]+$');
   static final RegExp _leadingZeros = RegExp(r'^0+');
+  static final RegExp _doctorTitlePrefix = RegExp(r'^(?:(?:dr\.?|doctor)\s+)+', caseSensitive: false);
+  static final RegExp _doctorTitleToken = RegExp(r'^(?:dr\.?|doctor)$', caseSensitive: false);
+  static final RegExp _doctorPrefixedQuery = RegExp(r'^(?:dr\.?|doctor)\s+\S', caseSensitive: false);
+  static final RegExp _clinicFacilityKeyword = RegExp(
+    r'\b(?:clinic|clinics|hospital|hospitals|center|centre|studio|dental|polyclinic|diagnostics|diagnostic|lab|labs|pharmacy|medicals|healthcare|institute|foundation|multispecialty|multispeciality)\b',
+    caseSensitive: false,
+  );
+
+  /// Deterministically classifies Find Doctors search intent:
+  /// - [DoctorSearchIntent.none]: empty query
+  /// - [DoctorSearchIntent.phoneOrPincode]: numeric / phone-formatted input (e.g., `500100`, `7095015195`)
+  /// - [DoctorSearchIntent.doctorPrefix]: explicitly prefixed doctor query (e.g., `Dr. Sri`, `Doctor Loke`)
+  /// - [DoctorSearchIntent.clinic]: contains a facility keyword (e.g., `Srinus Clinic`) or exact full clinic name
+  /// - [DoctorSearchIntent.plainText]: partial name / specialty / location text (e.g., `sri`, `rag`, `Cardiology`)
+  static DoctorSearchIntent classifySearchIntent(
+    String rawQuery, {
+    Iterable<String> exactClinicNames = const [],
+  }) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return DoctorSearchIntent.none;
+    if (!_hasLetters.hasMatch(trimmed) && _hasDigits.hasMatch(trimmed)) {
+      return DoctorSearchIntent.phoneOrPincode;
+    }
+    if (_doctorPrefixedQuery.hasMatch(trimmed)) {
+      return DoctorSearchIntent.doctorPrefix;
+    }
+    if (_clinicFacilityKeyword.hasMatch(trimmed)) {
+      return DoctorSearchIntent.clinic;
+    }
+    final lower = trimmed.toLowerCase();
+    for (final name in exactClinicNames) {
+      if (name.trim().toLowerCase() == lower) {
+        return DoctorSearchIntent.clinic;
+      }
+    }
+    return DoctorSearchIntent.plainText;
+  }
+
+  /// Strict doctor-name-only matcher (ignores clinic name, address, specialty, etc.).
+  static bool matchesDoctorNameOnly(DoctorModel d, String rawQuery) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return false;
+    final lower = trimmed.toLowerCase();
+    if (_matchesDoctorName(d.name, d.displayFullName, lower)) return true;
+
+    final tokens = tokenizeQuery(trimmed);
+    if (tokens.length <= 1) return false;
+    final nonTitleTokens = tokens.where((t) => !_isDoctorTitleToken(t)).toList();
+    final effective = nonTitleTokens.isNotEmpty ? nonTitleTokens : tokens;
+    return effective.every((t) => _matchesDoctorName(d.name, d.displayFullName, t.toLowerCase()));
+  }
+
+  /// Matches doctor specialty, department, qualification, or spoken languages only.
+  static bool matchesDoctorSpecialtyOrQualification(DoctorModel d, String rawQuery) {
+    final trimmed = rawQuery.trim().toLowerCase();
+    if (trimmed.isEmpty) return false;
+    bool check(String tok) =>
+        d.specialty.toLowerCase().contains(tok) ||
+        d.department.toLowerCase().contains(tok) ||
+        d.qualification.toLowerCase().contains(tok) ||
+        d.languages.any((l) => l.toLowerCase().contains(tok));
+    if (check(trimmed)) return true;
+    final tokens = tokenizeQuery(trimmed);
+    return tokens.length > 1 && tokens.every((t) => check(t.toLowerCase()));
+  }
+
+  /// Matches exact city/district/state OR a multi-word address phrase (never a single short token
+  /// matching a clinic name or address fragment such as `"sri"`).
+  static bool matchesDoctorLocationOnly(
+    DoctorModel d,
+    String rawQuery, {
+    List<ClinicModel> knownClinics = const [],
+  }) {
+    final trimmed = rawQuery.trim().toLowerCase();
+    if (trimmed.isEmpty) return false;
+    final city = d.city.trim().toLowerCase();
+    final district = d.district.trim().toLowerCase();
+    final state = d.state.trim().toLowerCase();
+    if ((city.isNotEmpty && city == trimmed) ||
+        (district.isNotEmpty && district == trimmed) ||
+        (state.isNotEmpty && state == trimmed)) {
+      return true;
+    }
+
+    final tokens = tokenizeQuery(trimmed);
+    if (tokens.length >= 2) {
+      final addr = '${d.clinicAddress} $city $district $state'.toLowerCase();
+      if (addr.contains(trimmed) || tokens.every((t) => addr.contains(t.toLowerCase()))) {
+        return true;
+      }
+      for (final c in knownClinics) {
+        final cid = c.id.trim();
+        final cuid = c.userId.trim();
+        final isLinked = (d.clinicId.trim().isNotEmpty &&
+                (cid == d.clinicId.trim() || cuid == d.clinicId.trim())) ||
+            d.associatedClinics.any((a) =>
+                _isActiveAssociation(a) &&
+                ((cid.isNotEmpty && (a['clinicId'] ?? '').trim() == cid) ||
+                    (cuid.isNotEmpty && (a['clinicId'] ?? '').trim() == cuid)));
+        if (!isLinked) continue;
+        final cAddr = '${c.clinicAddress} ${c.location} ${c.city} ${c.district} ${c.state}'.toLowerCase();
+        if (cAddr.contains(trimmed) || tokens.every((t) => cAddr.contains(t.toLowerCase()))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Filters doctors by deterministic search intent.
+  /// For [DoctorSearchIntent.plainText] (e.g., `"sri"`, `"rag"`), enforces strict priority:
+  /// 1) doctor name ONLY -> 2) specialty/qualification/language -> 3) exact city/state or multi-word address.
+  /// Never matches a partial clinic name when searching for a doctor!
+  static List<DoctorModel> filterDoctorsBySearchIntent(
+    List<DoctorModel> doctors,
+    String rawQuery, {
+    required bool includePersonalPhone,
+    List<ClinicModel> knownClinics = const [],
+    Iterable<String> exactClinicNames = const [],
+  }) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return doctors;
+
+    final intent = classifySearchIntent(
+      trimmed,
+      exactClinicNames: exactClinicNames.isNotEmpty
+          ? exactClinicNames
+          : knownClinics.map((c) => c.clinicName),
+    );
+
+    if (intent == DoctorSearchIntent.phoneOrPincode ||
+        intent == DoctorSearchIntent.clinic) {
+      return doctors
+          .where((d) => matchesDoctorModel(
+                d,
+                trimmed,
+                includePersonalPhone: includePersonalPhone,
+                knownClinics: knownClinics,
+              ))
+          .toList();
+    }
+    if (intent == DoctorSearchIntent.doctorPrefix) {
+      return doctors.where((d) => matchesDoctorNameOnly(d, trimmed)).toList();
+    }
+
+    final nameMatches = doctors.where((d) => matchesDoctorNameOnly(d, trimmed)).toList();
+    if (nameMatches.isNotEmpty) return nameMatches;
+
+    final specMatches =
+        doctors.where((d) => matchesDoctorSpecialtyOrQualification(d, trimmed)).toList();
+    if (specMatches.isNotEmpty) return specMatches;
+
+    return doctors
+        .where((d) => matchesDoctorLocationOnly(d, trimmed, knownClinics: knownClinics))
+        .toList();
+  }
+
+  static String _stripDoctorTitlePrefix(String raw) =>
+      raw.trim().replaceFirst(_doctorTitlePrefix, '').trim();
+
+  static bool _isDoctorTitleToken(String token) =>
+      _doctorTitleToken.hasMatch(token.trim());
+
+  static bool _isActiveAssociation(Map<String, String> assoc) {
+    final status = (assoc['status'] ?? '').trim().toUpperCase();
+    return status != 'REMOVED' && status != 'INACTIVE';
+  }
 
   static ({String digits, String subscriber})? normalizePhoneQuery(
     String rawToken, {
@@ -91,6 +267,7 @@ class DoctorSearchHelper {
     _addPhoneVariants(candidates, d.phone, countryCode: d.clinicPhoneCountryCode);
 
     for (final assoc in d.associatedClinics) {
+      if (!_isActiveAssociation(assoc)) continue;
       _addPhoneVariants(candidates, assoc['phone'] ?? '', countryCode: d.clinicPhoneCountryCode);
     }
     if (knownClinics.isNotEmpty) {
@@ -141,13 +318,30 @@ class DoctorSearchHelper {
     return false;
   }
 
+  static bool _matchesDoctorName(String rawName, String rawFullName, String q) {
+    final lowerName = rawName.toLowerCase();
+    final lowerFull = rawFullName.toLowerCase();
+    final strippedName = _stripDoctorTitlePrefix(lowerName);
+    final strippedFull = _stripDoctorTitlePrefix(lowerFull);
+    final strippedQ = _stripDoctorTitlePrefix(q);
+
+    bool matches(String needle) =>
+        lowerName.contains(needle) ||
+        lowerFull.contains(needle) ||
+        (strippedName.isNotEmpty && strippedName.contains(needle)) ||
+        (strippedFull.isNotEmpty && strippedFull.contains(needle));
+
+    if (matches(q)) return true;
+    if (strippedQ.isNotEmpty && strippedQ != q && matches(strippedQ)) return true;
+    return false;
+  }
+
   static bool _matchesDoctorModelText(
     DoctorModel d,
     String q, {
     List<ClinicModel> knownClinics = const [],
   }) {
-    if (d.name.toLowerCase().contains(q) ||
-        d.displayFullName.toLowerCase().contains(q) ||
+    if (_matchesDoctorName(d.name, d.displayFullName, q) ||
         d.specialty.toLowerCase().contains(q) ||
         d.department.toLowerCase().contains(q) ||
         d.clinicName.toLowerCase().contains(q) ||
@@ -161,7 +355,8 @@ class DoctorSearchHelper {
       return true;
     }
 
-    for (final assoc in d.associatedClinics) {
+    final activeAssocs = d.associatedClinics.where(_isActiveAssociation).toList();
+    for (final assoc in activeAssocs) {
       if ((assoc['clinicName'] ?? '').toLowerCase().contains(q) ||
           (assoc['clinicAddress'] ?? '').toLowerCase().contains(q) ||
           (assoc['city'] ?? '').toLowerCase().contains(q) ||
@@ -174,11 +369,11 @@ class DoctorSearchHelper {
     if (knownClinics.isNotEmpty) {
       final cleanDocCid = d.clinicId.trim();
       final cleanDocCname = d.clinicName.trim().toLowerCase();
-      final assocIds = d.associatedClinics
+      final assocIds = activeAssocs
           .map((a) => (a['clinicId'] ?? '').trim())
           .where((id) => id.isNotEmpty)
           .toSet();
-      final assocNames = d.associatedClinics
+      final assocNames = activeAssocs
           .map((a) => (a['clinicName'] ?? '').trim().toLowerCase())
           .where((n) => n.isNotEmpty)
           .toSet();
@@ -233,7 +428,10 @@ class DoctorSearchHelper {
     final tokens = tokenizeQuery(trimmed);
     if (tokens.length <= 1) return false;
 
-    return tokens.every((tok) {
+    final nonTitleTokens = tokens.where((tok) => !_isDoctorTitleToken(tok)).toList();
+    final effectiveTokens = nonTitleTokens.isNotEmpty ? nonTitleTokens : tokens;
+
+    return effectiveTokens.every((tok) {
       if (_matchesDoctorModelText(d, tok.toLowerCase(), knownClinics: knownClinics)) return true;
       if (!_hasLetters.hasMatch(tok) && _hasDigits.hasMatch(tok)) {
         return _matchesPhoneCandidates(phoneCandidates, tok, minPhoneDigits: minPhoneDigits);
@@ -294,11 +492,7 @@ class DoctorSearchHelper {
     });
   }
 
-  static bool _matchesClinicModelText(
-    ClinicModel c,
-    String q, {
-    List<DoctorModel> associatedDoctors = const [],
-  }) {
+  static bool _matchesClinicOwnText(ClinicModel c, String q) {
     return c.clinicName.toLowerCase().contains(q) ||
         c.clinicAddress.toLowerCase().contains(q) ||
         c.location.toLowerCase().contains(q) ||
@@ -306,14 +500,23 @@ class DoctorSearchHelper {
         c.district.toLowerCase().contains(q) ||
         c.state.toLowerCase().contains(q) ||
         c.pincode.toLowerCase().contains(q) ||
-        c.services.any((s) => s.toLowerCase().contains(q)) ||
-        associatedDoctors.any(
-          (d) =>
-              d.name.toLowerCase().contains(q) ||
-              d.specialty.toLowerCase().contains(q) ||
-              d.pincode.toLowerCase().contains(q) ||
-              d.city.toLowerCase().contains(q),
-        );
+        c.services.any((s) => s.toLowerCase().contains(q));
+  }
+
+  static bool _matchesAssociatedDoctorText(DoctorModel d, String q) {
+    return _matchesDoctorName(d.name, d.displayFullName, q) ||
+        d.specialty.toLowerCase().contains(q) ||
+        d.pincode.toLowerCase().contains(q) ||
+        d.city.toLowerCase().contains(q);
+  }
+
+  static bool _matchesClinicModelText(
+    ClinicModel c,
+    String q, {
+    List<DoctorModel> associatedDoctors = const [],
+  }) {
+    return _matchesClinicOwnText(c, q) ||
+        associatedDoctors.any((d) => _matchesAssociatedDoctorText(d, q));
   }
 
   /// Matches a [ClinicModel] against text (clinic name, address, pincode, services, associated doctors)
@@ -342,15 +545,24 @@ class DoctorSearchHelper {
     final tokens = tokenizeQuery(trimmed);
     if (tokens.length <= 1) return false;
 
-    return tokens.every((tok) {
-      if (_matchesClinicModelText(c, tok.toLowerCase(), associatedDoctors: associatedDoctors)) {
-        return true;
+    final unmatchedTokens = tokens.where((tok) {
+      if (_matchesClinicOwnText(c, tok.toLowerCase())) return false;
+      if (!_hasLetters.hasMatch(tok) &&
+          _hasDigits.hasMatch(tok) &&
+          _matchesPhoneCandidates(phoneCandidates, tok, minPhoneDigits: minPhoneDigits)) {
+        return false;
       }
-      if (!_hasLetters.hasMatch(tok) && _hasDigits.hasMatch(tok)) {
-        return _matchesPhoneCandidates(phoneCandidates, tok, minPhoneDigits: minPhoneDigits);
-      }
-      return false;
-    });
+      return true;
+    }).toList();
+
+    if (unmatchedTokens.isEmpty) return true;
+
+    final nonTitleDocTokens = unmatchedTokens.where((tok) => !_isDoctorTitleToken(tok)).toList();
+    final effectiveDocTokens = nonTitleDocTokens.isNotEmpty ? nonTitleDocTokens : unmatchedTokens;
+
+    return associatedDoctors.any(
+      (d) => effectiveDocTokens.every((tok) => _matchesAssociatedDoctorText(d, tok.toLowerCase())),
+    );
   }
 
   /// Universal patient record matcher supporting name, normalized phone (`+91`, `0`, spaces, hyphens),

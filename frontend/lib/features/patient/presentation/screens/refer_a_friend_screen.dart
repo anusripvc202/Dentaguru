@@ -9,6 +9,7 @@ import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/session_service.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/utils/appointment_whatsapp_helper.dart';
 import '../../../../core/utils/doctor_search_helper.dart';
 import '../../../../core/utils/selection_toggle_helper.dart';
 import '../../../../core/utils/record_file_helper.dart';
@@ -1162,9 +1163,38 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
             createdRef = PatientReferral.fromJson(Map<String, dynamic>.from(res['referral'] as Map));
           } catch (_) {}
         }
+        // Resolve the REFERRED patient's mobile strictly (never use referrer's phone).
+        final referredPatientPhone = (createdRef?.referredPatientMobile.trim().isNotEmpty == true)
+            ? createdRef!.referredPatientMobile.trim()
+            : friendMobile.trim();
+        final resolvedReferrerName = (createdRef != null &&
+                createdRef.displayReferrerName.trim().isNotEmpty &&
+                createdRef.displayReferrerName.trim().toLowerCase() != 'not available')
+            ? createdRef.displayReferrerName.trim()
+            : (_patientService.currentPatient.name.trim().isNotEmpty
+                ? _patientService.currentPatient.name.trim()
+                : 'A GS Health member');
+        final receiverLabel =
+            selectedDoc?.name ?? selectedClinic?.clinicName ?? '$resolvedSpecialty specialist';
+        final waMessage = AppointmentWhatsAppHelper.buildReferralWhatsAppMessage(
+          patientName: friendName,
+          referrerName: resolvedReferrerName,
+          doctorName: receiverLabel,
+          clinicName: (resolvedClinicName ?? '').trim(),
+          clinicLocation: resolvedLocation.trim(),
+          specialty: resolvedSpecialty.trim(),
+          preferredDate: preferredDateStr ?? '',
+          preferredTime: preferredTimeStr ?? '',
+          consultationMode: preferredModeStr ?? '',
+          referralId: createdRef?.displayReferralId ?? '',
+          statusLabel: 'Pending Doctor Acceptance',
+        );
+
         _showSuccessDialog(
           friendName,
-          selectedDoc?.name ?? selectedClinic?.clinicName ?? '$resolvedSpecialty specialist',
+          receiverLabel,
+          patientMobile: referredPatientPhone,
+          whatsappMessage: waMessage,
           referral: createdRef,
           preferredDate: preferredDateStr,
           preferredTime: preferredTimeStr,
@@ -1377,151 +1407,264 @@ class _ReferAFriendScreenState extends State<ReferAFriendScreen> {
   void _showSuccessDialog(
     String friendName,
     String doctorName, {
+    required String patientMobile,
+    required String whatsappMessage,
     PatientReferral? referral,
     String? preferredDate,
     String? preferredTime,
     String? consultationMode,
   }) {
     final refId = referral?.displayReferralId ?? '';
-    final waStatusLabel = referral?.displayWhatsAppStatusLabel ?? '';
+    final hasValidPatientPhone =
+        AppointmentWhatsAppHelper.formatWhatsAppDigits(patientMobile).isNotEmpty;
+    final bool providerDelivered = referral?.whatsappDeliveryConfirmed == true ||
+        referral?.whatsappStatus.trim().toLowerCase() == 'delivered';
+    bool isOpeningWhatsApp = false;
+    bool hasOpenedWhatsApp = false;
+    bool autoOpenAttempted = false;
+    String? waFeedback;
+    bool waIsError = false;
+
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => Dialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 60,
-                height: 60,
-                decoration: BoxDecoration(
-                  color: AppTheme.gsNavy.withValues(alpha: 0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: const Center(
-                  child: Icon(
-                    Icons.check_circle_rounded,
-                    color: AppTheme.gsNavy,
-                    size: 36,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                PatientLocaleService().t('referral_sent_title'),
-                style: const TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.bold,
-                  color: AppTheme.textDark,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              if (refId.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: AppTheme.gsNavy.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    'Referral ID: $refId',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.gsNavy,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) {
+          Future<void> openReferralWhatsApp() async {
+            if (isOpeningWhatsApp) return;
+            if (!hasValidPatientPhone) {
+              setDialogState(() {
+                waIsError = true;
+                waFeedback =
+                    'Cannot open WhatsApp: referred patient mobile number is missing or invalid.';
+              });
+              return;
+            }
+            setDialogState(() {
+              isOpeningWhatsApp = true;
+              waIsError = false;
+              waFeedback = null;
+            });
+            final launched = await AppointmentWhatsAppHelper.launchDirectWhatsApp(
+              patientPhone: patientMobile,
+              message: whatsappMessage,
+            );
+            if (!dialogCtx.mounted) return;
+            setDialogState(() {
+              isOpeningWhatsApp = false;
+              if (launched) {
+                hasOpenedWhatsApp = true;
+                waIsError = false;
+                waFeedback =
+                    'WhatsApp opened — please tap Send inside WhatsApp to deliver the referral.';
+              } else {
+                waIsError = true;
+                waFeedback =
+                    'Could not open WhatsApp. Ensure WhatsApp is installed and tap below to retry.';
+              }
+            });
+          }
+
+          if (!autoOpenAttempted) {
+            autoOpenAttempted = true;
+            if (hasValidPatientPhone) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (dialogCtx.mounted) {
+                  openReferralWhatsApp();
+                }
+              });
+            } else {
+              waIsError = true;
+              waFeedback =
+                  'Referred patient mobile number is missing or invalid for WhatsApp.';
+            }
+          }
+
+          return Dialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 60,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      color: AppTheme.gsNavy.withValues(alpha: 0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Center(
+                      child: Icon(
+                        Icons.check_circle_rounded,
+                        color: AppTheme.gsNavy,
+                        size: 36,
+                      ),
                     ),
                   ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              Text(
-                'You have referred $friendName to $doctorName. The receiving doctor/clinic will review and confirm the appointment.',
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: AppTheme.textMedium,
-                  height: 1.4,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              if ((preferredDate ?? '').isNotEmpty && (preferredTime ?? '').isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
-                  ),
-                  child: Text(
-                    'Preferred Slot: $preferredDate at $preferredTime${(consultationMode ?? '').isNotEmpty ? ' ($consultationMode)' : ''}\nStatus: Pending Doctor Acceptance',
+                  const SizedBox(height: 16),
+                  Text(
+                    PatientLocaleService().t('referral_sent_title'),
+                    style: const TextStyle(
+                      fontSize: 19,
+                      fontWeight: FontWeight.bold,
+                      color: AppTheme.textDark,
+                    ),
                     textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textDark),
                   ),
-                ),
-              ],
-              if (waStatusLabel.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  'WhatsApp Status: $waStatusLabel',
-                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569), fontWeight: FontWeight.w600),
-                  textAlign: TextAlign.center,
-                ),
-              ],
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () {
-                        Navigator.of(ctx).pop(); // Close dialog
-                        Navigator.of(context).pop(); // Back to dashboard
-                        ReferredPatientsSheet.show(context);
-                      },
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppTheme.gsNavy,
-                        side: const BorderSide(color: AppTheme.gsNavy, width: 1.5),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  if (refId.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: AppTheme.gsNavy.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        PatientLocaleService().t('my_referrals'),
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                        overflow: TextOverflow.ellipsis,
+                        'Referral ID: $refId',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.gsNavy,
+                        ),
                       ),
                     ),
+                  ],
+                  const SizedBox(height: 10),
+                  Text(
+                    'You have referred $friendName to $doctorName. The receiving doctor/clinic will review and confirm the appointment.',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppTheme.textMedium,
+                      height: 1.4,
+                    ),
+                    textAlign: TextAlign.center,
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        Navigator.of(context).pop();
-                      },
+                  if ((preferredDate ?? '').isNotEmpty && (preferredTime ?? '').isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Text(
+                        'Preferred Slot: $preferredDate at $preferredTime${(consultationMode ?? '').isNotEmpty ? ' ($consultationMode)' : ''}\nStatus: Pending Doctor Acceptance',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textDark),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      key: const Key('referral_success_whatsapp_btn'),
+                      onPressed: (!hasValidPatientPhone || isOpeningWhatsApp)
+                          ? null
+                          : openReferralWhatsApp,
+                      icon: isOpeningWhatsApp
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.chat_rounded, size: 18, color: Colors.white),
+                      label: Text(
+                        hasOpenedWhatsApp
+                            ? 'Open WhatsApp Again'
+                            : 'Send Referral via WhatsApp',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.gsNavy,
+                        backgroundColor: const Color(0xFF128C7E),
+                        disabledBackgroundColor: const Color(0xFFCBD5E1),
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        disabledForegroundColor: const Color(0xFF64748B),
+                        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         elevation: 0,
                       ),
-                      child: Text(
-                        PatientLocaleService().t('done'),
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                        overflow: TextOverflow.ellipsis,
-                      ),
                     ),
+                  ),
+                  if (providerDelivered) ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      'WhatsApp Status: Delivered',
+                      style: TextStyle(fontSize: 11.5, color: Color(0xFF047857), fontWeight: FontWeight.w600),
+                      textAlign: TextAlign.center,
+                    ),
+                  ] else if (waFeedback != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      waFeedback!,
+                      key: const Key('referral_success_whatsapp_feedback'),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: waIsError ? const Color(0xFFB91C1C) : const Color(0xFF0F766E),
+                        fontWeight: FontWeight.w600,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop(); // Close dialog
+                            Navigator.of(context).pop(); // Back to dashboard
+                            ReferredPatientsSheet.show(context);
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.gsNavy,
+                            side: const BorderSide(color: AppTheme.gsNavy, width: 1.5),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          child: Text(
+                            PatientLocaleService().t('my_referrals'),
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            Navigator.of(context).pop();
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.gsNavy,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            elevation: 0,
+                          ),
+                          child: Text(
+                            PatientLocaleService().t('done'),
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }

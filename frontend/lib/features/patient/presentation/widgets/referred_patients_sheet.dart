@@ -15,6 +15,9 @@ class ReferredPatientsSheet extends StatefulWidget {
   final String initialDoctorTab;
   final VoidCallback? onReferPatient;
 
+  /// Optional test hook to capture tel: dialer launches in widget tests.
+  static Future<bool> Function(String phone, String label)? debugPhoneCallOverride;
+
   const ReferredPatientsSheet({
     super.key,
     this.initialDoctorTab = 'received',
@@ -49,6 +52,53 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
   String _searchQuery = '';
   String _statusFilter = 'All'; // 'All', 'Pending', 'Accepted', 'Contacted', 'Completed', 'Rejected'
   late String _doctorTab; // 'received' | 'sent'
+
+  Future<void> _callReferredPatient(PatientReferral ref) async {
+    final rawPhone = ref.referredPatientMobile.trim();
+    if (!ref.hasCallablePatientPhone) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Patient phone number is not available.'),
+          backgroundColor: Color(0xFF475569),
+        ),
+      );
+      return;
+    }
+    final cleaned = rawPhone.replaceAll(RegExp(r'[^0-9+]'), '').trim();
+    if (cleaned.replaceAll(RegExp(r'\D'), '').length < 7) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Patient phone number is not available.'),
+          backgroundColor: Color(0xFF475569),
+        ),
+      );
+      return;
+    }
+    final override = ReferredPatientsSheet.debugPhoneCallOverride;
+    if (override != null) {
+      await override(cleaned, ref.referredPatientName);
+      return;
+    }
+    final launched = await launchUrl(Uri(scheme: 'tel', path: cleaned));
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to place call to $cleaned.'),
+          backgroundColor: const Color(0xFF475569),
+        ),
+      );
+    }
+  }
+
+  String _formatPatientPhoneDisplay(PatientReferral ref) {
+    if (!ref.hasCallablePatientPhone) {
+      return 'Patient phone not available';
+    }
+    final raw = ref.referredPatientMobile.trim();
+    return raw.startsWith('+') ? raw : '+91 $raw';
+  }
 
   bool get _isDoctorSession {
     final role = (SessionService().currentSession?.role ?? '').trim().toLowerCase();
@@ -1012,22 +1062,93 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          Text(
-                            [
-                              '+91 ${ref.referredPatientMobile}',
-                              if (ref.referredPatientEmail.isNotEmpty) ref.referredPatientEmail,
-                              if (ref.referredPatientAge.isNotEmpty && ref.referredPatientAge.toLowerCase() != 'not specified')
-                                '${ref.referredPatientAge} Yrs',
-                              if (ref.referredPatientGender.isNotEmpty && ref.referredPatientGender.toLowerCase() != 'not specified')
-                                ref.referredPatientGender,
-                            ].join(' • '),
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: isDark ? Colors.white60 : Colors.black54,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  _formatPatientPhoneDisplay(ref),
+                                  key: Key('referred_sheet_patient_phone_${ref.id}'),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: ref.hasCallablePatientPhone ? FontWeight.w600 : FontWeight.w500,
+                                    color: ref.hasCallablePatientPhone
+                                        ? (isDark ? Colors.white70 : const Color(0xFF334155))
+                                        : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Tooltip(
+                                message: ref.hasCallablePatientPhone
+                                    ? 'Call ${ref.referredPatientName}'
+                                    : 'Patient phone number is not available',
+                                child: InkWell(
+                                  key: Key('referred_sheet_call_patient_${ref.id}'),
+                                  onTap: ref.hasCallablePatientPhone
+                                      ? () => _callReferredPatient(ref)
+                                      : null,
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                                    decoration: BoxDecoration(
+                                      color: ref.hasCallablePatientPhone
+                                          ? const Color(0xFFFE3434).withValues(alpha: 0.1)
+                                          : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.call_rounded,
+                                          size: 11.5,
+                                          color: ref.hasCallablePatientPhone
+                                              ? const Color(0xFFFE3434)
+                                              : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          _tr('call', 'Call'),
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: ref.hasCallablePatientPhone
+                                                ? const Color(0xFFFE3434)
+                                                : (isDark ? Colors.white38 : const Color(0xFF94A3B8)),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
+                          if (ref.referredPatientEmail.isNotEmpty ||
+                              (ref.referredPatientAge.isNotEmpty &&
+                                  ref.referredPatientAge.toLowerCase() != 'not specified') ||
+                              (ref.referredPatientGender.isNotEmpty &&
+                                  ref.referredPatientGender.toLowerCase() != 'not specified'))
+                            Text(
+                              [
+                                if (ref.referredPatientEmail.isNotEmpty) ref.referredPatientEmail,
+                                if (ref.referredPatientAge.isNotEmpty &&
+                                    ref.referredPatientAge.toLowerCase() != 'not specified')
+                                  '${ref.referredPatientAge} Yrs',
+                                if (ref.referredPatientGender.isNotEmpty &&
+                                    ref.referredPatientGender.toLowerCase() != 'not specified')
+                                  ref.referredPatientGender,
+                              ].join(' • '),
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: isDark ? Colors.white60 : Colors.black54,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           if (ref.referredPatientLocation.isNotEmpty ||
                               ref.referredPatientCity.isNotEmpty ||
                               ref.referredPatientPincode.isNotEmpty) ...[
@@ -1186,38 +1307,6 @@ class _ReferredPatientsSheetState extends State<ReferredPatientsSheet> {
                         ),
                       ),
                     ),
-                    if (ref.hasCallableReferrerPhone)
-                      InkWell(
-                        key: Key('referred_sheet_call_referrer_${ref.id}'),
-                        onTap: () async {
-                          final digits = ref.referrerPatientPhone.replaceAll(RegExp(r'[^0-9+]'), '').trim();
-                          if (digits.isNotEmpty) {
-                            await launchUrl(Uri(scheme: 'tel', path: digits));
-                          }
-                        },
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFE3434).withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.call_rounded, size: 12, color: Color(0xFFFE3434)),
-                              const SizedBox(width: 3),
-                              Text(_tr('call', 'Call'),
-                                style: const TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFFFE3434),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
                   ],
                 ),
               ],

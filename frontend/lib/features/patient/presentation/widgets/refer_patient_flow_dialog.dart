@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../../core/l10n/patient_locale_service.dart';
 import '../../../../core/models/medical_specialty_model.dart';
 import '../../../../core/models/referral_model.dart';
 import '../../../../core/services/patient_problem_service.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/utils/appointment_whatsapp_helper.dart';
 import '../../../../core/utils/selection_toggle_helper.dart';
 import '../screens/refer_a_friend_screen.dart';
 
@@ -2495,25 +2495,27 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
           ),
           const SizedBox(height: 14),
 
-          // WhatsApp Notification Status Banner
+          // WhatsApp Action Status Banner (truthful — never claims "sent" before user sends inside WhatsApp)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
-              color: const Color(0xFFFE3434).withValues(alpha: 0.12),
+              color: const Color(0xFF128C7E).withValues(alpha: 0.10),
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFFE3434).withValues(alpha: 0.3)),
+              border: Border.all(color: const Color(0xFF128C7E).withValues(alpha: 0.30)),
             ),
             child: Row(
               children: [
-                const Icon(Icons.chat_bubble_outline_rounded, color: Color(0xFFFE3434), size: 18),
+                const Icon(Icons.chat_bubble_outline_rounded, color: Color(0xFF128C7E), size: 18),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'WhatsApp notification sent to the referred patient (+91 $patientMobile).',
+                    AppointmentWhatsAppHelper.formatWhatsAppDigits(patientMobile).isNotEmpty
+                        ? 'Tap below to open WhatsApp and send the referral details to $patientName (+91 $patientMobile).'
+                        : 'Referred patient mobile number is missing or invalid for WhatsApp.',
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: Color(0xFFFE3434),
+                      color: Color(0xFF0F766E),
                     ),
                   ),
                 ),
@@ -2528,16 +2530,20 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
             width: double.infinity,
             height: 46,
             child: ElevatedButton.icon(
+              key: const Key('refer_dialog_send_whatsapp_btn'),
               icon: const Icon(Icons.chat_rounded, size: 18, color: Colors.white),
-              label: Text(
-                'Open WhatsApp with $patientName',
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
+              label: const Text(
+                'Send Referral via WhatsApp',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFE3434),
+                backgroundColor: const Color(0xFF128C7E),
+                disabledBackgroundColor: const Color(0xFFCBD5E1),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              onPressed: () async {
+              onPressed: AppointmentWhatsAppHelper.formatWhatsAppDigits(patientMobile).isEmpty
+                  ? null
+                  : () async {
                 final ref = _createdReferral;
                 final doc = _selectedDoctor;
 
@@ -2630,19 +2636,18 @@ class _ReferPatientFlowDialogState extends State<ReferPatientFlowDialog> {
                 buffer.writeln();
                 buffer.writeln('You can reach out directly to the clinic or doctor to schedule your appointment. Wishing you the best of health!');
 
-                String rawPhone = patientMobile.replaceAll(RegExp(r'[^0-9]'), '');
-                if (rawPhone.startsWith('0') && rawPhone.length == 11) {
-                  rawPhone = '91${rawPhone.substring(1)}';
-                } else if (rawPhone.length == 10) {
-                  rawPhone = '91$rawPhone';
+                final launched = await AppointmentWhatsAppHelper.launchDirectWhatsApp(
+                  patientPhone: patientMobile,
+                  message: buffer.toString(),
+                );
+                if (!launched && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Could not open WhatsApp. Ensure WhatsApp is installed and try again.'),
+                      backgroundColor: Color(0xFFB91C1C),
+                    ),
+                  );
                 }
-
-                final waUrl = Uri.parse(rawPhone.isNotEmpty
-                    ? 'https://wa.me/$rawPhone?text=${Uri.encodeComponent(buffer.toString())}'
-                    : 'https://wa.me/?text=${Uri.encodeComponent(buffer.toString())}');
-                try {
-                  await launchUrl(waUrl, mode: LaunchMode.externalApplication);
-                } catch (_) {}
               },
             ),
           ),

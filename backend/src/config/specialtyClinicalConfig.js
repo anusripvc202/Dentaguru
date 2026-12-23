@@ -597,8 +597,284 @@ function analyzeSymptomsForSpecialty({
     };
 }
 
+// Deterministic symptom/problem -> specialty routing keywords (NOT a medical diagnosis).
+const PROBLEM_SPECIALTY_KEYWORDS = [
+    {
+        code: 'DERM',
+        name: 'Dermatology',
+        keywords: [
+            'skin', 'rash', 'rashes', 'itching', 'itchy', 'allergy', 'allergic rash',
+            'eczema', 'acne', 'pimple', 'pimples', 'hives', 'psoriasis', 'fungal',
+            'ringworm', 'hair loss', 'hair fall', 'dandruff', 'scalp', 'pigmentation',
+            'blister', 'dermatitis', 'skin infection', 'red spots', 'dry skin', 'urticaria'
+        ]
+    },
+    {
+        code: 'CARDIO',
+        name: 'Cardiology',
+        keywords: [
+            'heart', 'cardiac', 'chest pain', 'chest tightness', 'chest pressure',
+            'chest discomfort', 'palpitations', 'irregular heartbeat', 'fast heartbeat',
+            'heartbeat', 'high bp', 'high blood pressure', 'blood pressure', 'hypertension',
+            'shortness of breath', 'angina', 'arrhythmia', 'cholesterol', 'ecg', 'echo'
+        ]
+    },
+    {
+        code: 'DENTAL',
+        name: 'Dentistry',
+        keywords: [
+            'tooth', 'teeth', 'toothache', 'tooth pain', 'gum', 'gums', 'bleeding gums',
+            'swollen gums', 'cavity', 'cavities', 'root canal', 'wisdom tooth', 'molar',
+            'jaw pain', 'jaw', 'braces', 'aligners', 'implant', 'dental', 'dentist',
+            'crown', 'sensitivity', 'bad breath', 'mouth ulcer', 'broken tooth'
+        ]
+    },
+    {
+        code: 'NEURO',
+        name: 'Neurology',
+        keywords: [
+            'migraine', 'headache', 'seizure', 'seizures', 'epilepsy', 'stroke',
+            'numbness', 'tingling', 'nerve pain', 'vertigo', 'dizziness', 'tremor',
+            'memory loss', 'face drooping', 'slurred speech', 'neuropathy', 'brain'
+        ]
+    },
+    {
+        code: 'ORTHO',
+        name: 'Orthopedics',
+        keywords: [
+            'bone', 'fracture', 'joint pain', 'knee pain', 'back pain', 'neck pain',
+            'shoulder pain', 'sprain', 'ligament', 'arthritis', 'spine', 'hip pain',
+            'ankle', 'orthopedic', 'muscle tear', 'slip disc', 'sciatica'
+        ]
+    },
+    {
+        code: 'GYNEC',
+        name: 'Gynecology',
+        keywords: [
+            'period', 'periods', 'menstrual', 'pcos', 'pcod', 'pregnancy', 'pregnant',
+            'prenatal', 'gynec', 'vaginal', 'pelvic pain', 'fertility', 'menopause',
+            'irregular period', 'missed period'
+        ]
+    },
+    {
+        code: 'PEDIA',
+        name: 'Pediatrics',
+        keywords: [
+            'child', 'baby', 'infant', 'newborn', 'toddler', 'kid', 'pediatric',
+            'vaccination', 'immunization', 'child fever', 'growth delay'
+        ]
+    },
+    {
+        code: 'ENT',
+        name: 'ENT',
+        keywords: [
+            'ear pain', 'ear infection', 'hearing loss', 'tinnitus', 'sinus', 'sinusitis',
+            'tonsils', 'tonsil', 'sore throat', 'throat pain', 'nasal', 'blocked nose',
+            'nosebleed', 'hoarse voice', 'snoring', 'ear discharge'
+        ]
+    },
+    {
+        code: 'OPHTHAL',
+        name: 'Ophthalmology',
+        keywords: [
+            'eye', 'eyes', 'eye pain', 'red eye', 'blurred vision', 'blurry vision',
+            'vision loss', 'cataract', 'glaucoma', 'conjunctivitis', 'pink eye',
+            'dry eyes', 'spectacles', 'itchy eyes'
+        ]
+    },
+    {
+        code: 'GASTRO',
+        name: 'Gastroenterology',
+        keywords: [
+            'stomach pain', 'stomach', 'acidity', 'acid reflux', 'gerd', 'gastritis',
+            'bloating', 'constipation', 'diarrhea', 'loose motion', 'vomiting',
+            'nausea', 'ulcer', 'liver', 'jaundice', 'indigestion', 'abdomen', 'abdominal'
+        ]
+    },
+    {
+        code: 'PULMO',
+        name: 'Pulmonology',
+        keywords: [
+            'asthma', 'wheezing', 'chronic cough', 'lung', 'lungs', 'pneumonia',
+            'bronchitis', 'tb', 'tuberculosis', 'sleep apnea', 'breathing difficulty'
+        ]
+    },
+    {
+        code: 'ENDO',
+        name: 'Endocrinology',
+        keywords: [
+            'diabetes', 'blood sugar', 'thyroid', 'hypothyroid', 'hyperthyroid',
+            'hormone', 'hormonal', 'insulin', 'obesity', 'weight gain'
+        ]
+    },
+    {
+        code: 'URO',
+        name: 'Urology',
+        keywords: [
+            'kidney stone', 'urine', 'urinary', 'uti', 'burning urination',
+            'prostate', 'bladder', 'blood in urine', 'frequent urination'
+        ]
+    },
+    {
+        code: 'PSYCH',
+        name: 'Psychiatry',
+        keywords: [
+            'anxiety', 'depression', 'panic attack', 'stress', 'insomnia',
+            'sleep disorder', 'mood swing', 'mental health', 'bipolar', 'ptsd'
+        ]
+    },
+    {
+        code: 'GEN_MED',
+        name: 'General Medicine',
+        keywords: [
+            'fever', 'cold', 'cough', 'flu', 'viral', 'weakness', 'fatigue',
+            'tiredness', 'body pain', 'body ache', 'malaise', 'chills', 'dehydration',
+            'general checkup', 'general health', 'checkup', 'infection', 'head cold'
+        ]
+    }
+];
+
+function classifyProblemToSpecialty(problemText, explicitSpecialty = '') {
+    const cleanText = String(problemText || '').trim();
+    const lowerText = cleanText.toLowerCase();
+    const cleanExplicit = String(explicitSpecialty || '').trim();
+    const hasExplicit = cleanExplicit &&
+        cleanExplicit.toLowerCase() !== 'all' &&
+        cleanExplicit.toLowerCase() !== 'all specialties';
+
+    const matchedEmergency = UNIVERSAL_EMERGENCY_KEYWORDS.find((kw) => lowerText.includes(kw)) ||
+        SPECIALTY_CONFIGS.flatMap((c) => c.emergencyKeywords || []).find((kw) => lowerText.includes(kw));
+
+    const disclaimer = 'Informational routing guidance only — this is NOT a medical diagnosis.';
+
+    if (hasExplicit) {
+        const cfg = getSpecialtyClinicalConfig(cleanExplicit);
+        return {
+            specialty: cfg.name,
+            specialtyCode: cfg.code,
+            confidence: 'explicit',
+            isEmergency: Boolean(matchedEmergency),
+            emergencyWarning: matchedEmergency
+                ? 'EMERGENCY: Your description may include urgent warning signs. Call emergency services or go to the nearest emergency room immediately instead of waiting for online matching.'
+                : null,
+            fallbackToGeneralMedicine: false,
+            disclaimer
+        };
+    }
+
+    if (!lowerText) {
+        return {
+            specialty: 'General Medicine',
+            specialtyCode: 'GEN_MED',
+            confidence: 'uncertain',
+            isEmergency: false,
+            emergencyWarning: null,
+            fallbackToGeneralMedicine: true,
+            disclaimer
+        };
+    }
+
+    const scores = [];
+    for (const entry of PROBLEM_SPECIALTY_KEYWORDS) {
+        let score = 0;
+        for (const kw of entry.keywords) {
+            const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const re = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
+            if (re.test(lowerText)) {
+                score += kw.includes(' ') ? 3 : 2;
+            }
+        }
+        if (score > 0) {
+            scores.push({ code: entry.code, name: entry.name, score });
+        }
+    }
+
+    if (scores.length === 0) {
+        return {
+            specialty: 'General Medicine',
+            specialtyCode: 'GEN_MED',
+            confidence: 'uncertain',
+            isEmergency: Boolean(matchedEmergency),
+            emergencyWarning: matchedEmergency
+                ? 'EMERGENCY: Your description may include urgent warning signs. Call emergency services or go to the nearest emergency room immediately instead of waiting for online matching.'
+                : null,
+            fallbackToGeneralMedicine: true,
+            disclaimer
+        };
+    }
+
+    scores.sort((a, b) => b.score - a.score);
+    const best = scores[0];
+    const nonGeneralScores = scores.filter((s) => s.code !== 'GEN_MED');
+
+    // If two unrelated specific specialties are tied with the exact same top score, route safely to General Medicine
+    if (
+        nonGeneralScores.length >= 2 &&
+        nonGeneralScores[0].score === nonGeneralScores[1].score &&
+        nonGeneralScores[0].score === best.score
+    ) {
+        return {
+            specialty: 'General Medicine',
+            specialtyCode: 'GEN_MED',
+            confidence: 'uncertain',
+            isEmergency: Boolean(matchedEmergency),
+            emergencyWarning: matchedEmergency
+                ? 'EMERGENCY: Your description may include urgent warning signs. Call emergency services or go to the nearest emergency room immediately instead of waiting for online matching.'
+                : null,
+            fallbackToGeneralMedicine: true,
+            disclaimer
+        };
+    }
+
+    const chosen = best.code === 'GEN_MED' ? best : (nonGeneralScores[0] || best);
+    const cfg = getSpecialtyClinicalConfig(chosen.name);
+    return {
+        specialty: cfg.name,
+        specialtyCode: cfg.code,
+        confidence: chosen.code === 'GEN_MED' ? 'general' : 'matched',
+        isEmergency: Boolean(matchedEmergency),
+        emergencyWarning: matchedEmergency
+            ? 'EMERGENCY: Your description may include urgent warning signs. Call emergency services or go to the nearest emergency room immediately instead of waiting for online matching.'
+            : null,
+        fallbackToGeneralMedicine: false,
+        disclaimer
+    };
+}
+
+function doctorMatchesSpecialtyConfig(doctorSpecialty, targetSpecialty) {
+    const docCfg = getSpecialtyClinicalConfig(doctorSpecialty);
+    const targetCfg = getSpecialtyClinicalConfig(targetSpecialty);
+    if (!docCfg || !targetCfg) return false;
+    return docCfg.code === targetCfg.code ||
+        docCfg.name.toLowerCase() === targetCfg.name.toLowerCase();
+}
+
+function isDoctorVerifiedForProblemMatch(doctor) {
+    if (!doctor) return false;
+    const { isRecordDeleted } = require('../utils/accountStatusHelper');
+    if (isRecordDeleted(doctor) || (doctor.users && isRecordDeleted(doctor.users))) {
+        return false;
+    }
+    const acc = String(doctor.account_status || doctor.accountStatus || doctor.users?.status || 'ACTIVE').trim().toUpperCase();
+    if (acc === 'SUSPENDED' || acc === 'INACTIVE' || acc === 'DISABLED' || acc === 'DELETED') {
+        return false;
+    }
+    const ver = String(doctor.verification_status || doctor.verificationStatus || '').trim().toUpperCase();
+    if (ver === 'PENDING_VERIFICATION' || ver === 'PENDING' || ver === 'REJECTED' || ver === 'SUSPENDED') {
+        return false;
+    }
+    if (doctor.online_consultation_enabled === false || doctor.onlineConsultationEnabled === false) {
+        return false;
+    }
+    return true;
+}
+
 module.exports = {
     SPECIALTY_CONFIGS,
+    PROBLEM_SPECIALTY_KEYWORDS,
     getSpecialtyClinicalConfig,
+    classifyProblemToSpecialty,
+    doctorMatchesSpecialtyConfig,
+    isDoctorVerifiedForProblemMatch,
     analyzeSymptomsForSpecialty
 };

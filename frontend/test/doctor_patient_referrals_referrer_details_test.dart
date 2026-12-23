@@ -271,19 +271,32 @@ void main() {
     );
 
     testWidgets(
-      '3. ReferredPatientsSheet also displays Referred By, Source Type, Referrer Phone, and Call action',
+      '3. ReferredPatientsSheet displays Referred By & Referrer Phone as info only, and Call button dials ONLY referred patient',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1080, 2200);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
 
+        final called = <String>[];
+        ReferredPatientsSheet.debugPhoneCallOverride = (phone, label) async {
+          called.add('$label:$phone');
+          return true;
+        };
+        addTearDown(() => ReferredPatientsSheet.debugPhoneCallOverride = null);
+
         final service = PatientProblemService();
         service.setDoctorsForTesting([receivingDoctor]);
         service.currentDoctor = receivingDoctor;
 
+        final missingPhonePayload = Map<String, dynamic>.from(sampleApiPayloads[2])
+          ..['id'] = 'ref-pat-missing-phone'
+          ..['referredPatientName'] = 'No Phone Patient'
+          ..['referredPatientMobile'] = ''
+          ..['referred_patient_mobile'] = '';
+
         ApiService.debugFetchDoctorReferralsOverride = ({String? doctorId}) async {
-          return [sampleApiPayloads[0], sampleApiPayloads[1]];
+          return [sampleApiPayloads[0], sampleApiPayloads[1], sampleApiPayloads[2], missingPhonePayload];
         };
         await service.syncDoctorReferralsFromApi(doctorId: receivingDoctor.id);
 
@@ -296,15 +309,37 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 500));
 
+        // 1. Doctor referral: Referrer info visible, referrer Call removed, patient Call dials patient (NOT doctor referrer)
         expect(find.byKey(const Key('referred_sheet_referrer_section_ref-doc-1')), findsOneWidget);
         expect(find.text('Referred By: Dr. Alpha One'), findsOneWidget);
         expect(find.text('Referrer Phone: 9000000001'), findsOneWidget);
-        expect(find.byKey(const Key('referred_sheet_call_referrer_ref-doc-1')), findsOneWidget);
+        expect(find.byKey(const Key('referred_sheet_call_referrer_ref-doc-1')), findsNothing);
+        await tester.tap(find.byKey(const Key('referred_sheet_call_patient_ref-doc-1')));
+        await tester.pump();
+        expect(called.last, equals('Aarav Rao:9876501111'));
 
+        // 2. Clinic referral: Referrer info visible, referrer Call removed
         expect(find.byKey(const Key('referred_sheet_referrer_section_ref-clinic-1')), findsOneWidget);
         expect(find.text('Referred By: Smile Care Clinic'), findsOneWidget);
         expect(find.text('Referrer Phone: 9000000022'), findsOneWidget);
-        expect(find.byKey(const Key('referred_sheet_call_referrer_ref-clinic-1')), findsOneWidget);
+        expect(find.byKey(const Key('referred_sheet_call_referrer_ref-clinic-1')), findsNothing);
+
+        // 3. Patient referral (Ananya refers Esha): Call dials Esha (NOT Ananya's 9876503333)
+        expect(find.byKey(const Key('referred_sheet_call_referrer_ref-pat-1')), findsNothing);
+        await tester.ensureVisible(find.byKey(const Key('referred_sheet_call_patient_ref-pat-1')));
+        await tester.tap(find.byKey(const Key('referred_sheet_call_patient_ref-pat-1')));
+        await tester.pump();
+        expect(called.last, equals('Esha Kulkarni:9876504444'));
+        expect(called.any((entry) => entry.contains('9876503333') || entry.contains('9000000001')), isFalse);
+
+        // 4. Missing patient phone: shows unavailable label, Call disabled, never dials referrer phone
+        final countBefore = called.length;
+        expect(find.text('Patient phone not available'), findsOneWidget);
+        final missingCallInk = tester.widget<InkWell>(
+          find.byKey(const Key('referred_sheet_call_patient_ref-pat-missing-phone')),
+        );
+        expect(missingCallInk.onTap, isNull);
+        expect(called.length, equals(countBefore));
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

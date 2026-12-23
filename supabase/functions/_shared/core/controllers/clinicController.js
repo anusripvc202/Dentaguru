@@ -97,7 +97,12 @@ const {
     sanitizeNestedDoctorUserForViewer,
     buildStoredDoctorContactsObject,
 } = require('../utils/doctorContactPrivacyHelper');
-const { matchesDoctorSearchQuery, matchesClinicSearchQuery } = require('../utils/doctorSearchHelper');
+const {
+    matchesDoctorSearchQuery,
+    matchesClinicSearchQuery,
+    filterDoctorsBySearchIntent,
+    filterClinicsBySearchIntent,
+} = require('../utils/doctorSearchHelper');
 
 function isAdminFeeViewer(req, targetEntity = null) {
     const role = (req?.user?.role || '').toString().trim().toLowerCase();
@@ -1105,9 +1110,9 @@ exports.getClinics = async (req, res) => {
         const rawSearchQuery = String(search || q || '').trim();
         if (rawSearchQuery) {
             const minClinicPhoneDigits = req.user ? 3 : 4;
-            formatted = formatted.filter((c) =>
-                matchesClinicSearchQuery(c, rawSearchQuery, { minPhoneDigits: minClinicPhoneDigits })
-            );
+            formatted = filterClinicsBySearchIntent(formatted, rawSearchQuery, {
+                minPhoneDigits: minClinicPhoneDigits,
+            });
         }
         if (city && String(city).trim()) {
             const cityKw = String(city).trim().toLowerCase();
@@ -1684,14 +1689,13 @@ exports.getAllDentists = async (req, res) => {
         if (searchKw) {
             const minPhoneDigits = req.user ? 3 : 4;
             const extraPhoneMinDigits = req.user ? 3 : 4;
-            formattedDentists = formattedDentists.filter(d => {
-                const key = String(d.id || d.user_id || '').trim();
-                const extraPhoneNumbers = key ? fallbackRegisteredPhonesByKey.get(key) : undefined;
-                return matchesDoctorSearchQuery(d, search, {
-                    minPhoneDigits,
-                    extraPhoneNumbers,
-                    extraPhoneMinDigits,
-                });
+            formattedDentists = filterDoctorsBySearchIntent(formattedDentists, search, {
+                minPhoneDigits,
+                extraPhoneMinDigits,
+                getExtraPhoneNumbers: (d) => {
+                    const key = String(d.id || d.user_id || '').trim();
+                    return key ? fallbackRegisteredPhonesByKey.get(key) : undefined;
+                },
             });
         }
 

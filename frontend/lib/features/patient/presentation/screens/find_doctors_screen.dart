@@ -342,12 +342,23 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
       return;
     }
 
+    final bool queryKeyChanged = _lastBackendQueryKey != _currentBackendQueryKey;
     if (mounted) {
       setState(() {
+        if (queryKeyChanged) {
+          _backendFilteredDoctors = null;
+          _backendFilteredClinics = null;
+          _lastBackendQueryKey = '';
+        }
         _isSearchingBackend = true;
         _filterError = null;
       });
     } else {
+      if (queryKeyChanged) {
+        _backendFilteredDoctors = null;
+        _backendFilteredClinics = null;
+        _lastBackendQueryKey = '';
+      }
       _isSearchingBackend = true;
       _filterError = null;
     }
@@ -785,6 +796,100 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
     return out;
   }
 
+  /// Authoritative ID-first doctor-clinic association check (supports multi-clinic `associatedClinics`
+  /// and excludes removed/inactive associations). Falls back to clinic name only when doctor `clinicId` is empty.
+  bool _isDoctorAssociatedWithClinic(DoctorModel d, ClinicModel c) {
+    final cid = c.id.trim();
+    final cuid = c.userId.trim();
+    final cname = c.clinicName.trim().toLowerCase();
+
+    if (cid.isNotEmpty && d.clinicId.trim() == cid) return true;
+    if (cuid.isNotEmpty && d.clinicId.trim() == cuid) return true;
+
+    for (final assoc in d.associatedClinics) {
+      final status = (assoc['status'] ?? '').toString().trim().toUpperCase();
+      if (status == 'REMOVED' || status == 'INACTIVE') continue;
+      final aCid = (assoc['clinicId'] ?? assoc['clinic_id'] ?? '').toString().trim();
+      if (cid.isNotEmpty && aCid == cid) return true;
+      if (cuid.isNotEmpty && aCid == cuid) return true;
+      if (cid.isEmpty && cname.isNotEmpty) {
+        final aName = (assoc['clinicName'] ?? assoc['clinic_name'] ?? '').toString().trim().toLowerCase();
+        if (aName == cname) return true;
+      }
+    }
+
+    if (d.clinicId.trim().isEmpty && cname.isNotEmpty && d.clinicName.trim().toLowerCase() == cname) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _matchesSecondaryFilters(DoctorModel d) {
+    if (_selectedConsultationMode == 'Online') {
+      // Strictly display ONLY doctors who have online consultation enabled AND are available
+      if (!d.onlineConsultationEnabled || !d.isAvailable) return false;
+    } else if (_selectedConsultationMode == 'Offline') {
+      // Strictly display ONLY doctors who provide in-person consultations AND are available (exclude Online-Only doctors)
+      if (!d.inPersonConsultationEnabled || !d.isAvailable) return false;
+    } else if (_onlineOnlyFilter && !d.isOnline) {
+      return false;
+    }
+    if (!_matchesSpecialty(d, _selectedSpecialty)) return false;
+    if (!_matchesLanguage(d)) return false;
+    if (!_matchesDateAndSlotFilter(d)) return false;
+    return true;
+  }
+
+  bool _matchesDirectClinicQuery(ClinicModel c) {
+    final trimmedQ = _searchQuery.trim();
+    final cityQ = _cityFilter.trim().toLowerCase();
+    final pinQ = _pincodeFilter.trim().toLowerCase();
+    if (trimmedQ.isNotEmpty &&
+        !DoctorSearchHelper.matchesClinicModel(
+          c,
+          trimmedQ,
+          associatedDoctors: const [],
+        )) {
+      return false;
+    }
+    if (cityQ.isNotEmpty &&
+        !c.city.toLowerCase().contains(cityQ) &&
+        !c.location.toLowerCase().contains(cityQ) &&
+        !c.clinicAddress.toLowerCase().contains(cityQ)) {
+      return false;
+    }
+    if (pinQ.isNotEmpty &&
+        !c.pincode.toLowerCase().contains(pinQ) &&
+        !c.location.toLowerCase().contains(pinQ) &&
+        !c.clinicAddress.toLowerCase().contains(pinQ)) {
+      return false;
+    }
+    return trimmedQ.isNotEmpty || cityQ.isNotEmpty || pinQ.isNotEmpty;
+  }
+
+  void _clearSecondaryFiltersKeepSearch() {
+    setState(() {
+      _selectedConsultationMode = 'All';
+      _onlineOnlyFilter = false;
+      _selectedLanguages.clear();
+      _selectedSpecialty = 'All';
+      _selectedDateFilter = null;
+      _selectedSlotFilter = 'Any Slot';
+      _visibleCount = _pageSize;
+    });
+    _triggerBackendFilterFetch();
+  }
+
+  bool get _hasActiveSecondaryFilter =>
+      _selectedConsultationMode != 'All' ||
+      _onlineOnlyFilter ||
+      _selectedLanguages.isNotEmpty ||
+      (_selectedSpecialty.trim().isNotEmpty &&
+          _selectedSpecialty.trim().toLowerCase() != 'all' &&
+          _selectedSpecialty.trim().toLowerCase() != 'all specialties') ||
+      _selectedDateFilter != null ||
+      _selectedSlotFilter != 'Any Slot';
+
   Widget _buildScaffold(BuildContext context) {
     final allDocs = _dedupeAndFilterEligible(_patientService.allDoctors);
     final myDocs = _dedupeAndFilterEligible(
@@ -793,51 +898,193 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
           : _patientService.myDoctors,
     );
     final isFavTab = !widget.isAdminView && _doctorTabFilter == 1;
-    final useBackendFiltered = !isFavTab && _hasActiveBackendFilters && _backendFilteredDoctors != null;
+    final bool backendKeyMatches = _lastBackendQueryKey == _currentBackendQueryKey;
+    final useBackendFiltered = !isFavTab &&
+        _hasActiveBackendFilters &&
+        backendKeyMatches &&
+        _backendFilteredDoctors != null;
+    final List<ClinicModel>? keyMatchedBackendClinics =
+        backendKeyMatches ? _backendFilteredClinics : null;
     final baseDocs = isFavTab
         ? myDocs
         : (useBackendFiltered ? _dedupeAndFilterEligible(_backendFilteredDoctors!) : allDocs);
 
-    final filteredDocs = baseDocs.where((d) {
-      if (_selectedConsultationMode == 'Online') {
-        // Strictly display ONLY doctors who have online consultation enabled AND are available
-        if (!d.onlineConsultationEnabled || !d.isAvailable) return false;
-      } else if (_selectedConsultationMode == 'Offline') {
-        // Strictly display ONLY doctors who provide in-person consultations AND are available (exclude Online-Only doctors)
-        if (!d.inPersonConsultationEnabled || !d.isAvailable) return false;
-      } else if (_onlineOnlyFilter && !d.isOnline) {
-        return false;
+    // Build deduplicated pool of known clinics (local + strictly query-key-matched backend clinics)
+    final List<ClinicModel> candidateClinics = () {
+      final seenClinicKeys = <String>{};
+      final out = <ClinicModel>[];
+      void addClinic(ClinicModel c) {
+        final cid = c.id.trim();
+        final cuid = c.userId.trim();
+        final cname = c.clinicName.trim().toLowerCase();
+        final primaryKey = cid.isNotEmpty
+            ? 'id:$cid'
+            : (cuid.isNotEmpty ? 'uid:$cuid' : 'name:$cname');
+        if (primaryKey == 'name:' || seenClinicKeys.contains(primaryKey)) return;
+        if (cuid.isNotEmpty && seenClinicKeys.contains('uid:$cuid')) return;
+        seenClinicKeys.add(primaryKey);
+        if (cuid.isNotEmpty) seenClinicKeys.add('uid:$cuid');
+        out.add(c);
       }
-      final matchesSpec = _matchesSpecialty(d, _selectedSpecialty);
-      if (!matchesSpec) return false;
-      final matchesLang = _matchesLanguage(d);
-      if (!matchesLang) return false;
-      if (!_matchesDateAndSlotFilter(d)) return false;
-      if (useBackendFiltered) return true;
 
-      final matchesSearch = DoctorSearchHelper.matchesDoctorModel(
-        d,
-        _searchQuery,
-        includePersonalPhone: widget.isAdminView || d.canViewPersonalPhone,
-        knownClinics: _patientService.allClinics,
-      );
-      final cityQ = _cityFilter.trim().toLowerCase();
-      final matchesCity = cityQ.isEmpty ||
-          d.city.toLowerCase().contains(cityQ) ||
-          d.state.toLowerCase().contains(cityQ) ||
-          d.clinicAddress.toLowerCase().contains(cityQ) ||
-          d.clinicName.toLowerCase().contains(cityQ);
-      final pinQ = _pincodeFilter.trim().toLowerCase();
-      final matchesPincode = pinQ.isEmpty ||
-          d.pincode.toLowerCase().contains(pinQ) ||
-          d.clinicAddress.toLowerCase().contains(pinQ) ||
-          d.associatedClinics.any(
-            (a) =>
-                (a['pincode'] ?? '').toLowerCase().contains(pinQ) ||
-                (a['clinicAddress'] ?? '').toLowerCase().contains(pinQ),
+      for (final c in _patientService.allClinics) {
+        addClinic(c);
+      }
+      if (keyMatchedBackendClinics != null) {
+        for (final c in keyMatchedBackendClinics) {
+          addClinic(c);
+        }
+      }
+      return out;
+    }();
+
+    // Matching clinics for active search / pincode / city queries (Patient All Doctors tab only)
+    final bool hasClinicSearchInput = !widget.isAdminView &&
+        !isFavTab &&
+        (_searchQuery.trim().isNotEmpty ||
+            _pincodeFilter.trim().isNotEmpty ||
+            _cityFilter.trim().isNotEmpty);
+
+    final String cityQ = _cityFilter.trim().toLowerCase();
+    final String pinQ = _pincodeFilter.trim().toLowerCase();
+    final DoctorSearchIntent searchIntent = DoctorSearchHelper.classifySearchIntent(
+      _searchQuery,
+      exactClinicNames: candidateClinics.map((c) => c.clinicName),
+    );
+
+    // Helper: strictly match city & pincode filters on a doctor (excluding REMOVED/INACTIVE associations).
+    bool matchesCityAndPincode(DoctorModel d, List<ClinicModel> refClinics) {
+      if (cityQ.isNotEmpty) {
+        final ownCityMatch = d.city.toLowerCase().contains(cityQ) ||
+            d.state.toLowerCase().contains(cityQ) ||
+            d.clinicAddress.toLowerCase().contains(cityQ) ||
+            d.clinicName.toLowerCase().contains(cityQ);
+        final assocCityMatch = refClinics.any(
+          (c) =>
+              _isDoctorAssociatedWithClinic(d, c) &&
+              (c.city.toLowerCase().contains(cityQ) ||
+                  c.location.toLowerCase().contains(cityQ) ||
+                  c.clinicAddress.toLowerCase().contains(cityQ)),
+        );
+        if (!ownCityMatch && !assocCityMatch) return false;
+      }
+
+      if (pinQ.isNotEmpty) {
+        final ownPinMatch = d.pincode.toLowerCase().contains(pinQ) ||
+            d.clinicAddress.toLowerCase().contains(pinQ) ||
+            d.associatedClinics.any((a) {
+              final status = (a['status'] ?? '').trim().toUpperCase();
+              if (status == 'REMOVED' || status == 'INACTIVE') return false;
+              return (a['pincode'] ?? '').toLowerCase().contains(pinQ) ||
+                  (a['clinicAddress'] ?? '').toLowerCase().contains(pinQ);
+            });
+        final assocPinMatch = refClinics.any(
+          (c) =>
+              _isDoctorAssociatedWithClinic(d, c) &&
+              (c.pincode.toLowerCase().contains(pinQ) ||
+                  c.location.toLowerCase().contains(pinQ) ||
+                  c.clinicAddress.toLowerCase().contains(pinQ)),
+        );
+        if (!ownPinMatch && !assocPinMatch) return false;
+      }
+      return true;
+    }
+
+    // 1. Direct clinic matches ONLY when search intent permits clinic matching:
+    //    - DoctorSearchIntent.none (dedicated city/pincode input only)
+    //    - DoctorSearchIntent.phoneOrPincode (numeric phone/pincode search)
+    //    - DoctorSearchIntent.clinic (explicit facility keyword like "Srinus Clinic" or exact full clinic name)
+    //    NEVER match clinics directly on DoctorSearchIntent.doctorPrefix or DoctorSearchIntent.plainText
+    //    (e.g., searching "sri" must NEVER return "Srinus Clinic" just because its name contains "sri").
+    final bool allowDirectClinicMatch =
+        searchIntent == DoctorSearchIntent.none ||
+        searchIntent == DoctorSearchIntent.phoneOrPincode ||
+        searchIntent == DoctorSearchIntent.clinic;
+    final List<ClinicModel> directClinicMatches = (hasClinicSearchInput && allowDirectClinicMatch)
+        ? candidateClinics.where(_matchesDirectClinicQuery).toList()
+        : const <ClinicModel>[];
+
+    // 2. Strictly matched doctors (before secondary filters like Online/Offline/Language):
+    final List<DoctorModel> rawSearchMatchedDocs = () {
+      if (!hasClinicSearchInput) {
+        return baseDocs;
+      }
+      if (allowDirectClinicMatch && directClinicMatches.isNotEmpty) {
+        final combined = <DoctorModel>[];
+        for (final clinic in directClinicMatches) {
+          combined.addAll(
+            allDocs.where((d) => _isDoctorAssociatedWithClinic(d, clinic)),
           );
-      return matchesSearch && matchesCity && matchesPincode;
+        }
+        // Include any doctor returned by the query-key-matched backend who is genuinely
+        // associated with a directly matched clinic (handles doctors outside initial local snapshot).
+        if (useBackendFiltered) {
+          combined.addAll(
+            baseDocs.where(
+              (d) => directClinicMatches.any((c) => _isDoctorAssociatedWithClinic(d, c)),
+            ),
+          );
+        }
+        return _dedupeAndFilterEligible(combined);
+      }
+
+      // If search intent was explicitly 'clinic' and zero clinics matched, return empty.
+      if (searchIntent == DoctorSearchIntent.clinic) {
+        return const <DoctorModel>[];
+      }
+
+      // Doctor-prefix, plain-text (e.g., "sri", "rag"), or solo-doctor phone/pincode search:
+      // Apply deterministic intent filtering — NEVER match a partial clinic name for doctor queries!
+      final eligibleBase = _dedupeAndFilterEligible(baseDocs)
+          .where((d) => matchesCityAndPincode(d, candidateClinics))
+          .toList();
+      final intentMatched = DoctorSearchHelper.filterDoctorsBySearchIntent(
+        eligibleBase,
+        _searchQuery,
+        includePersonalPhone: widget.isAdminView,
+        knownClinics: candidateClinics,
+      );
+      return intentMatched;
+    }();
+
+    // 3. Matching clinics:
+    //    - For clinic/pincode/phone/city searches: ONLY the directly matching clinics.
+    //    - For doctor-prefix / plain-text searches: ONLY active clinics genuinely associated
+    //      with the strictly matching doctors (never unrelated clinics or REMOVED associations).
+    final List<ClinicModel> matchingClinics = () {
+      if (!hasClinicSearchInput) return const <ClinicModel>[];
+      if (allowDirectClinicMatch && directClinicMatches.isNotEmpty) {
+        return directClinicMatches;
+      }
+      if (rawSearchMatchedDocs.isEmpty) {
+        return const <ClinicModel>[];
+      }
+      return candidateClinics
+          .where((c) => rawSearchMatchedDocs.any((d) => _isDoctorAssociatedWithClinic(d, c)))
+          .toList();
+    }();
+
+    final filteredDocs = rawSearchMatchedDocs.where((d) {
+      if (!_matchesSecondaryFilters(d)) return false;
+      if (hasClinicSearchInput || useBackendFiltered) {
+        return true;
+      }
+      if (_searchQuery.trim().isNotEmpty) {
+        final ok = DoctorSearchHelper.filterDoctorsBySearchIntent(
+          [d],
+          _searchQuery,
+          includePersonalPhone: widget.isAdminView || d.canViewPersonalPhone,
+          knownClinics: candidateClinics,
+        ).isNotEmpty;
+        if (!ok) return false;
+      }
+      return matchesCityAndPincode(d, candidateClinics);
     }).toList();
+
+    final bool hasDoctorsHiddenBySecondaryFilters = hasClinicSearchInput &&
+        filteredDocs.isEmpty &&
+        _hasActiveSecondaryFilter &&
+        rawSearchMatchedDocs.isNotEmpty;
 
     if (_isUsingMyLocation) {
       filteredDocs.sort((a, b) {
@@ -854,59 +1101,6 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
         ? filteredDocs.take(_visibleCount).toList()
         : filteredDocs;
     final hasMoreDocs = filteredDocs.length > visibleDocs.length;
-
-    // Matching clinics for active search / pincode / city queries (Patient All Doctors tab only)
-    final bool hasClinicSearchInput = !widget.isAdminView &&
-        !isFavTab &&
-        (_searchQuery.trim().isNotEmpty ||
-            _pincodeFilter.trim().isNotEmpty ||
-            _cityFilter.trim().isNotEmpty);
-    final List<ClinicModel> matchingClinics = () {
-      if (!hasClinicSearchInput) return const <ClinicModel>[];
-      final source = _backendFilteredClinics ?? _patientService.allClinics;
-      final seenClinicIds = <String>{};
-      final matched = <ClinicModel>[];
-      final cityQ = _cityFilter.trim().toLowerCase();
-      final pinQ = _pincodeFilter.trim().toLowerCase();
-      for (final c in source) {
-        final key = c.id.trim().isNotEmpty
-            ? c.id.trim()
-            : c.clinicName.trim().toLowerCase();
-        if (key.isEmpty || !seenClinicIds.add(key)) continue;
-        final assocDocs = allDocs.where((d) {
-          if (c.id.trim().isNotEmpty && d.clinicId.trim() == c.id.trim()) {
-            return true;
-          }
-          return c.clinicName.trim().isNotEmpty &&
-              d.clinicName.trim().toLowerCase() == c.clinicName.trim().toLowerCase();
-        }).toList();
-        if (_backendFilteredClinics == null) {
-          if (_searchQuery.trim().isNotEmpty &&
-              !DoctorSearchHelper.matchesClinicModel(
-                c,
-                _searchQuery,
-                associatedDoctors: assocDocs,
-              )) {
-            continue;
-          }
-          if (cityQ.isNotEmpty &&
-              !c.city.toLowerCase().contains(cityQ) &&
-              !c.location.toLowerCase().contains(cityQ) &&
-              !c.clinicAddress.toLowerCase().contains(cityQ)) {
-            continue;
-          }
-          if (pinQ.isNotEmpty &&
-              !c.pincode.toLowerCase().contains(pinQ) &&
-              !c.location.toLowerCase().contains(pinQ) &&
-              !c.clinicAddress.toLowerCase().contains(pinQ) &&
-              !assocDocs.any((d) => d.pincode.toLowerCase().contains(pinQ))) {
-            continue;
-          }
-        }
-        matched.add(c);
-      }
-      return matched;
-    }();
 
     final isSpecificSpecialty =
         _selectedSpecialty.trim().isNotEmpty && _selectedSpecialty.trim().toLowerCase() != 'all';
@@ -1074,35 +1268,89 @@ class _FindDoctorsScreenState extends State<FindDoctorsScreen> {
                             ),
                           ),
                           ...matchingClinics.map((clinic) {
-                            final assocDocs = allDocs.where((d) {
-                              if (clinic.id.trim().isNotEmpty &&
-                                  d.clinicId.trim() == clinic.id.trim()) {
-                                return true;
-                              }
-                              return clinic.clinicName.trim().isNotEmpty &&
-                                  d.clinicName.trim().toLowerCase() ==
-                                      clinic.clinicName.trim().toLowerCase();
-                            }).toList();
+                            final assocDocs = rawSearchMatchedDocs
+                                .where((d) => _isDoctorAssociatedWithClinic(d, clinic))
+                                .toList();
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 10),
                               child: _buildClinicSearchRow(clinic, assocDocs),
                             );
                           }),
-                          if (visibleDocs.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Text(
-                                'Matching Doctors (${filteredDocs.length})',
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppTheme.gsNavy,
-                                ),
+                          const SizedBox(height: 6),
+                        ],
+                        if (hasClinicSearchInput)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              'Matching Doctors (${filteredDocs.length})',
+                              key: const Key('find_doctors_matching_doctors_heading'),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.gsNavy,
                               ),
                             ),
-                          ],
-                        ],
+                          ),
+                        if (matchingClinics.isNotEmpty && visibleDocs.isEmpty)
+                          Container(
+                            key: const Key('find_doctors_matching_doctors_empty'),
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Icon(
+                                      Icons.info_outline_rounded,
+                                      size: 18,
+                                      color: AppTheme.gsNavy,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        hasDoctorsHiddenBySecondaryFilters
+                                            ? 'No matching doctors fit your active filters (consultation mode, availability, or language).'
+                                            : 'No matching doctors found for this search.',
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: Color(0xFF475569),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (hasDoctorsHiddenBySecondaryFilters) ...[
+                                  const SizedBox(height: 10),
+                                  OutlinedButton.icon(
+                                    key: const Key('find_doctors_show_all_matching_btn'),
+                                    onPressed: _clearSecondaryFiltersKeepSearch,
+                                    icon: const Icon(Icons.filter_alt_off_rounded, size: 15),
+                                    label: const Text(
+                                      'Show All Matching Doctors',
+                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: AppTheme.gsNavy,
+                                      side: const BorderSide(color: AppTheme.gsNavy),
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
                         ...visibleDocs.map(
                           (doc) => Padding(
                             padding: const EdgeInsets.only(bottom: 10),
