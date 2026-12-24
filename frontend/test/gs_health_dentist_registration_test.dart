@@ -404,10 +404,18 @@ void main() {
       expect(find.text('e.g. BDS, MDS'), findsOneWidget);
       expect(find.text('e.g. 6'), findsOneWidget);
 
-      // Languages: all 12 multi-select chips
+      // Languages: multi-select checkbox dropdown with all 12 languages
+      final langTrigger = find.byKey(const Key('reg_languages_dropdown_trigger'));
+      await tester.ensureVisible(langTrigger);
+      await tester.tap(langTrigger);
+      await tester.pump();
       for (final lang in kGsHealthLanguages) {
-        expect(find.byKey(Key('reg_lang_chip_$lang')), findsOneWidget);
+        expect(find.byKey(Key('reg_lang_checkbox_$lang')), findsOneWidget);
       }
+      final doneBtn = find.byKey(const Key('reg_languages_dropdown_done'));
+      await tester.ensureVisible(doneBtn);
+      await tester.tap(doneBtn);
+      await tester.pump();
 
       // Specialty chips (friendly labels) incl. other supported specialties
       expect(find.text('General Dentist'), findsOneWidget);
@@ -488,9 +496,18 @@ void main() {
       await tester.enterText(find.byKey(const Key('reg_full_name_field')), 'Dr. Riya Sharma');
       await tester.enterText(find.byKey(const Key('reg_city_field')), 'Chennai');
 
-      // Multi-select languages
-      await tester.ensureVisible(find.byKey(const Key('reg_lang_chip_Tamil')));
-      await tester.tap(find.byKey(const Key('reg_lang_chip_Tamil')));
+      // Multi-select languages via checkbox dropdown
+      final langTrigger = find.byKey(const Key('reg_languages_dropdown_trigger'));
+      await tester.ensureVisible(langTrigger);
+      await tester.tap(langTrigger);
+      await tester.pump();
+      final tamilBox = find.byKey(const Key('reg_lang_checkbox_Tamil'));
+      await tester.ensureVisible(tamilBox);
+      await tester.tap(tamilBox);
+      await tester.pump();
+      final doneBtn = find.byKey(const Key('reg_languages_dropdown_done'));
+      await tester.ensureVisible(doneBtn);
+      await tester.tap(doneBtn);
       await tester.pumpAndSettle();
 
       // Specialty chip suggests qualification
@@ -679,12 +696,19 @@ void main() {
           expect(r.right, lessThanOrEqualTo(width), reason: '$k right at $width');
         }
 
-        // Language chips all within bounds (wrapped across rows, not clipped)
+        // Language checkbox dropdown trigger & options all within bounds
+        final langTrigger = find.byKey(const Key('reg_languages_dropdown_trigger'));
+        await tester.ensureVisible(langTrigger);
+        final triggerRect = tester.getRect(langTrigger);
+        expect(triggerRect.left, greaterThanOrEqualTo(0), reason: 'langTrigger left at $width');
+        expect(triggerRect.right, lessThanOrEqualTo(width), reason: 'langTrigger right at $width');
+        await tester.tap(langTrigger);
+        await tester.pump();
         for (final lang in kGsHealthLanguages) {
-          final chip = find.byKey(Key('reg_lang_chip_$lang'));
-          await tester.ensureVisible(chip);
-          final r = tester.getRect(chip);
-          expect(r.right, lessThanOrEqualTo(width), reason: '$lang chip at $width');
+          final box = find.byKey(Key('reg_lang_checkbox_$lang'));
+          await tester.ensureVisible(box);
+          final r = tester.getRect(box);
+          expect(r.right, lessThanOrEqualTo(width), reason: '$lang checkbox at $width');
         }
         expect(tester.takeException(), isNull, reason: 'No overflow at width $width');
         await PatientProblemService().clearAllData();

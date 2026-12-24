@@ -188,9 +188,18 @@ void main() {
       await tester.pump();
       expect(formKey.currentState!.validate(), isFalse);
 
-      // Select one language chip -> still fails on Speciality & Qualification
-      await tester.ensureVisible(find.byKey(const Key('reg_lang_chip_English')));
-      await tester.tap(find.byKey(const Key('reg_lang_chip_English')));
+      // Open language checkbox dropdown and select English -> still fails on Speciality & Qualification
+      final langTrigger = find.byKey(const Key('reg_languages_dropdown_trigger'));
+      await tester.ensureVisible(langTrigger);
+      await tester.tap(langTrigger);
+      await tester.pump();
+      final englishBox = find.byKey(const Key('reg_lang_checkbox_English'));
+      await tester.ensureVisible(englishBox);
+      await tester.tap(englishBox);
+      await tester.pump();
+      final doneBtn = find.byKey(const Key('reg_languages_dropdown_done'));
+      await tester.ensureVisible(doneBtn);
+      await tester.tap(doneBtn);
       await tester.pump();
       expect(find.text('Please select at least one language you consult in'), findsNothing);
       expect(formKey.currentState!.validate(), isFalse);

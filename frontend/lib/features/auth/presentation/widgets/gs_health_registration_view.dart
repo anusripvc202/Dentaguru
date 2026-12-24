@@ -736,11 +736,18 @@ class GsHealthRegistrationView extends StatelessWidget {
               ? 'Please select at least one language you consult in'
               : null,
           builder: (field) {
+            final showError = field.hasError &&
+                field.errorText != null &&
+                selectedLanguages.isEmpty;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildPreferredLanguagesWrap(),
-                if (field.hasError && field.errorText != null && selectedLanguages.isEmpty) ...[
+                _DoctorLanguagesCheckboxDropdown(
+                  selectedLanguages: selectedLanguages,
+                  onLanguageToggled: onLanguageToggled,
+                  hasError: showError,
+                ),
+                if (showError) ...[
                   const SizedBox(height: 8),
                   Text(
                     field.errorText!,
@@ -1841,6 +1848,184 @@ class GsHealthRegistrationView extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         borderSide: const BorderSide(color: AppTheme.gsRed, width: 1.8),
       ),
+    );
+  }
+}
+
+class _DoctorLanguagesCheckboxDropdown extends StatefulWidget {
+  final Set<String> selectedLanguages;
+  final ValueChanged<String> onLanguageToggled;
+  final bool hasError;
+
+  const _DoctorLanguagesCheckboxDropdown({
+    required this.selectedLanguages,
+    required this.onLanguageToggled,
+    this.hasError = false,
+  });
+
+  @override
+  State<_DoctorLanguagesCheckboxDropdown> createState() =>
+      _DoctorLanguagesCheckboxDropdownState();
+}
+
+class _DoctorLanguagesCheckboxDropdownState
+    extends State<_DoctorLanguagesCheckboxDropdown> {
+  bool _isOpen = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final selectedList = kGsHealthLanguages
+        .where((lang) => widget.selectedLanguages.contains(lang))
+        .toList();
+    final hasSelection = selectedList.isNotEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          key: const Key('reg_languages_dropdown_trigger'),
+          onTap: () => setState(() => _isOpen = !_isOpen),
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: widget.hasError
+                    ? AppTheme.gsRed
+                    : (_isOpen ? AppTheme.gsNavy : const Color(0xFFCBD5E1)),
+                width: (widget.hasError || _isOpen) ? 1.5 : 1.1,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.translate_rounded,
+                  size: 18,
+                  color: widget.hasError ? AppTheme.gsRed : AppTheme.gsNavy,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    hasSelection
+                        ? selectedList.join(', ')
+                        : 'Select languages you consult in',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 13.5,
+                      fontWeight:
+                          hasSelection ? FontWeight.w600 : FontWeight.w500,
+                      color: hasSelection
+                          ? const Color(0xFF0F172A)
+                          : const Color(0xFF64748B),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(
+                  _isOpen
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  color: const Color(0xFF475569),
+                  size: 22,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_isOpen) ...[
+          const SizedBox(height: 8),
+          Container(
+            key: const Key('reg_languages_dropdown_panel'),
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 10,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (int i = 0; i < kGsHealthLanguages.length; i++) ...[
+                  if (i > 0)
+                    const Divider(
+                      height: 1,
+                      thickness: 1,
+                      indent: 14,
+                      endIndent: 14,
+                      color: Color(0xFFF1F5F9),
+                    ),
+                  Builder(
+                    builder: (_) {
+                      final lang = kGsHealthLanguages[i];
+                      final isSelected =
+                          widget.selectedLanguages.contains(lang);
+                      return CheckboxListTile(
+                        key: Key('reg_lang_checkbox_$lang'),
+                        value: isSelected,
+                        dense: true,
+                        visualDensity: const VisualDensity(
+                          horizontal: -2,
+                          vertical: -3,
+                        ),
+                        controlAffinity: ListTileControlAffinity.leading,
+                        activeColor: AppTheme.gsNavy,
+                        checkColor: Colors.white,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 0,
+                        ),
+                        title: Text(
+                          lang,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.plusJakartaSans(
+                            fontSize: 13.5,
+                            fontWeight:
+                                isSelected ? FontWeight.w700 : FontWeight.w500,
+                            color: const Color(0xFF1E293B),
+                          ),
+                        ),
+                        onChanged: (_) => widget.onLanguageToggled(lang),
+                      );
+                    },
+                  ),
+                ],
+                const Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: Color(0xFFE2E8F0),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    key: const Key('reg_languages_dropdown_done'),
+                    onPressed: () => setState(() => _isOpen = false),
+                    child: Text(
+                      'Done',
+                      style: GoogleFonts.plusJakartaSans(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.gsNavy,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
