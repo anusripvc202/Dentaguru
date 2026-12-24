@@ -2743,12 +2743,12 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         decoration: BoxDecoration(
-          color: const Color(0xFFF0F7F4),
+          color: const Color(0xFF2F855A),
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFC8E2D8), width: 1.5),
+          border: Border.all(color: const Color(0xFF27724C), width: 1.5),
           boxShadow: [
             BoxShadow(
-              color: const Color(0xFF1F6E58).withValues(alpha: 0.05),
+              color: const Color(0xFF2F855A).withValues(alpha: 0.22),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -2761,13 +2761,13 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
               width: 38,
               height: 38,
               decoration: BoxDecoration(
-                color: const Color(0xFF1F6E58).withValues(alpha: 0.14),
+                color: const Color(0xFF246D49),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: const Center(
                 child: Icon(
                   Icons.card_giftcard_rounded,
-                  color: Color(0xFF1F6E58),
+                  color: Colors.white,
                   size: 20,
                 ),
               ),
@@ -2782,7 +2782,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.bold,
-                      color: Color(0xFF164E3F),
+                      color: Colors.white,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -2792,7 +2792,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                     PatientLocaleService().t('refer_friend_subtitle'),
                     style: const TextStyle(
                       fontSize: 11.5,
-                      color: Color(0xFF3E6B5E),
+                      color: Colors.white,
                       height: 1.3,
                     ),
                     maxLines: 2,
@@ -2812,6 +2812,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 );
               },
               style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 minimumSize: const Size(50, 30),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -2821,7 +2822,7 @@ class _PatientDashboardScreenState extends State<PatientDashboardScreen> with Ti
                 style: const TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFF1F6E58),
+                  color: Colors.white,
                 ),
               ),
             ),
