@@ -768,65 +768,65 @@ class GsHealthRegistrationView extends StatelessWidget {
         // 4. Speciality (Mandatory)
         _buildFieldLabel('SPECIALITY', isRequired: true),
         const SizedBox(height: 10),
-        FormField<String>(
+        DropdownButtonFormField<String>(
           key: const Key('reg_specialty_form_field'),
-          initialValue: effectiveSpecialty,
-          validator: (_) =>
-              (effectiveSpecialty == null || effectiveSpecialty.isEmpty)
-                  ? 'Please select your specialization.'
-                  : null,
-          builder: (field) {
-            final showError = field.hasError &&
-                field.errorText != null &&
-                (effectiveSpecialty == null || effectiveSpecialty.isEmpty);
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(
-                  padding: showError ? const EdgeInsets.all(6) : EdgeInsets.zero,
-                  decoration: showError
-                      ? BoxDecoration(
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppTheme.gsRed, width: 1.5),
-                          color: AppTheme.gsRed.withValues(alpha: 0.04),
-                        )
-                      : null,
-                  child: SingleChildScrollView(
-                    key: const Key('reg_specialty_scroll'),
-                    scrollDirection: Axis.horizontal,
-                    physics: const BouncingScrollPhysics(),
-                    child: Row(
-                      children: [
-                        for (int i = 0; i < sortedSpecialtyOptions.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 8),
-                          _buildSelectableChip(
-                            key: Key('reg_specialty_chip_${sortedSpecialtyOptions[i]}'),
-                            label: gsSpecialtyDisplayLabel(sortedSpecialtyOptions[i]),
-                            selected: sortedSpecialtyOptions[i] == effectiveSpecialty,
-                            onTap: () {
-                              onSpecialtyChanged(sortedSpecialtyOptions[i]);
-                              field.didChange(sortedSpecialtyOptions[i]);
-                            },
-                          ),
-                        ],
-                      ],
-                    ),
+          initialValue: (effectiveSpecialty != null &&
+                  sortedSpecialtyOptions.contains(effectiveSpecialty))
+              ? effectiveSpecialty
+              : null,
+          isExpanded: true,
+          menuMaxHeight: 320,
+          icon: const Icon(
+            Icons.keyboard_arrow_down_rounded,
+            color: Color(0xFF475569),
+            size: 22,
+          ),
+          dropdownColor: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          hint: Text(
+            'Select speciality',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w500,
+              color: const Color(0xFF64748B),
+            ),
+          ),
+          style: GoogleFonts.plusJakartaSans(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            color: const Color(0xFF0F172A),
+          ),
+          decoration: _fieldDecoration(hintText: 'Select speciality').copyWith(
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            prefixIcon: const Icon(
+              Icons.medical_services_outlined,
+              size: 18,
+              color: AppTheme.gsNavy,
+            ),
+          ),
+          validator: (val) => (val == null || val.trim().isEmpty)
+              ? 'Please select your specialization.'
+              : null,
+          items: sortedSpecialtyOptions
+              .map(
+                (spec) => DropdownMenuItem<String>(
+                  key: Key('reg_specialty_item_$spec'),
+                  value: spec,
+                  child: Text(
+                    gsSpecialtyDisplayLabel(spec),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                if (showError) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    field.errorText!,
-                    key: const Key('reg_specialty_error'),
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: AppTheme.gsRed,
-                    ),
-                  ),
-                ],
-              ],
-            );
+              )
+              .toList(),
+          onChanged: (val) {
+            if (val != null) {
+              onSpecialtyChanged(val);
+            }
           },
         ),
         const SizedBox(height: 20),
