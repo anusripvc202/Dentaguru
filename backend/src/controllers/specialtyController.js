@@ -65,8 +65,7 @@ exports.getSpecialties = async (req, res) => {
         res.json({
             success: true,
             count: specialties.length,
-            specialties,
-            departments: specialties
+            specialties
         });
     } catch (err) {
         console.error('Get Specialties Error:', err.message);

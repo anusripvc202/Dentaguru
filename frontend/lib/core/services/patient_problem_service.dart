@@ -5568,8 +5568,9 @@ class PatientProblemService extends ChangeNotifier {
                   ? 'Clinic'
                   : (isAdminOrSubAdmin ? 'Admin' : null)));
 
+      // Run all independent sync requests concurrently in a single batch so
+      // appointments, requests, and referrals don't wait behind the full doctor list.
       await Future.wait([
-        // Fetch notifications in Phase 1 so bell badge & list populate immediately on cold launch
         syncNotificationsFromApi(role: explicitNotifRole),
         syncSpecialtiesFromApi(),
         if (isAdminOrSubAdmin) syncPatientsFromApi(),
@@ -5583,9 +5584,6 @@ class PatientProblemService extends ChangeNotifier {
         if (isAdminOrSubAdmin) syncDistrictsFromApi(),
         if (isPatientSession) syncMyDoctorsFromApi(),
         if (isPatientSession) syncMyFavouriteClinicsFromApi(),
-      ]);
-
-      await Future.wait([
         syncAppointmentsFromApi(),
         syncProblemRequestsFromApi(),
         if (isDoctorSession || isAdminOrSubAdmin)
@@ -8413,11 +8411,32 @@ class PatientProblemService extends ChangeNotifier {
     bool? includeUnavailable,
     bool? adminView,
     bool forceRefresh = false,
+  }) {
+    final effectiveAdminView = adminView ?? _isEffectiveAdminContext;
+    final shouldIncludeUnavailable = includeUnavailable ?? true;
+    final syncKey =
+        'doctors_${effectiveAdminView ? "admin" : "pub"}_${shouldIncludeUnavailable ? "all" : "avail"}';
+    if (!forceRefresh) {
+      return _dedupSync(
+        syncKey,
+        () => _runSyncDoctorsFromApi(
+          effectiveAdminView: effectiveAdminView,
+          shouldIncludeUnavailable: shouldIncludeUnavailable,
+        ),
+      );
+    }
+    return _runSyncDoctorsFromApi(
+      effectiveAdminView: effectiveAdminView,
+      shouldIncludeUnavailable: shouldIncludeUnavailable,
+    );
+  }
+
+  Future<void> _runSyncDoctorsFromApi({
+    required bool effectiveAdminView,
+    required bool shouldIncludeUnavailable,
   }) async {
     final int requestSeq = ++_doctorsSyncSeq;
     try {
-      final effectiveAdminView = adminView ?? _isEffectiveAdminContext;
-      final shouldIncludeUnavailable = includeUnavailable ?? true;
       final api = _api;
       final apiDentists = effectiveAdminView
           ? await api.fetchAdminDentists()
@@ -17148,7 +17167,10 @@ class PatientProblemService extends ChangeNotifier {
 
   List<String> get clinicDepartments => List.unmodifiable(_clinicDepartments);
 
-  Future<void> syncSpecialtiesFromApi() async {
+  Future<void> syncSpecialtiesFromApi() =>
+      _dedupSync('specialties', _runSyncSpecialtiesFromApi);
+
+  Future<void> _runSyncSpecialtiesFromApi() async {
     try {
       final rows =
           await ApiService().fetchMedicalSpecialties(activeOnly: false);

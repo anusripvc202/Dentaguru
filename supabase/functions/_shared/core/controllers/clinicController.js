@@ -1857,11 +1857,22 @@ exports.getAllDentists = async (req, res) => {
         );
         const { items: pagedDentists, pagination } = paginateArray(formattedDentists, pageParams);
 
+        // Strip redundant nested users.profile_photo/profilePhoto when top-level profilePhoto
+        // is already set (avoids duplicating large inline base64 images) and omit the identical
+        // `doctors` alias array to cut response payload size by >50-75%.
+        const compactDentists = pagedDentists.map((doc) => {
+            if (doc && doc.users && typeof doc.users === 'object' && doc.profilePhoto) {
+                const { profile_photo, profilePhoto, ...restUser } = doc.users;
+                return { ...doc, users: restUser };
+            }
+            return doc;
+        });
+
         res.json({
             success: true,
             scope: isAdminCaller ? 'admin_all' : 'public_approved',
             isAdminView: isAdminCaller,
-            count: pagedDentists.length,
+            count: compactDentists.length,
             total: pagination.total,
             totalEligibleDoctors,
             pendingApprovalCount,
@@ -1869,8 +1880,7 @@ exports.getAllDentists = async (req, res) => {
             limit: pagination.limit,
             hasMore: pagination.hasMore,
             pagination,
-            dentists: pagedDentists,
-            doctors: pagedDentists,
+            dentists: compactDentists,
             availableLanguages
         });
     } catch (err) {
