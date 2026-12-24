@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:dentaguru/core/services/api_service.dart';
 import 'package:dentaguru/core/services/patient_problem_service.dart';
 import 'package:dentaguru/features/dentist/presentation/screens/dentist_timeline.dart';
 import 'package:dentaguru/features/dentist/presentation/screens/doctor_profile_screen.dart';
@@ -109,6 +110,19 @@ void main() {
 
       service.currentDoctor = testDoctor;
       service.addTestDoctor(testDoctor);
+      ApiService.debugUpdateDoctorProfileOverride = (doctorId, updates) async {
+        final nextLangs = updates['languages'] is List
+            ? List<String>.from(updates['languages'] as List)
+            : service.currentDoctor?.languages ?? const <String>[];
+        return {
+          'success': true,
+          'dentist': {
+            'id': doctorId,
+            'languages': nextLangs,
+          },
+        };
+      };
+      addTearDown(() => ApiService.debugUpdateDoctorProfileOverride = null);
 
       tester.view.physicalSize = const Size(412, 892);
       tester.view.devicePixelRatio = 1.0;
@@ -146,20 +160,30 @@ void main() {
       expect(find.byKey(const Key('doctor_profile_edit_button')), findsOneWidget);
       expect(find.text('Edit profile'), findsOneWidget);
 
-      // 2. Languages You Consult In
+      // 2. Languages You Consult In (Multi-select Checkbox Dropdown)
       expect(find.text('LANGUAGES YOU CONSULT IN'), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_English')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Hindi')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Telugu')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Marathi')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Tamil')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Kannada')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Malayalam')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Bengali')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Gujarati')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Punjabi')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Urdu')), findsOneWidget);
-      expect(find.byKey(const Key('doctor_language_chip_Odia')), findsOneWidget);
+      final langTrigger = find.byKey(const Key('doctor_languages_dropdown_trigger'));
+      await tester.ensureVisible(langTrigger);
+      await tester.pump();
+      await tester.tap(langTrigger);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final panel = find.byKey(const Key('doctor_languages_dropdown_panel'));
+      expect(panel, findsOneWidget);
+      for (final lang in const [
+        'English', 'Hindi', 'Marathi', 'Tamil', 'Telugu', 'Kannada',
+        'Malayalam', 'Bengali', 'Gujarati', 'Punjabi', 'Urdu', 'Odia',
+      ]) {
+        expect(find.byKey(Key('doctor_language_checkbox_$lang')), findsOneWidget);
+      }
+      final doneBtn = find.byKey(const Key('doctor_languages_dropdown_done'));
+      await tester.ensureVisible(doneBtn);
+      await tester.pump();
+      await tester.tap(doneBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const Key('doctor_languages_dropdown_panel')), findsNothing);
 
       // 3. Practice Details
       expect(find.text('PRACTICE'), findsOneWidget);
@@ -238,6 +262,19 @@ void main() {
 
       service.currentDoctor = testDoctor;
       service.addTestDoctor(testDoctor);
+      ApiService.debugUpdateDoctorProfileOverride = (doctorId, updates) async {
+        final nextLangs = updates['languages'] is List
+            ? List<String>.from(updates['languages'] as List)
+            : service.currentDoctor?.languages ?? const <String>[];
+        return {
+          'success': true,
+          'dentist': {
+            'id': doctorId,
+            'languages': nextLangs,
+          },
+        };
+      };
+      addTearDown(() => ApiService.debugUpdateDoctorProfileOverride = null);
 
       tester.view.physicalSize = const Size(412, 892);
       tester.view.devicePixelRatio = 1.0;
@@ -258,17 +295,35 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      // A. Toggle Language Chip (Tap Marathi)
-      final marathiChip = find.byKey(const Key('doctor_language_chip_Marathi'));
-      expect(marathiChip, findsOneWidget);
-      await tester.tap(marathiChip);
+      // A. Open Language Checkbox Dropdown & Toggle Marathi
+      final langTrigger = find.byKey(const Key('doctor_languages_dropdown_trigger'));
+      await tester.ensureVisible(langTrigger);
+      await tester.pump();
+      await tester.tap(langTrigger);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final marathiBox = find.byKey(const Key('doctor_language_checkbox_Marathi'));
+      await tester.ensureVisible(marathiBox);
+      await tester.pump();
+      await tester.tap(marathiBox);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(service.currentDoctor?.languages.contains('Marathi'), isTrue);
 
+      // Close dropdown before tapping Edit profile
+      final doneBtn = find.byKey(const Key('doctor_languages_dropdown_done'));
+      await tester.ensureVisible(doneBtn);
+      await tester.pump();
+      await tester.tap(doneBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
       // B. Open Edit Profile Modal
       final editBtn = find.byKey(const Key('doctor_profile_edit_button'));
+      await tester.ensureVisible(editBtn);
+      await tester.pump();
       await tester.tap(editBtn);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
@@ -348,6 +403,19 @@ void main() {
 
       service.currentDoctor = testDoctor;
       service.addTestDoctor(testDoctor);
+      ApiService.debugUpdateDoctorProfileOverride = (doctorId, updates) async {
+        final nextLangs = updates['languages'] is List
+            ? List<String>.from(updates['languages'] as List)
+            : service.currentDoctor?.languages ?? const <String>[];
+        return {
+          'success': true,
+          'dentist': {
+            'id': doctorId,
+            'languages': nextLangs,
+          },
+        };
+      };
+      addTearDown(() => ApiService.debugUpdateDoctorProfileOverride = null);
 
       tester.view.physicalSize = const Size(412, 892);
       tester.view.devicePixelRatio = 1.0;
@@ -415,6 +483,19 @@ void main() {
 
       service.currentDoctor = testDoctor;
       service.addTestDoctor(testDoctor);
+      ApiService.debugUpdateDoctorProfileOverride = (doctorId, updates) async {
+        final nextLangs = updates['languages'] is List
+            ? List<String>.from(updates['languages'] as List)
+            : service.currentDoctor?.languages ?? const <String>[];
+        return {
+          'success': true,
+          'dentist': {
+            'id': doctorId,
+            'languages': nextLangs,
+          },
+        };
+      };
+      addTearDown(() => ApiService.debugUpdateDoctorProfileOverride = null);
 
       for (final width in [320.0, 360.0, 390.0, 412.0]) {
         tester.view.physicalSize = Size(width, 892);

@@ -55,6 +55,7 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
   static const String clinicalHelplineNumber = '+911800200100';
 
   bool _isSavingLanguages = false;
+  bool _isLanguagesDropdownOpen = false;
 
   @override
   void initState() {
@@ -1648,48 +1649,169 @@ class _DoctorProfileScreenState extends State<DoctorProfileScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 10,
-                      children: availableLanguages.map((lang) {
-                        final isSelected = selectedLangs.contains(lang);
-                        return InkWell(
-                          key: Key('doctor_language_chip_$lang'),
-                          onTap: () => _toggleLanguage(lang, doc),
-                          borderRadius: BorderRadius.circular(22),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 200),
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-                            decoration: BoxDecoration(
-                              color: isSelected ? AppTheme.gsNavy : Colors.white,
-                              borderRadius: BorderRadius.circular(22),
-                              border: Border.all(
-                                color: isSelected ? AppTheme.gsNavy : const Color(0xFFE2E8F0),
-                                width: 1.2,
-                              ),
-                              boxShadow: isSelected
-                                  ? [
-                                      BoxShadow(
-                                        color: AppTheme.gsNavy.withValues(alpha: 0.15),
-                                        blurRadius: 4,
-                                        offset: const Offset(0, 2),
-                                      ),
-                                    ]
-                                  : null,
-                            ),
-                            child: Text(
-                              lang,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                                color: isSelected ? Colors.white : const Color(0xFF1E293B),
-                              ),
-                            ),
+                    const SizedBox(height: 12),
+                    InkWell(
+                      key: const Key('doctor_languages_dropdown_trigger'),
+                      onTap: () => setState(() {
+                        _isLanguagesDropdownOpen = !_isLanguagesDropdownOpen;
+                      }),
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 13),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF8FAFC),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: _isLanguagesDropdownOpen
+                                ? AppTheme.gsNavy
+                                : const Color(0xFFCBD5E1),
+                            width: _isLanguagesDropdownOpen ? 1.5 : 1.1,
                           ),
-                        );
-                      }).toList(),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.translate_rounded,
+                              size: 18,
+                              color: AppTheme.gsNavy,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                selectedLangs.isNotEmpty
+                                    ? selectedLangs.join(', ')
+                                    : 'Select languages',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: selectedLangs.isNotEmpty
+                                      ? const Color(0xFF0F172A)
+                                      : const Color(0xFF64748B),
+                                ),
+                              ),
+                            ),
+                            if (_isSavingLanguages) ...[
+                              const SizedBox(width: 8),
+                              const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppTheme.gsNavy,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 6),
+                            Icon(
+                              _isLanguagesDropdownOpen
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.keyboard_arrow_down_rounded,
+                              color: const Color(0xFF475569),
+                              size: 22,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
+                    if (_isLanguagesDropdownOpen) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        key: const Key('doctor_languages_dropdown_panel'),
+                        width: double.infinity,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.04),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (int i = 0; i < availableLanguages.length; i++) ...[
+                              if (i > 0)
+                                const Divider(
+                                  height: 1,
+                                  thickness: 1,
+                                  indent: 14,
+                                  endIndent: 14,
+                                  color: Color(0xFFF1F5F9),
+                                ),
+                              Builder(
+                                builder: (context) {
+                                  final lang = availableLanguages[i];
+                                  final isSelected =
+                                      selectedLangs.contains(lang);
+                                  return CheckboxListTile(
+                                    key: Key('doctor_language_checkbox_$lang'),
+                                    value: isSelected,
+                                    dense: true,
+                                    visualDensity: const VisualDensity(
+                                      horizontal: -2,
+                                      vertical: -3,
+                                    ),
+                                    controlAffinity:
+                                        ListTileControlAffinity.leading,
+                                    activeColor: AppTheme.gsNavy,
+                                    checkColor: Colors.white,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 0,
+                                    ),
+                                    title: Text(
+                                      lang,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: isSelected
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                        color: const Color(0xFF1E293B),
+                                      ),
+                                    ),
+                                    onChanged: _isSavingLanguages
+                                        ? null
+                                        : (_) => _toggleLanguage(lang, doc),
+                                  );
+                                },
+                              ),
+                            ],
+                            const Divider(
+                              height: 1,
+                              thickness: 1,
+                              color: Color(0xFFE2E8F0),
+                            ),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(
+                                key: const Key('doctor_languages_dropdown_done'),
+                                onPressed: () => setState(() {
+                                  _isLanguagesDropdownOpen = false;
+                                }),
+                                child: const Text(
+                                  'Done',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.gsNavy,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
